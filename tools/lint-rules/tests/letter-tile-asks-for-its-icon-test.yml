@@ -1,0 +1,6 @@
+id: letter-tile-asks-for-its-icon
+valid:
+  - "fn glyph(c: &Chrome, tab: &Tab) { let letters = letters_drawn(c.state, tab); }"
+  - "impl TabFace { fn draws_letters(&self, settings: &Settings) -> bool { !self.custom_icon && settings.minimalism_pinned_icons == Letters } }"
+invalid:
+  - "fn glyph(c: &Chrome) { if quiet && c.state.settings.minimalism_pinned_icons != Logos { letters() } }"

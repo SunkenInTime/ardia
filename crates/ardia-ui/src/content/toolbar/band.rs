@@ -16,16 +16,17 @@ pub(super) fn paints_top_curve(c: &Chrome, tab: &TabId) -> bool {
 pub(crate) fn top_band<E: Styled + ParentElement>(
     band: E,
     height: f32,
-    radius: f32,
+    corners: gpui::Corners<f32>,
     fill: Hsla,
 ) -> E {
     if fill.a == 0.0 {
         return band;
     }
-    let (left, right) = band_corners(radius);
-    let extent = gpui::BorderStyle::CONTINUOUS_EXTENT;
-    let diameter = 2.0 * radius * extent;
-    if extent <= 1.0 || height >= diameter {
+    let (left, right) = (corners.top_left, corners.top_right);
+    let max_radius = left.max(right);
+    let extent = gpui::BorderStyle::CONTINUOUS_EXTENT.max(1.0);
+    let diameter = 2.0 * max_radius * extent;
+    if max_radius <= 0.0 || height >= diameter {
         return band
             .rounded_tl(px(left))
             .rounded_tr(px(right))

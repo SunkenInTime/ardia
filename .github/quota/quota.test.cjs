@@ -93,7 +93,7 @@ test("the jobs that wait have time for it", () => {
   const { conventions } = jobs("conventions.yml");
   const waiting = conventions.steps.find((step) => step.run?.includes("parity-open-issues.mjs"));
   assert.ok(waiting["timeout-minutes"] >= patience + 1);
-  const others = conventions.steps.filter((step) => step !== waiting && step.run?.includes("--test"));
+  const others = conventions.steps.filter((step) => step !== waiting && / --test |scripts\/ci\/select-root-tests\.mjs --files /.test(step.run ?? ""));
   assert.equal(others.length, 2);
   for (const step of others) assert.ok(step["timeout-minutes"] <= 5, "a hung test still ends as soon as before");
   assert.ok(conventions["timeout-minutes"] >= waiting["timeout-minutes"] + 5);

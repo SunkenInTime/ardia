@@ -24,13 +24,13 @@ impl AppCoordinator {
 
     pub(crate) fn ask_for_files_to_open(
         &self,
-        window: Option<WindowId>,
+        ask: crate::path_picker::OpenFileAsk,
         private: bool,
     ) -> Result<(), String> {
         if self.config.background || self.is_shutting_down() {
             return Err("a hidden or closing instance doesn't show the file picker".into());
         }
-        self.effect(crate::coordinator::ShellEffect::ChooseFilesToOpen { window, private });
+        self.effect(crate::coordinator::ShellEffect::ChooseFilesToOpen { ask, private });
         Ok(())
     }
 

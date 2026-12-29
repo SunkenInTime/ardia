@@ -102,14 +102,14 @@ Measured materials (our own non-activating panels over solid backdrops; sRGB; ac
   active Space whose screen holds the pointer (or has a camera housing), or sees the window span its screen and stop below the menu bar (never hide;
   the camera housing's safe area doesn't count), again on HIToolbox's menu bar shown and hidden events and on Space changes (`full_screen_menu_bar.rs`).
   Otherwise the slider still applies. The inset applies at the window's edges, below the top strip's
-  sides, in Little Ardia below its bar, and to the floating sidebar (the peek), which sits `max(1, frame)` from the window's left, top and bottom, so it lines up with the card at every frame and keeps 1 pt off the edges at 0 (#3381);
+  sides, in Little Ardia below its bar, and to the floating sidebar (the peek), which sits `frame` from the window's left, top and bottom, so it lines up with the card at every frame and is flush with the window at 0 (#13011);
   split panes and the extension side panel sit `max(frame, 2)` apart, so two panes still read as two edge to edge.
   Docked beside the sidebar the card starts at the sidebar's edge for any frame up to 9 (the sidebar's rows keep their
   9 pt), and `frame - 9` past it above that. The page's corner is concentric with the window's (#7055): `max(0, R - frame)`, where R is the corner the window is
   drawn with, read per window from AppKit's public `effectiveCornerRadii` (16 pt on macOS 27; 16 where it can't be
   read, before macOS 27 and on Linux and Windows), each window keeping its last windowed corner for full screen. The
   frame-0 split focus ring follows the window's current shape instead, so it goes square in native full screen. 0 edge to edge, where the window's own corner rounds the square page; 15 / 12 / 7 / 4 pt at 1 / 4 / 9
-  / 12 on a 16 pt window. The floating sidebar uses `max(8, R - its side inset)` to keep an 8 pt minimum corner on wide frames. The floating top strip keeps the concentric radius. Native page masks,
+  / 12 on a 16 pt window. The floating sidebar uses the page's radius, so it is square at 0. `roundedCorners` (off by default, synced, shown under Frame around the page only while the frame is 0) rounds it by R instead: the panel stays flush, its surface runs R past the window's edge so only the free side curves and no page shows at the window's corners, and a Peek page's top corners take its bottom corners' radius (`PageFrame::rounding_frameless_cards`). Beside the docked sidebar, the page's two corners on that side take R too, growing with the card as it leaves the window's edge and closing up as a plugin's dock panel opens between them; in Split View only the pane against the sidebar rounds, and its corner on the seam stays square (`ChromeLayout::card_corners`). The floating top strip keeps the concentric radius. Native page masks,
   split panes and their focus ring, Little Ardia's bottom corners (its top corners keep at least 6 pt under the bar)
   and onboarding's mock window use the same formula (`PageFrame::concentric` in `crates/ardia-theme/src/layout.rs`). The traffic lights stay 21 pt below the
   card's top (y = frame + 21; the compact toolbar lifts them as before). The sidebar's header and its first row rise by

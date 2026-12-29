@@ -1208,7 +1208,7 @@ def package_rules(platform, *, push=True):
         "packages/core-rs/Cargo.toml", "packages/core-rs/Cargo.lock", "packages/core-rs/rust-toolchain.toml",
         "packages/core-rs/crates/ardia-update-verify/*", "packages/core-rs/crates/ardia-update-core/*",
         "packages/core-rs/crates/ardia-crypto/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/lib/control-start.mjs", "scripts/ci/rustup.sh",
+        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/lib/control-start.mjs", "scripts/lib/end-soon.mjs", "scripts/ci/rustup.sh",
         f"crates/*/{platform}_*",
     )
     if platform == "linux":

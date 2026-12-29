@@ -214,7 +214,7 @@ impl RenderOnce for Select {
                             .child(
                                 MenuRow::new(("select-choice", i), title, &p)
                                     .when_some(detail, |row, detail| row.detail(detail))
-                                    .choice(checked)
+                                    .choice(checked, !multiple)
                                     .selected(state.highlighted.get() && active == i)
                                     .on_click(move |_, window, cx| {
                                         if multiple {

@@ -156,7 +156,7 @@ pub trait BrowserEngine: ClipboardText {
         &self,
         _window: EngineWindowId,
         _tab: EngineTabId,
-        _frame: Option<Rect>,
+        _slot: Option<PageSlot>,
         _holes: &[PageHole],
     ) -> EngineResult<()> {
         Err(EngineError::Unsupported(
@@ -167,6 +167,7 @@ pub trait BrowserEngine: ClipboardText {
     fn native_window_handle(&self, window: EngineWindowId) -> EngineResult<NativeWindow>;
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView>;
     fn window_command(&self, window: EngineWindowId, command: WindowCommand) -> EngineResult<()>;
+    fn offer_page(&self, window: EngineWindowId, page: Option<(&str, &str)>) -> EngineResult<()>;
     fn open_tab(&self, window: EngineWindowId, request: OpenTab) -> EngineResult<EngineTabId>;
     fn open_extension_view(
         &self,

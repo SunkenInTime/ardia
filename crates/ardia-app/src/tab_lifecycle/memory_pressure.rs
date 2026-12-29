@@ -338,7 +338,7 @@ impl AppCoordinator {
             Duration::from_millis(super::pressure_budget::SLICE_YIELD_DELAY_MS),
             move |coordinator| {
                 if !coordinator.is_shutting_down() {
-                    let now = ardia_state::store::now_ms().max(min_now);
+                    let now = super::lifecycle_now().max(min_now);
                     let _ = coordinator.sleep_unused_tabs_budgeted(now, remaining);
                 }
             },
@@ -457,6 +457,7 @@ impl AppCoordinator {
         bridge: &crate::coordinator::Bridge,
         state: &BrowserState,
         after_ms: Millis,
+        now: Millis,
     ) -> Option<Millis> {
         let shown = shown_or_mounted(state, &bridge.mounted_viewports);
         let window = after_ms.max(RECENTLY_SEEN_MS);
@@ -469,10 +470,8 @@ impl AppCoordinator {
             if !listed.page.has_page() || !is_web_page(&listed.url) {
                 return None;
             }
-            let seen_at = listed
-                .last_active_at
-                .max(book.seen_at.get(tab).copied().unwrap_or(0));
-            let ask_again = book.unused_ask_again_at.get(tab).copied().unwrap_or(0);
+            let seen_at = book.last_seen(listed, now);
+            let ask_again = book.unused_ask_again(tab);
             Some(seen_at.saturating_add(window).max(ask_again))
         };
         bridge
@@ -566,7 +565,7 @@ impl AppCoordinator {
 
     fn retry_memory_saver(&self, retry: bool) {
         self.bridge.lock().lifecycle.memory_saver_retry_at =
-            retry.then(|| ardia_state::store::now_ms() + LIFECYCLE_TICK.as_millis() as Millis);
+            retry.then(|| super::lifecycle_now() + LIFECYCLE_TICK.as_millis() as Millis);
         if retry {
             self.wake_lifecycle();
         }

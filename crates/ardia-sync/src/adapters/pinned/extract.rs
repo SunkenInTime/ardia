@@ -375,6 +375,7 @@ pub fn extract_pinned(
         &|k| cx.base(k),
         cx.now,
     );
+    super::removed_pins::note_left_over(cycle, profile, &s, cx.state(), &|k| cx.base(k));
     let chosen = choices(&s, profile);
     let republished: HashSet<String> = cx
         .state()

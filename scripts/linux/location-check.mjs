@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { endSoon } from "../lib/end-soon.mjs";
 import { launchArdia, quitArdia } from "./drm-check.mjs";
 import { checkLayout, resolveAppLayout, seedSession, unpackPackage } from "./smoke-gpui.mjs";
 
@@ -173,12 +174,12 @@ async function main() {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(`location-check.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) return console.log(USAGE);
   await runCheck(options).catch((error) => {
-    console.error(`location-check.mjs: ${error.message}`);
-    process.exitCode = 1;
+    if (endSoon(1)) console.error(`location-check.mjs: ${error.message}`);
   });
 }
 

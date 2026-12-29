@@ -204,10 +204,10 @@ test("a Node or shell test runs only when a pull request reaches a command that 
   const shell = "apps/tool/thing.test.sh";
   const manifest = JSON.stringify({ scripts: { test: "node --test 'test/*.test.ts'" } });
   const unrun = (workflow, more = {}) => testFilesNothingRuns(fixture({ [node]: "", "apps/tool/package.json": manifest, ...more, ".github/workflows/a.yml": workflow }));
-  for (const run of [`node --no-warnings --test ${node}`, `node ${node}`, 'node --test "apps/**/*.test.ts"', "cd apps/tool && node --import tsx --test test/*.test.ts", `node --test --test-reporter spec ${node}`, "pnpm -C apps/tool test", "|\n          cd apps/tool\n          pnpm run test"]) {
+  for (const run of [`node --no-warnings --test ${node}`, `node ${node}`, 'node --test "apps/**/*.test.ts"', "cd apps/tool && node --import tsx --test test/*.test.ts", `node --test --test-reporter spec ${node}`, "pnpm -C apps/tool test", `node scripts/ci/select-root-tests.mjs --files ${node}`, `LIMIT=1 node scripts/ci/select-root-tests.mjs --files a.test.mjs ${node} || rc=$?`, "|\n          cd apps/tool\n          pnpm run test"]) {
     assert.deepEqual(unrun(step(run)), [], run);
   }
-  for (const run of [`node --check ${node}`, `echo node --test ${node}`, `node --test --test-name-pattern=one ${node}`, "node --test 'apps/*.test.ts'", "pnpm -C apps/tool install", "pnpm test", `cat ${node}`, `node runner.mjs --test ${node}`, `node --import tsx runner.mjs --test ${node}`]) {
+  for (const run of [`node --check ${node}`, `echo node --test ${node}`, `node --test --test-name-pattern=one ${node}`, "node --test 'apps/*.test.ts'", "pnpm -C apps/tool install", "pnpm test", `cat ${node}`, `node runner.mjs --test ${node}`, `node --import tsx runner.mjs --test ${node}`, `node scripts/ci/select-root-tests.mjs --plan ${node}`, `echo node scripts/ci/select-root-tests.mjs --files ${node}`]) {
     assert.deepEqual(unrun(step(run)), [node], run);
   }
   const inFolder = "jobs:\n  a:\n    steps:\n      - run: pnpm test\n        working-directory: apps/tool\n";

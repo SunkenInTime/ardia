@@ -59,35 +59,20 @@ impl Handles {
 
 static TABLES: PerScope<HashMap<u64, Handles>> = PerScope::new();
 
-fn random_hex() -> String {
-    use std::io::Read;
-    let mut bytes = [0u8; 20];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = (seed >> ((i % 16) * 8)) as u8 ^ (i as u8).wrapping_mul(97);
-        }
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn handle(connection: u64, page: HistoryPage) -> String {
+fn handle(connection: u64, page: HistoryPage) -> Option<String> {
     TABLES.with(|tables| {
         let table = tables.entry(connection).or_default();
         if let Some(known) = table.by_page.get(&page) {
-            return known.clone();
+            return Some(known.clone());
         }
         let id = loop {
-            let id = format!("h{}", random_hex());
+            let id = format!("h{}", crate::random::hex::<20>()?);
             if !table.by_id.contains_key(&id) {
                 break id;
             }
         };
         table.insert(id.clone(), page, MAX_HANDLES);
-        id
+        Some(id)
     })
 }
 
@@ -286,7 +271,7 @@ fn search(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
                 "The connection closed or control went off before the search finished, so it was dropped.",
             )));
         }
-        let rows: Vec<Value> = read.rows
+        let rows: Option<Vec<Value>> = read.rows
             .iter()
             .map(|h| {
                 let id = handle(
@@ -296,10 +281,15 @@ fn search(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
                         profile: profile.clone(),
                         engine: engine_name.clone(),
                     },
-                );
-                json!({ "id": id, "url": h.url, "title": h.title, "visits": h.visits, "lastVisit": h.last_visit })
+                )?;
+                Some(json!({ "id": id, "url": h.url, "title": h.title, "visits": h.visits, "lastVisit": h.last_visit }))
             })
             .collect();
+        let Some(rows) = rows else {
+            return done(Err(failed(
+                "This computer gave Ardia no random bytes to name the pages with; search again.",
+            )));
+        };
         let mut shown = page(rows, &json!({ "offset": 0, "limit": limit }));
         let shown_len = shown["items"].as_array().map_or(0, Vec::len);
         let next = offset + shown_len;
@@ -500,6 +490,28 @@ mod tests {
         let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
             std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
         AppCoordinator::new(store, engine, crate::CoordinatorConfig::default())
+    }
+
+    #[test]
+    fn a_page_keeps_one_random_handle_on_its_connection() {
+        let page = |url: &str| HistoryPage {
+            url: url.to_owned(),
+            profile: ProfileId::new("profile"),
+            engine: String::new(),
+        };
+        let connection = u64::MAX;
+        let named = |url: &str| handle(connection, page(url)).expect("a handle");
+        let first = named("https://a.example/");
+        assert_eq!(first.len(), 41);
+        assert_eq!(named("https://a.example/"), first);
+        assert_ne!(named("https://b.example/"), first);
+        drop_handles(connection);
+        assert_ne!(
+            named("https://a.example/"),
+            first,
+            "a new table names the same page anew"
+        );
+        drop_handles(connection);
     }
 
     #[test]

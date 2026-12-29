@@ -141,9 +141,9 @@ class HttpFaviconFetcher(
     private fun keepingRedirects(chain: Interceptor.Chain): Response {
         val response = chain.proceed(chain.request())
         val rules = response.cacheControl
+        if (!response.isRedirect || rules.noStore || response.code in PERMANENT) return response
         val dated = rules.maxAgeSeconds != -1 || rules.isPublic || rules.isPrivate || response.header("Expires") != null
-        val storedAnyway = (response.code in PERMANENT || dated) && !rules.noStore
-        return if (!response.isRedirect || storedAnyway) response else response.newBuilder().header("Cache-Control", "private, no-cache").build()
+        return if (dated) response else response.newBuilder().header("Cache-Control", "private, no-cache").build()
     }
 
     companion object {

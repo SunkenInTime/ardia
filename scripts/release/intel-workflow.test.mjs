@@ -142,7 +142,7 @@ for (const prefix of ["", "intel-"]) {
 
 test("each identity is removed even on failure before any signed artifact upload", () => {
   const imports = Object.values(jobs).filter((candidate) => candidate.steps?.some((s) => s.run?.includes(".github/release/signing.sh ")));
-  assert.equal(imports.length, 6);
+  assert.equal(imports.length, 7);
   for (const { steps } of imports) {
     const setup = steps.findIndex((s) => s.run?.includes(".github/release/signing.sh "));
     const cleanup = steps.findIndex((s) => s.run === ".github/release/signing.sh cleanup");
@@ -153,9 +153,10 @@ test("each identity is removed even on failure before any signed artifact upload
 });
 
 test("arm64 smoke jobs run in parallel after signing without waiting on deltas or downloading symbols", () => {
-  assert.equal(jobs["gpui-smoke"].env.GPUI_SMOKE_SCOPE, "carryover");
+  assert.equal(jobs["gpui-smoke"].env.GPUI_SMOKE_SCOPE, "carryover-gpui");
+  assert.equal(jobs["gpui-smoke-rn"].env.GPUI_SMOKE_SCOPE, "carryover-rn");
   assert.equal(jobs["gpui-update-smoke"].env.GPUI_SMOKE_SCOPE, "updates");
-  for (const name of ["gpui-invariants", "gpui-smoke"]) {
+  for (const name of ["gpui-invariants", "gpui-smoke", "gpui-smoke-rn"]) {
     assert.deepEqual(jobs[name].needs, ["preflight", "sign-package"]);
     assert.ok(jobs[name].steps.some((s) => s.uses?.includes("download-artifact") && s.with.name === "release-zip"));
     assert.ok(!jobs[name].steps.some((s) => s.with?.name === "release-symbols"));
@@ -258,7 +259,8 @@ test("release Cargo caches scope on main, fall back to main read-only, and hash 
     if (name === "intel-build") {
       const start = steps.find((s) => s.run?.includes("start_bg engine"));
       const metal = steps.find((s) => s.id === "metal");
-      for (const s of [hashStep, rust, start, restore, metal, save]) assert.match(s.if, /steps.engine.outputs.available == 'true'/);
+      for (const s of [hashStep, rust, start, restore, metal, save, steps.find((s) => s.id === "paths")]) assert.match(s.if, /steps.engine.outputs.available == 'true'/);
+      assert.match(steps.find((s) => s.id === "gpui-cache-copy").if, /^steps\.paths\.outcome == 'success' && /, "a release without an Intel engine restores no copy");
       assert.ok(steps.indexOf(start) < steps.indexOf(rust) && steps.indexOf(rust) < steps.indexOf(restore));
       assert.match(metal.run, /metal-inputs.py cached/);
       assert.equal(jobs[name].env.METAL_PROFILE, "x86_64-apple-darwin/release");
@@ -289,7 +291,7 @@ test("release Cargo caches scope on main, fall back to main read-only, and hash 
 test("publish requires every primary gate or promotion, folds Intel in without blocking Apple Silicon, and downloads in parallel", () => {
   const { publish } = jobs;
   assert.equal(jobs["intel-publish"], undefined);
-  const gates = ["checks", "checks-macos", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke"];
+  const gates = ["checks", "checks-macos", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke"];
   for (const id of ["preflight", ...gates, "intel-sign-package", "intel-appcast-deltas", "intel-launch"]) assert.ok(publish.needs.includes(id));
   const required = gates.map((id) => "needs." + id + ".result == 'success'").join(" && ");
   assert.equal(publish.if, "${{ !cancelled() && needs.preflight.result == 'success' && ((" + required + ") || needs.preflight.outputs.promoted == 'true') }}");

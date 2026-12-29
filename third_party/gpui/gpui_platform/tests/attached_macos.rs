@@ -10,6 +10,7 @@ fn main() {
 mod macos {
     mod layout_cycle;
     mod native_hits;
+    mod new_page_view;
     mod parked_window;
     mod renewed_layer;
 
@@ -126,8 +127,11 @@ mod macos {
         a_glass_view_reused_outside_its_group_leaves_no_shape_there,
         hosted_window_stacks_a_fading_material_between_the_page_and_glass,
         native_hits = native_hits::run,
+        a_page_view_made_between_resizes_is_fitted_when_asked =
+            new_page_view::a_page_view_made_between_resizes_is_fitted_when_asked,
         hosted_window_routes_input_through_its_host,
         hosted_window_forwards_drags_to_the_page_beneath,
+        a_drag_is_reported_as_the_view_answered,
         hosted_window_drags_text_and_files_out,
         hosted_window_hears_pinches_over_the_page_beneath,
         hosted_window_keeps_gestures_it_handles_from_the_page_beneath,
@@ -1693,22 +1697,74 @@ mod macos {
         ptr::null_mut()
     }
 
-    fn hosted_window_forwards_drags_to_the_page_beneath() {
-        let platform = MacPlatform::new_attached();
-        let host_window = host_window(class!(NSWindow));
-        let (window, gpui_view) = open_hosted(&platform, 45, &host_window, None);
-        let plain_text = ns_string(c"public.utf8-plain-text");
+    fn drag_text(plain_text: &AnyObject) -> Retained<AnyObject> {
         let pasteboard: Retained<AnyObject> = unsafe {
             let pasteboard: *mut AnyObject =
                 msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
             let pasteboard = Retained::retain(pasteboard).expect("a pasteboard");
             let _: isize = msg_send![&*pasteboard, clearContents];
             let text = ns_string(c"dragged text");
-            let written: Bool = msg_send![&*pasteboard, setString: &*text, forType: &*plain_text];
+            let written: Bool = msg_send![&*pasteboard, setString: &*text, forType: plain_text];
             assert!(written.as_bool());
             pasteboard
         };
         DRAG_PASTEBOARD.with_borrow_mut(|slot| *slot = Some(pasteboard.clone()));
+        pasteboard
+    }
+
+    fn a_drag_is_reported_as_the_view_answered() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let (window, gpui_view) = open_hosted(&platform, 48, &host_window, None);
+        let pasteboard = drag_text(&ns_string(c"public.utf8-plain-text"));
+        let taken = Rc::new(Cell::new(true));
+        window.on_input(Box::new({
+            let taken = taken.clone();
+            move |_| DispatchEventResult {
+                propagate: !taken.get(),
+                default_prevented: false,
+                invalidated: false,
+            }
+        }));
+        let info: Retained<AnyObject> = unsafe { msg_send![dragging_info_class(), new] };
+        for [entering, moving, releasing] in [
+            [true, true, true],
+            [false, true, true],
+            [true, false, false],
+            [false, false, false],
+        ] {
+            let operation = |taken| if taken { DRAG_OPERATION_COPY } else { 0 };
+            taken.set(entering);
+            let entered: usize = unsafe { msg_send![gpui_view, draggingEntered: &*info] };
+            assert_eq!(entered, operation(entering));
+            taken.set(moving);
+            let updated: usize = unsafe { msg_send![gpui_view, draggingUpdated: &*info] };
+            assert_eq!(updated, operation(moving));
+            taken.set(releasing);
+            let performed: Bool = unsafe { msg_send![gpui_view, performDragOperation: &*info] };
+            assert_eq!(performed.as_bool(), releasing);
+            unsafe {
+                let _: () = msg_send![gpui_view, draggingExited: &*info];
+            }
+        }
+
+        DRAG_PASTEBOARD.with_borrow_mut(|slot| *slot = None);
+        unsafe {
+            let _: () = msg_send![&*pasteboard, releaseGlobally];
+        }
+        drop(window);
+        drain_window_teardown(platform.as_ref());
+        unsafe {
+            let _: () = msg_send![&*host_window, close];
+        }
+    }
+
+    fn hosted_window_forwards_drags_to_the_page_beneath() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let (window, gpui_view) = open_hosted(&platform, 45, &host_window, None);
+        let plain_text = ns_string(c"public.utf8-plain-text");
+        let pasteboard = drag_text(&plain_text);
 
         let page: Retained<AnyObject> = unsafe { msg_send![drop_page_class(), new] };
         unsafe {

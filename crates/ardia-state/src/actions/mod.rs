@@ -75,8 +75,8 @@ use changes::{push_unique, push_unique_tracked};
 pub use group_moves::can_move_group;
 pub use new_tab_command::NewTabSource;
 pub use pin_homes::{
-    away_from_home, keeps_last_page, left_home, left_pinned_page, reopens_at_pinned_url,
-    same_address,
+    address_form, away_from_home, keeps_last_page, left_home, left_pinned_page,
+    reopens_at_pinned_url, same_address,
 };
 use shown_counts::shown_change_counts;
 use top_app_mirror::WindowRestore;
@@ -692,11 +692,11 @@ impl<'a> Tx<'a> {
                     }
                 })
                 .map(|_| ()),
-            Action::SetTabIcon { tab, icon } => self
-                .edit_tab(&tab, Topics::TABS, false, |t| {
-                    t.custom_icon = icon.filter(|s| !s.is_empty())
-                })
-                .map(|_| ()),
+            Action::SetTabIcon { tab, icon } => {
+                let letter_tiles = self.s.letter_tiles();
+                let pick = |t: &mut Tab| crate::tile_letters::pick_icon(t, icon, letter_tiles);
+                self.edit_tab(&tab, Topics::TABS, false, pick).map(|_| ())
+            }
             Action::SetMuted { tab, muted } => self
                 .edit_tab(&tab, Topics::TABS, false, |t| t.muted = muted)
                 .map(|_| ()),

@@ -3,7 +3,7 @@ package com.ardia.browser
 import org.json.JSONObject
 
 class PageMediaPublisher<R : Any>(
-    private val pageId: String,
+    pageId: String,
     private val isPrivate: Boolean,
     private val clock: () -> Long,
     private val wallClock: () -> Double,
@@ -17,6 +17,8 @@ class PageMediaPublisher<R : Any>(
 ) {
     enum class Timer { Settle, AskAgain, Event, Departure, Control }
 
+    var pageId: String = pageId
+        private set
     private val intake = PageMediaIntake<R>()
     private val control = PageMediaControl(clock, wallClock, post, elapsed)
     private val away = PageMediaAway(intake.frames)
@@ -174,6 +176,11 @@ class PageMediaPublisher<R : Any>(
     fun refresh(): Boolean {
         val order = intake.frames.refreshOrder() ?: return false
         return post(order.reply, order.message)
+    }
+
+    fun renamed(newId: String) {
+        pageId = newId
+        if (shownState != PageMediaState.None.wire || events.dueAt != null) publishControl()
     }
 
     fun ended() {

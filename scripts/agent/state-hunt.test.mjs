@@ -98,13 +98,13 @@ test("the most frequent kind comes first, and its shortest input", () => {
   assert.deepEqual(kinds.map(({ kind, found }) => [kind, found.map(({ input }) => input)]), [["often", ["22", "333"]], ["rare", ["1"]]]);
 });
 
-const hunt = (name, { test: body, cargo = "", mode = 0o755 }, args = []) => {
+const hunt = (name, { test: body, cargo = "", mode = 0o755, starts = true }, args = []) => {
   const dir = join(scratch, `${name} hunt`);
   const runs = join(dir, "runs");
   const out = join(dir, "out");
   mkdirSync(runs, { recursive: true });
   const exe = join(dir, "integration-1a2b");
-  writeFileSync(exe, `#!/bin/bash\nmkdir "${runs}/$$"\necho "$1 $ARDIA_STATE_CASES $PROPTEST_DISABLE_FAILURE_PERSISTENCE \${PWD##*/}" > "${runs}/$$/asked"\n${body}\n`);
+  writeFileSync(exe, `#!/bin/bash\nmkdir "${runs}/$$"\necho "$1 $ARDIA_STATE_CASES $PROPTEST_DISABLE_FAILURE_PERSISTENCE \${PWD##*/}" > "${runs}/$$/asked"\n${starts ? "echo 'running 1 test'" : ""}\n${body}\n`);
   const built = [{ reason: "compiler-artifact", target: { name: "integration" }, executable: exe }, { reason: "compiler-artifact", target: { name: "ardia_state" }, executable: null }];
   writeFileSync(join(dir, "cargo"), `#!/bin/bash\n${cargo}\ncat <<'EOF'\n${built.map((item) => JSON.stringify(item)).join("\n")}\nEOF\n`);
   chmodSync(join(dir, "cargo"), 0o755);
@@ -181,6 +181,13 @@ ${print(passed(1))}`;
   assert.ok(!existsSync(join(scratch, "breaks hunt", "waited")), "the hunt didn't wait for the run still going");
   assert.equal(run.failures(), `MoveTab {…} lost […] for good\n  ${LOST}\n  vec![Close(vec![44, 7], true), Clear(69)]\n\n`);
   assert.match(run.stdout, /state-hunt: every failure is in .*failures\.txt/);
+});
+
+test("a test program that ends before its test starts fails the hunt", () => {
+  const run = hunt("unstarted", { test: "echo 'cannot open shared object file' >&2; exit 127", starts: false }, ["--seconds", "3600"]);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /state-hunt: the test program ended before its test started: cannot open shared object file; exited with code 127/);
+  assert.equal(run.failures(), "", "it is no failure of the test");
 });
 
 test("wrong options are refused before anything is built", () => {

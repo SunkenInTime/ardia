@@ -12,6 +12,26 @@ import { writeSeededBlocker } from "../ubo/fixture.mjs";
 
 const SMOKE_CONCURRENCY = Math.min(4, availableParallelism());
 
+function fakeClock() {
+  let time = 0;
+  return {
+    now: () => time,
+    wait: async (ms) => {
+      time += ms;
+    },
+  };
+}
+
+async function paintAtSample(shown) {
+  const clock = fakeClock();
+  let samples = 0;
+  const paint = await waitForPaint({ DISPLAY: ":9" }, () => {
+    samples += 1;
+    return { width: 10, height: 10, matched: samples < shown ? 0 : PAINT_MIN_PIXELS };
+  }, 5_000, clock);
+  return { painted: paint.painted, samples, waited: clock.now() };
+}
+
 describe("isolated smoke checks", { concurrency: SMOKE_CONCURRENCY }, () => {
 test("release smokes reuse one complete extraction in independent trees", { skip: process.platform !== "linux" }, (t) => {
   const dir = makeTempDir(t);
@@ -184,7 +204,7 @@ test("a page that loads but never reaches the screen fails the smoke", async (t)
   const dir = makeTempDir(t);
   const out = join(dir, "out");
   await assert.rejects(
-    runSmoke({ ...crashOptions(smokeApp(dir), out, join(dir, "no-gdb")), sampleScreen: blankScreen, paintSeconds: 1 }),
+    runSmoke({ ...crashOptions(smokeApp(dir), out, join(dir, "no-gdb")), sampleScreen: blankScreen, paintSeconds: 0 }),
     /the loaded page never reached the screen: 0 px of rgb\(255,0,255\) on the 1280x1024 screen, need 40000/,
   );
   const report = JSON.parse(readFileSync(join(out, "results.json"), "utf8"));
@@ -194,23 +214,19 @@ test("a page that loads but never reaches the screen fails the smoke", async (t)
 test("--allow-unpainted reports an unpainted page as a warning and the smoke still passes", async (t) => {
   const dir = makeTempDir(t);
   const out = join(dir, "out");
-  const res = await runSmoke({ ...crashOptions(smokeApp(dir), out, join(dir, "no-gdb")), sampleScreen: blankScreen, paintSeconds: 1, allowUnpainted: true });
+  const res = await runSmoke({ ...crashOptions(smokeApp(dir), out, join(dir, "no-gdb")), sampleScreen: blankScreen, paintSeconds: 0, allowUnpainted: true });
   assert.equal(res.ok, true);
   assert.ok(res.results.some((line) => /^WARN  the loaded page never reached the screen: .*\(allowed by --allow-unpainted\)$/.test(line)));
   assert.ok(res.results.includes("PASS  quit -> exited cleanly with code 0"));
 });
 
 test("the paint check keeps sampling until the page shows, and a screen it can't read fails even with --allow-unpainted", async () => {
-  let calls = 0;
-  const later = await waitForPaint({ DISPLAY: ":9" }, () => {
-    calls += 1;
-    return calls < 3 ? { width: 10, height: 10, matched: 0 } : { width: 10, height: 10, matched: PAINT_MIN_PIXELS };
-  }, Date.now() + 5_000);
-  assert.equal(later.painted, true);
-  assert.equal(calls, 3);
+  assert.deepEqual(await paintAtSample(3), { painted: true, samples: 3, waited: 1_000 });
+  assert.deepEqual(await paintAtSample(11), { painted: true, samples: 11, waited: 5_000 }, "the sample at the deadline still counts");
+  assert.deepEqual(await paintAtSample(12), { painted: false, samples: 11, waited: 5_000 });
   const broken = await waitForPaint({ DISPLAY: ":9" }, () => {
     throw new Error("XGetImage failed on :9");
-  }, Date.now());
+  }, 0, fakeClock());
   assert.equal(broken.painted, false);
   for (const allowUnpainted of [false, true]) {
     assert.throws(() => paintVerdict(broken, allowUnpainted), /could not read the X screen to check the page painted: XGetImage failed on :9/);
@@ -220,7 +236,8 @@ test("the paint check keeps sampling until the page shows, and a screen it can't
     flaky += 1;
     if (flaky > 1) throw new Error("XGetImage failed on :9");
     return { width: 10, height: 10, matched: 0 };
-  }, Date.now() + 700);
+  }, 700, fakeClock());
+  assert.equal(flaky, 3);
   assert.equal(readOnce.error, null);
   assert.match(paintVerdict(readOnce, true), /^WARN  the loaded page never reached the screen: 0 px/);
 });
@@ -1122,16 +1139,47 @@ test("on a real X server a compositor already running is reused, and one that re
   assert.match(restarted.output, /went away while the command ran \(it exited 0\)/);
 });
 
-test("the selection probe names a missing display once and stops instead of retrying it", NEEDS_REAL_X, (t) => {
+test("the selection probe names a missing display once and stops", NEEDS_REAL_X, (t) => {
   const probe = join(makeTempDir(t), "selection-owned.py");
   writeFileSync(probe, SELECTION_OWNED);
   for (const wait of ["owned", "unowned", ""]) {
-    const started = Date.now();
     const run = spawnSync("python3", ["-I", probe, ...(wait ? [wait] : [])], { encoding: "utf8", timeout: 20000, env: { ...process.env, DISPLAY: ":4093" } });
     assert.equal(run.status, 2, `${wait || "probe"}: ${run.signal ?? ""} ${run.stderr}`);
     assert.equal(run.stderr.match(/can't open the X display/g)?.length, 1, run.stderr);
-    assert.ok(Date.now() - started < 5000, `${wait || "probe"} retried a display that isn't there`);
   }
+});
+
+const PROBE_CALLS = `import ctypes, runpy, sys, time
+calls = []
+class Library:
+    def __getattr__(self, name):
+        def call(*_):
+            calls.append(name)
+        setattr(self, name, call)
+        return call
+ctypes.CDLL = lambda _: Library()
+time.sleep = lambda _: calls.append("sleep")
+sys.argv = sys.argv[1:]
+try:
+    runpy.run_path(sys.argv[0])
+finally:
+    print(" ".join(calls))
+`;
+
+test("the selection probe opens a display that isn't there once and never waits for it", { skip: !ON_PATH("python3") && "needs python3" }, (t) => {
+  const probe = join(makeTempDir(t), "selection-owned.py");
+  writeFileSync(probe, SELECTION_OWNED);
+  for (const wait of ["owned", "unowned", ""]) {
+    const run = spawnSync("python3", ["-I", "-c", PROBE_CALLS, probe, ...(wait ? [wait] : [])], { encoding: "utf8", timeout: 60_000 });
+    assert.deepEqual([run.status, run.stdout.trim()], [2, "XOpenDisplay"], `${wait || "probe"}: ${run.stderr}`);
+  }
+});
+
+test("only the injected clock ends the paint check, however long the test runner pauses", async (t) => {
+  let paused = Date.now();
+  t.mock.method(Date, "now", () => (paused += 60_000));
+  assert.deepEqual(await paintAtSample(3), { painted: true, samples: 3, waited: 1_000 });
+  assert.deepEqual(await paintAtSample(12), { painted: false, samples: 11, waited: 5_000 });
 });
 
 describe("isolated X11 and extension checks", { concurrency: SMOKE_CONCURRENCY }, () => {

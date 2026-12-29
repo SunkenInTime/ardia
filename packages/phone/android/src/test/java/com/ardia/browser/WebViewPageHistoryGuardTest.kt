@@ -128,4 +128,34 @@ class WebViewPageHistoryGuardTest {
         page.innerScrolled(webView, TouchScrollers.InnerScroll(scroller = "7", offset = 400.0, atEnd = false))
         assertEquals(afterFirst + 3, page.scrollRevision.value)
     }
+
+    @Test
+    fun anExpandedBarStaysOpenForAShortScrollUpAndFoldsOnTheNextScrollDown() {
+        page.scrolled(webView, 0)
+        page.scrolled(webView, 500)
+        assertEquals(ScrollDirection.Down, page.state.value.scrollDirection)
+
+        page.expandBar()
+        assertEquals(ScrollDirection.Up, page.state.value.scrollDirection)
+        page.scrolled(webView, 485)
+        assertEquals(ScrollDirection.Up, page.state.value.scrollDirection)
+        page.scrolled(webView, 505)
+        assertEquals(ScrollDirection.Up, page.state.value.scrollDirection)
+        page.scrolled(webView, 515)
+        assertEquals(ScrollDirection.Down, page.state.value.scrollDirection)
+    }
+
+    @Test
+    fun anExpandedBarStaysOpenForAShortScrollUpInsideAnInnerScroller() {
+        fun scrollInside(offset: Double) = page.innerScrolled(webView, TouchScrollers.InnerScroll(scroller = "7", offset = offset, atEnd = false))
+        scrollInside(300.0)
+        scrollInside(400.0)
+        assertEquals(ScrollDirection.Down, page.state.value.scrollDirection)
+
+        page.expandBar()
+        scrollInside(385.0)
+        assertEquals(ScrollDirection.Up, page.state.value.scrollDirection)
+        scrollInside(415.0)
+        assertEquals(ScrollDirection.Down, page.state.value.scrollDirection)
+    }
 }

@@ -2408,14 +2408,14 @@
   let lastTheme;
   let hasTranslucentPinned = false;
   let scrolledPastTop = false;
-  const reportTheme = guard(() => {
+  const reportTheme = guard((refreshPicture = false) => {
     if (!document.documentElement || !document.body) return;
     scrolledPastTop = window.scrollY > 0;
     const { color, root, translucentPinned, picture } = bandColor();
     hasTranslucentPinned = translucentPinned;
     const source = color === root ? "background" : "header";
     const key = color + source + picture;
-    if (key === lastTheme) return;
+    if (key === lastTheme && !(picture && refreshPicture)) return;
     lastTheme = key;
     send("theme", picture ? { color, source, picture: true } : { color, source });
   });
@@ -2445,6 +2445,10 @@
       queueTheme();
     }, PAGE_THEME_GAP_MS);
   };
+  handlers.resampleTheme = () => {
+    lastTheme = undefined;
+    queuePageTheme();
+  };
   const themeChanged = (records) => {
     if (themeTouched(records)) queuePageTheme();
   };
@@ -2463,12 +2467,14 @@
     );
   };
   const holdsStyles = (node) => !!node && (node.localName === "style" || node.localName === "link");
+  const themeMeta = (node, oldName) =>
+    node.localName === "meta" && (/^theme-color$/i.test(node.getAttribute("name")) || /^theme-color$/i.test(oldName));
   let styleObserver = null;
   const styleLoaded = (e) => e.isTrusted && queueStyleTheme();
   const watchLoad = (node) => apply(nativeAddListener, node, ["load", styleLoaded]);
   const watchStyles = (node) => {
     for (const part of node.localName === "head" ? node.querySelectorAll("style, link") : [node]) watchLoad(part);
-    styleObserver.observe(node, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["media", "href", "rel", "disabled"] });
+    styleObserver.observe(node, { childList: true, characterData: true, subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["media", "href", "rel", "disabled", "name", "content"] });
   };
   const watchParent = (parent) => {
     styleObserver.observe(parent, { childList: true });
@@ -2481,8 +2487,10 @@
     let touched = false;
     for (const r of records) {
       const inPage = r.target === document.documentElement || r.target === document.body;
+      if (r.type === "attributes" && themeMeta(r.target, r.attributeName === "name" && r.oldValue)) queuePageTheme();
       if (holdsStyles(r.target) || (r.type === "characterData" && holdsStyles(r.target.parentNode))) touched = true;
       for (const node of r.addedNodes || []) {
+        if (themeMeta(node)) queuePageTheme();
         if (!holdsStyles(node) && !pagePart(r, node)) continue;
         touched = true;
         if (node.localName === "body") {
@@ -2491,7 +2499,10 @@
         } else if (inPage) watchStyles(node);
         else watchLoad(node);
       }
-      for (const node of r.removedNodes || []) if (holdsStyles(node) || pagePart(r, node)) touched = true;
+      for (const node of r.removedNodes || []) {
+        if (themeMeta(node)) queuePageTheme();
+        if (holdsStyles(node) || pagePart(r, node)) touched = true;
+      }
     }
     if (touched) queueStyleTheme();
   });

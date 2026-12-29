@@ -1,0 +1,13 @@
+id: visit-list-keeps-its-oldest
+language: rust
+severity: error
+message: "A page's visit list cut to its newest visits must remember the oldest one it drops, or clearing a time range can lose the page"
+note: "Call entry.keep_newest_visits(), which drops by age and keeps HistoryEntry::earlier_visit (#18717)."
+files:
+  - crates/ardia-app/src/**
+  - crates/ardia-state/src/**
+  - crates/ardia-sync/src/**
+ignores:
+  - crates/ardia-sync/src/adapters/history/before_18490.rs
+rule:
+  pattern: $LEN.saturating_sub(MAX_VISIT_TIMES)

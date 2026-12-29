@@ -264,7 +264,8 @@ function main() {
     options = parseArguments(process.argv.slice(2));
   } catch (error) {
     console.error(`windows-feed-check.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
@@ -275,7 +276,7 @@ function main() {
     console.log(`${parsed.version} ${parsed.build}`);
   } catch (error) {
     console.error(`${options.feedPath}: ${error.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

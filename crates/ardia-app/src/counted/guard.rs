@@ -426,8 +426,6 @@ const REVIEWED_SAMPLES: &[(&str, &str)] = &[
         "telemetry/macos.rs share_native_consent current",
         "current-period",
     ),
-    ("telemetry/mod.rs start current", "current-period"),
-    ("telemetry/mod.rs start current", "current-period"),
 ];
 
 const PIN_IGNORING: &[&str] = &["consent_now(", "consent_epoch(", "current_period("];

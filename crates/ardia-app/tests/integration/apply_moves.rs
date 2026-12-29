@@ -109,3 +109,35 @@ fn after_the_last_tab_moves_the_whole_selection_to_the_end_in_order() {
     assert_eq!(answer["applied"], 1, "{answer}");
     assert!(h.state().windows[&window].tab_ids.ends_with(&[last, b, a]));
 }
+
+#[test]
+fn a_script_that_repeats_the_icon_a_tile_has_keeps_its_letters() {
+    let h = harness();
+    h.settings(
+        SettingsPatch::new()
+            .set("minimalismMode", true)
+            .set("minimalismPinnedIcons", "letters"),
+    );
+    let tile = h.open(&h.window(), "https://mail.example/");
+    h.act(Action::SetPin {
+        tab: tile.clone(),
+        pin: Some(TabPin::TILE),
+    });
+    let set_icon = |icon: &str| {
+        let ops = json!({"ops": [{"op": "tab.icon", "tab": tile.as_str(), "icon": icon}]});
+        let answer = h.app.answer_control("apply", &ops).expect("apply answers");
+        h.pump();
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["applied"], 1, "{answer}");
+        let tab = h.state().tabs[&tile].clone();
+        assert_eq!(tab.custom_icon.as_deref(), Some(icon));
+        tab.tile_letters.clone()
+    };
+    set_icon("symbol:star");
+    h.act(Action::SetTileLetters {
+        tab: tile.clone(),
+        letters: Some("GM".into()),
+    });
+    assert_eq!(set_icon("symbol:star").as_deref(), Some("GM"));
+    assert_eq!(set_icon("symbol:heart"), None);
+}

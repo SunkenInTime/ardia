@@ -713,6 +713,20 @@ hook(["bool g_ardia_prompts_without_tab = false;\n",
       "  if (!web_contents && g_ardia_prompts_without_tab) {\n"], edit, HOOKS)
 PY
 
+hook "$src/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.cc" "auto picture-in-picture while Ardia is hidden" <<'PY'
+entry = "void AutoPictureInPictureTabHelper::MaybeEnterAutoPictureInPicture() {\n"
+guarded = """bool (*g_ardia_app_hidden)() = nullptr;
+
+""" + entry + """  if (g_ardia_app_hidden && g_ardia_app_hidden()) {
+    return;
+  }
+"""
+def edit(s):
+    assert s.count(entry) == 1
+    return s.replace(entry, guarded)
+hook([guarded], edit, HOOKS)
+PY
+
 hook "$src/chrome/browser/picture_in_picture/auto_picture_in_picture_tab_strip_observer_helper.h" "auto picture-in-picture's tab strip observer (header)" <<'PY'
 old = """ private:
   void UpdateIsTabActivated(const TabStripModel* tab_strip_model);

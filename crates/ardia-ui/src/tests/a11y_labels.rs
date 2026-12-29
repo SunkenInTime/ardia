@@ -4,7 +4,7 @@ use ardia_state::model::TabPin;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, TabId};
-use gpui::accesskit::{Action as A11yAction, NodeId, Role};
+use gpui::accesskit::{Action as A11yAction, NodeId, Role, Toggled};
 use gpui::{AnyWindowHandle, TestAppContext};
 
 use super::a11y_scenes::assert_disabled_controls_offer_nothing;
@@ -22,6 +22,7 @@ struct Spoken {
     label: String,
     presses: bool,
     selected: Option<bool>,
+    toggled: Option<Toggled>,
     disabled: bool,
     busy: bool,
     bounds: Option<gpui::accesskit::Rect>,
@@ -47,6 +48,7 @@ fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
             label: data.label().unwrap_or_default().to_owned(),
             presses: data.supports_action(A11yAction::Click),
             selected: data.is_selected(),
+            toggled: data.toggled(),
             disabled: data.is_disabled(),
             busy: data.is_busy(),
             bounds: data.bounds(),
@@ -147,14 +149,14 @@ fn the_sidebar_speaks_its_rows_tiles_and_folders(cx: &mut TestAppContext) {
     assert_spoken(
         &tree,
         &[
-            (Role::Button, "Tile Page"),
-            (Role::Button, "First Page"),
-            (Role::Button, "Second Page"),
-            (Role::Button, "Third Page"),
+            (Role::Tab, "Tile Page"),
+            (Role::Tab, "First Page"),
+            (Role::Tab, "Second Page"),
+            (Role::Tab, "Third Page"),
             (Role::Button, "Kyrra"),
         ],
     );
-    let third = find(&tree, Role::Button, "Third Page");
+    let third = find(&tree, Role::Tab, "Third Page");
     assert_eq!(third.selected, Some(true), "the active row says so");
     assert!(third.presses, "rows answer AXPress");
 
@@ -167,7 +169,7 @@ fn the_sidebar_speaks_its_rows_tiles_and_folders(cx: &mut TestAppContext) {
     let tree = spoken(cx, browser.handle.into());
     assert_spoken(
         &tree,
-        &[(Role::Button, "First Page"), (Role::Button, "Second Page")],
+        &[(Role::Tab, "First Page"), (Role::Tab, "Second Page")],
     );
 }
 
@@ -178,8 +180,124 @@ fn pressing_a_row_through_assistive_technology_selects_its_tab(cx: &mut TestAppC
     titled(&browser, cx, "https://two.example", "Second Page");
     browser.settle_rows(cx);
     let tree = spoken(cx, browser.handle.into());
-    let row = find(&tree, Role::Button, "First Page").node;
+    let row = find(&tree, Role::Tab, "First Page").node;
     press(cx, browser.handle.into(), row);
+    assert_eq!(browser.active(), first);
+}
+
+#[gpui::test]
+fn every_kind_of_tab_is_a_tab_that_says_if_it_is_selected_and_opens_when_pressed(
+    cx: &mut TestAppContext,
+) {
+    use ardia_state::model::{Orientation, TabLayout};
+
+    for layout in [TabLayout::Sidebar, TabLayout::Top] {
+        let browser = Browser::open(cx);
+        browser.set_tab_layout(cx, layout);
+        let window: AnyWindowHandle = browser.handle.into();
+        let pages = [
+            "Tile Page",
+            "Left Page",
+            "Right Page",
+            "Grouped Page",
+            "Plain Page",
+        ];
+        let tabs = pages.map(|title| {
+            let host = title.split(' ').next().expect("a word").to_lowercase();
+            titled(&browser, cx, &format!("https://{host}.example"), title)
+        });
+        browser.set_pin(cx, &tabs[0], Some(TabPin::TILE));
+        browser.split_tabs(
+            cx,
+            vec![tabs[1].clone(), tabs[2].clone()],
+            Orientation::Horizontal,
+        );
+        browser.create_group(cx, vec![tabs[3].clone()], "Folder");
+        for (tab, title) in tabs.iter().zip(pages) {
+            let other = if *tab == tabs[4] { &tabs[0] } else { &tabs[4] };
+            browser.activate_tab(cx, other);
+            browser.redraw(cx);
+            let tree = spoken(cx, window);
+            let shown = find(&tree, Role::Tab, title);
+            assert!(shown.presses, "{layout:?}: {title} can be pressed");
+            assert_eq!(shown.selected, Some(false), "{layout:?}: {title}");
+            press(cx, window, shown.node);
+            assert_eq!(browser.active(), *tab, "{layout:?}: {title} opens");
+            browser.redraw(cx);
+            let tree = spoken(cx, window);
+            let selected: Vec<&str> = tree
+                .iter()
+                .filter(|node| node.role == Role::Tab && node.selected == Some(true))
+                .map(|node| node.label.as_str())
+                .collect();
+            assert_eq!(
+                selected,
+                [title],
+                "{layout:?}: only the open tab is selected"
+            );
+            let buttons = tree.iter().filter(|node| node.role == Role::Button);
+            let mut buttons = buttons.filter(|node| pages.contains(&node.label.as_str()));
+            assert!(buttons.next().is_none(), "{layout:?}: no tab is a button");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_tab_named_like_a_word_of_the_app_is_spoken_as_it_is_written(cx: &mut TestAppContext) {
+    use ardia_state::model::TabLayout;
+
+    crate::i18n::with_locale(crate::i18n::active(), || {
+        for layout in [TabLayout::Sidebar, TabLayout::Top] {
+            let browser = Browser::open_with(cx, |host| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("language", "zh-Hans"),
+                    from_sync: false,
+                });
+            });
+            browser.set_tab_layout(cx, layout);
+            titled(&browser, cx, "https://one.example", "Settings");
+            browser.redraw(cx);
+            let tree = spoken(cx, browser.handle.into());
+            assert_eq!(
+                crate::i18n::t("Settings"),
+                "设置",
+                "{layout:?} is in Chinese"
+            );
+            assert_eq!(find(&tree, Role::Tab, "Settings").selected, Some(true));
+        }
+    });
+}
+
+#[gpui::test]
+fn the_tab_cards_buttons_can_be_pressed_and_say_if_they_are_on(cx: &mut TestAppContext) {
+    let (_clock, browser, tab) = super::a11y_scenes::open_hover_card(cx);
+    let window: AnyWindowHandle = browser.handle.into();
+    let tree = spoken(cx, window);
+    let off = Some(Toggled::False);
+    for (label, toggled) in [("Pin", None), ("Bookmark", off), ("Split", None)] {
+        let button = find(&tree, Role::Button, label);
+        assert!(button.presses, "{label}");
+        assert_eq!(button.selected, None, "{label}");
+        assert_eq!(button.toggled, toggled, "{label}");
+    }
+    press(cx, window, find(&tree, Role::Button, "Pin").node);
+    assert!(browser.state().in_pinned_container(tab.as_str()));
+}
+
+#[gpui::test]
+fn a_tab_scrolled_out_of_the_top_bar_opens_when_pressed(cx: &mut TestAppContext) {
+    let browser = super::support::top_strip(cx);
+    let first = titled(&browser, cx, "https://first.example", "First Page");
+    for i in 0..30 {
+        browser.new_tab(cx, &format!("https://tab{i}.example"));
+    }
+    browser.redraw(cx);
+    let window: AnyWindowHandle = browser.handle.into();
+    let tree = spoken(cx, window);
+    let shown = find(&tree, Role::Tab, "First Page");
+    let bounds = shown.bounds.expect("a place");
+    assert!(bounds.x1 < 0.0, "it is scrolled out of view: {bounds:?}");
+    press(cx, window, shown.node);
     assert_eq!(browser.active(), first);
 }
 
@@ -1123,22 +1241,22 @@ fn component_gallery_select_commits_and_cancels_without_reflow(cx: &mut TestAppC
     assert_eq!(browser.bounds(cx, "gallery-menus"), Some(before));
     let menu = spoken(cx, window);
     assert_eq!(
-        find(&menu, Role::MenuItem, "Automatic").selected,
-        Some(true)
+        find(&menu, Role::MenuItemRadio, "Automatic").toggled,
+        Some(Toggled::True)
     );
     browser.keys(cx, "down enter");
     assert!(browser.bounds(cx, "select-panel").is_none());
     trigger(cx);
     assert_eq!(
-        find(&spoken(cx, window), Role::MenuItem, "Always").selected,
-        Some(true)
+        find(&spoken(cx, window), Role::MenuItemRadio, "Always").toggled,
+        Some(Toggled::True)
     );
     browser.keys(cx, "down escape");
     assert!(browser.bounds(cx, "select-panel").is_none());
     trigger(cx);
     assert_eq!(
-        find(&spoken(cx, window), Role::MenuItem, "Always").selected,
-        Some(true)
+        find(&spoken(cx, window), Role::MenuItemRadio, "Always").toggled,
+        Some(Toggled::True)
     );
 }
 
@@ -1152,11 +1270,12 @@ fn component_gallery_multiple_select_keeps_the_menu_open(cx: &mut TestAppContext
     press(cx, window, find(&tree, Role::Button, "Notifications").node);
     for label in ["Mentions", "Replies"] {
         let menu = spoken(cx, window);
-        press(cx, window, find(&menu, Role::MenuItem, label).node);
+        press(cx, window, find(&menu, Role::MenuItemCheckBox, label).node);
     }
     let menu = spoken(cx, window);
     for label in ["Mentions", "Replies"] {
-        assert_eq!(find(&menu, Role::MenuItem, label).selected, Some(true));
+        let choice = find(&menu, Role::MenuItemCheckBox, label);
+        assert_eq!(choice.toggled, Some(Toggled::True));
     }
     browser.keys(cx, "escape");
     assert!(browser.bounds(cx, "select-panel").is_none());

@@ -3,7 +3,7 @@ import Foundation
 @MainActor
 final class SharedWork<Key: Hashable, Value: Sendable> {
   private struct Running {
-    let task: Task<Value?, Never>
+    let task: Task<(value: Value?, problem: Error?), Never>
     var owners: Set<String>
   }
 
@@ -22,13 +22,22 @@ final class SharedWork<Key: Hashable, Value: Sendable> {
     if var shared = running[key] {
       shared.owners.insert(owner)
       running[key] = shared
-      return await shared.task.value
+      return tell(await shared.task.value)
     }
-    let task = Task { @MainActor in await start() }
+    let task = Task { @MainActor in
+      let problem = WorkProblem()
+      let value = await CurrentWork.$problem.withValue(problem) { await start() }
+      return (value: value, problem: problem.error)
+    }
     running[key] = Running(task: task, owners: [owner])
-    let value = await task.value
+    let done = await task.value
     if running[key]?.task == task { running[key] = nil }
-    return value
+    return tell(done)
+  }
+
+  private func tell(_ done: (value: Value?, problem: Error?)) -> Value? {
+    CurrentWork.problem?.note(done.problem)
+    return done.value
   }
 
   func cancel(owner: String) {

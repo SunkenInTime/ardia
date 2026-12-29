@@ -2244,11 +2244,17 @@ impl<'a> Runner<'a> {
         } else {
             given.map(str::to_owned)
         };
-        self.act(Action::SetTabIcon {
-            tab: id.clone(),
-            icon: icon.clone(),
-        });
-        if self.s().tab(id.as_str()).map(|t| t.custom_icon.clone()) != Some(icon) {
+        let shows = |icon: &Option<String>| {
+            let state = self.s();
+            state.tab(id.as_str()).map(|t| &t.custom_icon) == Some(icon)
+        };
+        if !shows(&icon) {
+            self.act(Action::SetTabIcon {
+                tab: id.clone(),
+                icon: icon.clone(),
+            });
+        }
+        if !shows(&icon) {
             return Err(fail(format!("tab {id}'s icon didn't change.")));
         }
         Ok(OpResult::tabs(std::slice::from_ref(&id)))

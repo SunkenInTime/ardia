@@ -27,7 +27,7 @@ with these lines in film/run.sh:
   scripts/agent/film-macos-app after --out target/after
   scripts/agent/film-flow --scenario NAME --before target/before/Ardia.app --after target/after/Ardia.app --out target/film/film.mp4
 
-A fix in the Mac engine: start a build of its branch by hand (gh workflow run engine-ci.yml --ref BRANCH, about 8 minutes, kept
+A fix in the Mac engine: start a build of its branch by hand (scripts/agent/start-workflow engine-ci.yml --ref BRANCH, about 8 minutes, kept
 for 3 days), then add --engine and the number of that run to find here and to after on the runner. find checks that the run is
 one of those and prints its engine as another --download. after checks the engine against its checksum and against the engine
 sources of the filmed checkout, and bundles it in the app. An engine that doesn't fit is refused. The before side keeps the engine

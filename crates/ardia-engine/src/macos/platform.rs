@@ -10,7 +10,7 @@ use super::{
 use crate::abi::c_string;
 use crate::error::{EngineError, EngineResult};
 use crate::reply::{Completion, Reply};
-use crate::types::NativeWindow;
+use crate::types::{EngineWindowId, NativeWindow};
 
 fn checked(status: ffi::Status) -> EngineResult<()> {
     if status == ffi::OK {
@@ -172,6 +172,19 @@ fn live_window(window: &NativeWindow) -> EngineResult<*mut std::ffi::c_void> {
     })
 }
 
+pub(super) fn window_object(
+    window: EngineWindowId,
+    which: u32,
+) -> EngineResult<*mut std::ffi::c_void> {
+    let gone = || EngineError::UnknownWindow(window);
+    let mut object = std::ptr::null_mut();
+    let status = unsafe { ffi::ardia_bridge_window_object(window.get(), which, &mut object) };
+    if status != ffi::OK {
+        return Err(status_error(status, gone));
+    }
+    (!object.is_null()).then_some(object).ok_or_else(gone)
+}
+
 pub fn window_levels(window: &NativeWindow) -> EngineResult<(i64, i64)> {
     let window = live_window(window)?;
     let (mut asked, mut actual) = (0, 0);
@@ -179,27 +192,22 @@ pub fn window_levels(window: &NativeWindow) -> EngineResult<(i64, i64)> {
     Ok((asked, actual))
 }
 
-pub fn set_handoff(
-    window: &NativeWindow,
-    url: Option<&str>,
-    title: Option<&str>,
-) -> EngineResult<()> {
+pub fn set_handoff(window: &NativeWindow, page: Option<(&str, &str)>) -> EngineResult<()> {
     let window = live_window(window)?;
-    let url = url
-        .map(|url| c_string(url, "the handoff URL"))
+    let page = page
+        .map(|(url, title)| {
+            Ok((
+                c_string(url, "the handoff URL")?,
+                c_string(&title.replace('\0', " "), "the handoff title")?,
+            ))
+        })
         .transpose()?;
-    let title = title
-        .map(|title| c_string(title, "the handoff title"))
-        .transpose()?;
-    checked(unsafe {
-        ffi::ardia_bridge_set_handoff(
-            window,
-            url.as_ref().map_or(std::ptr::null(), |url| url.as_ptr()),
-            title
-                .as_ref()
-                .map_or(std::ptr::null(), |title| title.as_ptr()),
-        )
-    })
+    let (url, title) = page
+        .as_ref()
+        .map_or((std::ptr::null(), std::ptr::null()), |(url, title)| {
+            (url.as_ptr(), title.as_ptr())
+        });
+    checked(unsafe { ffi::ardia_bridge_set_handoff(window, url, title) })
 }
 
 impl crate::ClipboardText for super::MacEngine {
@@ -249,7 +257,6 @@ mod tests {
         assert!(
             set_handoff(
                 &NativeWindow::borrowed(crate::types::NativeWindowHandle::NULL),
-                None,
                 None
             )
             .is_err()

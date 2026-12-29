@@ -81,6 +81,9 @@ once for both checkers.
 | `shutdown_stops_every_engine` | From any state, shutdown stops every engine and the pool drains. |
 | `a_closing_pool_never_starts_an_engine_again` | No input starts an engine after shutdown. |
 
+CI runs the crate's proofs in two parts, `engine-ipc-pool` (the four slowest pool proofs) and `engine-ipc` (every other
+one), listed in `scripts/ci/kani-suites.json`.
+
 - `cargo test` walks every reachable state of the same pool for each cap from 0 to 3, with and without idle eviction.
 - `tests/engine_pool.rs` runs real child processes: a killed engine leaves the others' processes running, closed and
   idle profiles' processes are gone, and a frozen engine doesn't block the caller.

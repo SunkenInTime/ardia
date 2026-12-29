@@ -115,7 +115,13 @@ impl ToolbarPlan {
             {
                 extra = 1;
             }
-            self.reserve_trailing(row, c.layout.frame.radius, minimum, leading, extra);
+            self.reserve_trailing(
+                row,
+                c.layout.card_corners().top_right,
+                minimum,
+                leading,
+                extra,
+            );
         }
         if leading > 0. && self.field_width < minimum + leading {
             let end = self.field_left + self.field_width;

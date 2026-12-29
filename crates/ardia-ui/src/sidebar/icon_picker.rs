@@ -15,7 +15,7 @@ use crate::icon_picker::{
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::chrome::Chrome;
 
-pub const NO_ROW_ICON: &str = "symbol:ardia:no-icon";
+pub use ardia_state::tile_letters::NO_ROW_ICON;
 pub const DEFAULT_ANCHOR_Y: f32 = 60.0;
 
 macro_rules! symbols {

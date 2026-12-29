@@ -265,6 +265,7 @@ class PendingPopup : public BrowserCollectionObserver {
  public:
   PendingPopup(BrowserWindowInterface* browser,
                std::string extension_id,
+               int request,
                ShowPopupCallback callback);
   PendingPopup(const PendingPopup&) = delete;
   PendingPopup& operator=(const PendingPopup&) = delete;
@@ -274,6 +275,7 @@ class PendingPopup : public BrowserCollectionObserver {
     return browser == browser_ && extension_id == extension_id_;
   }
   const std::string& extension_id() const { return extension_id_; }
+  int request() const { return request_; }
   ShowPopupCallback TakeCallback() { return std::move(callback_); }
 
   void OnBrowserClosed(BrowserWindowInterface* browser) override;
@@ -281,6 +283,7 @@ class PendingPopup : public BrowserCollectionObserver {
  private:
   const void* browser_;
   const std::string extension_id_;
+  const int request_;
   ShowPopupCallback callback_;
   base::OneShotTimer timeout_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver> observation_{
@@ -308,9 +311,11 @@ void FailPending(const char* why) {
 
 PendingPopup::PendingPopup(BrowserWindowInterface* browser,
                            std::string extension_id,
+                           int request,
                            ShowPopupCallback callback)
     : browser_(browser),
       extension_id_(std::move(extension_id)),
+      request_(request),
       callback_(std::move(callback)) {
   observation_.Observe(GlobalBrowserCollection::GetInstance());
   timeout_.Start(FROM_HERE, base::Seconds(10),
@@ -348,8 +353,11 @@ std::optional<bool> OpenActionPopup(BrowserWindowInterface& browser,
     return false;
   }
   FailPending("another openPopup came first");
-  Pending() = std::make_unique<PendingPopup>(&browser, extension.id(), std::move(callback));
-  if (!HostExtensionActionPopup(tab->GetContents(), extension.id())) {
+  static int last_request = 0;
+  const int request = ++last_request;
+  Pending() =
+      std::make_unique<PendingPopup>(&browser, extension.id(), request, std::move(callback));
+  if (!HostExtensionActionPopup(tab->GetContents(), extension.id(), request)) {
     LOG(WARNING) << "[ardiacore] action.openPopup for " << extension.id()
                  << ": the host doesn't show popups for extensions";
     if (Pending()) {
@@ -362,11 +370,10 @@ std::optional<bool> OpenActionPopup(BrowserWindowInterface& browser,
   return true;
 }
 
-}
-
-content::WebContents* OpenExtensionView(Browser* browser,
+content::WebContents* MakeExtensionView(Browser* browser,
                                         const GURL& url,
-                                        ExtensionViewKind kind) {
+                                        ExtensionViewKind kind,
+                                        int request) {
   if (!browser || browser->IsDeleteScheduled() ||
       !browser->GetActiveTabInterface() ||
       !url.SchemeIs(extensions::kExtensionScheme)) {
@@ -394,17 +401,32 @@ content::WebContents* OpenExtensionView(Browser* browser,
   Views()[contents] = std::move(view);
   TabBridge::GetOrCreate(contents);
   if (kind == ExtensionViewKind::kPopup && Pending()) {
-    if (Pending()->Matches(browser, extension->id())) {
+    if (Pending()->Matches(browser, extension->id()) &&
+        (request == 0 || request == Pending()->request())) {
       ShowPopupCallback callback = Pending()->TakeCallback();
       Pending().reset();
       hosted->set_shown_callback(std::move(callback));
     } else {
       LOG(WARNING) << "[ardiacore] action.openPopup for " << Pending()->extension_id()
                    << ": a popup of " << extension->id()
-                   << " opened meanwhile, in another window or profile";
+                   << " opened meanwhile, in another window or profile or for an older call";
     }
   }
   hosted->Start();
+  return contents;
+}
+
+}
+
+content::WebContents* OpenExtensionView(Browser* browser,
+                                        const GURL& url,
+                                        ExtensionViewKind kind,
+                                        int request) {
+  content::WebContents* contents = MakeExtensionView(browser, url, kind, request);
+  if (!contents && kind == ExtensionViewKind::kPopup && Pending() &&
+      Pending()->request() == request) {
+    FailPending("its popup couldn't be made");
+  }
   return contents;
 }
 

@@ -64,12 +64,17 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     queue, its daily state) is carried over, so a choice made in the new app, an opt-out included, always stands.
   - Files the GPUI app already had under those names (a 0.2.50-nightly.5 start, which opened onboarding) move to
     `Backups/before-linux-webui-import-<ms>/`, the staged files move in, and `linux-webui-imported.json` is written
-    atomically last. `linux-webui-import.moving` is made durable before the first move and removed after the
-    marker. The web UI's folder is only read, so nothing is ever lost: a failure before anything moves leaves the
-    folder as it was and the start goes on; a crash or failure after that stops the start, and the next start clears
-    the staging folder and imports again, setting what is in the way aside once more. While the flag is there, a
-    retry that can't stage stops the start too, so a half import is never opened, and the marker lands only once
-    every document is in place, so a half import is never taken as done.
+    atomically last. `linux-webui-import.moving` lists the documents of the import and the ones in the way. It is made
+    durable before the first move and removed after the marker. The web UI's folder is only read.
+  - After a stop, the next start finishes from the staged files and doesn't need the web UI's folder any more. If a move
+    fails or a staged file is missing, everything is put back and the start goes on without the documents (#19071). The
+    next start tries again if the web UI's folder can still be read.
+  - An import that is put back after a stop leaves its copies in `Backups/before-linux-webui-import-<ms>-copies/`,
+    because they may be the only ones. If they can't be moved there, they stay in `.linux-webui-import/` until the web
+    UI's folder is imported again.
+  - Ardia doesn't start when putting back fails too, or when `linux-webui-import.moving` can't be read. If it is empty (an
+    older version wrote it) or damaged, Ardia needs the web UI's folder to start. So a half import is never opened, and
+    the marker lands only once every document is in place.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`.
 
 ## Architecture
@@ -528,7 +533,7 @@ for more than the kernel's default stays, and a setting that can't be read or wr
 | `HYPRLAND_INSTANCE_SIGNATURE`, `XDG_RUNTIME_DIR` | Become `--ardia-hyprland-instance` and `--ardia-hyprland-runtime-dir`, the only way the Hyprland socket reaches the PiP code. |
 | `ARDIA_CLI_HOME`, `ARDIA_CLI_BIN_DIR`, `ARDIA_CLI_URL` | Passed to the `ardia` command's installer (absolute paths only for the first two). |
 | `XDG_DATA_HOME`, `HOME` | Give the default CLI home, `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli`. |
-| `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`, `HOME`, `PATH`, `XDG_CURRENT_DESKTOP` | Give the desktop folders (`LinuxDesktop()`): the autostart folder `${XDG_CONFIG_HOME:-$HOME/.config}/autostart`, the `applications` folders searched for `ardia.desktop` (the user's, then each of `${XDG_DATA_DIRS:-/usr/local/share:/usr/share}`), the folders searched for `xdg-settings`, `xdg-mime`, `env` and a link router's resolver (`omarchy-cmd-default-browser`), and the desktop names that pick how `xdg-settings` is run. Relative entries are dropped. |
+| `XDG_CONFIG_HOME`, `HOME`, `PATH` | Give the desktop folders (`LinuxDesktop()`): the autostart folder `${XDG_CONFIG_HOME:-$HOME/.config}/autostart`, and the folders searched for the program an autostart entry names. Relative entries are dropped. |
 | `ARDIA_PACKAGE_DIR` | Only with an explicit `--user-data-dir`: the folder read for `VERSION` and `cli/` instead of the one holding the browser binary. For tests of a raw build tree. |
 
 It also reads `VERSION` beside the browser binary and appends `DevToolsAcceptDebuggingConnections` to `--disable-features`, as
@@ -1491,11 +1496,13 @@ longer reached from the GPUI app.
     slides, its buttons are clipped to the chrome the page card leaves uncovered, measured before an extension side
     panel or a plugin dock rail takes its room (`ChromeLayout::unreserved_card`), so the sliding page, side panel and
     rails all pass over them. The toolbar's corner buttons move with the card when a right or top rail takes room.
-    No plate cuts a hole in the page for them. Three tests in
+    No plate cuts a hole in the page for them. Seven tests in
     `crates/ardia-ui/src/tests/window_buttons.rs` check every combination:
     `linux_window_buttons_never_sit_on_the_page_on_any_desktop`,
-    `linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar` and
-    `linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail`.
+    `linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar` and, one for each cover,
+    `linux_window_buttons_never_sit_on_a_side_panel`, `linux_window_buttons_never_sit_on_a_left_dock_rail`,
+    `linux_window_buttons_never_sit_on_a_right_dock_rail`, `linux_window_buttons_never_sit_on_a_top_dock_rail` and
+    `linux_window_buttons_never_sit_on_a_side_panel_and_every_dock_rail`.
   - **Who draws the title bar.** The browser, Settings and Little Ardia ask for client decorations for Native and
     Traffic lights and server decorations for From the desktop (`hidden`). A setting change updates every open window
     (`wanted_decorations` and `follow_decorations` in `crates/ardia-ui/src/window/client_frame.rs`). From the desktop
@@ -2664,37 +2671,14 @@ Exec=/home/alex/Applications/Ardia.AppImage %U
 MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;x-scheme-handler/unknown;
 ```
 
-In the engine implementation, `ac_linux_desktop_core.cc` holds the logic, with no Chromium in it, and `ac_linux_system.cc` the threads, the
-`xdg-settings` process and the replies. The file and process work runs on one thread-pool sequence, never on the UI
-thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`, `AppModule.swift`).
+In the engine implementation, `ac_linux_desktop_core.cc` holds the logic, with no Chromium in it, and `ac_linux_system.cc` the threads and
+the replies. The file work runs on one thread-pool sequence, never on the UI thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`, `AppModule.swift`).
 
 - **This copy of Ardia.** The launcher is `<prefix>/bin/ardia`, found from the running `ardia`
   (`<prefix>/lib/ardia/ardia`). A desktop entry counts only when its `Exec` program resolves to that launcher or to
   `ardia` itself (symlinks followed; a bare name is looked up in `PATH`).
-- **The installed entry.** The first `ardia.desktop` in the `applications` folders, in XDG order, the one
-  `scripts/linux/package.py` writes and `install.sh` installs with an absolute `Exec`. It must be `Type=Application`,
-  not `Hidden`, start this copy and list `x-scheme-handler/http` and `x-scheme-handler/https` in `MimeType`. At most
-  64 KiB is read.
-- **`ArdiaSystem.isDefaultBrowser`** answers a boolean: what `xdg-settings check default-web-browser ardia.desktop`
-  says (5 s at most). It answers false, without running anything, when there is no usable installed entry (an
-  extracted folder, an install under a prefix outside `XDG_DATA_DIRS`, an entry that starts another copy) or no
-  `xdg-settings` in `PATH`, and false when the tool fails, times out or says anything but `yes`.
-- **`ArdiaSystem.setAsDefaultBrowser`** runs `xdg-settings set default-web-browser ardia.desktop` (15 s at most), then
-  the check again, and answers the check, as the Mac answers its probe. The same refusals answer false, and the reason
-  is logged.
-- **Desktops `xdg-settings` has no backend for** (`XDG_CURRENT_DESKTOP` names none of `kXdgSettingsDesktops` and no
-  `GNOME*`: Hyprland, Sway, niri and other window managers). `xdg-settings` uses its generic backend there, which
-  writes `mimeapps.list` but reads back through `xdg-mime`, and `xdg-mime` reads `<desktop>-mimeapps.list` first.
-  Omarchy routes links through `omarchy-browser.desktop` in `hyprland-mimeapps.list`, so the plain call failed and
-  left the handlers half switched (#6933). Both calls therefore run as `env -u BROWSER -u XDG_CURRENT_DESKTOP
-  xdg-settings ...`, as Omarchy's own `omarchy-default-browser` does; the backend `xdg-settings` picks is unchanged,
-  since it already fell back to its own probes for these names. A `yes` then also needs `xdg-mime query default` for
-  `http` and `https`, in the real environment, to name `ardia.desktop` or a router in `kLinkRouters`; for a router,
-  its resolver (`omarchy-cmd-default-browser`) must name `ardia.desktop` too, since Omarchy's router also follows
-  entries listed after it. Anything else answers false. Each of these calls has the 5 s bound, so a check takes up to
-  20 s and a set up to 35 s. Without `env` or `xdg-mime` in `PATH` the engine runs the plain call. The GPUI app's
-  onboarding (`crates/ardia-app/src/system_setup/linux.rs`) clears the variables itself, waits up to 10 s per call, and
-  answers false when `xdg-mime` can't be run; `test_desktop_core.py` keeps the two desktop and router lists equal.
+- **The default browser** is the app's alone (`crates/ardia-app/src/system_setup/linux.rs`). The engine had a second copy
+  of those rules for the old web shell, which nothing called any more (#18573).
 - **`ArdiaSystem.launchAtLoginStatus`** answers `enabled`, `notRegistered` or `notFound` (never the Mac's
   `requiresApproval`). `notFound` means this copy has no launcher to start (a raw build tree) or there is no home
   folder. `enabled` means `<autostart>/ardia.desktop` is an application entry that starts this copy and is neither
@@ -2708,7 +2692,7 @@ thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`,
   once it is handed over; Linux can't tell whether an app opened. The Mac takes any scheme; Linux also refuses the
   schemes that run or read local content (`file`, `javascript`, `data`, `blob`, `about`, `view-source`, `chrome` and
   its relatives, `devtools`, `filesystem`, and Chromium's own external-protocol blocklist).
-- **Background instances** run no tool, write no entry and open no app: the default browser calls answer false,
+- **Background instances** write no entry and open no app:
   `setLaunchAtLogin` resolves without changing anything and `openExternalURL` answers false. The login status is still
   read.
 

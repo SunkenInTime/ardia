@@ -87,6 +87,7 @@ const EXPECTED_SCENARIOS = [
   "close-last-tab-home",
   "settings-rule-drag",
   "cmd-t-pinned",
+  "little-ardia",
   "close-second-window",
 ];
 
@@ -153,7 +154,7 @@ test("a scenario that holds its frames pads both sides so a static window still 
   assert.match(held, /\[0:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[left_t\]/);
   assert.match(held, /\[1:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[right_t\]/);
   assert.doesNotMatch(buildSideBySideFilterGraph(), /tpad/);
-  const holds = { "settings-page": 2, "settings-filter-lists": 27, "settings-profile-theme": 2, "close-last-tab-home": 9 };
+  const holds = { "settings-page": 2, "settings-filter-lists": 27, "settings-profile-theme": 2, "close-last-tab-home": 9, "little-ardia": 2 };
   for (const [name, seconds] of Object.entries(holds)) assert.equal(SCENARIOS[name].holdSec, seconds);
   for (const name of EXPECTED_SCENARIOS.filter((scenario) => !(scenario in holds))) {
     assert.equal(SCENARIOS[name].holdSec, undefined, `${name} keeps its own length`);
@@ -528,6 +529,7 @@ test("executePlan drives split-view end-to-end, omits deleted scratch paths from
     let tick = 1000;
 
     const result = await executePlan(plan, {
+      closeScreen: async () => order.push("screen"),
       now: () => (tick += 50),
       waitMs: async () => {},
       prepareAppCopy: (_sourceApp, copyDir) => createFakeApp(join(copyDir, "Ardia.app")),
@@ -611,7 +613,7 @@ test("executePlan drives split-view end-to-end, omits deleted scratch paths from
       assert.equal(existsSync(kf.path), true);
     }
 
-    assert.deepEqual(order, ["forget", "remove"]);
+    assert.deepEqual(order, ["forget", "remove", "screen"]);
     assert.equal(removedDirs.length, 1);
     assert.notEqual(removedDirs[0], scratchBase);
     assert.ok(removedDirs[0].startsWith(`${scratchBase}/ff-`));
@@ -669,9 +671,14 @@ test("existing --scratch-root is never deleted when execution fails before or af
     assert.equal(readFileSync(join(scratchBase, "precious.txt"), "utf8"), "keep-me");
 
     const removedAfter = [];
+    const problems = [];
     await assert.rejects(
       () =>
         executePlan(plan, {
+          closeScreen: async () => {
+            throw new Error("it hangs");
+          },
+          reportCleanupError: (error) => problems.push(error.message),
           prepareAppCopy: () => {
             throw new Error("failed before first app launch");
           },
@@ -682,6 +689,7 @@ test("existing --scratch-root is never deleted when execution fails before or af
         }),
       /failed before first app launch/,
     );
+    assert.deepEqual(problems, ["the 2x screen didn't go away: it hangs"], "a failed film closes the screen too");
     assert.equal(removedAfter.length, 1);
     assert.ok(removedAfter[0].startsWith(`${scratchBase}/ff-`));
     assert.equal(existsSync(removedAfter[0]), false);
@@ -1428,6 +1436,11 @@ test("pickTapVideo selects settings vs main window streams and makeBadgePng prod
     writeFileSync(join(dir, "window-1-0.mp4"), Buffer.from("settings0"));
     assert.equal(pickTapVideo(dir, "main"), join(dir, "window-0-1.mp4"));
     assert.equal(pickTapVideo(dir, "settings"), join(dir, "window-1-0.mp4"));
+    assert.equal(pickTapVideo(dir, "little"), join(dir, "window-1-0.mp4"));
+    rmSync(join(dir, "window-1-0.mp4"));
+    for (const kind of ["settings", "little"]) {
+      assert.throws(() => pickTapVideo(dir, kind), new RegExp(`the ${kind} window was never drawn; .* has only window-0-0.mp4, window-0-1.mp4`), "the browser window never stands in for another one");
+    }
 
     const png = makeBadgePng("BEFORE DARK");
     assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
@@ -1437,6 +1450,16 @@ test("pickTapVideo selects settings vs main window streams and makeBadgePng prod
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("little-ardia sends every key to the window it opened, and films that window", () => {
+  const { actions, window } = SCENARIOS["little-ardia"];
+  assert.equal(window, "little");
+  assert.deepEqual([actions[0].method, actions[0].saveAs], ["littleArdia.open", "little"]);
+  const inputs = actions.filter((step) => step.method === "input");
+  assert.deepEqual(inputs.map((step) => step.params.actions[0].key ?? step.params.actions[0].text), ["cmd-l", "example", "escape"]);
+  for (const step of inputs) assert.equal(step.params.window, "$little.id", step.label);
+  assert.ok(!actions.some((step) => /close|toMain/.test(step.method ?? "")), "--visible finds the window by what is open at the end");
 });
 
 test("a keyframe timed past the last written frame of a static ending is taken from that frame, never dropped", async () => {

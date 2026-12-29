@@ -316,7 +316,7 @@ fn press_first_pane(browser: &Browser, cx: &mut TestAppContext, panes: &[TabId])
     assert!(super::a11y_scenes_browser::press(
         cx,
         browser.handle.into(),
-        gpui::accesskit::Role::Button,
+        gpui::accesskit::Role::Tab,
         &title,
     ));
     assert_eq!(panes_of(browser, first).as_deref(), Some(panes));

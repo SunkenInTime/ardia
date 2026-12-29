@@ -5,6 +5,22 @@ use std::rc::Rc;
 use gpui::{Pixels, Point, SharedString, WrappedLine, point, px};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(super) fn backspace_boundary(text: &str, cursor: usize) -> usize {
+    use unicode_normalization::char::is_combining_mark;
+
+    if let Some((at, last)) = text[..cursor].char_indices().next_back() {
+        let variation_selector = matches!(
+            last,
+            '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+        );
+        let sara_am = matches!(last, '\u{e33}' | '\u{eb3}');
+        if sara_am || (is_combining_mark(last) && !variation_selector && last != '\u{20e3}') {
+            return at;
+        }
+    }
+    previous_boundary(text, cursor)
+}
+
 pub(super) fn previous_boundary(text: &str, offset: usize) -> usize {
     if offset == 0 {
         return 0;

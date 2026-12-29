@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use crate::primitives::a11y::Accessible;
+use crate::primitives::a11y::{Accessible, Scale};
 use crate::scale::px;
 use ardia_state::commands::Command;
 use ardia_state::model::TabLayout;
@@ -1698,7 +1698,7 @@ fn amount_slider(
     row: &Row,
     id: &'static str,
     fraction: f32,
-    label: String,
+    scale: Scale,
     reset: Option<Msg>,
     change: impl Fn(f32) -> Msg + 'static,
 ) -> AnyElement {
@@ -1719,7 +1719,7 @@ fn amount_slider(
             crate::primitives::controls::slider_well(id).child(
                 Slider::new(SharedString::from(format!("slider:{id}")), fraction, &p)
                     .contained()
-                    .keyboard(title_of(view, row), label.clone())
+                    .keyboard(title_of(view, row), scale)
                     .on_change(move |fraction, window, cx| emit.send(change(fraction), window, cx)),
             ),
         )
@@ -1729,7 +1729,7 @@ fn amount_slider(
                 .text_right()
                 .text_size(px(crate::primitives::tokens::type_size::small()))
                 .text_color(p.text_secondary)
-                .child(label),
+                .child(scale.shown(fraction)),
         )
         .into_any_element()
 }
@@ -1829,17 +1829,12 @@ fn page_frame(view: &SettingsWindowView, row: &Row) -> AnyElement {
     } else {
         settings.page_frame
     };
-    let label = if shown <= 0.0 {
-        "None".to_owned()
-    } else {
-        format!("{shown:.0} pt")
-    };
     amount_slider(
         view,
         row,
         "pageFrame",
         (shown / max) as f32,
-        label,
+        Scale::new(0.0, max, " pt").lowest("None"),
         None,
         move |fraction| {
             let next = (f64::from(fraction) * max).round();
@@ -1863,18 +1858,12 @@ fn glass_tint(view: &SettingsWindowView, row: &Row) -> AnyElement {
     } else {
         0.0
     };
-    let percent = (shown * 100.0).round();
-    let label = if percent <= 0.0 {
-        "Off".to_owned()
-    } else {
-        format!("{percent:.0} %")
-    };
     amount_slider(
         view,
         row,
         "glassTint",
         shown as f32,
-        label,
+        Scale::new(0.0, 100.0, " %").lowest("Off"),
         None,
         |fraction| {
             let next = (f64::from(fraction) * 100.0).round() / 100.0;
@@ -1902,7 +1891,7 @@ fn tab_corners(view: &SettingsWindowView, row: &Row) -> AnyElement {
         row,
         "tabCornerRadius",
         (value / TAB_CORNERS_MAX).clamp(0.0, 1.0) as f32,
-        format!("{value:.0} pt"),
+        Scale::new(0.0, TAB_CORNERS_MAX, " pt"),
         reset,
         |fraction| {
             set(
@@ -2873,7 +2862,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 row,
                 key,
                 (f32::from(value) - min) / range,
-                format!("{value}%"),
+                Scale::new(f64::from(min), f64::from(min + range), "%"),
                 None,
                 move |fraction| set(key, (min + fraction * range).round() as u8),
             )
@@ -4002,7 +3991,9 @@ fn sidebar_text_size(view: &SettingsWindowView, row: &'static Row) -> AnyElement
     let p = view.look.p;
     let size = view.state.settings.sidebar_text_size;
     let emit = view.emit.clone();
-    let steps = u32::from(SidebarTextSize::MAX_POINTS - SidebarTextSize::MIN_POINTS);
+    let (smallest, largest) = (SidebarTextSize::MIN_POINTS, SidebarTextSize::MAX_POINTS);
+    let steps = u32::from(largest - smallest);
+    let points = Scale::new(smallest.into(), largest.into(), " pt");
     let items = SidebarTextSize::all()
         .map(|choice| PopupItem {
             value: Some(SharedString::from(choice.pt().to_string())),
@@ -4039,7 +4030,7 @@ fn sidebar_text_size(view: &SettingsWindowView, row: &'static Row) -> AnyElement
                         Slider::new("slider:sidebarTextSize", size.fraction(), &p)
                             .contained()
                             .steps(steps)
-                            .keyboard("Sidebar text size", format!("{} pt", size.pt()))
+                            .keyboard("Sidebar text size", points)
                             .on_change(move |fraction, window, cx| {
                                 let next = SidebarTextSize::at_fraction(fraction);
                                 if next != size {

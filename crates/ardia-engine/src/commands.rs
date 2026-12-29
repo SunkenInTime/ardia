@@ -36,6 +36,9 @@ pub enum TabCommand {
     Focus,
     Close,
     CloseNow,
+    EndSilentPage {
+        document: i32,
+    },
     Find {
         text: String,
         forward: bool,
@@ -148,6 +151,7 @@ impl TabCommand {
             Self::Focus => "focus",
             Self::Close => "close",
             Self::CloseNow => "closeNow",
+            Self::EndSilentPage { .. } => "endSilentPage",
             Self::Find { .. } => "find",
             Self::StopFinding => "stopFinding",
             Self::SetMuted { .. } => "setMuted",

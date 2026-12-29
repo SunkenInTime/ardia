@@ -4,16 +4,36 @@ pub use ardia_webkit::telemetry::*;
 
 #[cfg(test)]
 mod tests {
+    use ardia_telemetry::{Consent, SharingSource};
+    use ardia_ui::UiHost;
+    use serde_json::Value;
+
     use super::*;
+    use crate::tab_lifecycle::tests::World;
+    use crate::telemetry::test_client::{Started, start_beside};
+
+    fn notifications(consent: Option<&Consent>) -> Value {
+        take_for(consent)["webkit_notifications"].clone()
+    }
+
+    fn stop_sharing(other: &World, telemetry: &Started) {
+        assert!(ardia_telemetry::consent_now().is_some(), "it shares first");
+        other.app.set_sharing(false, SharingSource::Settings, None);
+        telemetry
+            .client
+            .set_sharing(false, SharingSource::Settings, None);
+        assert!(ardia_telemetry::consent_now().is_none(), "it stopped");
+    }
 
     #[test]
     fn counts_need_consent_and_reset_when_taken() {
         let _started = crate::telemetry::test_client::start(true);
         let take = || take_for(ardia_telemetry::consent_now().as_ref());
-        set_allowed(false);
-        note_site_move(SiteMoveOutcome::Moved, true);
-        set_allowed(true);
-        let _ = take();
+        ardia_telemetry::counts::counting_under(None, || {
+            note_site_move(SiteMoveOutcome::Moved, true);
+            note_webkit_count("errorPageRetry");
+            note_webkit_media_fault("media_error_decode", true, false);
+        });
         note_site_move(SiteMoveOutcome::Moved, true);
         note_engine_swap(
             PageEngine::Webkit,
@@ -37,6 +57,10 @@ mod tests {
         note_protected_video_refusal(Some("licence"), true, false);
         note_webkit_media_fault("media_error_decode", true, false);
         note_webkit_media_fault("made_up", true, true);
+        for status in KEY_STATUSES_ONLY_IN_DIAGNOSTICS {
+            assert!(known_media_fault(status));
+            note_webkit_media_fault(status, true, true);
+        }
         let taken = take();
         assert_eq!(taken["engine_site_moves"], 1);
         assert_eq!(taken["engine_site_moves_opened_tabs"], 1);
@@ -52,8 +76,59 @@ mod tests {
         assert_eq!(taken["webkit_fault_media_error_decode"], 1);
         assert_eq!(taken["webkit_faults_muted"], 1);
         assert!(!taken.contains_key("webkit_faults_blocker_active"));
+        assert!(
+            taken.keys().all(|field| !field.contains("key_status")),
+            "key statuses stay on this computer"
+        );
         assert_eq!(take()["engine_switches"], 0);
         assert_eq!(media_fault_reasons().len(), 42);
-        set_allowed(false);
+    }
+
+    #[test]
+    fn nothing_another_app_does_changes_what_this_one_counts() {
+        type Act = fn(&World, &Started, Option<&Consent>);
+        let acts: [(&str, Act); 4] = [
+            ("offers WebKit with sharing off", |other, telemetry, _| {
+                stop_sharing(other, telemetry);
+                let _offering = crate::race_lab::offer_webkit();
+                other.app.reconcile_webkit(&other.app.store().snapshot());
+            }),
+            ("turns sharing off", |other, telemetry, _| {
+                stop_sharing(other, telemetry);
+            }),
+            ("takes its own counts", |_, _, _| {
+                note_webkit_count("notification");
+                let own = ardia_telemetry::consent_now();
+                assert_eq!(notifications(own.as_ref()), 1);
+            }),
+            ("takes these counts", |_, _, theirs| {
+                assert!(take_for(theirs).is_empty());
+            }),
+        ];
+        let _started = crate::telemetry::test_client::start(true);
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::new(1);
+        let consent = ardia_telemetry::consent_now();
+        assert!(consent.is_some());
+        let mut changed = Vec::new();
+        for (what, act) in acts {
+            world.app.set_sharing(true, SharingSource::Settings, None);
+            note_webkit_count("notification");
+            let theirs = consent.clone();
+            std::thread::spawn(move || {
+                let telemetry = start_beside(true);
+                let _control = crate::control_scope::ControlScope::isolated();
+                assert_ne!(ardia_telemetry::consent_now(), theirs);
+                act(&World::new(1), &telemetry, theirs.as_ref());
+            })
+            .join()
+            .expect("the other app ran");
+            note_webkit_count("notification");
+            let counted = notifications(consent.as_ref());
+            if counted != 2 {
+                changed.push(format!("another app {what}: counted {counted} of 2"));
+            }
+        }
+        assert!(changed.is_empty(), "{changed:#?}");
     }
 }

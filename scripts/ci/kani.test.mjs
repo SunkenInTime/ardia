@@ -215,6 +215,22 @@ test("a divided package runs every proof once, and a new one joins the part that
   assert.throws(() => suiteHarnesses({ ...suites[0], proofs: ["proofs::renamed"] }, root), /names proofs that don't exist: proofs::renamed/);
 });
 
+test("each divided crate in the registry runs every proof in exactly one part", () => {
+  const { suites } = readRegistry();
+  const divided = [
+    ["crates/ardia-state", ["state-windows", "state"]],
+    ["crates/ardia-engine-ipc", ["engine-ipc-pool", "engine-ipc"]],
+  ];
+  assert.deepEqual(suites.filter((suite) => suite.proofs).map((suite) => suite.name).sort(), divided.map(([, [named]]) => named).sort());
+  for (const [directory, parts] of divided) {
+    const all = reachableHarnesses(REPO, `${directory}/src/lib.rs`).harnesses.map((found) => found.name);
+    const ran = parts.flatMap((name) => suiteHarnesses(suites.find((suite) => suite.name === name)).harnesses.map((found) => found.name));
+    assert.deepEqual(ran.sort(), all.sort(), directory);
+    assert.equal(new Set(ran).size, ran.length, `${directory} runs a proof twice`);
+    assert.deepEqual(affectedSuites([`${directory}/src/lib.rs`]).map((suite) => suite.name).filter((name) => parts.includes(name)), parts);
+  }
+});
+
 test("a part asks Kani for exactly its own proofs", () => {
   const { args } = kaniCommand({ name: "slow", packages: ["ardia-a"] }, { exact: ["proofs::slow", "proofs::other"] });
   assert.deepEqual(args.slice(args.indexOf("--exact")), ["--exact", "--harness", "proofs::slow", "--harness", "proofs::other"]);
@@ -310,14 +326,13 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
     const { args } = kaniCommand(suite);
     return args[args.indexOf("--target-dir") + 1];
   };
-  const stateSuite = suites.find((suite) => suite.name === "state");
-  const stateWindowsSuite = suites.find((suite) => suite.name === "state-windows");
-  assert.equal(targetArg(stateWindowsSuite), targetArg(stateSuite));
   const jobsByName = new Map(ciJobs(suites).map((job) => [job.name, job]));
-  assert.equal(jobsByName.get("state").target_cache, "state");
-  assert.equal(jobsByName.get("state").save_target_cache, true);
-  assert.equal(jobsByName.get("state-windows").target_cache, "state");
-  assert.equal(jobsByName.get("state-windows").save_target_cache, false);
+  for (const [part, rest] of [["state-windows", "state"], ["engine-ipc-pool", "engine-ipc"]]) {
+    const [partSuite, restSuite] = [part, rest].map((name) => suites.find((suite) => suite.name === name));
+    assert.equal(targetArg(partSuite), targetArg(restSuite));
+    assert.deepEqual([jobsByName.get(rest).target_cache, jobsByName.get(rest).save_target_cache], [rest, true]);
+    assert.deepEqual([jobsByName.get(part).target_cache, jobsByName.get(part).save_target_cache], [rest, false]);
+  }
   assert.equal(jobsByName.get("sync-merge").target_cache, "sync-merge");
   assert.equal(jobsByName.get("sync-merge").save_target_cache, true);
   assert.equal(jobsByName.get("sync-adapters").target_cache, "sync-adapters");
@@ -347,6 +362,7 @@ test("each suite builds one command, and only its own scope", () => {
   assert.equal(byName.get("desktop-transitions").jobs, 4);
   assert.equal(byName.get("sync-core").jobs, 4);
   assert.equal(byName.get("engine-ipc").jobs, 4);
+  assert.equal(byName.get("engine-ipc-pool").jobs, 4);
   assert.equal(byName.get("profile").jobs, 2);
 });
 

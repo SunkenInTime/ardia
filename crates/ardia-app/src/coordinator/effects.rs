@@ -109,7 +109,7 @@ pub enum ShellEffect {
         request: crate::path_picker::PathRequest,
     },
     ChooseFilesToOpen {
-        window: Option<WindowId>,
+        ask: crate::path_picker::OpenFileAsk,
         private: bool,
     },
     DisplayOptions(ardia_ui::look::DisplayOptions),

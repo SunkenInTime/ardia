@@ -135,3 +135,52 @@ test("every placement restacks the page, after showing it and when its window ch
   assert.match(host, /message == WM_WINDOWPOSCHANGED\) \{\n\s+Host::Get\(\)->ParentMoved\(window\);/);
   assert.match(definition("void Host::ParentMoved("), /Place\(window, hosted\);/);
 });
+
+test("page placement combines clockwise slot radii with native window corners", { skip: process.platform === "win32" }, () => {
+  const scratch = mkdtempSync(join(tmpdir(), "ardia-page-corners-"));
+  try {
+    const source = join(scratch, "corners.cc");
+    const binary = join(scratch, "corners");
+    const includes = fileURLToPath(new URL("../src", import.meta.url));
+    assert.match(host, /PageCorners\(parent, x, y, width, height, args, scale\)/);
+    writeFileSync(source, `
+#include "ardia/win/region_shape.h"
+#include <cassert>
+#include <optional>
+#include <string_view>
+namespace base {
+struct Value {
+  std::optional<double> value;
+  std::optional<double> GetIfDouble() const { return value; }
+};
+using ListValue = std::vector<Value>;
+struct DictValue {
+  const ListValue* radii;
+  double radius;
+  const ListValue* FindList(std::string_view key) const { assert(key == "radii"); return radii; }
+  std::optional<double> FindDouble(std::string_view key) const { assert(key == "radius"); return radius; }
+};
+}
+using namespace ardia_win;
+using HWND = int;
+struct RECT { int right, bottom; };
+void GetClientRect(HWND, RECT* rect) { *rect = {800, 600}; }
+int WindowCornerRadius(HWND) { return 8; }
+${definition("int Scaled(")}
+${definition("region_shape::Corners PageCorners(")}
+int main() {
+  using region_shape::Corners;
+  const base::ListValue radii = {{12.25}, {2}, {11}, {9}};
+  assert((PageCorners(0, 200, 0, 600, 600, {&radii, 0}, 1) == Corners{12, 8, 11, 9}));
+  assert((PageCorners(0, 0, 0, 400, 600, {&radii, 0}, 2) == Corners{25, 4, 22, 18}));
+  assert((PageCorners(0, 200, 0, 600, 600, {nullptr, 3}, 2) == Corners{6, 8, 8, 6}));
+  const base::ListValue partial = {{-1}, {std::nullopt}, {15}};
+  assert((PageCorners(0, 200, 0, 300, 600, {&partial, 0}, 1) == Corners{0, 0, 15, 0}));
+}
+`);
+    execFileSync(process.env.CXX ?? "c++", ["-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", includes, source, "-o", binary]);
+    execFileSync(binary);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

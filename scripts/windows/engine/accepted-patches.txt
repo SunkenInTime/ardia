@@ -80,6 +80,7 @@ chromium-windowless-page-screen-rects.patch
 chromium-freeze-spares-live-connections.patch
 chromium-memory-saver-pinned-tabs.patch
 chromium-embedder-discard-veto.patch
+chromium-mac-discard-keeps-pagehide.patch
 chromium-temporary-tab-restore-hook.patch
 chromium-closed-tabs-file-forgets.patch
 chromium-hosted-browsers-no-session-service.patch
@@ -136,6 +137,9 @@ chromium-lazy-subframe-input-hook.patch
 chromium-link-to-copy.patch
 chromium-swipe-back-asks-app.patch
 chromium-new-tab-user-gesture.patch
+chromium-muted-tab-keeps-media-session.patch
+chromium-media-volume-to-app.patch
+chromium-share-picker-skips-hidden-windows.patch
 chromium-hosted-omnibox-keyword-provider-only.patch
 chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch

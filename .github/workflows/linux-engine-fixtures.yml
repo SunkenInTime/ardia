@@ -43,6 +43,7 @@ on:
       - "crates/ardia-omnibox/src/bangs.rs"
       - "crates/ardia-theme/src/layout.rs"
       - "crates/ardia-ui/src/keybindings.rs"
+      - "crates/ardia-ui/src/media/session.rs"
       - "crates/ardia-ui/src/report/state.rs"
       - "crates/ardia-ui/src/sidebar/tab_switcher.rs"
       - "crates/ardia-ui/src/window/browser_window.rs"
@@ -84,6 +85,7 @@ on:
       - "infra/site/nginx.conf"
       - "scripts/lib/cargo-path.sh"
       - "scripts/lib/control-start.mjs"
+      - "scripts/lib/end-soon.mjs"
       - "scripts/lib/engine-fresh.sh"
       - "scripts/lib/engine-newer.py"
       - "scripts/lib/git-fetch"
@@ -220,6 +222,7 @@ jobs:
       - id: shards
         env:
           ONLY: ${{ steps.scope.outputs.only }}
+          ENGINE: ${{ steps.scope.outputs.engine }}
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
@@ -231,12 +234,13 @@ jobs:
             if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ] && [ -n "${PR:-}" ]; then
               labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
             fi
-            case "$labels" in
+            case "$ENGINE $labels" in
               *'"full-ci"'* | *'"land"'*) echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT" ;;
-              *)
-                echo "::notice::Unscoped Linux engine fixtures wait for land or full-ci on pull requests"
+              "false "*)
+                echo "::notice::This pull request edits no Linux or shared desktop engine source, so its unscoped Linux engine fixtures wait for land or full-ci"
                 echo "shards=[]" >> "$GITHUB_OUTPUT"
                 ;;
+              *) echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT" ;;
             esac
           else
             echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT"
@@ -327,6 +331,7 @@ jobs:
             /crates/ardia-state/src/live/
             /crates/ardia-theme/src/layout.rs
             /crates/ardia-ui/src/keybindings.rs
+            /crates/ardia-ui/src/media/session.rs
             /crates/ardia-ui/src/report/state.rs
             /crates/ardia-ui/src/sidebar/tab_switcher.rs
             /crates/ardia-ui/src/window/browser_window.rs

@@ -36,6 +36,12 @@ if ($layoutProblems.Count) { exit 1 }
 
 $files = @(Get-PeFiles $root)
 if (-not $files.Count) { throw "'$App' holds no PE files" }
+$optional = @(Find-OptionalImports $root $files)
+foreach ($need in $optional) {
+  Write-Host "::error::$($need.By) can't start without $($need.Name), which older, N and slimmed-down Windows lack; load it where it is used (LoadLibraryExW, or delay-load it) and do without it when it is missing"
+}
+if ($optional.Count) { exit 1 }
+
 $unmet = @(Find-UnmetDependencies $root $windowsShips $files)
 $cpus = ($files | ForEach-Object { $_.Image.Cpu } | Group-Object | Sort-Object Count -Descending | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ", "
 

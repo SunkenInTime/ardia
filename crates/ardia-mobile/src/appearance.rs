@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(dark.drawing.texture, None);
         assert_eq!(
             theme_texture_tile("sand".into()).map(|tile| tile.len()),
-            Some(128 * 128)
+            Some(1024 * 1024)
         );
         assert!(theme_texture_tile("silk".into()).is_none());
         let black_white = r#"{"stops":[{"color":{"r":0,"g":0,"b":0,"a":1},"x":0.5,"y":0.5}],"intensity":1,"grain":0,"texture":"grain","translucency":0,"mode":"auto","dark":{"stops":[{"color":{"r":1,"g":1,"b":1,"a":1},"x":0.5,"y":0.5}],"intensity":1,"grain":0,"texture":"grain","translucency":0}}"#;

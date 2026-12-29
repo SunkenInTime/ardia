@@ -1,3 +1,5 @@
+mod bounded_theme;
+
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -9,6 +11,8 @@ use super::favicons::{
     self, ImportedFavicon, MAXIMUM_PAGES, MAXIMUM_PNG_BYTES, MAXIMUM_TOTAL_BYTES, PNG_SIGNATURE,
 };
 use super::is_web_url;
+
+pub use bounded_theme::bounded_theme;
 
 pub const ROUTING_FILE: &str = "StorableLinkRouting.json";
 pub const ARCHIVE_FILE: &str = "StorableArchiveItems.json";
@@ -27,6 +31,8 @@ pub const ARCHIVE_BYTES: u64 = 64 << 20;
 const PREFERENCES_BYTES: u64 = 4 << 20;
 const APPLE_EPOCH_SECONDS: f64 = 978_307_200.0;
 const MAXIMUM_MILLIS: f64 = 9.0e15;
+
+pub type LeftBehind = HashMap<Option<String>, usize>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DestinationKind {
@@ -59,7 +65,7 @@ pub struct LinkRule {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Routing {
     pub rules: Vec<LinkRule>,
-    pub skipped: usize,
+    pub skipped: LeftBehind,
     pub fallback: Option<Destination>,
 }
 
@@ -85,7 +91,7 @@ pub struct ArchivedTab {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Archive {
     pub tabs: Vec<ArchivedTab>,
-    pub dropped: usize,
+    pub dropped: LeftBehind,
     pub clean_up_after_minutes: Option<u32>,
 }
 
@@ -175,6 +181,11 @@ fn rule_of(rule: &Value, spaces: &HashMap<String, String>) -> Option<LinkRule> {
     })
 }
 
+fn rule_space(rule: &Value, spaces: &HashMap<String, String>) -> Option<String> {
+    let to = destination(rule.get("destination"), &HashMap::new())?;
+    to.space_id.filter(|id| spaces.contains_key(id))
+}
+
 pub fn routing(data: &[u8], spaces: &HashMap<String, String>) -> Result<Routing, String> {
     let root: Value = serde_json::from_slice(data)
         .ok()
@@ -192,10 +203,16 @@ pub fn routing(data: &[u8], spaces: &HashMap<String, String>) -> Result<Routing,
     for candidate in candidates.iter().take(MAXIMUM_RULES) {
         match rule_of(candidate, spaces) {
             Some(rule) => out.rules.push(rule),
-            None => out.skipped += 1,
+            None => {
+                *out.skipped
+                    .entry(rule_space(candidate, spaces))
+                    .or_default() += 1
+            }
         }
     }
-    out.skipped += candidates.len().saturating_sub(MAXIMUM_RULES);
+    for rule in candidates.iter().skip(MAXIMUM_RULES) {
+        *out.skipped.entry(rule_space(rule, spaces)).or_default() += 1;
+    }
     Ok(out)
 }
 
@@ -213,6 +230,11 @@ fn prefix(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+fn archived_space(entry: &Value, spaces: &HashMap<String, String>) -> Option<String> {
+    let id = entry.get("source")?.get("space")?.get("_0")?.as_str()?;
+    spaces.contains_key(id).then(|| id.to_owned())
+}
+
 fn archived(entry: &Value, spaces: &HashMap<String, String>) -> Option<ArchivedTab> {
     let item = entry.get("sidebarItem")?;
     let tab = item.get("data")?.get("tab")?;
@@ -225,13 +247,7 @@ fn archived(entry: &Value, spaces: &HashMap<String, String>) -> Option<ArchivedT
     if !archived_at.is_finite() || archived_at.abs() >= MAXIMUM_MILLIS {
         return None;
     }
-    let id = entry
-        .get("source")
-        .and_then(|s| s.get("space"))
-        .and_then(|s| s.get("_0"))
-        .and_then(Value::as_str)
-        .filter(|id| spaces.contains_key(*id))
-        .map(str::to_owned);
+    let id = archived_space(entry, spaces);
     Some(ArchivedTab {
         url: url.to_owned(),
         title: prefix(
@@ -275,7 +291,11 @@ pub fn archive(
         .flatten()
         .filter(|v| v.is_object())
         .collect();
-    out.dropped = entries.len().saturating_sub(MAXIMUM_ARCHIVE_ITEMS);
+    for entry in entries.iter().skip(MAXIMUM_ARCHIVE_ITEMS) {
+        *out.dropped
+            .entry(archived_space(entry, spaces))
+            .or_default() += 1;
+    }
     out.tabs = entries
         .iter()
         .take(MAXIMUM_ARCHIVE_ITEMS)
@@ -284,8 +304,9 @@ pub fn archive(
     out.tabs
         .sort_by(|a, b| b.archived_at.total_cmp(&a.archived_at));
     if out.tabs.len() > MAXIMUM_ARCHIVED {
-        out.dropped += out.tabs.len() - MAXIMUM_ARCHIVED;
-        out.tabs.truncate(MAXIMUM_ARCHIVED);
+        for tab in out.tabs.drain(MAXIMUM_ARCHIVED..) {
+            *out.dropped.entry(tab.space_id).or_default() += 1;
+        }
     }
     Ok(out)
 }
@@ -586,89 +607,6 @@ pub fn parse_theme(input: &str) -> Option<ardia_theme::profile_theme::ProfileThe
     ardia_theme::profile_theme::ProfileTheme::sanitize(&out)
 }
 
-const MAX_THEME_DEPTH: usize = 12;
-const MAX_THEME_ARRAY: usize = 4;
-const MAX_THEME_KEYS: usize = 32;
-const MAX_THEME_STRING: usize = 256;
-const MAX_THEME_NODES: i64 = 2_048;
-
-struct Budget {
-    nodes: i64,
-    bytes: i64,
-}
-
-impl Budget {
-    fn spend(&mut self, nodes: i64, bytes: i64) -> bool {
-        self.nodes -= nodes;
-        self.bytes -= bytes;
-        self.nodes >= 0 && self.bytes >= 0
-    }
-}
-
-fn bounded_value(value: &Value, depth: usize, budget: &mut Budget) -> Option<Value> {
-    if depth >= MAX_THEME_DEPTH || !budget.spend(1, 8) {
-        return None;
-    }
-    match value {
-        Value::Object(d) => {
-            if d.len() > MAX_THEME_KEYS {
-                return None;
-            }
-            let mut keys: Vec<&String> = d.keys().collect();
-            keys.sort();
-            let mut out = Map::new();
-            for key in keys {
-                if key.len() > MAX_THEME_STRING || !budget.spend(0, key.len() as i64) {
-                    return None;
-                }
-                if let Some(v) = bounded_value(&d[key], depth + 1, budget) {
-                    out.insert(key.clone(), v);
-                }
-                if budget.nodes < 0 || budget.bytes < 0 {
-                    return None;
-                }
-            }
-            Some(Value::Object(out))
-        }
-        Value::Array(a) => {
-            let mut out = Vec::new();
-            for item in a.iter().take(MAX_THEME_ARRAY) {
-                if let Some(v) = bounded_value(item, depth + 1, budget) {
-                    out.push(v);
-                }
-                if budget.nodes < 0 || budget.bytes < 0 {
-                    return None;
-                }
-            }
-            Some(Value::Array(out))
-        }
-        Value::String(s) => {
-            let mut cut = s.len().min(MAX_THEME_STRING);
-            while !s.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            budget
-                .spend(0, cut as i64)
-                .then(|| Value::String(s[..cut].to_owned()))
-        }
-        Value::Number(_) | Value::Bool(_) => Some(value.clone()),
-        Value::Null => None,
-    }
-}
-
-pub fn bounded_theme(value: Option<&Value>) -> Option<String> {
-    let mut budget = Budget {
-        nodes: MAX_THEME_NODES,
-        bytes: MAX_THEME_JSON as i64,
-    };
-    let out = bounded_value(value?, 0, &mut budget)?;
-    if budget.nodes < 0 || budget.bytes < 0 {
-        return None;
-    }
-    let text = serde_json::to_string(&out).ok()?;
-    (text.len() <= MAX_THEME_JSON).then_some(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,7 +653,7 @@ mod tests {
         assert_eq!(r.rules[1].to.space_name.as_deref(), Some("Work"));
         assert_eq!(r.rules[3].to.kind, DestinationKind::LittleArc);
         assert_eq!(r.rules[4].to.space_name, None);
-        assert_eq!(r.skipped, 4);
+        assert_eq!(r.skipped.values().sum::<usize>(), 4);
         assert!(r.changes_fallback());
     }
 
@@ -731,7 +669,8 @@ mod tests {
         let ok = r#"{"id": "R-1", "destination": {"space": {"_0": {"mostRecent": {}}}}, "sourceComponents": [{"componentType": {"urlMatch": {"_0": {"contains": {}}, "_1": "a.example"}}}]}"#;
         let many = vec![ok; MAXIMUM_RULES + 5].join(",");
         let capped = routing(format!(r#"{{"rules": [{many}]}}"#).as_bytes(), &spaces()).unwrap();
-        assert_eq!((capped.rules.len(), capped.skipped), (MAXIMUM_RULES, 5));
+        assert_eq!(capped.rules.len(), MAXIMUM_RULES);
+        assert_eq!(capped.skipped, HashMap::from([(None, 5)]));
     }
 
     #[test]
@@ -761,6 +700,46 @@ mod tests {
                 .unwrap()
                 .clean_up_after_minutes,
             Some(720)
+        );
+    }
+
+    #[test]
+    fn whatever_is_left_behind_keeps_the_space_it_was_in() {
+        let known = |id: &str| Some(id.to_owned());
+        let rule =
+            |id: &str| json!({ "destination": { "space": { "_0": { "space": { "_0": id } } } } });
+        let mut rules = vec![rule("S-WORK"); MAXIMUM_RULES];
+        rules.extend([rule("S-PERSONAL"), rule("S-GONE")]);
+        rules.resize(MAXIMUM_RULES + 20_000, json!({}));
+        let read = routing(json!({ "rules": rules }).to_string().as_bytes(), &spaces()).unwrap();
+        let work = (known("S-WORK"), MAXIMUM_RULES);
+        assert_eq!(
+            read.skipped,
+            HashMap::from([work, (known("S-PERSONAL"), 1), (None, 19_999)])
+        );
+
+        let tab = |id: &str, at: usize| {
+            json!({
+                "archivedAt": at,
+                "source": { "space": { "_0": id } },
+                "sidebarItem": { "data": { "tab": { "savedURL": "https://a.example/" } } }
+            })
+        };
+        let mut items: Vec<Value> = (1..=MAXIMUM_ARCHIVED).map(|at| tab("S-WORK", at)).collect();
+        items.push(tab("S-PERSONAL", 0));
+        items.resize(MAXIMUM_ARCHIVE_ITEMS, json!({}));
+        items.extend([tab("S-UNTITLED", 1), tab("S-GONE", 1)]);
+        items.resize(MAXIMUM_ARCHIVE_ITEMS + 20_000, json!({}));
+        let data = json!({ "items": items }).to_string();
+        let read = archive(Some(data.as_bytes()), None, &spaces()).unwrap();
+        assert_eq!(read.tabs.len(), MAXIMUM_ARCHIVED);
+        assert_eq!(
+            read.dropped,
+            HashMap::from([
+                (known("S-UNTITLED"), 1),
+                (known("S-PERSONAL"), 1),
+                (None, 19_999)
+            ])
         );
     }
 

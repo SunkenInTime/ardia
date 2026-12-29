@@ -32,7 +32,7 @@ use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{HAIRLINE, radius, space, type_size};
 use crate::scale::px;
 use crate::window::chrome::Chrome;
-use crate::window::layout::ChromeLayout;
+use crate::window::layout::{ChromeLayout, RoundEach};
 use glass::GlassPreview;
 
 #[derive(IntoElement)]
@@ -487,18 +487,12 @@ impl Render for Gallery {
                     .overflow_x_scroll()
                     .child(row().flex_nowrap().child(sections)),
             );
-        let frame_radius = self.layout.frame.radius;
-        let top_radius = if self.layout.toolbar > 0.0 {
-            0.0
-        } else {
-            frame_radius
-        };
+        let corners = crate::primitives::plugin_surface::current_host_corners().unwrap_or_default();
         div()
             .id("component-gallery")
             .debug_selector(|| "component-gallery".into())
             .size_full()
-            .rounded_t(px(top_radius))
-            .rounded_b(px(frame_radius))
+            .round_each(corners)
             .overflow_hidden()
             .flex()
             .flex_col()

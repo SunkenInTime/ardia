@@ -693,6 +693,7 @@ fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
     div()
         .id("history-list")
         .debug_selector(|| "history-list".into())
+        .a11y(Role::List, "History")
         .track_focus(&state.list_focus)
         .size_full()
         .overflow_y_scroll()
@@ -720,8 +721,7 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
             });
         }
         "space" => ctx.ui.update(cx, |ui, cx| {
-            let next = toggled_cursor(&ui.layout.rows, &ui.selection);
-            ui.set_selection(next);
+            ui.set_selection(toggled_cursor(&ui.layout.rows, &ui.selection));
             cx.notify();
         }),
         "a" if crate::keybindings::primary_held(&modifiers) => ctx.ui.update(cx, |ui, cx| {
@@ -741,8 +741,7 @@ fn dismiss_selection(ctx: &Ctx, cx: &mut App) {
         return;
     }
     ctx.ui.update(cx, |ui, cx| {
-        let next = cleared(&ui.selection);
-        ui.set_selection(next);
+        ui.set_selection(cleared(&ui.selection));
         cx.notify();
     });
 }
@@ -905,6 +904,7 @@ fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> 
                                 SharedString::from(title.clone()),
                             )
                             .when(selecting, |link| link.a11y_toggled(selected))
+                            .when(highlighted, |link| link.aria_active_descendant())
                             .debug_selector(move || format!("history-link-{at}"))
                             .flex_1()
                             .min_w_0()

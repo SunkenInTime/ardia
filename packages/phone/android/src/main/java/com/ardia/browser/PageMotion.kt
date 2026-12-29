@@ -35,11 +35,13 @@ class ScrollDirectionTracker(private val threshold: Double = 24.0, private val r
     var direction = ScrollDirection.Up
         private set
     private var anchor = 0.0
+    private var lastOffset = 0.0
     private var settlesUntil = Long.MIN_VALUE
     private var fingerY = 0.0
     private var dragDirection: ScrollDirection? = null
 
     fun offer(offset: Double, atEnd: Boolean, nowMillis: Long): ScrollDirection? {
+        lastOffset = offset
         if (offset <= 0) {
             anchor = 0.0
             return update(ScrollDirection.Up)
@@ -82,18 +84,18 @@ class ScrollDirectionTracker(private val threshold: Double = 24.0, private val r
         dragDirection = null
     }
 
-    fun reset() {
-        direction = ScrollDirection.Up
-        anchor = 0.0
-    }
+    fun reset() = snapTo(0.0)
 
     fun snapTo(offset: Double) {
         direction = ScrollDirection.Up
-        anchor = offset
+        moveAnchor(offset)
     }
+
+    fun snapToLastOffset() = snapTo(lastOffset)
 
     fun moveAnchor(offset: Double) {
         anchor = offset
+        lastOffset = offset
     }
 
     private fun update(next: ScrollDirection): ScrollDirection? {

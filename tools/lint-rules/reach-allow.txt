@@ -24,7 +24,6 @@ crates/ardia-app/src/calendar/source.rs::raw from calendars read the calendar fi
 crates/ardia-app/src/calendar/source.rs::raw from events read the calendar fixture, which only test instances use
 crates/ardia-app/src/close_warnings/dialog_test.rs::test_answer from crates/ardia-app/src/close_warnings.rs::ask_dismissable_warning read_to_string+remove_file+rename+write the scripted answer file exists only in scratch test instances that set the test key
 crates/ardia-app/src/content_blocker/mod.rs::bundled_extension_in from bundled_extension is_file one small read inside Ardia's own app at launch or in Settings (#13501)
-crates/ardia-app/src/content_blocker/scripts.rs::getrandom_bytes from new open+read_exact a few random bytes from /dev/urandom, once; no disk behind it
 crates/ardia-app/src/context_menu_share.rs::remove_share_folder from move_into read_dir+remove_dir+remove_file+symlink_metadata copies the image and cleans up old copies when the person shares it (#13501)
 crates/ardia-app/src/context_menu_share.rs::remove_share_folder from prune read_dir+remove_dir+remove_file+symlink_metadata copies the image and cleans up old copies when the person shares it (#13501)
 crates/ardia-app/src/context_menu_share.rs::remove_share_folder from remove_shared_file read_dir+remove_dir+remove_file+symlink_metadata copies the image and cleans up old copies when the person shares it (#13501)
@@ -74,9 +73,9 @@ crates/ardia-app/src/file_arms/mod.rs::finish from crates/ardia-app/src/control_
 crates/ardia-app/src/file_arms/paths/unix.rs::private_folder from crates/ardia-app/src/file_arms/mod.rs::download_picks create_dir_all prepares the control socket's folder or pipe once at launch (#13501)
 crates/ardia-app/src/file_arms/paths/windows.rs::remove_empty_dir from crates/ardia-app/src/file_arms/mod.rs::finish remove_dir deletes or makes folders for files a control client picked; only control sessions have any (#13501)
 crates/ardia-app/src/global_hotkey/windows.rs::start from sync recv waits, with no limit, for the new shortcut thread to run once (#13501)
-crates/ardia-app/src/history_sync.rs::history_worker from apply block_on waits only in tests that have no spawner; the app awaits the worker
-crates/ardia-app/src/history_sync.rs::history_worker from carry block_on waits only in tests that have no spawner; the app awaits the worker
-crates/ardia-app/src/history_sync.rs::history_worker from publish block_on waits only in tests that have no spawner; the app awaits the worker
+crates/ardia-app/src/history_sync/worker.rs::history_worker from crates/ardia-app/src/history_sync.rs::apply block_on waits only in tests that have no spawner; the app awaits the worker
+crates/ardia-app/src/history_sync/worker.rs::history_worker from crates/ardia-app/src/history_sync.rs::carry block_on waits only in tests that have no spawner; the app awaits the worker
+crates/ardia-app/src/history_sync/worker.rs::history_worker from crates/ardia-app/src/history_sync.rs::publish block_on waits only in tests that have no spawner; the app awaits the worker
 crates/ardia-app/src/idle_profiles/folders.rs::dir_identity_match from same_folder_in same_target compares two profile folders when a profile is deleted or shares data (#13501)
 crates/ardia-app/src/idle_profiles/folders.rs::is_linked_folder from crates/ardia-app/src/idle_profiles/deletion.rs::remove_folder is_symlink only runs when a profile is deleted, once per engine profile open on the folder (#13501)
 crates/ardia-app/src/import.rs::read_imported_folders from imported_folders read_versioned which bookmark folders earlier imports made, read once when an import merges its bookmarks (#13501)

@@ -6,6 +6,7 @@ use gpui::{
 
 use super::palette::{Position, angle, linked, placed, stepped};
 use super::*;
+use crate::primitives::a11y::number_in;
 use crate::window::swipe_overlay::{DetentWeight, SwipeHaptic};
 
 pub(super) enum Tick {
@@ -485,14 +486,40 @@ pub(super) fn adjustable(
     let value = part.value(&editor.theme.look);
     let unlinked = gesture.independent;
     let read = Rc::new(gesture.edit_base(editor));
+    let saved = Rc::new(editor.read_theme());
+    let dragged = gesture.clone();
     let host = editor.host.clone();
     let change = editor.on_change.clone();
     let select = editor.on_select.clone();
     let degrees = matches!(part, Part::Color(_) | Part::Direction);
     let scale = if degrees { 1. } else { 100. };
+    let color = match part {
+        Part::Color(i) => Some(editor.theme.look.stops[i].color.to_rgba().to_hex_rgb()),
+        _ => None,
+    };
+    let unit = match part {
+        Part::Color(_) => " degrees",
+        Part::Direction => "°",
+        _ => "%",
+    };
+    let prefix = color.as_ref().map(|color| format!("{color}, "));
+    let prefix = prefix.unwrap_or_default();
+    let show = move |amount: f64| format!("{prefix}{amount:.0}{unit}");
+    let spoken = move |text: &str| {
+        let after_own_color = text.rsplit_once(',').filter(|(before, _)| {
+            color
+                .as_ref()
+                .is_some_and(|color| before.trim().eq_ignore_ascii_case(color))
+        });
+        number_in(after_own_color.map_or(text, |(_, number)| number), unit)
+    };
     let edit = move |next: &dyn Fn(&ProfileTheme) -> Option<ProfileTheme>,
                      window: &mut Window,
                      cx: &mut App| {
+        let shown = dragged.draft(cx).cloned().unwrap_or_else(|| saved());
+        if next(&shown).is_none() {
+            return;
+        }
         let before = read(window, cx);
         let Some(next) = next(&before) else {
             return;
@@ -518,7 +545,17 @@ pub(super) fn adjustable(
                 cx,
             );
         };
-    let (inc, dec) = (step.clone(), step.clone());
+    let nudge = |key: &'static str| {
+        let edit = set.clone();
+        move |window: &mut Window, cx: &mut App| {
+            edit(
+                &|before| stepped(before, part, key, false, unlinked).filter(|next| next != before),
+                window,
+                cx,
+            );
+        }
+    };
+    let (inc, dec) = (nudge("right"), nudge("left"));
     let ring = editor.p.form_accent;
     control
         .focusable()
@@ -526,6 +563,8 @@ pub(super) fn adjustable(
         .a11y_amount(
             value * scale,
             0.0..=if degrees { 360. } else { 100. },
+            show,
+            spoken,
             Some(move |asked: f64, window: &mut Window, cx: &mut App| {
                 let asked = if degrees {
                     asked.rem_euclid(360.)
@@ -546,15 +585,6 @@ pub(super) fn adjustable(
             }),
         )
         .aria_numeric_value_step(5.)
-        .aria_value(match part {
-            Part::Color(i) => format!(
-                "{}, {:.0} degrees",
-                editor.theme.look.stops[i].color.to_rgba().to_hex_rgb(),
-                value
-            ),
-            Part::Direction => format!("{value:.0}°"),
-            _ => format!("{:.0}%", value * 100.),
-        })
         .focus_visible(move |style| style.border(px(2.)).border_color(ring))
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
             let key = e.keystroke.key.as_str();
@@ -567,10 +597,6 @@ pub(super) fn adjustable(
                 step(key, mods.shift, mods.alt, window, cx);
             }
         })
-        .on_a11y_action(AccessibleAction::Increment, move |_, w, c| {
-            inc("right", false, false, w, c)
-        })
-        .on_a11y_action(AccessibleAction::Decrement, move |_, w, c| {
-            dec("left", false, false, w, c)
-        })
+        .on_a11y_action(AccessibleAction::Increment, move |_, w, c| inc(w, c))
+        .on_a11y_action(AccessibleAction::Decrement, move |_, w, c| dec(w, c))
 }

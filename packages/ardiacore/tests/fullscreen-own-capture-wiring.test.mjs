@@ -519,6 +519,7 @@ class WebContents {
 
 #include "ardia/core/ac_content_hooks.h"
 #include "base/auto_reset.h"
+#include "chrome/browser/ardia/ac_cli_hold_priority.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -734,6 +735,10 @@ void TestFramesAreKeptExactlyWhileHeld() {
   content::WebContentsImpl untouched;
   untouched.Navigate(99);
   assert(viz.sends == sends);
+}
+
+namespace ardia {
+void SetHeldTabPriority(content::WebContents*, bool) {}
 }
 
 int main() {

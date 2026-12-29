@@ -125,23 +125,6 @@ bool Truthy(const Keys& keys, std::string_view key) {
   return found != keys.end() && found->second == "true";
 }
 
-bool DeclaresWebHandlers(const Keys& keys) {
-  const auto found = keys.find("MimeType");
-  if (found == keys.end()) return false;
-  bool http = false;
-  bool https = false;
-  std::string_view rest = found->second;
-  while (!rest.empty()) {
-    const size_t semicolon = rest.find(';');
-    const std::string_view type = Trimmed(rest.substr(0, semicolon));
-    http = http || type == "x-scheme-handler/http";
-    https = https || type == "x-scheme-handler/https";
-    if (semicolon == std::string_view::npos) break;
-    rest.remove_prefix(semicolon + 1);
-  }
-  return http && https;
-}
-
 bool Application(const Keys& keys) {
   const auto type = keys.find("Type");
   return type != keys.end() && type->second == "Application";
@@ -173,89 +156,6 @@ bool WriteAll(int fd, std::string_view text) {
 
 LoginChange LoginFailure(std::string message) {
   return {false, "ERR_LOGIN_ITEM", std::move(message)};
-}
-
-DefaultBrowserAnswer NotDefault(std::string problem) {
-  return {false, std::move(problem)};
-}
-
-struct XdgSettings {
-  std::vector<std::string> command;
-  std::string link_handler_tool;
-};
-
-std::optional<XdgSettings> DefaultBrowserTool(const Install& install, std::string* problem) {
-  const InstalledEntry entry = FindInstalledEntry(install);
-  if (entry.state != EntryState::kUsable) {
-    *problem = std::string(EntryProblem(entry.state));
-    return std::nullopt;
-  }
-  std::string tool = FindTool(install, "xdg-settings");
-  if (tool.empty()) {
-    *problem = "xdg-settings is not installed";
-    return std::nullopt;
-  }
-  if (XdgSettingsHasNoBackendFor(install.current_desktop)) {
-    std::string env = FindTool(install, "env");
-    std::string xdg_mime = FindTool(install, "xdg-mime");
-    if (!env.empty() && !xdg_mime.empty()) {
-      return XdgSettings{{std::move(env), "-u", "BROWSER", "-u", "XDG_CURRENT_DESKTOP", std::move(tool)}, std::move(xdg_mime)};
-    }
-  }
-  return XdgSettings{{std::move(tool)}, {}};
-}
-
-std::vector<std::string> WithArguments(std::vector<std::string> command, std::string_view verb) {
-  command.insert(command.end(), {std::string(verb), "default-web-browser", kDesktopId});
-  return command;
-}
-
-std::string_view Answer(std::string_view output) {
-  while (!output.empty() && (output.back() == '\n' || output.back() == '\r' || output.back() == ' ')) {
-    output.remove_suffix(1);
-  }
-  return output;
-}
-
-const LinkRouter* RouterFor(std::string_view handler) {
-  for (const LinkRouter& router : kLinkRouters) {
-    if (handler == router.entry) return &router;
-  }
-  return nullptr;
-}
-
-DefaultBrowserAnswer RouterDestination(const Install& install, const LinkRouter& router, const ToolRunner& run) {
-  const std::string resolver = FindTool(install, router.resolver);
-  if (resolver.empty()) return NotDefault("The desktop's link router can't say which browser it opens");
-  const ToolResult result = run({resolver}, kCheckSeconds);
-  if (!result.ran || result.exit_code != 0) return NotDefault("The desktop's link router can't say which browser it opens");
-  if (Answer(result.output) != kDesktopId) return NotDefault("The desktop sends web links to another browser");
-  return {true, {}};
-}
-
-DefaultBrowserAnswer DesktopRouting(const Install& install, const std::string& xdg_mime, const ToolRunner& run) {
-  const LinkRouter* router = nullptr;
-  for (const char* scheme : {"x-scheme-handler/http", "x-scheme-handler/https"}) {
-    const ToolResult result = run({xdg_mime, "query", "default", scheme}, kCheckSeconds);
-    if (!result.ran || result.exit_code != 0) return NotDefault("xdg-mime could not read the web link handler");
-    const std::string_view handler = Answer(result.output);
-    if (handler == kDesktopId) continue;
-    const LinkRouter* found = RouterFor(handler);
-    if (!found || (router && router != found)) return NotDefault("The desktop sends web links to another browser");
-    router = found;
-  }
-  if (!router) return {true, {}};
-  return RouterDestination(install, *router, run);
-}
-
-DefaultBrowserAnswer CheckWith(const Install& install, const XdgSettings& settings, const ToolRunner& run) {
-  const ToolResult result = run(WithArguments(settings.command, "check"), kCheckSeconds);
-  if (!result.ran || result.exit_code != 0) return NotDefault("xdg-settings could not read the default browser");
-  const std::string_view answer = Answer(result.output);
-  if (answer == "no") return {};
-  if (answer != "yes") return NotDefault("xdg-settings gave an unexpected answer");
-  if (settings.link_handler_tool.empty()) return {true, {}};
-  return DesktopRouting(install, settings.link_handler_tool, run);
 }
 
 }
@@ -367,21 +267,6 @@ std::string QuoteExec(std::string_view path) {
   return escaped;
 }
 
-bool XdgSettingsHasNoBackendFor(std::string_view current_desktop) {
-  if (current_desktop.empty()) return false;
-  while (!current_desktop.empty()) {
-    const size_t colon = current_desktop.find(':');
-    const std::string_view name = current_desktop.substr(0, colon);
-    if (name.starts_with("GNOME")) return false;
-    for (const std::string_view known : kXdgSettingsDesktops) {
-      if (name == known) return false;
-    }
-    if (colon == std::string_view::npos) break;
-    current_desktop.remove_prefix(colon + 1);
-  }
-  return true;
-}
-
 std::string FindTool(const Install& install, std::string_view name) {
   if (name.empty() || name.find('/') != std::string_view::npos) return {};
   for (const std::string& directory : install.search_path) {
@@ -406,55 +291,6 @@ bool LaunchesThisInstall(std::string_view exec, const Install& install) {
     if (!ours->empty() && resolved == ResolvedPath(*ours)) return true;
   }
   return false;
-}
-
-InstalledEntry FindInstalledEntry(const Install& install) {
-  for (const std::string& directory : install.application_directories) {
-    if (directory.empty() || directory.front() != '/') continue;
-    InstalledEntry entry;
-    entry.path = directory + "/" + kDesktopId;
-    const SmallFile file = ReadSmallFile(entry.path);
-    if (file.state == ReadState::kMissing) continue;
-    const std::optional<Keys> keys = file.state == ReadState::kOk ? ParseEntry(file.text) : std::nullopt;
-    const auto exec = keys ? keys->find("Exec") : Keys::const_iterator();
-    if (!keys || !Application(*keys) || exec == keys->end()) entry.state = EntryState::kUnreadable;
-    else if (Truthy(*keys, "Hidden")) entry.state = EntryState::kHidden;
-    else if (!LaunchesThisInstall(exec->second, install)) entry.state = EntryState::kOtherInstall;
-    else if (!DeclaresWebHandlers(*keys)) entry.state = EntryState::kNoHandlers;
-    else entry.state = EntryState::kUsable;
-    return entry;
-  }
-  return {};
-}
-
-std::string_view EntryProblem(EntryState state) {
-  switch (state) {
-    case EntryState::kUsable: return "";
-    case EntryState::kMissing: return "Ardia has no installed desktop entry";
-    case EntryState::kUnreadable: return "Ardia's desktop entry cannot be read";
-    case EntryState::kHidden: return "Ardia's desktop entry is hidden";
-    case EntryState::kOtherInstall: return "The installed desktop entry starts another copy of Ardia";
-    case EntryState::kNoHandlers: return "Ardia's desktop entry does not handle web links";
-  }
-  return "";
-}
-
-DefaultBrowserAnswer IsDefaultBrowser(const Install& install, const ToolRunner& run) {
-  std::string problem;
-  const std::optional<XdgSettings> settings = DefaultBrowserTool(install, &problem);
-  if (!settings) return NotDefault(std::move(problem));
-  return CheckWith(install, *settings, run);
-}
-
-DefaultBrowserAnswer SetAsDefaultBrowser(const Install& install, const ToolRunner& run) {
-  std::string problem;
-  const std::optional<XdgSettings> settings = DefaultBrowserTool(install, &problem);
-  if (!settings) return NotDefault(std::move(problem));
-  const ToolResult result = run(WithArguments(settings->command, "set"), kSetSeconds);
-  if (!result.ran || result.exit_code != 0) return NotDefault("xdg-settings could not set the default browser");
-  DefaultBrowserAnswer answer = CheckWith(install, *settings, run);
-  if (!answer.is_default && answer.problem.empty()) answer.problem = "The desktop kept another default browser";
-  return answer;
 }
 
 std::string_view LoginStatusName(LoginStatus status) {

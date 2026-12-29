@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ardia_theme::{ProfileColor, RgbaColor, Theme, ThemeFamily};
-use gpui::accesskit::Role;
+use gpui::accesskit::{Role, Toggled};
 use gpui::{Context, FocusHandle, Keystroke, Modifiers, Render, TestAppContext, VisualTestContext};
 
 use super::*;
@@ -279,11 +279,11 @@ fn tiles_are_named_buttons_that_report_selection_and_open_menus(cx: &mut TestApp
     };
     let action = node("Copy link");
     assert_eq!(action.role(), Role::Button);
-    assert_eq!(action.is_selected(), Some(true));
+    assert_eq!(action.toggled(), Some(Toggled::True));
     let chip = node("Secure");
     assert_eq!(chip.role(), Role::Button);
     assert_eq!(chip.is_expanded(), Some(true));
-    assert_eq!(chip.is_selected(), None);
+    assert_eq!(chip.toggled(), None);
     assert_eq!(node("Pin tab").role(), Role::Button);
     assert_eq!(node("Inert").role(), Role::Button);
 }

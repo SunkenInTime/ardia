@@ -594,6 +594,9 @@ jobs:
     if: ${{ needs.preflight.outputs.promoted != 'true' }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
     env:
       ARDIA_ARCH: arm64
       METAL_PROFILE: release
@@ -615,6 +618,7 @@ jobs:
             /version.env
             /.github/actions/rust-env/
             /.github/release/mac-setup.sh
+            /.github/release/macos-cargo-copy.sh
             /scripts/build-gpui-macos.sh
             /scripts/release/swift-shims.py
             /crates/ardia-app/swift/
@@ -839,10 +843,20 @@ jobs:
             gpui-release-target-arm64-v4-true-${{ steps.xcode.outputs.build }}-
             gpui-release-target-arm64-v4-${{ needs.preflight.outputs.cache_scope }}-
             gpui-release-target-arm64-v4-true-
+      - &mac-fetch-cargo-copy
+        id: gpui-cache-copy
+        name: Restore main's copy of the Cargo cache when none matched
+        if: steps.paths.outcome == 'success' && steps.gpui-cache.outputs.cache-matched-key == '' && steps.cargo-inputs.outputs.channel != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          ARTIFACT: macos-${{ env.ARDIA_ARCH }}-release-cargo-${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release/macos-cargo-copy.sh fetch || echo "::warning::Could not restore main's copy of the Cargo cache, so this build starts cold"
       - id: metal
         env: &release-metal-env
           XCODE: ${{ steps.xcode.outputs.build }}
-          MATCHED: ${{ steps.gpui-cache.outputs.cache-matched-key }}
+          MATCHED: ${{ steps.gpui-cache.outputs.cache-matched-key || steps.gpui-cache-copy.outputs.restored }}
         run: &release-metal |
           set -euo pipefail
           . .github/release/mac-setup.sh
@@ -986,8 +1000,19 @@ jobs:
           wait_bg symbols
           cat "$prep/symbols.out"
           if [ -z "$MATCHED" ]; then wait_bg dependencies; fi
+      - &mac-check-cargo-copy
+        id: cargo-copy-fresh
+        name: Check whether main's copy of the Cargo cache needs a refresh
+        if: ${{ success() && needs.preflight.outputs.cache_scope == 'true' && needs.preflight.outputs.port_sha == github.sha && steps.cargo-inputs.outputs.channel != '' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          ARTIFACT: macos-${{ env.ARDIA_ARCH }}-release-cargo-${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst
+          MATCHED_KEY: ${{ steps.gpui-cache.outputs.cache-matched-key }}
+          GH_TOKEN: ${{ github.token }}
+        run: .github/release/macos-cargo-copy.sh copy-is-fresh || echo "upload=true" >> "$GITHUB_OUTPUT"
       - id: prepare-cache
-        if: ${{ success() && steps.gpui-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && (steps.gpui-cache.outputs.cache-hit != 'true' || steps.cargo-copy-fresh.outputs.upload == 'true') }}
         env: &release-cache-env
           PORT_SHA: ${{ needs.preflight.outputs.port_sha }}
           XCODE: ${{ steps.xcode.outputs.build }}
@@ -1065,6 +1090,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+      - &mac-pack-cargo-copy
+        id: cargo-copy
+        name: Pack main's copy of the Cargo cache
+        if: ${{ success() && steps.cargo-copy-fresh.outputs.upload == 'true' && steps.prepare-cache.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          ARTIFACT: macos-${{ env.ARDIA_ARCH }}-release-cargo-${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst
+        run: |
+          .github/release/macos-cargo-copy.sh pack
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - &mac-upload-cargo-copy
+        if: steps.cargo-copy.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-${{ env.ARDIA_ARCH }}-release-cargo-${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst
+          path: ${{ runner.temp }}/macos-cargo-copy/macos-${{ env.ARDIA_ARCH }}-release-cargo-${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst
+          overwrite: true
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -1507,7 +1555,7 @@ jobs:
 
   gpui-smoke:
     env:
-      GPUI_SMOKE_SCOPE: carryover
+      GPUI_SMOKE_SCOPE: carryover-gpui
     needs: [preflight, sign-package]
     runs-on: macos-26
     timeout-minutes: 45
@@ -1594,15 +1642,44 @@ jobs:
         with:
           path: ~/.cache/ardia/sparkle-2.9.6
           key: sparkle-sdk-v1-${{ hashFiles('scripts/release/sparkle.sh') }}
+      - &smoke-summary
+        if: always()
+        run: |
+          { echo "### GPUI smoke"; echo '```'; grep -E '^(PASS|FAIL|INFO|SKIP)' "$RUNNER_TEMP/gpui-smoke.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  gpui-smoke-rn:
+    env:
+      GPUI_SMOKE_SCOPE: carryover-rn
+    needs: [preflight, sign-package]
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *mac-parallel
+      - *smoke-checkout
+      - *mac-node-probe
+      - *mac-node-setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release-zip
+          path: ${{ runner.temp }}/release
+      - *smoke-zip-cache-restore
+      - *smoke-sparkle-cache-restore
+      - *timeout
+      - *smoke-sdk
+      - *save-keychains
+      - *test-identity
+      - *run-smoke
+      - *restore-keychains
+      - *remove-signing
       - if: ${{ success() && steps.smoke-zips.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/smoke-zips
           key: gpui-smoke-zips-v1-${{ inputs.version }}
-      - &smoke-summary
-        if: always()
-        run: |
-          { echo "### GPUI smoke"; echo '```'; grep -E '^(PASS|FAIL|INFO|SKIP)' "$RUNNER_TEMP/gpui-smoke.log" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - *smoke-summary
 
   gpui-update-smoke:
     env:
@@ -1717,6 +1794,9 @@ jobs:
     if: ${{ needs.preflight.outputs.promoted != 'true' }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
     outputs:
       engine: ${{ steps.engine.outputs.available }}
     env:
@@ -1864,6 +1944,7 @@ jobs:
             gpui-release-target-x86_64-v3-true-${{ steps.xcode.outputs.build }}-
             gpui-release-target-x86_64-v3-${{ needs.preflight.outputs.cache_scope }}-
             gpui-release-target-x86_64-v3-true-
+      - *mac-fetch-cargo-copy
       - id: metal
         if: steps.engine.outputs.available == 'true'
         env: *release-metal-env
@@ -1931,8 +2012,9 @@ jobs:
           scripts/release.sh "${args[@]}"
       - *mac-archive
       - *mac-verify
+      - *mac-check-cargo-copy
       - id: prepare-cache
-        if: ${{ success() && steps.engine.outputs.available == 'true' && steps.gpui-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.engine.outputs.available == 'true' && (steps.gpui-cache.outputs.cache-hit != 'true' || steps.cargo-copy-fresh.outputs.upload == 'true') }}
         env: *release-cache-env
         run: *prepare-release-cache
       - id: enable-fast-zstd
@@ -1962,6 +2044,8 @@ jobs:
       - *clean-checkout
       - *mac-wait-archive
       - *mac-upload
+      - *mac-pack-cargo-copy
+      - *mac-upload-cargo-copy
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -2522,6 +2606,7 @@ jobs:
       - appcast-deltas
       - gpui-invariants
       - gpui-smoke
+      - gpui-smoke-rn
       - gpui-update-smoke
       - intel-sign-package
       - intel-appcast-deltas
@@ -2533,7 +2618,7 @@ jobs:
       - linux-arm64-sign
       - windows
       - windows-sign
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && ((needs.checks.result == 'success' && needs.checks-macos.result == 'success' && needs.sign-package.result == 'success' && needs.appcast-deltas.result == 'success' && needs.gpui-invariants.result == 'success' && needs.gpui-smoke.result == 'success' && needs.gpui-update-smoke.result == 'success') || needs.preflight.outputs.promoted == 'true') }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && ((needs.checks.result == 'success' && needs.checks-macos.result == 'success' && needs.sign-package.result == 'success' && needs.appcast-deltas.result == 'success' && needs.gpui-invariants.result == 'success' && needs.gpui-smoke.result == 'success' && needs.gpui-smoke-rn.result == 'success' && needs.gpui-update-smoke.result == 'success') || needs.preflight.outputs.promoted == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     outputs:

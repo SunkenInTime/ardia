@@ -52,6 +52,7 @@ fn seed_mac(mac: &Node) {
         visits: 2,
         last_visit: now - 1_000,
         visit_times: vec![now - 5_000, now - 1_000],
+        earlier_visit: None,
     };
     Arc::make_mut(&mut next.history)
         .insert(engine.clone(), Arc::new(History::from_entries(vec![entry])));

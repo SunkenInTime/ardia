@@ -4,9 +4,11 @@ use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
 
-use ardia_engine::{EngineError, EngineResult, ServiceEvent, Services};
+use ardia_engine::{EngineResult, ServiceEvent, Services};
 use ardia_state::actions::Action;
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, same_entry};
+use ardia_state::history::{
+    History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, earliest, same_entry,
+};
 use ardia_state::store::ReplaceLibraryOutcome;
 use ardia_state::{BrowserState, ProfileId};
 use serde::Deserialize;
@@ -35,15 +37,13 @@ impl WireHistoryRow {
         if self.u.is_empty() || !is_web_page_url(&self.u) {
             return None;
         }
-        let mut visit_times: Vec<i64> = self
+        let visit_times: Vec<i64> = self
             .v
             .into_iter()
             .filter(|at| at.is_finite() && *at > 0.0)
             .map(|at| at as i64)
             .collect();
-        let over = visit_times.len().saturating_sub(MAX_VISIT_TIMES);
-        visit_times.drain(..over);
-        Some(HistoryEntry {
+        let mut entry = HistoryEntry {
             url: self.u,
             title: self.t,
             favicon: None,
@@ -52,7 +52,10 @@ impl WireHistoryRow {
             }),
             last_visit: visit_times.last().copied().unwrap_or(0),
             visit_times,
-        })
+            earlier_visit: None,
+        };
+        entry.keep_newest_visits();
+        Some(entry)
     }
 }
 
@@ -103,13 +106,13 @@ fn merge_history_entry(existing: &mut HistoryEntry, incoming: HistoryEntry) {
     visit_times.extend(incoming.visit_times);
     visit_times.sort_unstable();
     visit_times.dedup();
-    let over = visit_times.len().saturating_sub(MAX_VISIT_TIMES);
-    visit_times.drain(..over);
+    existing.visit_times = visit_times;
+    existing.earlier_visit = earliest([existing.earlier_visit, incoming.earlier_visit]);
+    existing.keep_newest_visits();
     existing.visits = existing
         .visits
         .max(incoming.visits)
-        .max(u32::try_from(visit_times.len()).unwrap_or(u32::MAX));
-    existing.visit_times = visit_times;
+        .max(u32::try_from(existing.visit_times.len()).unwrap_or(u32::MAX));
     if incoming.last_visit > existing.last_visit {
         existing.url = incoming.url;
         existing.last_visit = incoming.last_visit;
@@ -225,39 +228,45 @@ fn merge_delta(
     Some(built)
 }
 
-#[cfg(test)]
-thread_local! {
-    static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
-}
-
-pub(crate) async fn history_worker<T: Send + 'static>(
-    app: &Weak<AppCoordinator>,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> EngineResult<T> {
-    let (send, receive) = futures::channel::oneshot::channel();
-    let wake = app.clone();
-    #[cfg(test)]
-    let held = HELD_WORK.take();
-    crate::counted::utility_under("ardia-history", crate::counted::token(), move || {
-        #[cfg(test)]
-        if let Some(held) = held {
-            let _ = held.recv();
-        }
-        let _ = send.send(work());
-        if let Some(app) = wake.upgrade() {
-            app.wake();
-        }
-    })
-    .map_err(|error| EngineError::failed(error.to_string()))?;
-    #[cfg(test)]
-    if app.upgrade().is_some_and(|app| !app.has_spawner()) {
-        return futures::executor::block_on(receive).map_err(|_| EngineError::Cancelled);
-    }
-    receive.await.map_err(|_| EngineError::Cancelled)
-}
-
 mod load;
-pub(crate) use load::HistoryLoadState;
+mod worker;
+pub(crate) use worker::history_worker;
+#[cfg(test)]
+pub(crate) use worker::{HELD_WORK, RUNNING_WORK};
+mod range_clears;
+use range_clears::ClearedRange;
+pub(crate) use range_clears::{RangeClears, RunningRangeClear};
+
+pub(crate) type HistoryLoadState = load::HistoryLoadState<Forgotten>;
+
+#[derive(Default)]
+pub(crate) struct Forgotten {
+    pages: HashSet<String>,
+    ranges: Vec<ClearedRange>,
+}
+
+impl Forgotten {
+    fn is_empty(&self) -> bool {
+        self.pages.is_empty() && self.ranges.is_empty()
+    }
+
+    fn leave(self, history: &mut Arc<History>) {
+        if self.is_empty() {
+            return;
+        }
+        let history = Arc::make_mut(history);
+        for url in self.pages {
+            history.remove(&url);
+        }
+        for range in self.ranges {
+            remove_range(history, range);
+        }
+    }
+}
+
+fn remove_range(history: &mut History, (since, until): ClearedRange) -> usize {
+    history.remove_between(since, until.saturating_add(1))
+}
 
 struct HistoryLoad {
     profile: ProfileId,
@@ -358,6 +367,7 @@ impl HistoryLoad {
         mut expected: Option<Arc<History>>,
     ) -> EngineResult<ReplaceLibraryOutcome> {
         for attempt in 0..=1 {
+            self.range_clears_settle(app).await;
             let current = {
                 let Some(app) = app.upgrade().filter(|app| self.current(app)) else {
                     return Ok(ReplaceLibraryOutcome::MissingProfile);
@@ -396,13 +406,11 @@ impl HistoryLoad {
         mut previous: Arc<History>,
         mut expected: Option<Arc<History>>,
     ) -> EngineResult<()> {
-        let mut deleted = HashSet::<String>::new();
+        let mut deleted = Forgotten::default();
         loop {
             let base = expected.clone();
             let (source, built) = history_worker(app, move || {
-                for url in deleted {
-                    Arc::make_mut(&mut previous).remove(&url);
-                }
+                deleted.leave(&mut previous);
                 let built = match base.filter(|h| !h.is_empty()) {
                     None => previous.clone(),
                     Some(base) => Arc::new(History::from_entries(merged_history(
@@ -449,7 +457,7 @@ impl AppCoordinator {
         let Some(load) =
             HistoryLoad::reserve(self, state, profile, |ticket| HistoryLoadState::Carrying {
                 ticket,
-                deleted: HashSet::new(),
+                deleted: Forgotten::default(),
             })
         else {
             return;
@@ -538,18 +546,19 @@ impl AppCoordinator {
         let Some(changes) = event.payload.get("changes").and_then(Value::as_array) else {
             return;
         };
-        let mut reload = false;
+        let mut reports = 0;
         let mut urls = HashSet::<&str>::new();
         for change in changes {
             if change.get("kind").and_then(Value::as_str) != Some("deleted") {
                 continue;
             }
             if change.get("all").and_then(Value::as_bool) == Some(true) {
-                reload = true;
+                reports += 1;
             } else if let Some(rows) = change.get("urls").and_then(Value::as_array) {
                 urls.extend(rows.iter().filter_map(Value::as_str));
             }
         }
+        let reload = reports > 0;
         if !reload && urls.is_empty() {
             return;
         }
@@ -563,27 +572,41 @@ impl AppCoordinator {
                 reload || urls.iter().any(|url| same_entry(page, url))
             });
         }
-        {
+        let engine = state.engine_profile(&owners[0]);
+        let cleared = {
+            let now = self.clock_now();
             let mut bridge = self.bridge.lock();
+            let cleared = bridge.range_clears.claim_all(&engine, reports, now);
             for profile in &owners {
-                if reload
-                    || matches!(
-                        bridge.history_loaded.get(profile),
-                        Some(HistoryLoadState::Pending(_))
-                    )
-                {
-                    bridge.history_loaded.remove(profile);
-                } else if let Some(HistoryLoadState::Carrying { deleted, .. }) =
-                    bridge.history_loaded.get_mut(profile)
-                {
-                    deleted.extend(urls.iter().copied().map(str::to_owned));
+                match (bridge.history_loaded.get_mut(profile), &cleared) {
+                    (Some(HistoryLoadState::Carrying { deleted, .. }), Some(ranges)) => {
+                        let pages = urls.iter().copied().map(str::to_owned);
+                        deleted.pages.extend(pages);
+                        deleted.ranges.extend(ranges);
+                    }
+                    (Some(HistoryLoadState::Pending(_)), _) => {
+                        bridge.history_loaded.remove(profile);
+                    }
+                    (Some(_), _) if reload => {
+                        bridge.history_loaded.remove(profile);
+                    }
+                    _ => {}
                 }
             }
-        }
-        if reload {
-            let engines = owners.iter().map(|profile| state.engine_profile(profile));
-            self.store
-                .commit_histories(|histories| engines.for_each(|engine| histories.wiped(engine)));
+            cleared
+        };
+        match cleared {
+            Some(ranges) if ranges.is_empty() => {}
+            Some(ranges) => self.store.commit_histories(|histories| {
+                histories.forget(engine, |history| {
+                    for range in &ranges {
+                        remove_range(history, *range);
+                    }
+                });
+            }),
+            None => self
+                .store
+                .commit_histories(|histories| histories.wiped(engine)),
         }
         if urls.is_empty() {
             return;
@@ -606,6 +629,7 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_engine::EngineError;
     use ardia_sync::host::MainThread;
     use futures::executor::block_on;
     use serde_json::json;
@@ -822,7 +846,7 @@ mod tests {
             (
                 Some(HistoryLoadState::Carrying {
                     ticket,
-                    deleted: HashSet::new(),
+                    deleted: Forgotten::default(),
                 }),
                 true,
             ),
@@ -1150,6 +1174,30 @@ mod tests {
     }
 
     #[test]
+    fn a_visit_that_the_engine_lists_again_is_cleared_once() {
+        let url = "https://often.example/";
+        let mut history = History::default();
+        for at in 1..=100 {
+            history.record_visit(url, "", None, at);
+        }
+        history.remove_between(75, 101);
+        let visit_times: Vec<i64> = std::iter::once(1).chain(51..=74).collect();
+        let read = HistoryEntry {
+            visits: 25,
+            visit_times,
+            earlier_visit: None,
+            ..history.get(url).unwrap().clone()
+        };
+        let merged = merged_history(vec![read], history.entries());
+        let mut history = History::from_entries(merged);
+        let entry = history.get(url).unwrap();
+        assert_eq!((entry.visits, entry.earlier_visit), (74, Some(1)));
+        assert_eq!(entry.visit_times.first(), Some(&1));
+        history.remove_between(1, 2);
+        assert_eq!(history.get(url).unwrap().visits, 73);
+    }
+
+    #[test]
     fn newer_app_visits_win_the_merge() {
         let engine = vec![HistoryEntry {
             url: "https://a.example/".into(),
@@ -1158,6 +1206,7 @@ mod tests {
             visits: 1,
             last_visit: 10,
             visit_times: vec![10],
+            earlier_visit: None,
         }];
         let kept = vec![HistoryEntry {
             url: "https://a.example/".into(),
@@ -1166,10 +1215,28 @@ mod tests {
             visits: 2,
             last_visit: 20,
             visit_times: vec![10, 20],
+            earlier_visit: None,
         }];
-        let merged = merged_history(engine, &kept);
+        let merged = merged_history(engine.clone(), &kept);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].title, "New");
+
+        let often = |times: std::ops::RangeInclusive<i64>, earlier_visit| HistoryEntry {
+            last_visit: *times.end(),
+            visit_times: times.collect(),
+            earlier_visit,
+            ..engine[0].clone()
+        };
+        for (engine, kept, earlier) in [
+            (often(41..=80, None), often(1..=40, None), Some(1)),
+            (often(41..=80, None), often(60..=80, Some(5)), Some(5)),
+            (often(41..=80, None), often(60..=80, None), None),
+        ] {
+            let merged = merged_history(vec![engine], &[kept]);
+            assert_eq!(merged[0].earlier_visit, earlier);
+            assert_eq!(merged[0].visit_times.last(), Some(&80));
+            assert!(merged[0].visit_times.len() <= MAX_VISIT_TIMES);
+        }
 
         let fragment_newer = vec![HistoryEntry {
             url: "https://example.com/docs#intro".into(),
@@ -1178,6 +1245,7 @@ mod tests {
             visits: 1,
             last_visit: 30,
             visit_times: vec![30],
+            earlier_visit: None,
         }];
         let base_older = vec![HistoryEntry {
             url: "https://example.com/docs".into(),
@@ -1186,6 +1254,7 @@ mod tests {
             visits: 1,
             last_visit: 10,
             visit_times: vec![10],
+            earlier_visit: None,
         }];
         let combined = merged_history(fragment_newer.clone(), &base_older);
         assert_eq!(combined.len(), 1);

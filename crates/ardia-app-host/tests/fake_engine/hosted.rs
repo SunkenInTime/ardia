@@ -610,8 +610,15 @@ mod fake_engine {
         );
         assert_eq!(
             ask(json!({ "question": "holdsTerminate" })),
-            None,
-            "holdsTerminate stays with the quit flow"
+            Some(json!(false)),
+            "no quit is open"
+        );
+        assert_eq!(
+            calls("engine.op")
+                .iter()
+                .any(|call| call.args["op"] == "askBeforeTerminating"),
+            platform::ASKS_BEFORE_ITS_QUITS,
+            "only the Linux engine can ask before a quit it starts"
         );
         eprintln!("fake_engine: questions answered by the app's policy");
 

@@ -42,10 +42,18 @@ fn reads_sidebar_file(plan: &ImportPlan, profile: &ImportBrowserProfile, asks: b
     profile.dia_sidebar && !plan.without_key && !sidebar_kinds(plan, asks).is_empty()
 }
 
+pub(super) fn picked_spaces(plan: &ImportPlan) -> Option<HashSet<&str>> {
+    (plan.spaces_chosen || !plan.spaces.is_empty())
+        .then(|| plan.spaces.iter().map(String::as_str).collect())
+}
+
 fn spaces_wanted(plan: &ImportPlan, all: Vec<SpaceSuggestion>) -> Vec<SpaceSuggestion> {
+    let picked = picked_spaces(plan);
     all.into_iter()
         .filter(|space| {
-            (!plan.spaces_chosen && plan.spaces.is_empty()) || plan.spaces.contains(&space.id)
+            picked
+                .as_ref()
+                .is_none_or(|ids| ids.contains(space.id.as_str()))
         })
         .map(|mut space| {
             if !wants(plan, "pinnedTabs") {
@@ -132,7 +140,7 @@ pub(crate) fn read_plan_patiently(
     unlocked: UnlockedKey,
     patience: &Patience<'_>,
 ) -> Result<Vec<ReadProfile>, String> {
-    let has_app = if plan.source_id == "dia" {
+    let has_app = if plan.source_id == "dia" && !from_app(plan, true).is_empty() {
         patience.part(&patience::PROFILES, |_| {
             crate::app_icons::browser_app_path("dia").is_some()
         })

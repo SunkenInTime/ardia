@@ -67,7 +67,7 @@ class PageLogins(
     private val clock: () -> Long = SystemClock::uptimeMillis,
     private val authenticator: LoginAuthenticator = SystemLoginAuthenticator,
     private val chooser: LoginChooser = DialogLoginChooser,
-    tabId: String? = null,
+    tabId: () -> String? = { null },
     private val worker: (() -> Unit) -> Unit = { Thread(it, "ardia-login-open").start() },
     private val lab: (String) -> Unit = { line -> if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line") },
 ) {

@@ -128,11 +128,12 @@ impl AppCoordinator {
         kept_by: Option<KeptAwake>,
         past_automatic: bool,
     ) {
-        let from_menu = self.bridge.lock().lifecycle.menu_sleeps.settle(
-            tab,
-            kept_by,
-            ardia_state::store::now_ms(),
-        );
+        let from_menu =
+            self.bridge
+                .lock()
+                .lifecycle
+                .menu_sleeps
+                .settle(tab, kept_by, super::lifecycle_now());
         let Some(MenuSleep { consent, .. }) = from_menu else {
             return;
         };

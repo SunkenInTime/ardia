@@ -6,6 +6,7 @@ use super::support::{Browser, activate, advance_frames as frames, send_and_park 
 use crate::msg::{MenuTarget, Msg};
 
 const STEPS: usize = 3;
+const PARTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
@@ -31,6 +32,16 @@ const ALL: [Step; 9] = [
     Step::LeaveWindow,
     Step::Frame,
 ];
+
+fn step_index(code: usize, at: usize) -> usize {
+    code / ALL.len().pow(at as u32) % ALL.len()
+}
+
+fn codes_in(part: usize) -> Vec<usize> {
+    (0..ALL.len().pow(STEPS as u32))
+        .filter(|code| (0..STEPS).map(|at| step_index(*code, at)).sum::<usize>() % PARTS == part)
+        .collect()
+}
 
 fn take(browser: &Browser, cx: &mut TestAppContext, tabs: &[TabId; 2], step: Step) {
     match step {
@@ -88,8 +99,7 @@ fn undo(browser: &Browser, cx: &mut TestAppContext, path: &[Step]) {
     frames(browser, cx, 6);
 }
 
-#[gpui::test]
-fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it(cx: &mut TestAppContext) {
+fn walk(cx: &mut TestAppContext, part: usize) {
     let browser = Browser::open_with(cx, |host| host.enable_viewless_page_slots());
     activate(cx, browser.handle.into());
     let tabs = [
@@ -100,10 +110,8 @@ fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it(cx: &mut TestAppC
     browser.settle_rows(cx);
     undo(&browser, cx, &[]);
     let mut owed = 0;
-    for code in 0..ALL.len().pow(STEPS as u32) {
-        let path: Vec<Step> = (0..STEPS)
-            .map(|at| ALL[code / ALL.len().pow(at as u32) % ALL.len()])
-            .collect();
+    for code in codes_in(part) {
+        let path: Vec<Step> = (0..STEPS).map(|at| ALL[step_index(code, at)]).collect();
         browser.activate_tab(cx, &tabs[1]);
         undo(&browser, cx, &[]);
         let mut asked_before = None;
@@ -127,7 +135,37 @@ fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it(cx: &mut TestAppC
             "the shown page gets the keyboard: {path:?}, asks {asks:?}"
         );
     }
-    assert!(owed > 200, "only {owed} paths owed a page the keyboard");
+    assert!(owed > 66, "only {owed} paths owed a page the keyboard");
+}
+
+#[test]
+fn the_three_parts_walk_every_path_exactly_once() {
+    let parts = [0, 1, 2].map(codes_in);
+    assert_eq!(parts.each_ref().map(Vec::len), [243; PARTS]);
+    let mut walked = parts.concat();
+    walked.sort_unstable();
+    assert_eq!(walked, (0..729).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it_in_the_first_third_of_paths(
+    cx: &mut TestAppContext,
+) {
+    walk(cx, 0);
+}
+
+#[gpui::test]
+fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it_in_the_second_third_of_paths(
+    cx: &mut TestAppContext,
+) {
+    walk(cx, 1);
+}
+
+#[gpui::test]
+fn a_page_switched_to_gets_the_keyboard_once_nothing_covers_it_in_the_last_third_of_paths(
+    cx: &mut TestAppContext,
+) {
+    walk(cx, 2);
 }
 
 #[gpui::test]

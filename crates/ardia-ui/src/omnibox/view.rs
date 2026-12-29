@@ -158,7 +158,7 @@ pub fn url_anchor(c: &Chrome) -> UrlAnchor {
     let mut plan = crate::content::toolbar::plan(
         row,
         (card.w - corner_room).max(0.0),
-        c.layout.frame.radius,
+        c.layout.card_corners().top_right,
         sidebar_toggle,
         casting,
         feed.actions_of(&c.window.profile_id).len(),

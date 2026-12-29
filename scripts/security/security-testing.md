@@ -68,8 +68,8 @@ resolved, and destructured aliases and computed names in these scripts are not g
 
 **Rust in `crates/` (the GPUI port), by pattern**, outside `tests/` folders and `tests.rs` files: per file, a count of
 WebKit script message handlers (`method(userContentController:didReceiveScriptMessage:…)` or the same selector in
-`sel!(…)`), of URL scheme handlers (`webView:startURLSchemeTask:`) and of `ExternalPaths`/`ExternalItems` (files, links
-and text dropped or pasted from another app); a row per `impl Adapter for <Type>` sync adapter; and per area, a count
+`sel!(…)`), of URL scheme handlers (`webView:startURLSchemeTask:`) and of `ExternalPaths`/`ExternalItems` and
+`.on_dropped_files`/`.on_dropped_links`/`.on_dropped_items` (files, links and text dropped or pasted from another app); a row per `impl Adapter for <Type>` sync adapter; and per area, a count
 of the control socket's `MethodSpec` entries in `control_protocol.rs` and its `SocketMethod` table
 entries in `control_ops/` (by the area before the first dot of the method name). Other Rust entry points (plugin channel
 methods, page message kinds inside a handler, Apple Events) need a hand-kept row.

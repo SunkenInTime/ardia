@@ -1,6 +1,7 @@
 mod command_bar;
 mod link_options;
 mod little_ardia;
+mod page_frame;
 
 use crate::host::ProfileFlagKind as Flag;
 use crate::host::UtilityWindowKind;
@@ -162,6 +163,7 @@ pub enum When {
     CompactNewTabCommandBar,
     Minimalism,
     Framed,
+    Frameless,
     NewTabPage,
     RecentTabs,
     NeverCleansUp,
@@ -287,6 +289,7 @@ impl Row {
             | When::CompactNewTabCommandBar
             | When::Minimalism
             | When::Framed
+            | When::Frameless
             | When::NewTabPage
             | When::RecentTabs
             | When::NeverCleansUp
@@ -349,6 +352,7 @@ impl Row {
             }
             When::Minimalism => settings.minimalism_mode,
             When::Framed => !settings.minimalism_mode && !settings.borderless_mode,
+            When::Frameless => settings.minimalism_mode || settings.frameless(),
             When::NewTabPage => {
                 settings.new_tab_opens == NewTabOpens::Page && !settings.minimalism_mode
             }
@@ -1053,14 +1057,9 @@ pub const ROWS: &[Row] = &[
     command_bar::APPEARANCE_NEW_TAB_OPENS,
     command_bar::NEW_TAB_LAYOUT,
     command_bar::SHOW_PINNED,
-    row("appearance.pageFrame", Appearance, "Page frame", "Frame around the page", Control::Custom(C::PageFrame))
-        .says("0 is borderless.")
-        .keys("border borderless edge to edge margin inset padding rounded corners corner radius frame gap full bleed arc compact no borders frameless borderless mode")
-        .when(When::StandardLayout, "Turn off Minimalism mode to use this"),
-    row("appearance.fullScreenFrame", Appearance, "Page frame", "In full screen", Control::Custom(C::FullScreenFrame))
-        .says("Keep the frame, or remove it.")
-        .keys("fullscreen full screen borderless edge to edge zero none frame inset margin zero in full screen auto hide autohide sidebar tabs hidden")
-        .when(When::Framed, "Turn off Minimalism mode and set the page frame above 0"),
+    page_frame::AROUND_THE_PAGE,
+    page_frame::ROUNDED_CORNERS,
+    page_frame::IN_FULL_SCREEN,
     row("appearance.dragWindowFromAnySite", Appearance, "Page frame", "Drag the window from the top of any site", Toggle("dragWindowFromAnySite"))
         .explains("Drag a blank part of a site's own toolbar to move the window. Links, buttons and text work as usual.")
         .keys("drag window move window website header site toolbar top of page title bar reposition")

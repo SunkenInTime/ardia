@@ -34,7 +34,7 @@ with these two lines in film/run.sh, before it packages and films both:
   scripts/agent/film-linux-app before --before "$1" --out target/before
   scripts/agent/film-linux-app after --out target/after
 
-A fix in the Linux engine: start a build of its branch by hand (gh workflow run engine-ci.yml --ref BRANCH, about 3 minutes, kept
+A fix in the Linux engine: start a build of its branch by hand (scripts/agent/start-workflow engine-ci.yml --ref BRANCH, about 3 minutes, kept
 for 3 days), then add --engine and the number of that run to find here and to after on the runner. find checks that the run is
 one of those and prints its engine as another --download. after checks the engine against its checksum and against the engine
 sources of the filmed checkout, and unpacks it to DIR/engine, the folder scripts/linux/package.py takes as --out. An engine

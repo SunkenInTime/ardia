@@ -1,8 +1,10 @@
-use ardia_state::TabId;
+use ardia_state::model::TabLayout;
 use ardia_state::shortcuts::Modifiers;
+use ardia_state::windows::NewTabTarget;
+use ardia_state::{GroupId, TabId};
 use gpui::{App, Context, Window};
 
-use crate::msg::FindMsg;
+use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::overlay_layers::close_extension_popup;
 
@@ -17,6 +19,31 @@ impl BrowserWindowView {
         self.panels_replace_the_popup(window, cx, |view, window, cx| {
             view.carry_out_command(id, shortcut_modifiers, window, cx)
         });
+    }
+
+    pub(super) fn rename_new_group(
+        &mut self,
+        made: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let window_id = self.window_id.as_str();
+        if self.state.tab_layout(window_id) != TabLayout::Sidebar
+            || !self.state.sidebar_shown(window_id)
+        {
+            return;
+        }
+        if self.ui.new_tab_bar_unasked
+            && let Some(NewTabTarget::Into(tab)) = &self.panel.new_tab
+            && self.panel.typed().is_empty()
+            && self
+                .state
+                .group_of(tab.as_str())
+                .is_some_and(|g| g.id == made)
+        {
+            self.close_panel(window, cx);
+        }
+        self.handle(Msg::Rename(Some(RenameTarget::Group(made))), window, cx);
     }
 
     pub(super) fn find_the_selection(

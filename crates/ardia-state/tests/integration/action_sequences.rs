@@ -509,13 +509,9 @@ fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8, pins: bool) -> Optio
         },
         window: group.window_id.clone(),
         order,
-        homes: group
-            .tab_ids
-            .iter()
-            .map(|id| (id.clone(), s.tabs[id].pinned_url.clone()))
-            .collect(),
         moved: group.tab_ids.clone(),
         closed: Vec::new(),
+        keepers: Vec::new(),
         groups: 1,
     })
 }
@@ -1969,7 +1965,7 @@ fn a_pane_whose_pin_was_pinned_again_loses_no_page_however_the_other_pane_closes
         Navigate(175),
         DropIntoSplit(215, 58, 0),
         TearOff(vec![22]),
-        UntidyTabs(1, 0, false),
+        Ungroup(1),
         DeleteProfile(1),
         NewTab(24, false, None, false),
         Unsplit(115),

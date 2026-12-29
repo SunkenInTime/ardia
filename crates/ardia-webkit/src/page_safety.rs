@@ -324,7 +324,7 @@ struct Safety {
     popups: Vec<HeldBlocked>,
     last_popup: u64,
     pending_hsts: Option<(String, String)>,
-    history_generation: u64,
+    history_generation: Option<u64>,
     strict_url: Option<String>,
     pending_block_pages: PendingBlockPages<Retained<WKNavigation>>,
 }
@@ -1887,6 +1887,7 @@ fn provisional_started(delegate: &PageDelegate, web: &WKWebView) {
 }
 
 fn committed(delegate: &PageDelegate, web: &WKWebView) {
+    private_lists::committed(delegate, web);
     page_changed(delegate);
     let item = current_item(web);
     with_safety(delegate, |s| {
@@ -2885,7 +2886,7 @@ pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
     let live = with_page(source, |page| {
         let current = *page.delegate.ivars().profile.borrow() == profile
             && known_safety(&page.delegate, |s| {
-                !s.private && s.history_generation == generation
+                !s.private && s.history_generation == Some(generation)
             })
             .unwrap_or(false);
         current
@@ -2934,7 +2935,6 @@ fn take_copied_history(spec: &PageSpec, restore: bool) -> Option<SavedList> {
 fn history_to_restore(spec: &PageSpec) -> Option<SavedHistory> {
     let restore = spec.history == crate::page::OpeningHistory::Saved && !spec.url.is_empty();
     let copied = take_copied_history(spec, restore);
-    let private = private_lists::take(spec);
     if !restore {
         return None;
     }
@@ -2942,7 +2942,7 @@ fn history_to_restore(spec: &PageSpec) -> Option<SavedHistory> {
     let generation = history_generation(&folder);
     let of_this_page = |(url, _): &SavedList| text::same_page(url, &spec.url);
     let (_, state) = if spec.private {
-        private.filter(of_this_page)?
+        private_lists::get(spec).filter(of_this_page)?
     } else {
         copied
             .filter(of_this_page)
@@ -2982,8 +2982,7 @@ fn live_history(web: &WKWebView) -> Option<SavedList> {
         .absoluteString()
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(interactionState)] };
-    if !responds {
+    if !responds(web, sel!(interactionState)) || !responds(web, sel!(setInteractionState:)) {
         return None;
     }
     let state: Option<Retained<AnyObject>> = unsafe { msg_send![web, interactionState] };
@@ -2996,7 +2995,7 @@ fn live_history(web: &WKWebView) -> Option<SavedList> {
         let pointer: *const c_void = msg_send![&*state, bytes];
         let pointer = pointer.cast::<u8>();
         let length: usize = msg_send![&*state, length];
-        if pointer.is_null() {
+        if pointer.is_null() || length == 0 || url.is_empty() {
             return None;
         }
         Arc::from(std::slice::from_raw_parts(pointer, length))
@@ -3058,8 +3057,8 @@ fn forget_open_history(profile: &str) {
     }
 }
 
-fn open_history(profile: &str) -> u64 {
-    history_folder(profile).map_or(0, |folder| history_generation(&folder))
+fn open_history(profile: &str) -> Option<u64> {
+    history_folder(profile).map(|folder| history_generation(&folder))
 }
 
 fn stamp_history(delegate: &PageDelegate) {
@@ -3241,8 +3240,8 @@ fn write_history(save: HistorySave) -> std::io::Result<bool> {
         body["epoch"] = serde_json::Value::String(epoch);
     }
     let data = serde_json::to_vec(&body)?;
-    if data.len() > 32 * 1024 * 1024 {
-        return Ok(false);
+    if data.len() > saved_lists::MAX_FILE_BYTES {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
     }
     let _ = std::fs::create_dir_all(folder);
     let partial = file.with_extension("partial");
@@ -3271,6 +3270,7 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
     }
     let profile = delegate.ivars().profile.borrow().clone();
     let folder = history_folder(&profile)?;
+    let generation = generation?;
     if generation != history_generation(&folder) {
         return None;
     }
@@ -3875,10 +3875,11 @@ mod history_tests {
             ..save(4, "https://slept.example/huge")
         };
         history_queue().begin_capture();
+        assert!(!huge.fits());
         saved_lists::queue_save(huge);
         assert!(
-            drained().succeeded,
-            "a list too big for a file is no failure"
+            !drained().succeeded,
+            "an oversized snapshot cannot be saved"
         );
         assert!(!file.exists());
         let kept = Some(("https://slept.example/huge".to_owned(), 25 * 1024 * 1024));
@@ -3958,11 +3959,14 @@ mod history_tests {
             ..snapshot(&folder, "https://huge.example/")
         });
         let soon = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        assert!(history_queue().saved_by(soon).succeeded, "it is no failure");
+        assert!(
+            !history_queue().saved_by(soon).succeeded,
+            "the list was never saved"
+        );
         assert!(!folder.join("TAB").exists());
         assert!(
-            saved_lists::again(&folder.join("TAB")).is_some(),
-            "in memory"
+            saved_lists::again(&folder.join("TAB")).is_none(),
+            "terminal captures release their reservation"
         );
         assert!(history_queue().backlog().waiting.is_empty());
     }

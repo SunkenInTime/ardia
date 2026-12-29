@@ -3,77 +3,81 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ardia_engine::{PageHole, Rect};
+use ardia_engine::{PageHole, PageSlot};
 use ardia_state::{TabId, WindowId};
 use gpui::{EntityId, Window};
 
 use crate::UiHost;
 
-type CutPages = (Vec<(TabId, Rect)>, Vec<(TabId, PageHole)>);
+type CutPages = (Vec<(TabId, PageSlot)>, Vec<(TabId, PageHole)>);
 
 const LONGEST_WAIT: u8 = 6;
 const LONGEST_HOLD: u8 = 4;
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Cuts {
     open: CutPages,
-    waiting: Option<Waiting>,
+    waiting: Vec<Waiting>,
     ticking: bool,
     closing: u8,
 }
 
-enum Tick {
-    Idle,
-    Wait,
-    Cut(CutPages),
-}
-
+#[cfg_attr(test, derive(Clone))]
 struct Waiting {
-    pages: CutPages,
+    tab: TabId,
+    hole: PageHole,
+    position: usize,
     frames: u8,
 }
 
-impl Waiting {
-    fn frame_passed(&mut self, on_screen: Option<bool>) -> bool {
-        self.frames = self.frames.saturating_add(1);
-        on_screen != Some(false) || self.frames >= LONGEST_WAIT
-    }
-}
-
 impl Cuts {
-    fn draw(&mut self, frames: Vec<(TabId, Rect)>, holes: Vec<(TabId, PageHole)>) -> bool {
-        let ready: Vec<_> = holes
-            .iter()
-            .filter(|(tab, hole)| !appears(&self.open, tab, hole))
-            .cloned()
-            .collect();
-        let before = self.waiting.take();
-        if ready.len() < holes.len() {
-            self.waiting = Some(Waiting {
-                frames: before.as_ref().map_or(0, |waiting| waiting.frames),
-                pages: (frames.clone(), holes),
-            });
+    fn draw(&mut self, frames: Vec<(TabId, PageSlot)>, holes: Vec<(TabId, PageHole)>) -> bool {
+        let before = std::mem::take(&mut self.waiting);
+        let mut ready = Vec::new();
+        for (position, (tab, hole)) in holes.into_iter().enumerate() {
+            if appears(&self.open, &tab, &hole) {
+                let frames = before
+                    .iter()
+                    .filter(|old| old.tab == tab && meets(&old.hole, &hole))
+                    .map(|old| old.frames)
+                    .min()
+                    .unwrap_or(0);
+                self.waiting.push(Waiting {
+                    tab,
+                    hole,
+                    position,
+                    frames,
+                });
+            } else {
+                ready.push((tab, hole));
+            }
         }
         let drawn = (frames, ready);
         if closes(&self.open, &drawn) {
             self.closing = LONGEST_HOLD;
         }
         self.open = drawn;
-        self.waiting.is_some() && !std::mem::replace(&mut self.ticking, true)
+        !self.waiting.is_empty() && !std::mem::replace(&mut self.ticking, true)
     }
 
-    fn tick(&mut self, on_screen: Option<bool>) -> Tick {
-        if let Some(waiting) = &mut self.waiting
-            && !waiting.frame_passed(on_screen)
-        {
-            return Tick::Wait;
-        }
-        self.ticking = false;
-        let Some(waiting) = self.waiting.take() else {
-            return Tick::Idle;
-        };
-        self.open = waiting.pages;
-        Tick::Cut(self.open.clone())
+    fn tick(&mut self, on_screen: Option<bool>) -> Option<CutPages> {
+        let mut skipped = 0;
+        let previous = self.open.1.len();
+        self.waiting.retain_mut(|waiting| {
+            waiting.frames += 1;
+            if on_screen == Some(false) && waiting.frames < LONGEST_WAIT {
+                skipped += 1;
+                return true;
+            }
+            self.open.1.insert(
+                waiting.position - skipped,
+                (waiting.tab.clone(), waiting.hole),
+            );
+            false
+        });
+        self.ticking = !self.waiting.is_empty();
+        (self.open.1.len() != previous).then(|| self.open.clone())
     }
 
     fn holds(&mut self, drawn: Option<CutPages>, closed: impl FnOnce() -> bool) -> bool {
@@ -99,7 +103,7 @@ crate::window::forget::window_state! {
 pub(super) fn send(
     host: &Arc<dyn UiHost>,
     id: WindowId,
-    frames: Vec<(TabId, Rect)>,
+    frames: Vec<(TabId, PageSlot)>,
     holes: Vec<(TabId, PageHole)>,
     window: &Window,
 ) {
@@ -124,14 +128,15 @@ pub(super) fn send(
 fn cut_once_drawn(host: Arc<dyn UiHost>, id: WindowId, window: &Window) {
     window.on_next_frame(move |window, _| {
         let on_screen = window.frame_on_screen();
-        let tick = CUTS.with_borrow_mut(|cuts| {
+        let (cut, again) = CUTS.with_borrow_mut(|cuts| {
             cuts.get_mut(&id)
-                .map_or(Tick::Idle, |cuts| cuts.tick(on_screen))
+                .map_or((None, false), |cuts| (cuts.tick(on_screen), cuts.ticking))
         });
-        match tick {
-            Tick::Cut((frames, holes)) => host.page_slots(id, frames, holes),
-            Tick::Wait => cut_once_drawn(host, id, window),
-            Tick::Idle => {}
+        if let Some((frames, holes)) = cut {
+            host.page_slots(id.clone(), frames, holes);
+        }
+        if again {
+            cut_once_drawn(host, id, window);
         }
     });
 }
@@ -216,7 +221,7 @@ pub(super) fn shade_id(tab: &TabId) -> u64 {
 }
 
 pub(super) fn holes_by_tab(
-    frames: &[(TabId, Rect)],
+    frames: &[(TabId, PageSlot)],
     holes: &[(usize, PageHole)],
 ) -> Vec<(TabId, PageHole)> {
     holes
@@ -230,19 +235,18 @@ pub(super) fn holes_by_tab(
         .collect()
 }
 
-fn meets_any(holes: &[(TabId, PageHole)], tab: &TabId, hole: &PageHole) -> bool {
-    let a = &hole.frame;
-    holes.iter().any(|(cut, known)| {
-        let b = &known.frame;
-        cut == tab
-            && a.x < b.x + b.width
-            && b.x < a.x + a.width
-            && a.y < b.y + b.height
-            && b.y < a.y + a.height
-    })
+fn meets(a: &PageHole, b: &PageHole) -> bool {
+    let (a, b) = (&a.frame, &b.frame);
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
-fn shows(frames: &[(TabId, Rect)], tab: &TabId) -> bool {
+fn meets_any(holes: &[(TabId, PageHole)], tab: &TabId, hole: &PageHole) -> bool {
+    holes
+        .iter()
+        .any(|(cut, known)| cut == tab && meets(known, hole))
+}
+
+fn shows(frames: &[(TabId, PageSlot)], tab: &TabId) -> bool {
     frames.iter().any(|(shown, _)| shown == tab)
 }
 
@@ -258,6 +262,7 @@ fn closes((_, open): &CutPages, (frames, holes): &CutPages) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_engine::Rect;
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     enum Shown {
@@ -455,97 +460,183 @@ mod tests {
         );
     }
 
+    fn overlay_pages(positions: [Option<bool>; 2]) -> CutPages {
+        let tab = TabId::new("a");
+        let page = vec![(tab.clone(), Rect::new(0.0, 0.0, 800.0, 600.0).into())];
+        let holes = positions
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, moved)| {
+                let x = if index == 0 { 0.0 } else { 300.0 };
+                let rect = if moved? {
+                    Rect::new(x + 60.0, 15.0, 130.0, 60.0)
+                } else {
+                    Rect::new(x, 10.0, 100.0, 50.0)
+                };
+                Some((tab.clone(), PageHole::new(rect, 4.0)))
+            })
+            .collect();
+        (page, holes)
+    }
+
+    #[test]
+    fn a_disjoint_overlay_gets_its_own_full_wait() {
+        for first in [None, Some(true)] {
+            let mut cuts = Cuts {
+                open: overlay_pages([None, None]),
+                ..Cuts::default()
+            };
+            let (frames, holes) = overlay_pages([Some(false), None]);
+            assert!(cuts.draw(frames, holes));
+            for _ in 1..LONGEST_WAIT {
+                assert!(cuts.tick(Some(false)).is_none());
+            }
+            let (frames, holes) = overlay_pages([first, Some(false)]);
+            assert!(!cuts.draw(frames, holes));
+            for _ in 1..LONGEST_WAIT {
+                let _ = cuts.tick(Some(false));
+                assert_eq!(cuts.open, overlay_pages([first, None]));
+                assert!(cuts.ticking);
+            }
+            assert_eq!(
+                cuts.tick(Some(false)),
+                Some(overlay_pages([first, Some(false)]))
+            );
+            assert!(!cuts.ticking);
+        }
+    }
+
+    #[test]
+    fn matching_bounds_on_another_tab_do_not_inherit_a_wait() {
+        let (mut pages, holes) = overlay_pages([Some(false), None]);
+        let other = TabId::new("b");
+        pages.push((other.clone(), pages[0].1));
+        let mut cuts = Cuts::default();
+        cuts.draw(pages.clone(), Vec::new());
+        cuts.draw(pages.clone(), holes.clone());
+        for _ in 1..LONGEST_WAIT {
+            assert!(cuts.tick(Some(false)).is_none());
+        }
+        cuts.draw(pages, vec![(other, holes[0].1)]);
+        assert!(cuts.tick(Some(false)).is_none());
+        assert!(cuts.open.1.is_empty());
+    }
+
     #[test]
     fn every_order_of_drawing_opening_and_closing_keeps_the_page_covered() {
         #[derive(Clone, Copy, Debug)]
         enum Step {
-            Draw(u8),
+            Draw([Option<bool>; 2]),
             Frame(bool),
         }
-        let steps: Vec<Step> = (0..4)
-            .map(Step::Draw)
-            .chain([false, true].map(Step::Frame))
-            .collect();
-        let tab = TabId::new("a");
-        let page = vec![(tab.clone(), Rect::new(0.0, 0.0, 800.0, 600.0))];
-        let pages = |overlays: u8| -> CutPages {
-            let at = |x: u8| Rect::new(f64::from(x) * 300.0, 10.0, 100.0, 50.0);
-            let holes = (0..2)
-                .filter(|x| overlays & (1 << x) != 0)
-                .map(|x| (tab.clone(), PageHole::new(at(x), 4.0)))
-                .collect();
-            (page.clone(), holes)
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        struct Model {
+            positions: [Option<bool>; 2],
+            ages: [u8; 2],
+            ticking: bool,
+        }
+
+        impl Model {
+            fn ready(self) -> CutPages {
+                overlay_pages(std::array::from_fn(|i| {
+                    self.positions[i].filter(|_| self.ages[i] == LONGEST_WAIT)
+                }))
+            }
+
+            fn pending(self) -> bool {
+                (0..2).any(|i| self.positions[i].is_some() && self.ages[i] < LONGEST_WAIT)
+            }
+        }
+
+        let positions = [None, Some(false), Some(true)];
+        let mut steps = vec![Step::Frame(false), Step::Frame(true)];
+        for a in positions {
+            for b in positions {
+                steps.push(Step::Draw([a, b]));
+            }
+        }
+        let initial = Model::default();
+        let cuts = Cuts {
+            open: initial.ready(),
+            ..Cuts::default()
         };
-        let overlays = |(_, holes): &CutPages| -> u8 {
-            holes
-                .iter()
-                .map(|(_, hole)| if hole.frame.x < 100.0 { 1 } else { 2 })
-                .sum()
-        };
-        const LENGTH: u32 = 7;
-        for order in 0..steps.len().pow(LENGTH) {
-            let mut cuts = Cuts {
-                open: pages(0),
-                ..Cuts::default()
-            };
-            let mut drawn = 0;
-            let mut chains = 0;
-            let mut seen = [0u8; 2];
-            let mut left = order;
-            for _ in 0..LENGTH {
-                let step = steps[left % steps.len()];
-                left /= steps.len();
-                let open = overlays(&cuts.open);
+        let mut seen = HashSet::from([initial]);
+        let mut todo = vec![(initial, cuts)];
+        while let Some((from, cuts)) = todo.pop() {
+            for &step in &steps {
+                let mut cuts = cuts.clone();
+                let mut next = from;
                 match step {
-                    Step::Draw(next) => {
-                        let held = cuts.holds(Some(pages(next)), || true);
-                        assert_eq!(held, open & !next != 0, "{order}: {step:?} from {open}");
-                        let (frames, holes) = pages(next);
-                        chains += u8::from(cuts.draw(frames, holes));
-                        assert!(chains <= 1, "{order}: two waits count one frame twice");
-                        assert!(
-                            cuts.waiting.is_none() || chains == 1,
-                            "{order}: no wait runs"
+                    Step::Draw(positions) => {
+                        let pages = overlay_pages(positions);
+                        let closes =
+                            (0..2).any(|i| from.ages[i] == LONGEST_WAIT && positions[i].is_none());
+                        assert_eq!(cuts.holds(Some(pages.clone()), || true), closes);
+                        next.positions = positions;
+                        for (i, position) in positions.iter().enumerate() {
+                            if position.is_none() {
+                                next.ages[i] = 0;
+                            }
+                        }
+                        let starts = cuts.draw(pages.0, pages.1);
+                        assert_eq!(starts, next.pending() && !from.ticking, "{from:?} {step:?}");
+                        next.ticking |= next.pending();
+                    }
+                    Step::Frame(shown) if from.ticking => {
+                        for (i, age) in next.ages.iter_mut().enumerate() {
+                            if from.positions[i].is_some() {
+                                *age = if shown {
+                                    LONGEST_WAIT
+                                } else {
+                                    (*age + 1).min(LONGEST_WAIT)
+                                };
+                            }
+                        }
+                        next.ticking = next.pending();
+                        let update = (next.ready() != from.ready()).then(|| next.ready());
+                        assert_eq!(cuts.tick(Some(shown)), update, "{from:?} {step:?}");
+                    }
+                    Step::Frame(_) => continue,
+                }
+                assert_eq!(cuts.ticking, next.ticking, "{from:?} {step:?}");
+                assert_eq!(cuts.open, next.ready(), "{from:?} {step:?}");
+                let mut waiting = cuts.waiting.iter();
+                let (_, holes) = overlay_pages(next.positions);
+                let ages = next
+                    .ages
+                    .into_iter()
+                    .zip(next.positions)
+                    .filter_map(|(age, position)| position.map(|_| age));
+                for (position, ((tab, hole), age)) in holes.into_iter().zip(ages).enumerate() {
+                    if age < LONGEST_WAIT {
+                        let pending = waiting.next().expect("each pending overlay keeps a wait");
+                        assert_eq!(
+                            (&pending.tab, pending.hole, pending.position, pending.frames),
+                            (&tab, hole, position, age),
+                            "{from:?} {step:?}"
                         );
-                        let kept = overlays(&cuts.open);
-                        assert_eq!(kept, open & next, "{order}: only known holes stay");
-                        for (x, seen) in seen.iter_mut().enumerate() {
-                            if next & !drawn & (1 << x) != 0 {
-                                *seen = 0;
-                            }
-                        }
-                        drawn = next;
                     }
-                    Step::Frame(on_screen) => {
-                        for seen in &mut seen {
-                            *seen += u8::from(on_screen);
-                        }
-                        let waited = cuts.waiting.as_ref().map(|waiting| waiting.frames + 1);
-                        if chains == 1 {
-                            match cuts.tick(Some(on_screen)) {
-                                Tick::Wait => {}
-                                Tick::Idle | Tick::Cut(_) => chains = 0,
-                            }
-                        }
-                        let cut = overlays(&cuts.open);
-                        if cuts.waiting.is_none() {
-                            assert_eq!(cut, drawn, "{order}: the newest overlays are cut");
-                        }
-                        let capped = waited.is_some_and(|frames| frames >= LONGEST_WAIT);
-                        for (x, seen) in seen.iter().enumerate() {
-                            let opened = cut & !open & (1 << x) != 0;
-                            assert!(!opened || capped || *seen > 0, "{order}: cut too early");
-                        }
-                    }
+                }
+                assert!(waiting.next().is_none());
+                if seen.insert(next) {
+                    todo.push((next, cuts));
                 }
             }
         }
+        let per_overlay = 1 + 2 * (usize::from(LONGEST_WAIT) + 1);
+        let cancelled_callbacks = seen
+            .iter()
+            .filter(|state| state.ticking && !state.pending())
+            .count();
+        assert_eq!(cancelled_callbacks, 5);
+        assert_eq!(seen.len(), per_overlay.pow(2) + cancelled_callbacks);
     }
 
     #[test]
     fn a_frame_without_a_closed_overlay_is_held_until_the_page_covers_its_hole() {
         let tab = TabId::new("a");
-        let page = vec![(tab.clone(), Rect::new(0.0, 0.0, 800.0, 600.0))];
+        let page = vec![(tab.clone(), Rect::new(0.0, 0.0, 800.0, 600.0).into())];
         let hole = PageHole::new(Rect::new(0.0, 10.0, 100.0, 50.0), 4.0);
         let open = (page.clone(), vec![(tab, hole)]);
         let mut cuts = Cuts {
@@ -590,7 +681,7 @@ mod tests {
         let shown = |holes: &[f64]| -> CutPages {
             let frame = Rect::new(0.0, 0.0, 800.0, 600.0);
             let holes = holes.iter().map(|x| (tab("a"), hole(*x))).collect();
-            (vec![(tab("a"), frame)], holes)
+            (vec![(tab("a"), frame.into())], holes)
         };
         assert!(appears(&shown(&[]), &tab("a"), &hole(0.0)));
         assert!(appears(&shown(&[300.0]), &tab("a"), &hole(0.0)));

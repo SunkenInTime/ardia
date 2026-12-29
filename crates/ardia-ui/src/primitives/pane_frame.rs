@@ -7,6 +7,7 @@ pub struct PaneFrame {
     window_edge_radius: f32,
     pub framed: bool,
     radius: f32,
+    layout: ChromeLayout,
 }
 
 impl PaneFrame {
@@ -17,18 +18,35 @@ impl PaneFrame {
             window_edge_radius: layout.window_edge_radius,
             framed: layout.frame.inset > 0.0,
             radius: layout.page_corner_radius(),
+            layout: *layout,
         }
     }
 
     pub fn corners(self, area: Rect, rect: Rect, outset: f32) -> gpui::Corners<f32> {
-        pane_corners(
-            Rect::new(area.x + rect.x, area.y + rect.y, rect.w, rect.h),
+        let in_window = Rect::new(area.x + rect.x, area.y + rect.y, rect.w, rect.h);
+        let corners = pane_corners(
+            in_window,
             self.viewport,
             self.window_edge_radius,
             self.framed,
             self.radius,
             outset,
-        )
+        );
+        if self.framed {
+            return corners;
+        }
+        let card = self.layout.card;
+        let beside_sidebar = self.layout.corners_in_card(Rect {
+            x: in_window.x - card.x,
+            y: in_window.y - card.y,
+            ..rect
+        });
+        gpui::Corners {
+            top_left: corners.top_left.max(beside_sidebar.top_left),
+            top_right: corners.top_right.max(beside_sidebar.top_right),
+            bottom_left: corners.bottom_left.max(beside_sidebar.bottom_left),
+            bottom_right: corners.bottom_right.max(beside_sidebar.bottom_right),
+        }
     }
 }
 

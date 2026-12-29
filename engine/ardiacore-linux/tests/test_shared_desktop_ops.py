@@ -27,7 +27,7 @@ class SharedDesktopOpsWiringTests(unittest.TestCase):
         for expected in (
             'hooks.core = &core_;',
             '&LinuxAppHost::ExistingBrowserIn',
-            '&LinuxAppHost::NewPage',
+            '&LinuxAppHost::NewHistoryPage',
             '&LinuxAppHost::CloseNewPage',
             '&LinuxAppHost::AttachTab',
             'extension_views_.contains(key)',

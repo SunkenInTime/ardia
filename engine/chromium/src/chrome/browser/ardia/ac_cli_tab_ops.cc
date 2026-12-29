@@ -66,6 +66,13 @@ void TabOp::DidFinishNavigation(content::NavigationHandle* navigation) {
             0) {
       model_document_changed_ = true;
     }
+    if (pressing_ && !args_.force && frame &&
+        frame->GetDevToolsFrameToken().ToString() == first_hit_frame_) {
+      first_document_left_ = true;
+      if (repeating_) {
+        return StopRepeat();
+      }
+    }
     if (!pressing_ && navigation->IsInPrimaryMainFrame()) {
       Fail("the page navigated before Ardia finished reading it");
     }
@@ -181,6 +188,9 @@ void TabOp::GotModel(base::expected<PageModel, std::string> model) {
   if (rechecking_) {
     return Recheck();
   }
+  if (repeating_) {
+    return RepeatRead();
+  }
   Proceed();
 }
 
@@ -282,7 +292,9 @@ void TabOp::OcclusionHit(int item, int hit) {
 
 void TabOp::HitAt(gfx::PointF point, int target, HitDone done) {
   hits_.Use(probe_.get(), &*model_);
-  hits_.HitAt(point, target, std::move(done));
+  hits_.HitAt(point, target, std::move(done),
+              args_.kind == TabOpKind::kHitTest ||
+                  args_.kind == TabOpKind::kClick);
 }
 
 bool TabOp::RetakeIfStale() {

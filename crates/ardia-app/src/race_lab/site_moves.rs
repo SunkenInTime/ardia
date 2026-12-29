@@ -43,7 +43,6 @@ struct WebKitOffered(#[allow(dead_code)] parking_lot::MutexGuard<'static, ()>);
 impl Drop for WebKitOffered {
     fn drop(&mut self) {
         set_offers_webkit(false);
-        crate::webkit::telemetry::set_allowed(false);
     }
 }
 
@@ -64,7 +63,6 @@ fn webkit_lab(settings: Value) -> (WebKitOffered, Lab) {
         patch,
         from_sync: false,
     });
-    crate::webkit::telemetry::set_allowed(true);
     lab.settle();
     (offered, lab)
 }
@@ -1439,7 +1437,7 @@ fn the_element_picker_script_reaches_the_page_through_the_shared_evaluator() {
     lab.engine
         .set_evaluator(|_, code| Ok(bridged(code, r#""picked""#)));
     let live = lab.app.engine_tab(&run.tab).expect("a Chromium page");
-    let keys = crate::content_blocker::scripts::PickerKeys::new();
+    let keys = crate::content_blocker::scripts::PickerKeys::new().expect("picker keys");
     let call = crate::content_blocker::scripts::picker_call(
         &keys,
         crate::content_blocker::scripts::PickerOp::Start,

@@ -1,4 +1,5 @@
-import { calm, whenSeen } from "../features/spring";
+import { whenSeen } from "../features/spring.ts";
+import { reduced } from "./motion.ts";
 
 const hopTime = 620;
 
@@ -37,16 +38,16 @@ export function launches(root: HTMLElement) {
     hop?.effect?.updateTiming({ iterations: Math.floor(Number(hop.currentTime) / hopTime) + 1 });
   };
 
-  const shut = () => {
+  const reset = (shut: boolean) => {
     timers.forEach(clearTimeout);
     timers = [];
     for (const display of displays) {
       bounces.get(display)?.cancel();
-      display.setAttribute("data-shut", "");
+      display.toggleAttribute("data-shut", shut);
     }
+    bounces.clear();
   };
   const open = (after: number) => {
-    timers.forEach(clearTimeout);
     timers = [
       window.setTimeout(() => displays.forEach(bounce), after),
       ...displays.map((display) =>
@@ -58,16 +59,23 @@ export function launches(root: HTMLElement) {
     ];
   };
 
-  if (!calm()) {
-    shut();
+  if (!reduced.matches) {
+    reset(true);
     for (const stick of sticks) stick.setAttribute("data-empty", "");
-    whenSeen(displays[0], () => open(350));
+    whenSeen(displays[0], () => {
+      if (!reduced.matches && displays[0].hasAttribute("data-shut") && !timers.length) open(350);
+    });
     for (const stick of sticks) onceShown(stick, () => stick.removeAttribute("data-empty"));
   }
+  reduced.addEventListener("change", () => {
+    if (!reduced.matches) return;
+    reset(false);
+    for (const stick of sticks) stick.removeAttribute("data-empty");
+  });
   return {
     replay() {
-      if (calm()) return;
-      shut();
+      if (reduced.matches) return;
+      reset(true);
       open(260);
     },
   };

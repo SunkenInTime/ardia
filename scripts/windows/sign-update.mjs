@@ -213,7 +213,8 @@ async function main() {
     options = parseArguments(process.argv.slice(2));
   } catch (error) {
     console.error(`sign-update.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
@@ -232,7 +233,7 @@ async function main() {
     console.log(written.signaturePath);
   } catch (error) {
     console.error(`sign-update.mjs: ${error.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

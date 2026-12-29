@@ -16,8 +16,8 @@ use gpui::{
 
 use super::fit::{self, ItemHit, Spot, ZoneItem};
 use super::{
-    BarCtx, BarDrag, FOLDER_MANY, MenuListCache, Panel, chip_icon, measure, open_bookmark_url,
-    open_mode_for, panel_key,
+    BarCtx, BarDrag, FOLDER_MANY, MenuListCache, OutsideDrop as _, Panel, chip_icon, has_web_link,
+    measure, open_bookmark_url, open_mode_for, panel_key,
 };
 use crate::pages::bookmarks::edits;
 use crate::pages::bookmarks::open::OpenAll;
@@ -890,7 +890,7 @@ pub fn render_panels(
                         .on_drop::<BarDrag>(move |drag, _, cx| {
                             super::drop_bookmark(&dropper, &drag.id, cx)
                         })
-                        .on_drop::<gpui::ExternalItems>(move |items, _, cx| {
+                        .on_dropped_items(has_web_link, move |items, _, cx| {
                             super::drop_links(&link_dropper, items, cx)
                         })
                         .child(

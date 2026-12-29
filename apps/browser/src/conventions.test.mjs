@@ -27,7 +27,7 @@ import {
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 import { unusedScripts } from "../scripts/conventions/unusedScripts.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "process-exit", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
@@ -86,6 +86,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
   const n = src.length;
   const comments = [];
   const strings = [];
+  const regexes = [];
   let i = 0;
   let regexOk = true;
 
@@ -187,7 +188,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
     i += src.startsWith(close, i) ? close.length : 1;
   };
   const regex = () => {
-    i++;
+    const start = i++;
     let inClass = false;
     while (i < n && src[i] !== "\n") {
       const c = src[i];
@@ -201,6 +202,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
       else if (c === "/" && !inClass) break;
     }
     while (i < n && /[a-z]/.test(src[i])) i++;
+    regexes.push([start, i]);
   };
   const code = (closer) => {
     let depth = 0;
@@ -284,7 +286,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
     const text = withoutHoles(src, s).replace(/\\([\s\S])/g, (_, ch) => (ch === "\\" ? "  " : ` ${ch}`));
     for (const [start, end] of scanSource(text, "js", true).stray) stray.push([s.start + start, s.start + end]);
   }
-  return { comments, strings, stray, codeAndStrings };
+  return { comments, strings, regexes, stray, codeAndStrings };
 }
 
 function closesJsxTag(src, slash) {
@@ -413,7 +415,7 @@ function scanFile(src, lang, { embedded = false, codeInStrings = true, helpPrint
     const scanned = scanSource(src, lang, false, codeInStrings);
     const code = blank(scanned.codeAndStrings, scanned.strings.flatMap(stringContentRanges));
     const exempt = embedded ? () => false : helpExempt(lang, src, scanned, helpPrinters);
-    return { ...scanned, stray: scanned.stray.filter((range) => !exempt(range)), code, parts: [{ lang, src, code, codeAndStrings: scanned.codeAndStrings, strings: scanned.strings }] };
+    return { ...scanned, stray: scanned.stray.filter((range) => !exempt(range)), code, parts: [{ lang, src, code, codeAndStrings: scanned.codeAndStrings, strings: scanned.strings, regexes: scanned.regexes }] };
   }
   const isMarkup = lang === "html" || lang === "astro" || lang === "xml";
   const scanned = isMarkup ? scanMarkup(src, lang) : lang === "yaml" ? scanYaml(src, { executable: EXECUTABLE_YAML.test(path) }) : HASH_SCANNERS[lang](src);
@@ -468,6 +470,19 @@ function countInShell(part, count, depth = 0) {
   return found;
 }
 
+const ENDS_WHAT_KEEPS_RUNNING = "scripts/lib/end-soon.mjs";
+const processExits = ({ code, regexes }) => [...blank(code, regexes).matchAll(/(?<![\w$.])process\s*\.\s*exit\s*\(/g)].length;
+
+const NODE_EVAL = /(?:\bnode|\$\{?\w+\}?)"?(?:[ \t]+-[^\s'"]+)*?[ \t]+(?:-e|--eval|-p|-pe|--print)[ \t]+(?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")/g;
+const NODE_HEREDOC = /\bnode\b[^\n]*<<-?[ \t]*(["']?)(\w+)\1[^\n]*\n([\s\S]*?)\n[ \t]*\2\b/g;
+
+function nodeCodeInShell(text) {
+  return [
+    ...[...text.matchAll(NODE_EVAL)].map(([, plain, quoted]) => plain ?? quoted.replace(/\\(["$`\\])/g, "$1")),
+    ...[...text.matchAll(NODE_HEREDOC)].map((match) => match[3]),
+  ];
+}
+
 function houseRules(path, src, lang, parts, add, markers) {
   if (CHECKER_FILES.has(path)) return;
   if (!NO_SLEEP_RULE.test(path)) {
@@ -487,6 +502,12 @@ function houseRules(path, src, lang, parts, add, markers) {
       if (part.lang !== "js") continue;
       add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
       add("exit-output", path, jsOutputReadAtExit(part.code, part.codeAndStrings));
+    }
+  }
+  if (!TEST_FILE.test(path) && path !== ENDS_WHAT_KEEPS_RUNNING) {
+    for (const part of parts) {
+      if (part.lang === "js") add("process-exit", path, processExits(part));
+      if (part.lang === "shell") for (const text of nodeCodeInShell(part.codeAndStrings)) add("process-exit", path, processExits(scanFile(text, "js", { embedded: true })));
     }
   }
   for (const part of parts) {
@@ -914,6 +935,33 @@ if (ARGS.includes("--expired")) {
     assert.equal(early('await once(other, "exit");\n  await finished(child);'), 0);
     assert.equal(early('await once(child, "exit");', "scripts/ci/hello.test.mjs", "() => armed()"), 0);
     assert.equal(early('await once(child, "exit");', "scripts/ci/hello.mjs"), 0);
+  });
+  test("process.exit counts outside tests, since it can freeze Node 24 for good (#19083)", () => {
+    const exits = (path, body) => violationsOf(path, body)["process-exit"] ?? 0;
+    assert.equal(exits("scripts/hello.mjs", "if (bad) process.exit(1);\nprocess . exit();\n"), 2);
+    assert.equal(exits("apps/bot/src/hello.ts", "process.exit(0);\n"), 1);
+    assert.equal(exits("scripts/hello.mjs", 'process.exitCode = 1;\nprocess.on("exit", done);\nconst text = "process.exit(1)";\nconst matcher = /process.exit(1)/;\nmy.process.exit(1);\n'), 0);
+    assert.equal(exits("scripts/hello.mjs", "if (/^a$/.test(b)) process.exit(1);\n"), 1);
+    assert.equal(exits("scripts/hello.test.mjs", "process.exit(0);\n"), 0);
+    assert.equal(exits(ENDS_WHAT_KEEPS_RUNNING, "process.exit(0);\n"), 0);
+    const shell = (body) => exits("scripts/hello.sh", `${body}\n`);
+    for (const body of [
+      "node -e 'if (bad) process.exit(1);' <in",
+      'node --no-warnings --eval "process.exit(\\"$a\\" ? 0 : 1)"',
+      '"$node" -p "process.exit(1)"',
+      "node --input-type=module - <<'JS'\nprocess.exit(1);\nJS",
+      "cat <<'BASH'\nnode -e 'process.exit(1)'\nBASH",
+    ]) assert.equal(shell(body), 1, body);
+    for (const body of [
+      "# node -e 'process.exit(1)'",
+      "printf '%s\\n' 'process.exit(1)'",
+      "node -e 'console.log(\"process.exit(1)\")'",
+      'node -e "console.log(\\"process.exit(1)\\")"',
+      "node -e 'const a = /process.exit(1)/;'",
+      "grep -e 'process.exit(1)' a",
+      "node -e 'process.exitCode = 1'",
+    ]) assert.equal(shell(body), 0, body);
+    assert.equal(exits(".github/workflows/hello.yml", 'jobs:\n  a:\n    steps:\n      - run: node -e "process.exit(1)"\n'), 1);
   });
   test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {
     const locks = (src) => violationsOf("scripts/hello.sh", `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
@@ -1743,6 +1791,16 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(twinsWith("scripts/c/run.test.sh", '"$here/tool.sh"'), [], "a folder known only at run time could be either");
     const files = [...new Set(git(["ls-files", "-z"]).toString().split("\0"))].filter((path) => path && existsSync(REPO + path) && lstatSync(REPO + path).isFile());
     assert.deepEqual(unusedScripts(files, (path) => readFileSync(REPO + path, "utf8")), [], "nothing in the repository names these: delete them, or say in a guide or README when to run them");
+  });
+  test("job logs are fetched with --allow-escape-sequences, because gh api prints nothing for a log with colours (#18988)", () => {
+    const silent = (line) => /actions\/jobs\/[^\s"'`]*\/logs\b/.test(line) && !line.includes("--allow-escape-sequences");
+    assert.ok(silent("gh api repos/o/r/actions/jobs/$id/logs 2>/dev/null"));
+    assert.ok(!silent("gh api --allow-escape-sequences repos/o/r/actions/jobs/$id/logs"));
+    const kept = /(?:\.test|-fixtures)\.mjs$/;
+    const paths = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "scripts", ".github", ".agents", "tools", "spec", "AGENTS.md"]).toString().split("\0");
+    const files = [...new Set(paths)].filter((path) => path && !kept.test(path) && existsSync(REPO + path) && lstatSync(REPO + path).isFile());
+    const found = files.flatMap((path) => readFileSync(REPO + path, "utf8").split("\n").flatMap((line, at) => (silent(line) ? [`${path}:${at + 1}`] : [])));
+    assert.deepEqual(found, [], "read a job log with scripts/agent/ci-status --job-log <job>");
   });
   test("NOTICE names existing repository paths, a wrapped one included", () => {
     const asDoc = (text) => ["NOTICE", text.replaceAll("`", "").replace(/\/\n\s+(\S+)/g, "/$1\n").replace(/^.+$/gm, "`$&`")];

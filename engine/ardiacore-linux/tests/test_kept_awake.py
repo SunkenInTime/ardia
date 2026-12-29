@@ -473,6 +473,27 @@ class KeptAwakeTests(unittest.TestCase):
                 started = caller.read_text()
                 self.assertRegex(started[started.index(start) if start else 0:], rf'\n  (\w+::)?{install}\(\);\n')
 
+    def test_desktop_discard_vetoes_cover_the_same_work(self):
+        mac = (ROOT.parent / 'ardiacore/src/ardia/core/ac_discard_veto.mm').read_text()
+        linux = (LINUX / 'ac_linux_kept_awake.cc').read_text()
+        windows = (WINDOWS / 'ardia/win/kept_pages.cc').read_text()
+        for platform, source in [('Mac', mac), ('Linux', linux), ('Windows', windows)]:
+            with self.subTest(platform=platform):
+                for signal in ('HadUserActivation', 'GetMainFrameNodes', 'GetChildFrameNodes',
+                               'UsesWebRTC', 'ArdiaFrameHasLiveConnection', 'ForEachRenderFrameHost',
+                               'IsHoldingWebLock', 'IsHoldingBlockingIndexedDBLock'):
+                    self.assertIn(signal + '(', source)
+        common = {'PostedDocument', 'BeforeUnload', 'Download', 'LiveConnection', 'WebLock', 'IndexedDBLock'}
+        self.assertEqual(set(re.findall(r'vetoes\.push_back\(DiscardVeto::k(\w+)\)', mac)),
+                         common | {'CliHold', 'LiveWebRTC'})
+        linux_codes = (LINUX / 'ac_linux_tab_sleep.cc').read_text()
+        self.assertEqual(set(re.findall(r'codes\.push_back\(kLinuxKeptBy(\w+)\)', linux_codes)),
+                         common | {'CliHold'})
+        aliases = {'AnswersForm': 'PostedDocument', 'UnsavedAfterUse': 'BeforeUnload', 'RunsDownload': 'Download',
+                   'HoldsWebLock': 'WebLock', 'HoldsBlockingIndexedDBLock': 'IndexedDBLock'}
+        self.assertEqual({aliases.get(name, name) for name in re.findall(r'codes\.push_back\(k(\w+)\)', windows)},
+                         common | {'OpensLivePage', 'InspectedByAnotherClient'})
+
     def test_linux_and_windows_share_the_form_answer_and_the_download(self):
         windows = ROOT.parent.parent / 'scripts/windows/engine/src/ardia/win/kept_pages.cc'
         for source in (LINUX / 'ac_linux_kept_awake.cc', windows):

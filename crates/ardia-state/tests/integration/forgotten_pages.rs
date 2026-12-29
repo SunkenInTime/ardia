@@ -1,7 +1,8 @@
 use crate::common::{T0, World, check_invariants, reloaded};
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::closed::{
-    ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, Removed, forget_removed_pages,
+    ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, Removed, forget_deleted_pages,
+    forget_removed_pages,
 };
 use ardia_state::history::History;
 use ardia_state::ids::{ProfileId, TabId, WindowId};
@@ -573,4 +574,70 @@ fn removing_a_page_no_closed_entry_holds_copies_none_of_the_lists() {
         url: url("elsewhere"),
     });
     assert!(Arc::ptr_eq(&before, &w.state.closed));
+}
+
+#[test]
+fn every_way_to_delete_a_page_forgets_the_typed_redirects_from_and_to_it() {
+    let profile = ProfileId::default_profile();
+    let (page, landing, other) = (url("page"), url("landing"), url("other"));
+    let redirects = [
+        (url("typed"), page.clone()),
+        (page.clone(), landing),
+        (other.clone(), url("elsewhere")),
+    ];
+    let urls = vec![page.clone()];
+    let deletions = [
+        Action::RemoveHistory {
+            profile: profile.clone(),
+            url: page,
+        },
+        Action::RemoveHistoryPages {
+            profile: profile.clone(),
+            urls: urls.clone(),
+        },
+        Action::DropHistoryPages {
+            profile: profile.clone(),
+            urls: urls.clone(),
+        },
+        Action::ClearHistory {
+            profile: profile.clone(),
+            since: Some(T0 + HOUR),
+            until: T0 + 2 * HOUR,
+        },
+    ];
+    let recorded = || {
+        let ids = ardia_state::ids::IdGen::with_launch("redirects");
+        let store = ardia_state::BrowserStore::in_memory(BrowserState::default(), ids);
+        for (url, target_url) in &redirects {
+            let action = Action::RecordTypedRedirect {
+                profile: profile.clone(),
+                url: url.clone(),
+                target_url: target_url.clone(),
+                title: String::new(),
+                favicon: None,
+                counts_visit: true,
+            };
+            let at = if *url == other { T0 } else { T0 + HOUR };
+            store.dispatch_at(action, at).unwrap();
+        }
+        assert_eq!(store.snapshot().suggestion_redirects(&profile).len(), 3);
+        store
+    };
+    let left = |state: &BrowserState| -> Vec<String> {
+        let rows = state.suggestion_redirects(&profile);
+        rows.iter().map(|row| row.url.clone()).collect()
+    };
+    for deletion in deletions {
+        let store = recorded();
+        let what = format!("{deletion:?}");
+        store.dispatch_at(deletion, T0 + 3 * HOUR).unwrap();
+        assert_eq!(left(&store.snapshot()), [other.as_str()], "{what}");
+    }
+    let mut state = (*recorded().snapshot()).clone();
+    assert!(forget_deleted_pages(&mut state, &profile, &urls, &|_| true));
+    assert_eq!(left(&state), [other.as_str()], "a deletion through sync");
+    assert!(!forget_deleted_pages(&mut state, &profile, &urls, &|_| {
+        true
+    }));
+    assert!(!forget_deleted_pages(&mut state, &profile, &[], &|_| true));
 }

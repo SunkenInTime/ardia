@@ -1,6 +1,5 @@
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cassert>
@@ -18,8 +17,6 @@
 namespace desktop = ardia::linux_desktop;
 
 namespace {
-
-constexpr char kHandlers[] = "MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n";
 
 void Write(const std::string& path, const std::string& text, mode_t mode = 0644) {
   std::filesystem::create_directories(std::filesystem::path(path).parent_path());
@@ -53,13 +50,8 @@ std::vector<std::string> Listing(const std::string& folder) {
   return names;
 }
 
-std::string Entry(const std::string& exec, const std::string& extra = kHandlers) {
-  return "[Desktop Entry]\nType=Application\nName=Ardia\nExec=" + exec + " %U\n" + extra;
-}
-
 desktop::Install Installed(const std::string& root) {
   desktop::Install install;
-  install.application_directories = {root + "/home/applications", root + "/usr/share/applications"};
   install.autostart_directory = root + "/home/config/autostart";
   install.search_path = {root + "/empty", root + "/usr/bin"};
   install.launcher = root + "/usr/bin/ardia";
@@ -117,321 +109,26 @@ void Entries() {
   }
 }
 
-void InstalledEntries(const std::string& root) {
-  desktop::Install install = Installed(root);
-  const std::string shared = install.application_directories[1] + "/ardia.desktop";
-  const std::string personal = install.application_directories[0] + "/ardia.desktop";
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kMissing);
-
-  Write(shared, Entry(install.launcher));
-  const auto usable = desktop::FindInstalledEntry(install);
-  assert(usable.state == desktop::EntryState::kUsable && usable.path == shared);
-  Write(shared, Entry(install.executable));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUsable);
-  Write(shared, Entry("ardia"));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUsable);
-  assert(symlink(install.launcher.c_str(), (root + "/link").c_str()) == 0);
-  Write(shared, Entry(root + "/link"));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUsable);
-
-  Write(root + "/other/bin/ardia", "#!/bin/sh\n", 0755);
-  Write(shared, Entry(root + "/other/bin/ardia"));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kOtherInstall);
-  Write(shared, Entry(root + "/gone/ardia"));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kOtherInstall);
-  Write(shared, Entry("usr/bin/ardia"));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kOtherInstall);
-  desktop::Install pathless = install;
-  pathless.search_path.clear();
-  Write(shared, Entry("ardia"));
-  assert(desktop::FindInstalledEntry(pathless).state == desktop::EntryState::kOtherInstall);
-
-  Write(shared, Entry(install.launcher, "MimeType=text/html;x-scheme-handler/http;\n"));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kNoHandlers);
-  Write(shared, Entry(install.launcher, ""));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kNoHandlers);
-  Write(shared, Entry(install.launcher, "MimeType= x-scheme-handler/https ; x-scheme-handler/http\n"));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUsable);
-
-  Write(shared, "not a desktop entry\n");
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUnreadable);
-  Write(shared, "[Desktop Entry]\nType=Link\nExec=" + install.launcher + "\n" + kHandlers);
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUnreadable);
-  Write(shared, "[Desktop Entry]\nType=Application\n" + std::string(kHandlers));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUnreadable);
-  Write(shared, Entry(install.launcher) + std::string(desktop::kEntryLimit, '#'));
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUnreadable);
-
-  Write(shared, Entry(install.launcher));
-  Write(personal, Entry(install.launcher, std::string(kHandlers) + "Hidden=true\n"));
-  const auto hidden = desktop::FindInstalledEntry(install);
-  assert(hidden.state == desktop::EntryState::kHidden && hidden.path == personal);
-  assert(unlink(personal.c_str()) == 0);
-  assert(mkdir(personal.c_str(), 0755) == 0);
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUnreadable);
-  assert(rmdir(personal.c_str()) == 0);
-  assert(mkfifo(personal.c_str(), 0644) == 0);
-  assert(desktop::FindInstalledEntry(install).state == desktop::EntryState::kUnreadable);
-  assert(unlink(personal.c_str()) == 0);
-  desktop::Install relative = install;
-  relative.application_directories = {"usr/share/applications", ""};
-  assert(desktop::FindInstalledEntry(relative).state == desktop::EntryState::kMissing);
-  for (const auto state : {desktop::EntryState::kMissing, desktop::EntryState::kUnreadable, desktop::EntryState::kHidden,
-                           desktop::EntryState::kOtherInstall, desktop::EntryState::kNoHandlers}) {
-    assert(!desktop::EntryProblem(state).empty());
-  }
-  assert(desktop::EntryProblem(desktop::EntryState::kUsable).empty());
-
+void Tools(const std::string& root) {
+  const desktop::Install install = Installed(root);
   assert(desktop::FindTool(install, "ardia") == install.launcher);
   assert(desktop::FindTool(install, "xdg-settings").empty());
   assert(desktop::FindTool(install, "../bin/ardia").empty());
   assert(desktop::FindTool(install, "").empty());
   Write(root + "/usr/bin/plain", "data\n", 0644);
   assert(desktop::FindTool(install, "plain").empty());
-}
 
-desktop::ToolResult Spawn(const std::vector<std::string>& arguments, int) {
-  desktop::ToolResult result;
-  int ends[2];
-  assert(pipe(ends) == 0);
-  const pid_t child = fork();
-  assert(child >= 0);
-  if (child == 0) {
-    dup2(ends[1], STDOUT_FILENO);
-    close(ends[0]);
-    close(ends[1]);
-    std::vector<char*> argv;
-    for (const std::string& argument : arguments) argv.push_back(const_cast<char*>(argument.c_str()));
-    argv.push_back(nullptr);
-    execv(argv[0], argv.data());
-    _exit(127);
+  assert(symlink(install.launcher.c_str(), (root + "/link").c_str()) == 0);
+  for (const std::string& ours : {install.launcher, install.executable, std::string("ardia"), root + "/link"}) {
+    assert(desktop::LaunchesThisInstall(ours + " %U", install));
   }
-  close(ends[1]);
-  char buffer[256];
-  ssize_t got;
-  while ((got = read(ends[0], buffer, sizeof(buffer))) > 0) result.output.append(buffer, static_cast<size_t>(got));
-  close(ends[0]);
-  int status = 0;
-  assert(waitpid(child, &status, 0) == child);
-  result.ran = WIFEXITED(status);
-  result.exit_code = result.ran ? WEXITSTATUS(status) : -1;
-  return result;
-}
-
-void DefaultBrowser(const std::string& root) {
-  desktop::Install install = Installed(root);
-  const std::string shared = install.application_directories[1] + "/ardia.desktop";
-  const std::string tool = root + "/usr/bin/xdg-settings";
-  std::vector<std::vector<std::string>> calls;
-  std::vector<desktop::ToolResult> replies;
-  const desktop::ToolRunner scripted = [&](const std::vector<std::string>& arguments, int seconds) {
-    const bool setting = arguments.size() >= 4 && arguments[arguments.size() - 3] == "set";
-    assert(seconds == (setting ? desktop::kSetSeconds : desktop::kCheckSeconds));
-    calls.push_back(arguments);
-    assert(!replies.empty());
-    desktop::ToolResult reply = replies.front();
-    replies.erase(replies.begin());
-    return reply;
-  };
-  using Calls = std::vector<std::vector<std::string>>;
-  const std::vector<std::string> check = {tool, "check", "default-web-browser", "ardia.desktop"};
-  const std::vector<std::string> set = {tool, "set", "default-web-browser", "ardia.desktop"};
-
-  auto answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "Ardia has no installed desktop entry" && calls.empty());
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "Ardia has no installed desktop entry" && calls.empty());
-  Write(shared, Entry(root + "/other/ardia"));
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "The installed desktop entry starts another copy of Ardia" && calls.empty());
-  Write(shared, Entry(install.launcher));
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "xdg-settings is not installed" && calls.empty());
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "xdg-settings is not installed" && calls.empty());
-
-  Write(tool, "#!/bin/sh\n", 0755);
-  replies = {{true, 0, "yes\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(answer.is_default && answer.problem.empty() && calls == Calls{check});
-  calls.clear();
-  replies = {{true, 0, "no\r\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem.empty());
-  replies = {{true, 1, "yes\n"}};
-  assert(!desktop::IsDefaultBrowser(install, scripted).is_default);
-  replies = {{false, -1, "yes\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && !answer.problem.empty());
-  replies = {{true, 0, "yes please\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && !answer.problem.empty());
-  replies = {{true, 0, ""}};
-  assert(!desktop::IsDefaultBrowser(install, scripted).is_default);
-
-  calls.clear();
-  replies = {{true, 0, ""}, {true, 0, "yes\n"}};
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(answer.is_default && answer.problem.empty() && (calls == Calls{set, check}));
-  calls.clear();
-  replies = {{true, 2, ""}};
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && !answer.problem.empty() && calls == Calls{set});
-  calls.clear();
-  replies = {{false, -1, ""}};
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && calls == Calls{set});
-  replies = {{true, 0, ""}, {true, 0, "no\n"}};
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "The desktop kept another default browser");
-  assert(replies.empty());
-
-  const std::string state = root + "/default";
-  const std::string log = root + "/calls";
-  Write(tool,
-        "#!/bin/sh\necho \"$*\" >> '" + log + "'\ncase \"$1 $2\" in\n"
-        "  'check default-web-browser') if [ \"$(cat '" + state + "' 2>/dev/null)\" = \"$3\" ]; then echo yes; else echo no; fi ;;\n"
-        "  'set default-web-browser') printf %s \"$3\" > '" + state + "' ;;\n"
-        "  *) exit 2 ;;\nesac\n",
-        0755);
-  assert(!desktop::IsDefaultBrowser(install, &Spawn).is_default);
-  assert(desktop::SetAsDefaultBrowser(install, &Spawn).is_default);
-  assert(desktop::IsDefaultBrowser(install, &Spawn).is_default);
-  assert(Slurp(state) == "ardia.desktop");
-  assert(Slurp(log) == "check default-web-browser ardia.desktop\nset default-web-browser ardia.desktop\n"
-                       "check default-web-browser ardia.desktop\ncheck default-web-browser ardia.desktop\n");
-  Write(tool, "#!/bin/sh\nexit 4\n", 0755);
-  assert(!desktop::SetAsDefaultBrowser(install, &Spawn).is_default);
-  assert(!desktop::IsDefaultBrowser(install, &Spawn).is_default);
-
-  for (const char* known : {"GNOME", "GNOME-Classic:GNOME", "ubuntu:GNOME", "Budgie:GNOME", "KDE", "XFCE", "X-Cinnamon",
-                            "Cinnamon", "MATE", "LXDE", "LXQt", "ENLIGHTENMENT", "Deepin", "DEEPIN", "deepin", "X-Generic", ""}) {
-    assert(!desktop::XdgSettingsHasNoBackendFor(known));
+  Write(root + "/other/bin/ardia", "#!/bin/sh\n", 0755);
+  for (const std::string& other : {root + "/other/bin/ardia", root + "/gone/ardia", std::string("usr/bin/ardia")}) {
+    assert(!desktop::LaunchesThisInstall(other + " %U", install));
   }
-  for (const char* generic : {"Hyprland", "sway", "niri", "COSMIC", "wlroots:sway", "kde", "x-generic", "Hyprland:"}) {
-    assert(desktop::XdgSettingsHasNoBackendFor(generic));
-  }
-
-  const std::string env = root + "/usr/bin/env";
-  const std::string xdg_mime = root + "/usr/bin/xdg-mime";
-  const std::vector<std::string> generic_check = {env, "-u", "BROWSER", "-u", "XDG_CURRENT_DESKTOP", tool,
-                                                  "check", "default-web-browser", "ardia.desktop"};
-  const std::vector<std::string> generic_set = {env, "-u", "BROWSER", "-u", "XDG_CURRENT_DESKTOP", tool,
-                                                "set", "default-web-browser", "ardia.desktop"};
-  const std::vector<std::string> http = {xdg_mime, "query", "default", "x-scheme-handler/http"};
-  const std::vector<std::string> https = {xdg_mime, "query", "default", "x-scheme-handler/https"};
-  const std::string resolver = root + "/usr/bin/omarchy-cmd-default-browser";
-  calls.clear();
-  install.current_desktop = "Hyprland";
-  replies = {{true, 0, ""}, {true, 0, "yes\n"}};
-  assert(desktop::SetAsDefaultBrowser(install, scripted).is_default && (calls == Calls{set, check}));
-  assert(std::filesystem::exists("/usr/bin/env"));
-  std::filesystem::create_symlink("/usr/bin/env", env);
-  calls.clear();
-  replies = {{true, 0, "yes\n"}};
-  assert(desktop::IsDefaultBrowser(install, scripted).is_default && calls == Calls{check});
-  Write(xdg_mime, "#!/bin/sh\n", 0755);
-  calls.clear();
-  replies = {{true, 0, ""}, {true, 0, "yes\n"}, {true, 0, "ardia.desktop\n"}, {true, 0, "ardia.desktop\n"}};
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(answer.is_default && answer.problem.empty() && (calls == Calls{generic_set, generic_check, http, https}));
-  calls.clear();
-  replies = {{true, 0, "yes\n"}, {true, 0, "omarchy-browser.desktop\n"}, {true, 0, "ardia.desktop\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "The desktop's link router can't say which browser it opens");
-  assert((calls == Calls{generic_check, http, https}));
-  Write(resolver, "#!/bin/sh\n", 0755);
-  calls.clear();
-  replies = {{true, 0, ""}, {true, 0, "yes\n"}, {true, 0, "omarchy-browser.desktop\n"}, {true, 0, "ardia.desktop\n"},
-             {true, 0, "ardia.desktop\n"}};
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(answer.is_default && answer.problem.empty());
-  assert((calls == Calls{generic_set, generic_check, http, https, {resolver}}));
-  replies = {{true, 0, "yes\n"}, {true, 0, "omarchy-browser.desktop\n"}, {true, 0, "omarchy-browser.desktop\n"},
-             {true, 0, "firefox.desktop\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "The desktop sends web links to another browser");
-  replies = {{true, 0, "yes\n"}, {true, 0, "omarchy-browser.desktop\n"}, {true, 0, "ardia.desktop\n"}, {true, 1, ""}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "The desktop's link router can't say which browser it opens");
-  calls.clear();
-  replies = {{true, 0, "no\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem.empty() && calls == Calls{generic_check});
-  calls.clear();
-  replies = {{true, 0, "yes\n"}, {true, 0, "ardia.desktop\n"}, {true, 0, "firefox.desktop\n"}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "The desktop sends web links to another browser");
-  assert((calls == Calls{generic_check, http, https}));
-  replies = {{true, 0, ""}, {true, 0, "yes\n"}, {true, 0, "firefox.desktop\n"}};
-  answer = desktop::SetAsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "The desktop sends web links to another browser");
-  replies = {{true, 0, "yes\n"}, {true, 4, ""}};
-  answer = desktop::IsDefaultBrowser(install, scripted);
-  assert(!answer.is_default && answer.problem == "xdg-mime could not read the web link handler");
-  replies = {{true, 0, "yes\n"}, {true, 0, "omarchy-browser.desktop.bak\n"}};
-  assert(!desktop::IsDefaultBrowser(install, scripted).is_default);
-  calls.clear();
-  install.current_desktop = "ubuntu:GNOME";
-  replies = {{true, 0, "yes\n"}};
-  assert(desktop::IsDefaultBrowser(install, scripted).is_default && calls == Calls{check});
-  install.current_desktop = "X-Generic";
-  replies = {{true, 0, "yes\n"}};
-  assert(desktop::IsDefaultBrowser(install, scripted).is_default && (calls == Calls{check, check}));
-  assert(replies.empty());
-
-  const std::string desktop_list = root + "/desktop-specific";
-  const std::string read_back =
-      "read_back() { if [ -n \"${XDG_CURRENT_DESKTOP:-}\" ] && [ -s '" + desktop_list + "' ]; then cat '" + desktop_list +
-      "'; else cat '" + state + "'; fi; }\n";
-  Write(tool,
-        "#!/bin/sh\n[ -n \"${BROWSER:-}\" ] && [ \"$1\" = set ] && exit 3\n" + read_back +
-        "case \"$1 $2\" in\n"
-        "  'check default-web-browser') if [ \"$(read_back)\" = \"$3\" ]; then echo yes; else echo no; fi ;;\n"
-        "  'set default-web-browser') printf %s \"$3\" > '" + state + "'; [ \"$(read_back)\" = \"$3\" ] || exit 4 ;;\n"
-        "  *) exit 2 ;;\nesac\n",
-        0755);
-  Write(xdg_mime, "#!/bin/sh\n" + read_back + "[ \"$1 $2\" = 'query default' ] || exit 2\nread_back\necho\n", 0755);
-  const std::string listed_after_router = root + "/listed-after-router";
-  Write(resolver, "#!/bin/sh\nif [ -s '" + listed_after_router + "' ]; then cat '" + listed_after_router + "'; else cat '" +
-                      state + "'; fi\necho\n",
-        0755);
-  const auto saved = [](const char* name) {
-    const char* value = getenv(name);
-    return value ? std::optional<std::string>(value) : std::nullopt;
-  };
-  const auto restore = [](const char* name, const std::optional<std::string>& value) {
-    assert(value ? setenv(name, value->c_str(), 1) == 0 : unsetenv(name) == 0);
-  };
-  const std::optional<std::string> saved_desktop = saved("XDG_CURRENT_DESKTOP");
-  const std::optional<std::string> saved_browser = saved("BROWSER");
-  assert(setenv("XDG_CURRENT_DESKTOP", "Hyprland", 1) == 0 && setenv("BROWSER", "omarchy-launch-browser", 1) == 0);
-
-  Write(desktop_list, "omarchy-browser.desktop");
-  Write(state, "google-chrome.desktop");
-  install.current_desktop = "GNOME";
-  answer = desktop::SetAsDefaultBrowser(install, &Spawn);
-  assert(!answer.is_default && answer.problem == "xdg-settings could not set the default browser");
-  install.current_desktop = "Hyprland";
-  assert(!desktop::IsDefaultBrowser(install, &Spawn).is_default);
-  answer = desktop::SetAsDefaultBrowser(install, &Spawn);
-  assert(answer.is_default && answer.problem.empty());
-  assert(desktop::IsDefaultBrowser(install, &Spawn).is_default);
-  assert(Slurp(state) == "ardia.desktop");
-
-  Write(listed_after_router, "firefox.desktop");
-  answer = desktop::SetAsDefaultBrowser(install, &Spawn);
-  assert(!answer.is_default && answer.problem == "The desktop sends web links to another browser");
-  Write(listed_after_router, "");
-
-  Write(desktop_list, "firefox.desktop");
-  Write(state, "google-chrome.desktop");
-  answer = desktop::SetAsDefaultBrowser(install, &Spawn);
-  assert(!answer.is_default && answer.problem == "The desktop sends web links to another browser");
-  assert(!desktop::IsDefaultBrowser(install, &Spawn).is_default);
-
-  restore("XDG_CURRENT_DESKTOP", saved_desktop);
-  restore("BROWSER", saved_browser);
+  desktop::Install pathless = install;
+  pathless.search_path.clear();
+  assert(!desktop::LaunchesThisInstall("ardia %U", pathless));
 }
 
 void Login(const std::string& root) {
@@ -566,8 +263,7 @@ int main(int argc, char** argv) {
   const std::string scenario = argv[1];
   const std::string root = argv[2];
   if (scenario == "entries") Entries();
-  else if (scenario == "installed") InstalledEntries(root);
-  else if (scenario == "default-browser") DefaultBrowser(root);
+  else if (scenario == "tools") Tools(root);
   else if (scenario == "login") Login(root);
   else if (scenario == "schemes") Schemes();
   else return 2;

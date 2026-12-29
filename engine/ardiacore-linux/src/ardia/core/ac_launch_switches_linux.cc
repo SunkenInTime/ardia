@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_launch_policy.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_cast_core.h"
@@ -159,17 +160,7 @@ void ReadDesktopEnvironment(base::Environment& environment) {
   } else if (home) {
     desktop.autostart_directory = Below(*home, ".config/autostart");
   }
-  if (const auto data = AbsoluteVariable(environment, "XDG_DATA_HOME")) {
-    desktop.application_directories.push_back(Below(*data, "applications"));
-  } else if (home) {
-    desktop.application_directories.push_back(Below(*home, ".local/share/applications"));
-  }
-  const std::string shared = NonEmptyVariable(environment, "XDG_DATA_DIRS").value_or("/usr/local/share:/usr/share");
-  for (const std::string& directory : AbsoluteDirectories(shared)) {
-    desktop.application_directories.push_back(Below(directory, "applications"));
-  }
   desktop.search_path = AbsoluteDirectories(environment.GetVar("PATH").value_or(""));
-  desktop.current_desktop = environment.GetVar("XDG_CURRENT_DESKTOP").value_or("");
 }
 
 const base::CommandLine& CommandLine() {
@@ -576,11 +567,13 @@ void InitializeLinuxLaunchConfig() {
   MergeLinuxFeaturesUnlessListed(command, kDisableFeaturesSwitch,
                                  kFrozenTabMemoryPollFeature,
                                  kEnableFeaturesSwitch);
-  ardia::desktop_memory::Apply(
-      command, [](base::CommandLine* line, std::string_view features) {
-        MergeLinuxFeaturesUnlessListed(line, kDisableFeaturesSwitch, features,
-                                       kEnableFeaturesSwitch);
-      });
+  const auto disable_defaults = [](base::CommandLine* line,
+                                   std::string_view features) {
+    MergeLinuxFeaturesUnlessListed(line, kDisableFeaturesSwitch, features,
+                                   kEnableFeaturesSwitch);
+  };
+  ardia::desktop_launch::Apply(command, disable_defaults);
+  ardia::desktop_memory::Apply(command, disable_defaults);
   if (!command->HasSwitch(switches::kDiskCacheSize)) {
     command->AppendSwitchASCII(switches::kDiskCacheSize,
                                kProfileDiskCacheBytes);

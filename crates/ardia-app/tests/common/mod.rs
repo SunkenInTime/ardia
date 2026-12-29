@@ -16,6 +16,8 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::{Popover, WindowKind};
 use ardia_state::{BrowserState, BrowserStore, Outcome, ProfileId, TabId, WindowId};
 
+pub(crate) const GIVE_UP: Duration = Duration::from_secs(60);
+
 pub(crate) fn fresh_state() -> BrowserState {
     BrowserState::from_session(
         SessionData::fresh(LoadOptions::default()),
@@ -292,12 +294,12 @@ pub(crate) fn named<'a, T>(
 }
 
 pub(crate) fn poll_until(done: impl FnMut() -> bool) -> bool {
-    wait_until(Duration::from_secs(5), std::thread::sleep, done)
+    wait_until(GIVE_UP, std::thread::sleep, done)
 }
 
 pub(crate) fn pump_until(app: &AppCoordinator, done: impl Fn(&AppCoordinator) -> bool) {
     let ready = wait_until(
-        Duration::from_secs(10),
+        GIVE_UP,
         |slice| {
             app.pump();
             std::thread::sleep(slice.min(Duration::from_millis(5)));

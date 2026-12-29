@@ -29,7 +29,7 @@ mod macos {
     use raw_window_handle::RawWindowHandle;
 
     use crate::common::native::{drain_main_queue, pump_until};
-    use crate::common::window_server::{layer_once_listed, not_listed_yet};
+    use crate::common::window_server::{layer_once_listed, not_listed_yet, once_stacked};
 
     type Check = fn() -> Result<(), String>;
 
@@ -1550,14 +1550,14 @@ mod macos {
             let handled: Bool = unsafe { msg_send![from, performKeyEquivalent: &*event] };
             handled.as_bool()
         };
-        let index = |w: &AnyObject| -> isize { unsafe { msg_send![w, orderedIndex] } };
         let cmd = Modifiers::COMMAND;
-        let forward =
-            cycle(&host, c"`", cmd) && index(&next) < index(&last) && index(&last) < index(&host);
-        let reverse = cycle(&next, c"~", cmd | Modifiers::SHIFT)
-            && index(&host) < index(&next)
-            && index(&next) < index(&last);
-        let alternate = cycle(&host, c"º", cmd) && index(&next) < index(&host) && offers.get() == 0;
+        once_stacked(&[&host, &next, &last])?;
+        let forward = cycle(&host, c"`", cmd);
+        once_stacked(&[&next, &last, &host])?;
+        let reverse = cycle(&next, c"~", cmd | Modifiers::SHIFT);
+        once_stacked(&[&host, &next, &last])?;
+        let alternate = cycle(&host, c"º", cmd) && offers.get() == 0;
+        once_stacked(&[&next, &host])?;
         unsafe {
             let _: () = msg_send![&*next, orderOut: ptr::null_mut::<AnyObject>()];
             let _: () =

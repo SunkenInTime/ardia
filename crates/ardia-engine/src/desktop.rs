@@ -756,7 +756,7 @@ struct DesktopTab {
     frame: Option<Rect>,
     frame_request: u64,
     pending_frame: Option<Rect>,
-    slot_frame: Option<Rect>,
+    slot: Option<PageSlot>,
     slot_holes: Vec<PageHole>,
     app_places: bool,
     slot_shown: bool,
@@ -1801,9 +1801,12 @@ fn show_args(key: &str, frame: Option<Rect>) -> Value {
     args
 }
 
-fn slot_args(key: &str, frame: Option<Rect>, holes: &[PageHole]) -> Value {
-    let mut args = show_args(key, frame);
-    if frame.is_some() {
+fn slot_args(key: &str, slot: Option<PageSlot>, holes: &[PageHole]) -> Value {
+    let mut args = show_args(key, slot.map(|slot| slot.frame));
+    if let Some(slot) = slot {
+        if slot.radii != [0.0; 4] {
+            args["radii"] = json!(slot.radii);
+        }
         args["unit"] = json!("px");
         let cut: Vec<Value> = holes
             .iter()
@@ -2343,8 +2346,8 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             }
             state.tabs.get(&tab).and_then(|entry| {
                 entry
-                    .slot_frame
-                    .map(|frame| slot_args(key, Some(frame), &entry.slot_holes))
+                    .slot
+                    .map(|slot| slot_args(key, Some(slot), &entry.slot_holes))
                     .or_else(|| entry.frame.map(|frame| show_args(key, Some(frame))))
             })
         };
@@ -2634,7 +2637,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             }
             if let Some(entry) = state.tabs.get_mut(&tab) {
                 entry.window = Some(window);
-                entry.slot_frame = None;
+                entry.slot = None;
                 entry.slot_holes.clear();
                 entry.app_places = false;
                 entry.invalidate_slot_shown();
@@ -2816,12 +2819,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 request,
                 close_anyway,
             } => self.resolve_open_confirmation(request, close_anyway),
-            GlobalCommand::AskBeforeTerminating => {
-                self.shared.note_unsupported_op();
-                Err(EngineError::Unsupported(
-                    "resolve engine prompts outside the desktop host",
-                ))
-            }
+            GlobalCommand::AskBeforeTerminating => self.ask_before_quits_it_starts(),
             command => self.global_op(command),
         }
     }
@@ -2928,6 +2926,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         )))
     }
 
+    fn offer_page(&self, _: EngineWindowId, _: Option<(&str, &str)>) -> EngineResult<()> {
+        Err(EngineError::Unsupported("offer a page to other devices"))
+    }
+
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView> {
         let native = self.shared.state.lock().window(window)?.native;
         Ok(NativeView::borrowed(NativeViewHandle(
@@ -2962,7 +2964,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     if entry.window != Some(window) {
                         return Err(EngineError::UnknownTab(tab));
                     }
-                    let frame = if entry.slot_frame.is_some() {
+                    let frame = if entry.slot.is_some() {
                         None
                     } else {
                         Some(entry.frame.or(content).ok_or_else(|| {
@@ -3335,12 +3337,17 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         &self,
         window: EngineWindowId,
         tab: EngineTabId,
-        frame: Option<Rect>,
+        slot: Option<PageSlot>,
         holes: &[PageHole],
     ) -> EngineResult<()> {
         self.on_owner()?;
-        if frame.is_some_and(|frame| !frame.is_valid() || frame.width <= 0.0 || frame.height <= 0.0)
-        {
+        if slot.is_some_and(|slot| {
+            let frame = slot.frame;
+            !frame.is_valid()
+                || frame.width <= 0.0
+                || frame.height <= 0.0
+                || slot.radii.iter().any(|r| !r.is_finite() || *r < 0.0)
+        }) {
             return Err(EngineError::bad_argument(
                 "the page slot must be finite and nonempty",
             ));
@@ -3351,10 +3358,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             if entry.window != Some(window) {
                 return Err(EngineError::UnknownTab(tab));
             }
-            let only_moved = frame.is_some()
+            let only_moved = slot.is_some()
                 && entry.app_places
                 && entry.slot_shown
-                && entry.slot_frame.is_some()
+                && entry.slot.is_some()
                 && holes.is_empty()
                 && entry.slot_holes.is_empty();
             let key = entry.key.clone();
@@ -3362,13 +3369,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             let native = state.window(window)?.native;
             if only_moved {
                 if let Some(entry) = state.tabs.get_mut(&tab) {
-                    entry.slot_frame = frame;
+                    entry.slot = slot;
                 }
                 return Ok(());
             }
             (key, native, generation)
         };
-        let answer = self.sync("tab.show", slot_args(&key, frame, holes), native)?;
+        let answer = self.sync("tab.show", slot_args(&key, slot, holes), native)?;
         acknowledged("tab.show", &answer)?;
         let mut state = self.shared.state.lock();
         if let Some(entry) = state
@@ -3376,8 +3383,8 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             .get_mut(&tab)
             .filter(|entry| entry.window == Some(window))
         {
-            entry.slot_frame = frame;
-            if frame.is_some() {
+            entry.slot = slot;
+            if slot.is_some() {
                 if entry.slot_generation == generation {
                     entry.slot_shown = true;
                 }
@@ -3387,7 +3394,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 entry.slot_holes = Vec::new();
             }
         }
-        if frame.is_none()
+        if slot.is_none()
             && let Some(window) = state.windows.get_mut(&window)
             && window.shown == Some(tab)
         {
@@ -3776,6 +3783,55 @@ mod tests {
             assert_eq!(
                 ask(json!({ "question": "dialogParent", "window": broken })),
                 None
+            );
+        }
+    }
+
+    struct RefusesPopups;
+
+    impl HostPolicy for RefusesPopups {
+        fn takes_extension_popup(&self, _: Option<EngineTabId>, _: &Value) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_extension_popup_opens_only_for_a_known_tab_of_an_app_that_listens_and_takes_it() {
+        let (engine, _host, window, profile) = desktop();
+        let key = key_of(&engine, open(&engine, window, profile, true));
+        let ask = |tab: &str| {
+            engine.shared.answer(&json!({
+                "question": "extensionActionPopup",
+                "tab": tab,
+                "payload": { "extensionId": "alpha" },
+            }))
+        };
+        assert_eq!(ask(&key), Some(json!(false)), "nobody listens");
+        let _listener = engine.subscribe();
+        assert_eq!(ask(&key), Some(json!(true)));
+        assert_eq!(ask("not a tab"), None);
+        assert_eq!(ask(""), None);
+        engine.set_policy(Arc::new(RefusesPopups));
+        assert_eq!(ask(&key), Some(json!(false)), "the app refuses");
+    }
+
+    #[test]
+    fn the_engine_hears_whether_the_app_still_holds_a_quit_even_while_the_app_is_busy() {
+        struct Holds(bool);
+        impl HostPolicy for Holds {
+            fn holds_terminate(&self) -> bool {
+                self.0
+            }
+        }
+        let (engine, _host, _window, _profile) = desktop();
+        for held in [true, false] {
+            engine.set_policy(Arc::new(Holds(held)));
+            let _busy = engine.shared.state.lock();
+            assert_eq!(
+                engine
+                    .shared
+                    .answer(&json!({ "question": "holdsTerminate" })),
+                Some(json!(held))
             );
         }
     }
@@ -4185,7 +4241,9 @@ mod tests {
             let peek = open(&engine, window, profile, false);
             let slot = Rect::new(10.0, 10.0, 400.0, 300.0);
             for tab in [page, peek] {
-                engine.set_tab_slot(window, tab, Some(slot), &[]).unwrap();
+                engine
+                    .set_tab_slot(window, tab, Some(slot.into()), &[])
+                    .unwrap();
             }
             host.calls.lock().clear();
             for tab in [page, peek, page] {
@@ -4581,6 +4639,26 @@ mod tests {
     }
 
     #[test]
+    fn slot_args_keep_clockwise_device_radii_and_omit_square_corners() {
+        let frame = Rect::new(200.0, 0.0, 600.0, 400.0);
+        let slot = PageSlot {
+            frame,
+            radii: [12.5, 0.0, 0.0, 9.0],
+        };
+        let menu = PageHole::new(frame, 6.0);
+        let args = slot_args("page", Some(slot), &[menu]);
+        assert_eq!(args["unit"], "px");
+        assert_eq!(args["radii"], json!([12.5, 0.0, 0.0, 9.0]));
+        assert_eq!(args["holes"], json!([[200.0, 0.0, 600.0, 400.0, 6.0]]));
+        assert!(
+            slot_args("page", Some(frame.into()), &[])
+                .get("radii")
+                .is_none()
+        );
+        assert!(slot_args("page", None, &[menu]).get("radii").is_none());
+    }
+
+    #[test]
     fn desktop_page_slots_send_physical_frames_without_activating_each_pane() {
         let (engine, host, window, profile) = desktop();
         let left = open(&engine, window, profile, true);
@@ -4591,7 +4669,9 @@ mod tests {
         ];
         let events = engine.subscribe();
         for (tab, frame) in frames {
-            engine.set_tab_slot(window, tab, Some(frame), &[]).unwrap();
+            engine
+                .set_tab_slot(window, tab, Some(frame.into()), &[])
+                .unwrap();
         }
         assert!(
             !events
@@ -4609,7 +4689,7 @@ mod tests {
         };
         assert_eq!(
             shows(),
-            frames.map(|(tab, frame)| slot_args(&key_of(&engine, tab), Some(frame), &[]))
+            frames.map(|(tab, frame)| slot_args(&key_of(&engine, tab), Some(frame.into()), &[]))
         );
         assert_eq!(shows()[0]["unit"], json!("px"));
         assert!(shows()[0].get("holes").is_none());
@@ -4640,14 +4720,24 @@ mod tests {
                     .count()
             };
             engine
-                .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+                .set_tab_slot(
+                    window,
+                    tab,
+                    Some(Rect::new(0.0, 0.0, 400.0, 600.0).into()),
+                    &[],
+                )
                 .unwrap();
             engine.native_view_handle(tab).unwrap();
             let before = shows();
             for step in 1..=30 {
                 let x = f64::from(step) * 4.0;
                 engine
-                    .set_tab_slot(window, tab, Some(Rect::new(x, 0.0, 400.0 - x, 600.0)), &[])
+                    .set_tab_slot(
+                        window,
+                        tab,
+                        Some(Rect::new(x, 0.0, 400.0 - x, 600.0).into()),
+                        &[],
+                    )
                     .unwrap();
             }
             let moved = shows() - before;
@@ -4665,7 +4755,12 @@ mod tests {
             BrowserEngine::note_shown(&engine, tab, false).unwrap();
             let hidden = shows();
             engine
-                .set_tab_slot(window, tab, Some(Rect::new(8.0, 0.0, 392.0, 600.0)), &[])
+                .set_tab_slot(
+                    window,
+                    tab,
+                    Some(Rect::new(8.0, 0.0, 392.0, 600.0).into()),
+                    &[],
+                )
                 .unwrap();
             assert_eq!(
                 shows(),
@@ -4679,7 +4774,12 @@ mod tests {
                 json!({ "adopt": "offered:77", "url": "https://linked.test/", "foreground": true, "opener": key_of(&engine, tab) }),
             );
             engine
-                .set_tab_slot(window, tab, Some(Rect::new(12.0, 0.0, 388.0, 600.0)), &[])
+                .set_tab_slot(
+                    window,
+                    tab,
+                    Some(Rect::new(12.0, 0.0, 388.0, 600.0).into()),
+                    &[],
+                )
                 .unwrap();
             assert_eq!(
                 shows(),
@@ -4689,7 +4789,12 @@ mod tests {
             engine.set_tab_slot(window, tab, None, &[]).unwrap();
             let hidden = shows();
             engine
-                .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+                .set_tab_slot(
+                    window,
+                    tab,
+                    Some(Rect::new(0.0, 0.0, 400.0, 600.0).into()),
+                    &[],
+                )
                 .unwrap();
             assert_eq!(
                 shows(),
@@ -4730,7 +4835,7 @@ mod tests {
             .set_tab_slot(
                 window,
                 tab,
-                Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
+                Some(Rect::new(0.0, 0.0, 800.0, 600.0).into()),
                 &[menu],
             )
             .unwrap();
@@ -4740,7 +4845,7 @@ mod tests {
             .set_tab_slot(
                 window,
                 tab,
-                Some(Rect::new(240.0, 0.0, 560.0, 600.0)),
+                Some(Rect::new(240.0, 0.0, 560.0, 600.0).into()),
                 &[menu],
             )
             .unwrap();
@@ -4756,7 +4861,12 @@ mod tests {
             json!([[300.0, 120.0, 200.0, 160.0, 8.0]])
         );
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(240.0, 0.0, 560.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(240.0, 0.0, 560.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         let cleared = shows();
         assert_eq!(
@@ -4766,7 +4876,12 @@ mod tests {
         );
         assert!(cleared.last().unwrap().get("holes").is_none());
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(250.0, 0.0, 550.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(250.0, 0.0, 550.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         assert_eq!(
             shows().len(),
@@ -4785,7 +4900,7 @@ mod tests {
         let empty = PageHole::new(Rect::new(10.0, 10.0, 0.0, 40.0), 0.0);
         let broken = PageHole::new(Rect::new(f64::NAN, 10.0, 20.0, 40.0), 0.0);
         engine
-            .set_tab_slot(window, tab, Some(frame), &[menu, empty, broken, bar])
+            .set_tab_slot(window, tab, Some(frame.into()), &[menu, empty, broken, bar])
             .unwrap();
         let last_show = || {
             host.calls
@@ -7044,7 +7159,12 @@ mod tests {
             .unwrap();
         let tab = open(&engine, window, profile, true);
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(0.0, 0.0, 400.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         engine.native_view_handle(tab).unwrap();
         host.bad_replies.lock().push("tab.create".into());
@@ -7059,7 +7179,12 @@ mod tests {
         };
         let before = shows();
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(4.0, 0.0, 396.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(4.0, 0.0, 396.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         assert_eq!(
             shows(),
@@ -7089,7 +7214,12 @@ mod tests {
             }),
         ));
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(0.0, 0.0, 400.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         let shows = || {
             host.calls
@@ -7100,7 +7230,12 @@ mod tests {
         };
         let after_first = shows();
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(10.0, 0.0, 390.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(10.0, 0.0, 390.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         assert_eq!(
             shows(),
@@ -7109,7 +7244,12 @@ mod tests {
         );
         let after_recovery = shows();
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(20.0, 0.0, 380.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(20.0, 0.0, 380.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         assert_eq!(
             shows(),
@@ -7127,7 +7267,12 @@ mod tests {
             }),
         );
         engine
-            .set_tab_slot(window, tab, Some(Rect::new(24.0, 0.0, 376.0, 600.0)), &[])
+            .set_tab_slot(
+                window,
+                tab,
+                Some(Rect::new(24.0, 0.0, 376.0, 600.0).into()),
+                &[],
+            )
             .unwrap();
         assert_eq!(
             shows(),

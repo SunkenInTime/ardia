@@ -341,6 +341,83 @@ fn link_from_active(f: &Fixture) -> (ardia_engine::EngineTabId, TabId) {
     (link, opener)
 }
 
+fn cli_blank_fixture() -> Fixture {
+    let f = Fixture::new("cli-blank");
+    f.engine.set_service_handler("ac_cli_control", |_, _| {
+        Ok(json!({ "state": "on", "connections": 1 }))
+    });
+    f.settings(SettingsPatch::new().set("cliControl", true));
+    f.hold_clock();
+    f
+}
+
+#[test]
+fn cli_blank_tabs_are_listed_before_the_link_deadline_only_with_engine_confirmation() {
+    let _scope = ControlScope::isolated();
+    for owned in [false, true] {
+        for shown in [false, true] {
+            let f = cli_blank_fixture();
+            let (page, front) = link_from_active(&f);
+            let id = f.engine.tab_info(page).unwrap().tab_id;
+            f.engine
+                .set_service_handler("ac_cli_owns_tab", move |_, args| {
+                    assert_eq!(args["tab"], id);
+                    Ok(json!({ "owned": owned, "shown": shown }))
+                });
+            f.pump();
+            assert_eq!(f.active_tab(), front);
+            let (send, receive) = std::sync::mpsc::channel();
+            f.app.read_windows(&json!({}), move |answer| {
+                send.send(answer).unwrap();
+            });
+            f.pump();
+            let windows = receive.try_recv().unwrap().unwrap();
+            let target = format!("TARGET-{}-0", page.get());
+            let listed = windows[0]["tabs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["targetId"] == target);
+            assert_eq!(listed.is_some(), owned && !shown, "{windows}");
+            if let Some(row) = listed {
+                assert_eq!(row["active"], false);
+                assert_eq!(row["id"], f.app.state_tab(page).unwrap().as_str());
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_blank_tabs_keep_the_new_tab_page_in_front_when_chromium_selects_its_first_insert() {
+    let _scope = ControlScope::isolated();
+    let f = cli_blank_fixture();
+    let front = f.active_tab();
+    let window = f.app.store().snapshot().window_order[0].clone();
+    let engine_window = f.app.engine_window(&window).unwrap();
+    let profile = f
+        .app
+        .engine_profile(&f.app.store().snapshot().tabs[&front].profile_id)
+        .unwrap();
+    f.engine.set_service_handler("ac_cli_owns_tab", |_, _| {
+        Ok(json!({ "owned": true, "shown": false }))
+    });
+    let page = f
+        .engine
+        .open_tab(
+            engine_window,
+            ardia_engine::OpenTab {
+                url: "about:blank".into(),
+                profile,
+                foreground: true,
+                container: None,
+            },
+        )
+        .unwrap();
+    f.pump();
+    assert!(f.app.state_tab(page).is_some());
+    assert_eq!(f.active_tab(), front);
+}
+
 #[test]
 fn a_blank_link_tab_is_listed_once_its_wait_runs_out() {
     let _scope = ControlScope::isolated();

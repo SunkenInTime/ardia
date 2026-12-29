@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { CONTROL_PROTOCOL, RUN_MARKER, SOCKET_NAME, checkLayout, launchCommand, resolveAppLayout, seedSession, tryConnectUnix, unpackPackage, watchProcessFamily } from "./smoke-gpui.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
+import { endSoon } from "../lib/end-soon.mjs";
 
 const USAGE = `usage: node scripts/linux/drm-check.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -294,7 +295,8 @@ async function main() {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(`drm-check.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
@@ -303,8 +305,7 @@ async function main() {
   try {
     await runCheck(options);
   } catch (error) {
-    console.error(`drm-check.mjs: ${error.message}`);
-    process.exit(1);
+    if (endSoon(1)) console.error(`drm-check.mjs: ${error.message}`);
   }
 }
 

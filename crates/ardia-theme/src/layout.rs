@@ -84,6 +84,7 @@ pub struct PeekFrame {
 pub struct PageFrame {
     pub inset: f32,
     pub radius: f32,
+    pub card_radius: f32,
     pub split_gap: f32,
     pub dock_gap: f32,
     pub peek: PeekFrame,
@@ -105,6 +106,7 @@ impl PageFrame {
         PageFrame {
             inset,
             radius,
+            card_radius: radius,
             split_gap: inset.max(SPLIT_MIN_GAP),
             dock_gap: (inset - sidebar::INSET).max(0.0),
             peek: PeekFrame {
@@ -114,6 +116,25 @@ impl PageFrame {
                 radius: (corner + inset - peek_gap).max(0.0),
             },
         }
+    }
+
+    pub fn rounding_frameless_cards(self, window_radius: f32) -> Self {
+        if self.inset > 0.0 {
+            return self;
+        }
+        let card_radius = if window_radius > 0.0 {
+            window_radius
+        } else {
+            window_corner_radius()
+        };
+        PageFrame {
+            card_radius,
+            ..self
+        }
+    }
+
+    pub fn rounds_frameless_cards(&self) -> bool {
+        self.card_radius > self.radius
     }
 
     pub fn docked_card_left(&self, sidebar_width: f32) -> f32 {
@@ -727,6 +748,24 @@ mod tests {
         assert_eq!(PageFrame::default_window(9.0).radius, 7.0);
         assert_eq!(concentric_radius(16.0, 0.0), 0.0);
         assert_eq!(concentric_radius(16.0, -3.0), 0.0);
+    }
+
+    #[test]
+    fn only_a_frameless_window_rounds_its_cards_apart_from_the_page() {
+        for frame in PAGE_FRAME_MIN..=PAGE_FRAME_MAX {
+            let square = PageFrame::concentric(f32::from(frame), 26.0);
+            assert_eq!(square.card_radius, square.radius, "frame {frame}");
+            assert!(!square.rounds_frameless_cards(), "frame {frame}");
+            let asked = square.rounding_frameless_cards(26.0);
+            if frame > 0 {
+                assert_eq!(asked, square, "frame {frame}");
+            } else {
+                assert!(asked.rounds_frameless_cards());
+                assert_eq!((asked.radius, asked.card_radius), (0.0, 26.0));
+            }
+        }
+        let square_window = PageFrame::concentric(0.0, 0.0).rounding_frameless_cards(0.0);
+        assert_eq!(square_window.card_radius, DEFAULT_WINDOW_CORNER_RADIUS);
     }
 
     #[test]

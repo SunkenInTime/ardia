@@ -126,10 +126,10 @@ test("the recorder films until it is told to stop, however slow a step is", () =
   assert.equal(adapter.match(/stdin\.end\("stop\\n"\)/g).length, 1);
 });
 
-test("a scenario that films the Settings window is refused, since the recorder crops to the main one", () => {
-  const settings = Object.values(SCENARIOS).filter(({ window }) => window !== "main");
-  assert.ok(settings.some(({ name }) => name === "settings-general"));
-  for (const { window } of settings) assert.throws(() => filmsMainWindow(window), /films the settings window/);
+test("a scenario that films the Settings or Little Ardia window is refused, since the recorder crops to the main one", () => {
+  const others = Object.values(SCENARIOS).filter(({ window }) => window !== "main");
+  for (const wanted of ["settings-general", "little-ardia"]) assert.ok(others.some(({ name }) => name === wanted));
+  for (const { window } of others) assert.throws(() => filmsMainWindow(window), new RegExp(`films the ${window} window`));
   assert.match(adapter, /filmsMainWindow\(windowKind\);/);
 });
 

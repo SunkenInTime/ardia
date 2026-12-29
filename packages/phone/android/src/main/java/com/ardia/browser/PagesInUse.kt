@@ -12,4 +12,8 @@ class PagesInUse internal constructor(private val sounding: () -> List<PageMedia
     internal fun captureEnded(pageId: String) {
         capturing -= pageId
     }
+
+    internal fun renamed(pageId: String, newId: String) {
+        if (capturing.remove(pageId)) capturing += newId
+    }
 }
