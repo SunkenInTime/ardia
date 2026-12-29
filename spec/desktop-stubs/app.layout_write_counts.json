@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/layout_write_counts/platform.rs",
+  "stubs": {
+    "install": "desktop-only:core-animation-transaction"
+  }
+}

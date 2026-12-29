@@ -1,0 +1,34 @@
+The share picker lists the tabs of every browser window of the profile. Ardia keeps some windows hidden for its own pages,
+such as the content blocker's for a few seconds after launch, and their tabs showed up there. The picker now leaves out
+the windows a host calls hidden. The hook is null until a host installs it.
+--- a/chrome/browser/media/webrtc/tab_desktop_media_list.cc
++++ b/chrome/browser/media/webrtc/tab_desktop_media_list.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/media/webrtc/tab_desktop_media_list.h"
++#include "ardia/core/ac_hooks.h"  // nogncheck
+ 
+ #include <ranges>
+ #include <utility>
+@@ -37,6 +38,9 @@
+ using content::BrowserThread;
+ using content::DesktopMediaID;
+ using content::WebContents;
++
++bool (*g_ardia_hidden_from_sharing)(const BrowserWindowInterface* browser) =
++    nullptr;
+ 
+ namespace {
+ 
+@@ -131,6 +135,10 @@
+   std::vector<BrowserWindowInterface*> browsers;
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [&browsers, profile](BrowserWindowInterface* browser) {
++        if (g_ardia_hidden_from_sharing &&
++            g_ardia_hidden_from_sharing(browser)) {
++          return true;
++        }
+         // Omit all the IWAs for TabDesktopMediaList as they are already
+         // present in NativeDesktopMediaList.
+         if ((!base::FeatureList::IsEnabled(

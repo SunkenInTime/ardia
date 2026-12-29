@@ -10,4 +10,4 @@ invalid:
   - 'focus_ring(accent, 10., false)'
   - 'hover_fill(shown, hover, radius::CONTROL)'
   - 'hover_swap(shown, rest, pressed, 4.0)'
-  - 'button.square(size, ardia_theme::tokens::radius::TOOLBAR)'
+  - 'button.square(size, theme::tokens::radius::TOOLBAR)'

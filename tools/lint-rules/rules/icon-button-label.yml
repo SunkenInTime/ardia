@@ -4,9 +4,9 @@ severity: error
 message: "IconButton::new() without .tooltip() or .label() exposes an unnamed button to VoiceOver"
 note: "Attach .tooltip(...) or .label(...) to every IconButton so keyboard and screen-reader users get an accessible name."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

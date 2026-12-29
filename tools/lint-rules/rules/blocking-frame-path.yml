@@ -4,10 +4,10 @@ severity: error
 message: "[ardia perf] frame and snapshot reads must not wait on workers or create unprioritized threads"
 note: "Publish immutable state for readers. Schedule I/O outside the render path on a utility worker."
 files:
-  - crates/ardia-ui/src/**
-  - crates/ardia-state/src/store.rs
-  - crates/ardia-app/src/control_doorbell/coordinator.rs
-  - crates/ardia-app/src/coordinator/ui_host.rs
+  - crates/ui/src/**
+  - crates/state/src/store.rs
+  - crates/app/src/control_doorbell/coordinator.rs
+  - crates/app/src/coordinator/ui_host.rs
 rule:
   all:
     - any:

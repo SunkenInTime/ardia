@@ -1,3 +1,4 @@
+import { STUCK } from "../lib/stuck.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -93,3 +94,49 @@ unixTest("a failed image build leaves no earlier app.tar to deploy", (t) => {
   assert.equal(status, 9);
   assert.equal(existsSync(join(dir, "app.tar")), false);
 });
+
+test("the site ships the server separately from the nginx document root", () => {
+  const dockerfile = repoFile("infra/site/Dockerfile");
+  assert.match(dockerfile, /^COPY dist\/html\/ \/usr\/share\/nginx\/html\/$/m);
+  assert.match(dockerfile, /^COPY dist\/server\/ \.\/$/m);
+  assert.doesNotMatch(dockerfile, /^COPY dist\/? /m);
+  const nginx = repoFile("infra/site/nginx.conf");
+  const routes = nginx.match(/location [^\n]*\/api\/(?:feedback|donate|sponsors).*?\n  \}/gs);
+  assert.equal(routes?.length, 5);
+  for (const route of routes) assert.match(route, /proxy_pass http:\/\/127\.0\.0\.1:4319;/);
+});
+
+unixTest("the site handles shutdown before either child can send a signal", () => {
+  const start = new URL("../../infra/site/start.mjs", import.meta.url);
+  const probe = `import { syncBuiltinESMExports } from "node:module";
+import child from "node:child_process";
+import { EventEmitter } from "node:events";
+import assert from "node:assert/strict";
+let starts = 0;
+child.spawn = () => {
+  for (const signal of ["SIGTERM", "SIGINT", "SIGQUIT"]) assert.ok(process.listenerCount(signal), signal);
+  starts++;
+  return new EventEmitter();
+};
+syncBuiltinESMExports();
+await import(${JSON.stringify(start.href)});
+assert.equal(starts, 2);`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", probe], { timeout: STUCK, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+for (const first of ["nginx", "server", "shutdown"]) {
+  unixTest(`the site stops both processes on ${first === "shutdown" ? first : first + " exit"}`, (t) => {
+    const { dir } = infra(t);
+    chmodSync(dir, 0o755);
+    const start = fileURLToPath(new URL("../../infra/site/start.mjs", import.meta.url));
+    const hold = `setTimeout(() => { process.exitCode = 2; }, ${STUCK});`;
+    writeFileSync(join(dir, "server.mjs"), first === "server" ? "" : hold);
+    const nginx = first === "shutdown" ? 'process.kill(process.ppid, "SIGTERM"); ' + hold : first === "nginx" ? "" : hold;
+    const result = spawnSync(process.execPath, [start, process.execPath, "-e", nginx], {
+      cwd: dir, timeout: STUCK, encoding: "utf8",
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, first === "shutdown" ? 0 : 1, result.stderr);
+  });
+}

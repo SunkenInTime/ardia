@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 
 const YAML = requirePackage("yaml");
 const workflow = YAML.parse(readFileSync(fileURLToPath(new URL("../../.github/workflows/agent-check.yml", import.meta.url)), "utf8"), { merge: true });
@@ -24,9 +25,9 @@ test("every step of an agent run has its own time limit, so a hung one ends long
 test("whoever started a run still waits when its command is stopped, so the files come back", () => {
   const read = (path) => readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), "utf8");
   const waits = {
-    "scripts/agent/run": read("scripts/agent/run").match(/ timeout=(\d+) /),
-    "scripts/agent/film-android": read("scripts/agent/film-android").match(/"--timeout", "(\d+)"/),
-    "scripts/agent/film-gnome": read("scripts/agent/film-gnome").match(/"--timeout", "(\d+)"/),
+    "scripts/dev/agent/run": read("scripts/dev/agent/run").match(/ timeout=(\d+) /),
+    "scripts/dev/agent/film-android": read("scripts/dev/agent/film-android").match(/"--timeout", "(\d+)"/),
+    "scripts/dev/agent/film-gnome": read("scripts/dev/agent/film-gnome").match(/"--timeout", "(\d+)"/),
   };
   for (const [path, found] of Object.entries(waits)) assert.ok(found?.[1] / 60 >= minutes(named("Run")) + 30, `${path} waits ${found?.[1]} s: it needs the command's limit and 30 minutes to queue, set up and upload`);
 });
@@ -48,11 +49,9 @@ test("a download that hangs is stopped, with and without the timeout command", (
   const { run } = named("Download artifacts of other runs");
   assert.match(run, /limit 600 gh run download/);
   for (const has of ["", "command() { return 1; }\n"]) {
-    const began = Date.now();
     const ran = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", has + run.replace("limit 600", "limit 1")], {
-      encoding: "utf8", timeout: 60_000, env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_REPOSITORY: "o/r", AGENT_DOWNLOAD_LIST: "7/some-app" },
+      encoding: "utf8", timeout: STUCK, env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_REPOSITORY: "o/r", AGENT_DOWNLOAD_LIST: "7/some-app" },
     });
     assert.ok(ran.status > 0, `it fails: ${ran.status} ${ran.stderr}`);
-    assert.ok(Date.now() - began < 30_000);
   }
 });

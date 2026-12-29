@@ -104,11 +104,13 @@ const app = await getImage({ src: icon, width: 320 });
     height: calc(36 * var(--u));
     fill: #26314a;
   }
-  :global([data-undrawn]) .arrow {
-    clip-path: inset(-10% 100% -10% 0);
-  }
-  :global([data-drawn]) .arrow {
-    animation: ink 560ms var(--ease-in-out) 250ms both;
+  @media (prefers-reduced-motion: no-preference) {
+    :global([data-undrawn]) .arrow {
+      clip-path: inset(-10% 100% -10% 0);
+    }
+    :global([data-drawn]) .arrow {
+      animation: ink 560ms var(--ease-in-out) 250ms both;
+    }
   }
   @keyframes ink {
     from {
@@ -175,6 +177,12 @@ const app = await getImage({ src: icon, width: 320 });
   }
   :global([data-over]) .flap {
     transform: skewX(-7deg) scaleY(0.84);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ghost,
+    .flap {
+      transition: none;
+    }
   }
   .caption {
     position: absolute;

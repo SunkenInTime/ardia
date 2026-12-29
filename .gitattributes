@@ -1,5 +1,4 @@
-engine/ardiacore-desktop/src/ardia/desktop/generated/** text eol=lf
-engine/ardiacore-linux/src/ardia/linux/bootstrap.js text eol=lf
-packages/shaders/src/generated/** text eol=lf
-apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json linguist-generated=true
-packages/core/src/bangList.json linguist-generated=true
+engine/desktop/src/ardia/desktop/generated/** text eol=lf
+engine/linux/src/ardia/linux/bootstrap.js text eol=lf
+apps/ios/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json linguist-generated=true
+spec/data/bangList.json linguist-generated=true

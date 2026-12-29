@@ -206,8 +206,10 @@ impl DisplayConnection {
     }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
-    pub(crate) fn picker_opened(&self) -> Option<super::open_pickers::OpenPicker> {
-        dispatch!(self, connection => connection.picker_opened(), headless => None)
+    pub(crate) fn open_picker(
+        &self,
+    ) -> Result<Option<super::open_pickers::OpenPicker>, super::open_pickers::PickerIsOpen> {
+        dispatch!(self, connection => connection.open_picker(), headless => Ok(None))
     }
 
     #[cfg(feature = "screen-capture")]

@@ -4,8 +4,8 @@ severity: error
 message: "a change built from the saved choice must be built and saved under one lock"
 note: "Build it inside Client::save_from. Between a look and a later save, an opt-out or an ID reset can come in, and the late save brings back sharing or the old ID (#17199), or ends a watch that has just begun (#17257)."
 files:
-  - crates/ardia-telemetry/src/client.rs
-  - crates/ardia-telemetry/src/client/**/*.rs
+  - crates/telemetry/src/client.rs
+  - crates/telemetry/src/client/**/*.rs
 rule:
   all:
     - any:

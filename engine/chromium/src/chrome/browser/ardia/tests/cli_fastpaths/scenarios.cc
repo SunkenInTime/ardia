@@ -551,9 +551,10 @@ void TestPageReaderParallelAndHitTester() {
   const int child = built->FrameWithToken("F2");
   CHECK(child > 0 && built->Find(child, 10) >= 0 && built->Find(child, 11) >= 0);
   built->frames[child].session = built->frames[0].session;
-  enum class HitCase { kConfirmed, kBlocked, kException, kNoWorld, kNoObject, kStaleResolve, kChild, kStale };
+  enum class HitCase { kConfirmed, kBlocked, kException, kNoWorld, kNoObject, kStaleResolve, kChild, kStale, kUnlisted, kUnlistedElsewhere };
   for (auto test : {HitCase::kConfirmed, HitCase::kBlocked, HitCase::kException, HitCase::kNoWorld,
-                    HitCase::kNoObject, HitCase::kStaleResolve, HitCase::kChild, HitCase::kStale}) {
+                    HitCase::kNoObject, HitCase::kStaleResolve, HitCase::kChild, HitCase::kStale,
+                    HitCase::kUnlisted, HitCase::kUnlistedElsewhere}) {
     cdp_state.sent.clear();
     const auto take = [&](const char* method) {
       CHECK(cdp_state.sent.size() == 1 && cdp_state.sent[0].method == method);
@@ -563,13 +564,14 @@ void TestPageReaderParallelAndHitTester() {
     };
     int hit = -99;
     const bool in_child = test == HitCase::kChild;
+    const bool unlisted = test == HitCase::kUnlisted || test == HitCase::kUnlistedElsewhere;
     tester.HitAt(gfx::PointF(50, 60), in_child ? built->Find(child, 11) : 2, [&](int item) { hit = item; });
     if (cdp_state.sent.size() == 1 && cdp_state.sent[0].method == "Page.getLayoutMetrics") {
       std::move(take("Page.getLayoutMetrics").done).Run(base::DictValue().Set(
           "cssVisualViewport", base::DictValue().Set("pageX", 30.0).Set("pageY", 80.0)));
     }
     auto location = take("DOM.getNodeForLocation");
-    std::move(location.done).Run(base::DictValue().Set("backendNodeId", 10).Set("frameId", in_child ? "F2" : "F1"));
+    std::move(location.done).Run(base::DictValue().Set("backendNodeId", unlisted ? 77 : 10).Set("frameId", in_child ? "F2" : "F1"));
     if (in_child) {
       CHECK(hit == built->Find(child, 10) && cdp_state.sent.empty());
       continue;
@@ -605,12 +607,32 @@ void TestPageReaderParallelAndHitTester() {
     CHECK(args && args->size() == 2 && (*args)[0].GetDict().FindInt("value") == 80 &&
           (*args)[1].GetDict().FindInt("value") == 140);
     base::DictValue result;
-    result.Set("result", base::DictValue().Set("value", test != HitCase::kBlocked));
+    result.Set("result", base::DictValue().Set("value", test != HitCase::kBlocked && test != HitCase::kUnlistedElsewhere));
     if (test == HitCase::kException) result.Set("exceptionDetails", base::DictValue());
     std::move(call.done).Run(std::move(result));
     auto release = take("Runtime.releaseObject");
     CHECK(*release.params.FindString("objectId") == "button");
-    CHECK(hit == (test == HitCase::kConfirmed ? 2 : 1) && cdp_state.sent.empty());
+    const bool confirmed = test == HitCase::kConfirmed || test == HitCase::kUnlisted;
+    CHECK(hit == (confirmed ? 2 : unlisted ? -1 : 1) && cdp_state.sent.empty());
+  }
+
+  struct UnlistedHit { int target; bool confirm; const char* frame; };
+  for (const auto& test : {UnlistedHit{2, false, "F1"}, UnlistedHit{-1, true, "F1"},
+                           UnlistedHit{2, true, "F2"}, UnlistedHit{built->Find(child, 11), true, "F2"}}) {
+    cdp_state.sent.clear();
+    int hit = -99;
+    tester.HitAt(gfx::PointF(50, 60), test.target, [&](int item) { hit = item; }, test.confirm);
+    if (cdp_state.sent[0].method == "Page.getLayoutMetrics") {
+      auto metrics = std::move(cdp_state.sent[0]);
+      cdp_state.sent.clear();
+      std::move(metrics.done).Run(base::DictValue().Set(
+          "cssVisualViewport", base::DictValue().Set("pageX", 30.0).Set("pageY", 80.0)));
+    }
+    CHECK(cdp_state.sent.size() == 1 && cdp_state.sent[0].method == "DOM.getNodeForLocation");
+    auto location = std::move(cdp_state.sent[0]);
+    cdp_state.sent.clear();
+    std::move(location.done).Run(base::DictValue().Set("backendNodeId", 77).Set("frameId", test.frame));
+    CHECK(hit == -1 && cdp_state.sent.empty());
   }
 
   tester.ForgetScroll();
@@ -1293,15 +1315,35 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
   int tree_reads = 0;
   int hit_dom = 10;
   bool show_modal = false;
+  bool show_menu = false;
+  std::vector<int> dom_after_press;
+  enum class Change { kNone, kNewButton, kNewLabel, kImageMovesIn, kIconGoesBeforePress, kNavigates, kNavigatesAtHit, kNavigatesAtRead, kNavigatesAtCheck, kNewButtonPastTheLimit };
+  Change change = Change::kNone;
+  int reads_at_press = 0;
+  bool pointer_moved = false;
   bool fail_ax_disable = false;
   std::set<std::string> disabled_ax_sessions;
   double page_y = 0.0;
   std::vector<int> location_ys;
+  bool drawn_by_target = false;
+  int presses = 0;
   bool ax_removed = false;
   bool ax_ignored = false;
   std::vector<base::DictValue> partial_reads;
   auto respond_cdp = [&](const std::string& method, const base::DictValue& params,
                          const std::string& session) -> ardia::CdpResult {
+    const Change leaves_now = presses == 0 ? Change::kNone
+                              : method == "Input.dispatchMouseEvent" ? Change::kNavigates
+                              : method == "Accessibility.getFullAXTree" ? Change::kNavigatesAtRead
+                              : method != "DOM.getNodeForLocation" ? Change::kNone
+                              : tree_reads == reads_at_press ? Change::kNavigatesAtHit : Change::kNavigatesAtCheck;
+    if (leaves_now != Change::kNone && change == leaves_now) {
+      content::NavigationHandle left;
+      left.committed = true;
+      left.primary_main = true;
+      left.frame = &main_rfh;
+      wc.NotifyDidFinishNavigation(&left);
+    }
     if (method == "Target.setAutoAttach") return base::DictValue();
     if (method == "Accessibility.disable") {
       disabled_ax_sessions.insert(session);
@@ -1315,9 +1357,37 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
       base::ListValue ch;
       if (!ax_removed) ch.Append("2");
       if (show_modal) ch.Append("3");
+      if (show_menu) ch.Append("4").Append("7");
+      if (show_menu && !(change == Change::kImageMovesIn && presses > 0)) ch.Append("12");
       base::ListValue nodes;
       nodes.Append(MakeAxNode(1, -1, 1, "RootWebArea", "Root", std::move(rprops), std::move(ch)));
-      if (!ax_removed) nodes.Append(MakeAxNode(2, 1, 10, "button", "Save", base::ListValue(), base::ListValue()));
+      const auto changed = [&](Change kind) { return change == kind && presses > 0; };
+      base::ListValue inside;
+      if (show_menu) {
+        if (change != Change::kIconGoesBeforePress || !pointer_moved) inside.Append("5");
+        inside.Append("6");
+        if (changed(Change::kNewButtonPastTheLimit)) {
+          for (int id = 1000; id < 21000; ++id) {
+            inside.Append(std::to_string(id));
+            nodes.Append(MakeAxNode(id, 2, id, "generic", "", base::ListValue(), base::ListValue()));
+          }
+        }
+        if (changed(Change::kNewButton) || changed(Change::kNewButtonPastTheLimit)) inside.Append("10");
+        if (changed(Change::kNewLabel)) inside.Append("11");
+        if (changed(Change::kImageMovesIn)) inside.Append("12");
+      }
+      if (!ax_removed) nodes.Append(MakeAxNode(2, 1, 10, "button", "Save", base::ListValue(), std::move(inside)));
+      if (show_menu) {
+        nodes.Append(MakeAxNode(4, 1, 40, "menu", "More", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(5, 2, 50, "image", "Icon", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(6, 2, 60, "generic", "Badge", base::ListValue(), base::ListValue().Append("9")));
+        nodes.Append(MakeAxNode(7, 1, 70, "paragraph", "Text", base::ListValue(), base::ListValue().Append("8")));
+        nodes.Append(MakeAxNode(8, 7, 80, "emphasis", "Word", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(9, 6, 90, "link", "Delete", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(10, 2, 100, "button", "Delete all", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(11, 2, 110, "generic", "Saved", base::ListValue(), base::ListValue()));
+        nodes.Append(MakeAxNode(12, 1, 120, "image", "Tick", base::ListValue(), base::ListValue()));
+      }
       if (show_modal) {
         base::ListValue dprops;
         dprops.Append(MakeAxProp("modal", base::Value(true)));
@@ -1344,6 +1414,13 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
         node_idx.Append(2);
         bounds.Append(base::ListValue().Append(200.0).Append(200.0).Append(300.0).Append(200.0));
         bnodes.Append(30);
+        nnames.Append(4);
+        attrs.Append(base::ListValue());
+      }
+      if (show_menu) {
+        node_idx.Append(show_modal ? 3 : 2);
+        bounds.Append(base::ListValue().Append(20.0).Append(20.0).Append(400.0).Append(30.0));
+        bnodes.Append(70);
         nnames.Append(4);
         attrs.Append(base::ListValue());
       }
@@ -1377,7 +1454,26 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
       location_ys.push_back(params.FindInt("y").value_or(-1));
       return base::DictValue().Set("backendNodeId", hit_dom).Set("frameId", "MAIN");
     }
+    if (method == "Page.createIsolatedWorld") {
+      return base::DictValue().Set("executionContextId", 7);
+    }
+    if (method == "DOM.resolveNode") {
+      return base::DictValue().Set("object", base::DictValue().Set("objectId", "target"));
+    }
+    if (method == "Runtime.callFunctionOn") {
+      return base::DictValue().Set("result", base::DictValue().Set("value", drawn_by_target));
+    }
     if (method == "Input.dispatchMouseEvent") {
+      const std::string* type = params.FindString("type");
+      if (type && *type == "mouseMoved" && !pointer_moved) {
+        pointer_moved = true;
+        if (change == Change::kIconGoesBeforePress) hit_dom = 10;
+      }
+      if (type && *type == "mousePressed") {
+        if (presses == 0) reads_at_press = tree_reads;
+        if (static_cast<size_t>(presses) < dom_after_press.size()) hit_dom = dom_after_press[presses];
+        ++presses;
+      }
       return base::DictValue();
     }
     if (method == "DOM.scrollIntoViewIfNeeded") {
@@ -1478,6 +1574,139 @@ void TestTabOpQuickRecheckAndWarmProbePool() {
     CHECK(!clicked && reason == "moved");
     CHECK(tree_reads == 2);
   }
+
+  for (const bool on_target : {true, false}) {
+    tree_reads = 0;
+    hit_dom = 999;
+    drawn_by_target = on_target;
+    presses = 0;
+    ardia::g_resolve_item = 1;
+    bool clicked = !on_target;
+    std::string reason;
+    ardia::TabOpArgs args;
+    args.kind = ardia::TabOpKind::kClick;
+    args.ref = "e1";
+    args.click_count = 2;
+    ardia::Reply reply;
+    reply.on_ok = [&](base::DictValue out) {
+      clicked = out.FindBool("clicked").value_or(!on_target);
+      if (const std::string* r = out.FindString("reason")) reason = *r;
+    };
+    ardia::StartTabOp(&wc, args, std::move(reply));
+    pump();
+    CHECK(clicked == on_target);
+    CHECK(presses == (on_target ? 2 : 0));
+    CHECK(reason == (on_target ? "" : "unverified"));
+  }
+  hit_dom = 10;
+
+  const int attached = ardia::g_cdp_attach_count, detached = ardia::g_cdp_detach_count;
+  constexpr int kRoot = 1, kButton = 10, kMenu = 40, kIcon = 50, kBadge = 60, kText = 70, kWord = 80, kInnerLink = 90, kNewButton = 100, kNewLabel = 110, kImage = 120, kNew = 999, kTextItem = 6;
+  struct Repeat {
+    bool ref;
+    std::vector<int> then;
+    int wanted;
+    bool force = false;
+    bool leads_to_target = false;
+    int count = 2;
+    int first = kButton;
+    int item = 1;
+    Change change = Change::kNone;
+  };
+  bool reads_only_when_needed = true;
+  for (const Repeat& repeat : std::vector<Repeat>{
+           {true, {kNewButton}, 1, false, true, 2, kButton, 1, Change::kNewButton},
+           {false, {kNewButton}, 1, false, true, 2, kButton, 1, Change::kNewButton},
+           {true, {kNewButton}, 1, false, true, 2, kButton, 1, Change::kNewButtonPastTheLimit},
+           {false, {kNewButton}, 1, false, true, 2, kButton, 1, Change::kNewButtonPastTheLimit},
+           {true, {kNewLabel}, 2, false, true, 2, kIcon, 1, Change::kNewLabel},
+           {false, {kNewLabel}, 2, false, true, 2, kIcon, 1, Change::kNewLabel},
+           {true, {kImage}, 2, false, false, 2, kButton, 1, Change::kImageMovesIn},
+           {false, {kImage}, 2, false, false, 2, kButton, 1, Change::kImageMovesIn},
+           {true, {kImage}, 1},
+           {true, {kInnerLink}, 1, false, false, 2, kIcon, 1, Change::kIconGoesBeforePress},
+           {true, {kButton}, 2, false, false, 2, kIcon, 1, Change::kIconGoesBeforePress},
+           {true, {kButton}, 2},
+           {true, {kIcon}, 2},
+           {true, {kNew}, 2, false, true},
+           {true, {kRoot}, 2, false, true},
+           {true, {kMenu}, 1},
+           {true, {kInnerLink}, 1},
+           {true, {kNew}, 1},
+           {true, {kRoot}, 1},
+           {true, {kMenu}, 2, true},
+           {true, {kButton, kMenu}, 2, false, false, 3},
+           {true, {kButton, kIcon}, 3, false, false, 3},
+           {false, {kButton}, 2},
+           {false, {kIcon}, 2},
+           {false, {kRoot}, 1},
+           {false, {kInnerLink}, 1},
+           {false, {kMenu}, 1},
+           {false, {kNew}, 1},
+           {false, {kMenu}, 2, true},
+           {false, {kBadge}, 2, false, false, 2, kIcon},
+           {false, {kMenu}, 1, false, false, 2, kIcon},
+           {false, {kRoot}, 2, false, false, 2, kWord},
+           {false, {kMenu}, 1, false, false, 2, kText},
+           {false, {kButton}, 1, false, false, 2, kText},
+           {true, {kMenu}, 1, false, false, 2, kText, kTextItem},
+           {true, {kWord}, 2, false, false, 2, kText, kTextItem},
+           {true, {kButton}, 1, false, false, 2, kButton, 1, Change::kNavigates},
+           {false, {kButton}, 1, false, false, 2, kButton, 1, Change::kNavigates},
+           {true, {kMenu}, 1, false, false, 2, kButton, 1, Change::kNavigatesAtHit},
+           {false, {kMenu}, 1, false, false, 2, kButton, 1, Change::kNavigatesAtHit},
+           {true, {kButton}, 1, false, false, 2, kButton, 1, Change::kNavigatesAtHit},
+           {true, {kMenu}, 1, false, false, 2, kButton, 1, Change::kNavigatesAtRead},
+           {false, {kMenu}, 1, false, false, 2, kButton, 1, Change::kNavigatesAtRead},
+           {true, {kMenu}, 1, false, false, 2, kButton, 1, Change::kNavigatesAtCheck},
+           {false, {kMenu}, 1, false, false, 2, kButton, 1, Change::kNavigatesAtCheck},
+           {true, {kButton}, 2, true, false, 2, kButton, 1, Change::kNavigates},
+           {false, {kText, kWord}, 3, false, false, 3, kWord},
+       }) {
+    show_menu = true;
+    hit_dom = repeat.first;
+    dom_after_press = repeat.then;
+    change = repeat.change;
+    pointer_moved = false;
+    drawn_by_target = repeat.leads_to_target;
+    presses = 0;
+    ardia::g_resolve_item = repeat.item;
+    bool clicked = false;
+    std::string error;
+    ardia::TabOpArgs args;
+    args.kind = ardia::TabOpKind::kClick;
+    if (repeat.ref) {
+      args.ref = "e1";
+    } else {
+      args.point = gfx::PointF(60.0f, 35.0f);
+    }
+    args.click_count = repeat.count;
+    args.force = repeat.force;
+    ardia::Reply reply;
+    reply.on_ok = [&](base::DictValue out) { clicked = out.FindBool("clicked").value_or(false); };
+    reply.on_err = [&](std::string e) { error = std::move(e); };
+    ardia::StartTabOp(&wc, args, std::move(reply));
+    pump();
+    if (presses != repeat.wanted) std::fprintf(stderr, "ref %d, first %d, then %d: %d presses, %s\n", repeat.ref, repeat.first, repeat.then.back(), presses, error.c_str());
+    CHECK(presses == repeat.wanted);
+    CHECK(clicked == (repeat.wanted == repeat.count));
+    const int pressed_first = repeat.change == Change::kIconGoesBeforePress ? kButton : repeat.first;
+    const bool same_element = std::ranges::all_of(repeat.then, [&](int dom) { return dom == pressed_first; });
+    const bool left = repeat.change >= Change::kNavigates && repeat.change <= Change::kNavigatesAtCheck;
+    const bool no_read = repeat.force || same_element || repeat.change == Change::kNavigatesAtHit;
+    reads_only_when_needed &= (tree_reads == reads_at_press) == no_read;
+    CHECK(error.empty() == clicked);
+    CHECK(clicked || error.find(left ? "the clicked frame went away" : "something else is at that point now") != std::string::npos);
+  }
+  CHECK(reads_only_when_needed);
+  show_menu = false;
+  change = Change::kNone;
+  dom_after_press.clear();
+  drawn_by_target = false;
+  hit_dom = kButton;
+  CHECK(ardia::g_cdp_attach_count - attached == ardia::g_cdp_detach_count - detached);
+  ardia::g_cdp_attach_count = attached;
+  ardia::g_cdp_detach_count = detached;
 
   {
     content::NavigationHandle nav;

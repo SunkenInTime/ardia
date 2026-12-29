@@ -8,7 +8,7 @@ import sys
 
 USAGE = 'usage: scripts/lib/engine-newer.py <Chromium Framework.framework> <chromium src>'
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-OWNED = (('ardia', 'engine/ardiacore/src'), ('chrome/browser/ardia', 'engine/chromium/src'))
+OWNED = (('ardia', 'engine/core/src'), ('chrome/browser/ardia', 'engine/chromium/src'))
 REPLACED_LAYER = 'engine/chromium/src'
 
 

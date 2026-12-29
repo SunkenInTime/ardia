@@ -10,7 +10,7 @@ TESTS = pathlib.Path(__file__).resolve().parent
 ROOT = TESTS.parent
 STUBS = TESTS / "cli_media_lean"
 FASTPATHS = TESTS / "cli_fastpaths"
-ARDIACORE = ROOT.parents[4] / "ardiacore" / "src"
+ARDIACORE = ROOT.parents[4] / "core" / "src"
 PRESENTATION_PATCH = ROOT.parents[4] / "patches" / "chromium-widget-presentation-callback.patch"
 POPUP_PATCH = ROOT.parents[4] / "patches" / "chromium-copy-popup-output-scale.patch"
 

@@ -4,7 +4,7 @@ valid:
   - "fn stamp(meta: &Metadata) -> Stamp { Stamp { ino: meta.ino(), len: meta.len(), modified: meta.modified().ok() } }"
   - "fn of(path: &Path) -> Stamp { let asked_at = AskedAt::now(); let meta = metadata(path).unwrap(); Stamp { seen: (meta.modified().ok(), meta.len()), settled: asked_at.sees_every_later_change_to(&meta) } }"
   - "fn newest(meta: &Metadata) -> Option<SystemTime> { meta.modified().ok() }"
-  - "fn kind(meta: &Metadata, id: Option<ardia_fs::file_id::FileId>) -> Kind { Kind { len: meta.len(), modified: meta.modified().ok(), id } }"
+  - "fn kind(meta: &Metadata, id: Option<fs::file_id::FileId>) -> Kind { Kind { len: meta.len(), modified: meta.modified().ok(), id } }"
   - "fn stamp(meta: &Metadata) -> String { format!(\"{}:{}:{:?}\", meta.ino(), meta.len(), meta.modified()) }"
 invalid:
   - "fn look(path: &Path) -> Look { let meta = symlink_metadata(path).unwrap(); Look { len: meta.len(), modified: meta.modified().ok() } }"
