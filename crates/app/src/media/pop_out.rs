@@ -20,6 +20,12 @@ enum Stage {
     Open,
 }
 
+impl Stage {
+    fn is_opening(self, now: Instant) -> bool {
+        matches!(self, Stage::Sent(at) if now.saturating_duration_since(at) < LONGEST_OPENING)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Nothing,
@@ -42,7 +48,7 @@ impl PopOuts {
 
     fn step(&mut self, tab: &TabId, seen: bool, wanted: bool, open: bool, now: Instant) -> Step {
         let stage = self.ours.get(tab).copied();
-        let opening = matches!(stage, Some(Stage::Sent(at)) if now.saturating_duration_since(at) < LONGEST_OPENING);
+        let opening = stage.is_some_and(|stage| stage.is_opening(now));
         if seen {
             self.in_sight.insert(tab.clone());
             if opening && !open {
@@ -78,10 +84,10 @@ impl PopOuts {
         false
     }
 
-    pub(crate) fn reported(&mut self, tab: &TabId, active: bool) {
+    pub(crate) fn reported(&mut self, tab: &TabId, active: bool, now: Instant) {
         match (self.ours.get_mut(tab), active) {
-            (Some(stage @ Stage::Sent(_)), true) => *stage = Stage::Open,
-            (Some(Stage::Asking(_)), true) | (Some(Stage::Open), false) => {
+            (Some(stage), true) if stage.is_opening(now) => *stage = Stage::Open,
+            (Some(Stage::Asking(_) | Stage::Sent(_)), true) | (Some(Stage::Open), false) => {
                 self.ours.remove(tab);
             }
             _ => {}
@@ -263,7 +269,7 @@ mod tests {
         }
 
         fn reported(&mut self, active: bool) {
-            self.pops.reported(&self.tab, active);
+            self.pops.reported(&self.tab, active, self.now);
         }
     }
 
@@ -302,6 +308,18 @@ mod tests {
             Step::Nothing,
             "one opened by hand long after is left alone"
         );
+    }
+
+    #[test]
+    fn one_opened_by_hand_after_a_failed_attempt_stays_open_on_return() {
+        let mut video = Watched::new();
+        let asked = video.leave();
+        assert!(video.may_open(asked, true));
+        video.now += LONGEST_OPENING;
+        assert_eq!(video.step(false, true, false), Step::Nothing);
+        video.reported(true);
+        assert_eq!(video.step(false, true, true), Step::Nothing);
+        assert_eq!(video.step(true, true, true), Step::Nothing);
     }
 
     #[test]
