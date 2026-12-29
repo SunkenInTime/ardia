@@ -1,12 +1,12 @@
 id: engine-ipc-panic-allowance
 language: rust
 severity: error
-message: "ardia-engine-ipc denies unwrap, expect and panic; allowing them lets a malformed engine frame or a dead engine crash the shell"
+message: "engine-ipc denies unwrap, expect and panic; allowing them lets a malformed engine frame or a dead engine crash the shell"
 note: "Return a Result or drop the frame and log it. Test code asserts with assert!/assert_eq! instead of unwrap."
 files:
-  - crates/ardia-engine-ipc/src/**/*.rs
-  - crates/ardia-engine/src/out_of_process.rs
-  - crates/ardia-engine/src/out_of_process/**/*.rs
+  - crates/engine-ipc/src/**/*.rs
+  - crates/engine/src/out_of_process.rs
+  - crates/engine/src/out_of_process/**/*.rs
 rule:
   all:
     - any:

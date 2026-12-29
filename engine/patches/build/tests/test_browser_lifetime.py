@@ -5,9 +5,9 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[4]
-CORE = REPO / 'engine/ardiacore/src/ardia/core'
-DESKTOP = REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc'
-WINDOWS = REPO / 'scripts/windows/engine/src/ardia/win/private_sessions.cc'
+CORE = REPO / 'engine/core/src/ardia/core'
+DESKTOP = REPO / 'engine/desktop/src/ardia/desktop/ac_desktop_profile_ops.cc'
+WINDOWS = REPO / 'engine/windows/src/ardia/win/private_sessions.cc'
 PATCH = REPO / 'engine/patches/chromium-private-profile-browser-lifetime.patch'
 
 

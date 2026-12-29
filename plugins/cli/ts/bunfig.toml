@@ -1,0 +1,2 @@
+[test]
+preload = ["./tests/event-loop-turn.ts"]

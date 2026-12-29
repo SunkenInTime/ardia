@@ -23,4 +23,4 @@ rule:
   matches: names-killall-or-pkill
   has:
     field: function
-    regex: '(^|::)Command::new$'
+    regex: '((^|::)Command|^<(.*::)?Command>)::new$'

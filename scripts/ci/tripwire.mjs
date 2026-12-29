@@ -13,9 +13,9 @@
 //   scripts/ci/tripwire.mjs check --baseline FILE FILE
 //   scripts/ci/tripwire.mjs check --baseline FILE --write FILE…
 //
-// build compiles scripts/tripwire for this OS. selftest proves it sees one call of each kind, with its stack and in order.
+// build compiles tools/checks/tripwire for this OS. selftest proves it sees one call of each kind, with its stack and in order.
 // unwatched names the C library calls a Linux library makes that may block and that the recorder doesn't watch.
-// symbols keeps the function names of the test binaries gpui-tests.py strips, by build ID, for report's --symbols.
+// symbols keeps the function names of the test binaries test-runner.py strips, by build ID, for report's --symbols.
 // run preloads it into the command and every program it starts; --program keeps one executable's recordings.
 // report --under keeps programs whose path contains TEXT. compare takes report's --json files of the same commit and
 // names every line that wasn't in all of them; it fails when there is one.
@@ -39,7 +39,7 @@ import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
 import { agreedLines, checkBaseline, compareRuns, isIdle, lineOf, listOf, readBaseline, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { Namer, RECORDER, kindOf, namedWaits, openTripwire, readTripwire, recordings } from "../lib/tripwire.mjs";
 
-const source = resolve(dirname(fileURLToPath(import.meta.url)), "../tripwire");
+const source = resolve(dirname(fileURLToPath(import.meta.url)), "../../tools/checks/tripwire");
 
 export class UsageError extends Error {}
 

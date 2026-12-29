@@ -9,7 +9,10 @@ valid:
   - "fn f(w: &NSWindow, native: usize) -> bool { let at = w.as_ptr() as usize; at == native }"
   - "fn f(v: &mut Vec<usize>, buf: &[u8]) { let at = buf.as_ptr() as usize; v.insert(0, at); }"
   - "#[cfg(test)]\nmod tests {\n    fn t(map: &mut HashMap<usize, u8>, w: &AnyObject) { map.insert(w as *const AnyObject as usize, 1); }\n}"
+  - "fn f(map: &mut HashMap<SocketAddr, Peer>, peer: &Peer, p: Peer) { map.insert(peer.addr(), p); }"
 invalid:
+  - "fn f(map: &mut HashMap<usize, FontId>, face: &IDWriteFontFace3, id: FontId) { let key = face.cast::<IUnknown>().unwrap().as_raw().addr(); map.insert(key, id); }"
+  - "fn f(map: &mut HashMap<usize, u8>, v: &Retained<NSView>) { map.insert(Retained::as_ptr(v) as usize, 1); }"
   - "fn f(map: &mut HashMap<usize, State>, w: &AnyObject, s: State) { map.insert(w as *const AnyObject as usize, s); }"
   - "fn f(map: &HashMap<usize, State>, v: &Retained<NSView>) -> bool { map.contains_key(&(v.as_ptr() as usize)) }"
   - "fn f(map: &mut HashMap<usize, Sub>, h: Handle) { let _ = map.entry(h.as_ptr() as usize); }"

@@ -1,0 +1,7 @@
+{
+  "source": "crates/app/src/context_menu_share/platform.rs",
+  "stubs": {
+    "AppCoordinator::show_share_picker": "tracked:#13838",
+    "clone_checked": "tracked:#13838"
+  }
+}

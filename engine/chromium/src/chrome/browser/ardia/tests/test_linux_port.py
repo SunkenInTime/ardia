@@ -28,7 +28,7 @@ def service_sources(platform):
 
 
 def linux_core_headers():
-    apply = ROOT.parents[4] / "ardiacore-linux/apply.sh"
+    apply = ROOT.parents[4] / "linux/apply.sh"
     listed = subprocess.run(["bash", str(apply), "--paths"], capture_output=True, text=True, check=True, timeout=20)
     return set(listed.stdout.split())
 

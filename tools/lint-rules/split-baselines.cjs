@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const { dirname, join, posix } = require("node:path");
 
 const RATCHET = "tools/lint-rules/ratchet";
-const STRUCTURE = "scripts/gpui-invariants/structure-baselines";
+const STRUCTURE = "tools/checks/invariants/structure-baselines.json";
 
 function entries(root, folder, ending, inside = "") {
   const here = posix.join(folder, inside);
@@ -45,9 +45,14 @@ function lowerRatchet(ratchet, root = ".") {
 
 function readStructure(root = ".") {
   const ceilings = { productionLines: {}, structBools: {} };
-  for (const path of entries(root, STRUCTURE, ".json")) {
-    const file = `${STRUCTURE}/${path}.json`;
-    const { productionLines, structBools = {}, ...unknown } = JSON.parse(fs.readFileSync(join(root, file), "utf8"));
+  const baselines = JSON.parse(fs.readFileSync(join(root, STRUCTURE), "utf8"));
+  const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isRecord(baselines)) throw new Error(`${STRUCTURE} must map source paths to baselines`);
+  for (const [path, baseline] of Object.entries(baselines)) {
+    const file = `${STRUCTURE} entry for ${path}`;
+    if (!isRecord(baseline)) throw new Error(`${file} must hold only an object of counts`);
+    const { productionLines, structBools = {}, ...unknown } = baseline;
+    if (!isRecord(structBools)) throw new Error(`${file} must hold only named struct counts in structBools`);
     const counts = [...(productionLines === undefined ? [] : [productionLines]), ...Object.values(structBools)];
     if (!counts.length || !counts.every(isCount) || Object.keys(unknown).length) {
       throw new Error(`${file} must hold only a productionLines count, structBools counts by struct name, or both`);

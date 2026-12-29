@@ -2,11 +2,11 @@ id: install-id-without-crash-start
 language: rust
 severity: error
 message: "a new install ID must also move the time crashes count from, or an older crash is sent under the new ID"
-note: "Change the ID through ardia_telemetry::choice::Saved::apply, which sets crashCursor and crashesSince itself. Where that crate isn't available, set both in the same function (#17199)."
+note: "Change the ID through telemetry::choice::Saved::apply, which sets crashCursor and crashesSince itself. Where that crate isn't available, set both in the same function (#17199)."
 files:
   - crates/*/src/**/*.rs
 ignores:
-  - crates/ardia-telemetry/src/**
+  - crates/telemetry/src/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

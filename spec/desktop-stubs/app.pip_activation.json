@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/pip_activation/platform.rs",
+  "stubs": {
+    "install": "desktop-only:macos-app-activation"
+  }
+}

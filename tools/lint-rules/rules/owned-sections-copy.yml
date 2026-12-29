@@ -9,7 +9,7 @@ ignores:
   - crates/**/*_tests.rs
   - crates/**/test_support.rs
   - crates/**/src/bin/**
-  - crates/ardia-ui/src/sidebar/model.rs
+  - crates/ui/src/sidebar/model.rs
   - third_party/**
 rule:
   any:
