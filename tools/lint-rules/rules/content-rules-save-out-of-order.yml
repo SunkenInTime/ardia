@@ -4,7 +4,7 @@ severity: error
 message: "save the WebKit blocker's files through save_in_order, so an older save never lands after a newer one"
 note: "Each save runs on its own thread, and threads finish in any order (#17247). save_in_order gives every save a turn and skips one that a newer save has passed."
 files:
-  - crates/ardia-webkit/src/content_rules/**/*.rs
+  - crates/webkit/src/content_rules/**/*.rs
 rule:
   all:
     - any:

@@ -19,7 +19,7 @@ export function releaseNotesFolders(text) {
 }
 
 function scannedFiles() {
-  const listed = execFileSync("git", ["ls-files", "scripts", ".agents/skills/release/scripts", ".github/workflows"], { cwd: root, encoding: "utf8" });
+  const listed = execFileSync("git", ["ls-files", "scripts", "scripts/release", ".github/workflows"], { cwd: root, encoding: "utf8" });
   return listed.split("\n").filter((file) => /\.(sh|mjs|cjs|js|py|ya?ml)$/.test(file) && file !== self);
 }
 

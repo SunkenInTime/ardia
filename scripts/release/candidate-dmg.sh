@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$run" ] && [ -n "$dir" ] || usage
 mkdir -p "$dir"
-artifacts=(release-dmg release)
+artifacts=(macos-arm64 release-dmg release)
 for artifact in "${artifacts[@]}"; do
   fetched="$(node "$here/artifact-entry-fetch.mjs" --run "$run" --repo "$repo" --artifact "$artifact" --match 'Ardia-*.dmg' --out "$dir")"
   rc=$?

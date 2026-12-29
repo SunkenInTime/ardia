@@ -53,7 +53,7 @@ class NetworkSecurityConfigTest {
 
     @Test
     fun everyServiceAddressInTheClientsIsCovered() {
-        val shared = "../../../packages/phone/android/src/main/java/com/ardia"
+        val shared = "../../../mobile/shared/android/src/main/java/com/ardia"
         val clients = listOf(
             "src/main/kotlin/com/ardia/android/telemetry/TelemetryFields.kt",
             "src/main/kotlin/com/ardia/android/update/ReleaseCheck.kt",

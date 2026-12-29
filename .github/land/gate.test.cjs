@@ -14,7 +14,7 @@ function run(workflow, name, { app = "github-actions", status = "COMPLETED", con
   return { kind: "check", id, suiteId, app, workflow, event, runId, name, status, conclusion, title };
 }
 
-const conventions = (options = {}) => run("Conventions", "conventions across the repository", options);
+const conventions = (options = {}) => run("CI", "checks", options);
 const greptile = (options = {}) => run("", "Greptile Review", { app: "greptile-apps", ...options });
 const coderabbit = (options = {}) => run("", "CodeRabbit", { app: "coderabbitai", title: "Finished", ...options });
 const HEAD = "a".repeat(40);
@@ -223,9 +223,9 @@ test("a workflow whose jobs haven't all appeared yet keeps the gate waiting", ()
   assert.equal(evalGate({ contexts: green(), suitesComplete: false }).state, "pending");
 });
 
-test("Conventions counts only from a pull_request run", () => {
+test("CI counts only from a pull_request run", () => {
   assert.equal(evalGate({ contexts: [conventions({ event: "push" }), greptile()] }).state, "pending");
-  assert.equal(evalGate({ contexts: [run("Other", "x"), greptile(), { ...conventions(), workflow: "Conventions lookalike" }] }).state, "pending");
+  assert.equal(evalGate({ contexts: [run("Other", "x"), greptile(), { ...conventions(), workflow: "CI lookalike" }] }).state, "pending");
 });
 
 test("labels that couldn't all be read never read as green", () => {
@@ -238,7 +238,7 @@ test("a draft waits", () => {
 
 test("a run that started as a draft counts only while the PR is a draft", () => {
   const draft = run("Linux", `identity${gate.DRAFT_RUN}`);
-  const skipped = run("Linux", "Linux GPUI verify (x64)", { suiteId: draft.suiteId, conclusion: "SKIPPED" });
+  const skipped = run("Linux", "Linux Desktop verify (x64)", { suiteId: draft.suiteId, conclusion: "SKIPPED" });
   const only = evalGate({ contexts: [...green(), draft, skipped] });
   assert.equal(only.state, "pending");
   assert.match(only.reasons.join("\n"), /Ran only as a draft: Linux/);
@@ -250,28 +250,28 @@ test("a run that started as a draft counts only while the PR is a draft", () => 
   const besideManual = evalGate({ contexts: [...green(), draft, skipped, manual], suites: [suiteOf(draft), suiteOf(manual)] });
   assert.equal(besideManual.state, "pending", "a manual run on the same commit isn't the ready pull request run");
   assert.match(besideManual.reasons.join("\n"), /Ran only as a draft: Linux/);
-  const failed = run("Linux", "Linux GPUI verify (x64)", { id: draft.id - 499, suiteId: ready.suiteId, conclusion: "FAILURE" });
+  const failed = run("Linux", "Linux Desktop verify (x64)", { id: draft.id - 499, suiteId: ready.suiteId, conclusion: "FAILURE" });
   assert.equal(evalGate({ contexts: [...green(), draft, skipped, ready, failed] }).state, "failure");
 });
 
 test("a head whose workflows haven't started waits instead of passing on an empty list", () => {
   const verdict = evalGate({ contexts: [greptile()] });
   assert.equal(verdict.state, "pending");
-  assert.match(verdict.reasons.join("\n"), /Conventions hasn't started/);
+  assert.match(verdict.reasons.join("\n"), /CI hasn't started/);
 });
 
 test("a failed or cancelled check fails the gate, a skipped one doesn't", () => {
   for (const conclusion of ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]) {
-    const verdict = evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion })] });
+    const verdict = evalGate({ contexts: [...green(), run("Desktop", "Desktop crates", { conclusion })] });
     assert.equal(verdict.state, "failure", conclusion);
-    assert.match(verdict.reasons.join("\n"), /GPUI \/ GPUI crates/);
+    assert.match(verdict.reasons.join("\n"), /Desktop \/ Desktop crates/);
   }
-  assert.equal(evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion: "SKIPPED" })] }).state, "success");
-  assert.equal(evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion: "NEUTRAL" })] }).state, "success");
+  assert.equal(evalGate({ contexts: [...green(), run("Desktop", "Desktop crates", { conclusion: "SKIPPED" })] }).state, "success");
+  assert.equal(evalGate({ contexts: [...green(), run("Desktop", "Desktop crates", { conclusion: "NEUTRAL" })] }).state, "success");
 });
 
 test("platform builds that are out of scope may be skipped, but not when the scope or a build failed", () => {
-  const builds = [["Linux", "Linux GPUI (x64)", 70], ["Windows", "Windows GPUI (x64 build)", 60], ["Windows", "Windows GPUI (x64)", 60], ["Windows", "Windows GPUI (arm64 build)", 60], ["Windows", "Windows GPUI (arm64)", 60]];
+  const builds = [["Linux", "Linux Desktop (x64)", 70], ["Windows", "Windows Desktop (x64 build)", 60], ["Windows", "Windows Desktop (x64)", 60], ["Windows", "Windows Desktop (arm64 build)", 60], ["Windows", "Windows Desktop (arm64)", 60]];
   const contexts = [
     ...green(),
     run("Linux", "identity", { suiteId: 70 }),
@@ -279,7 +279,7 @@ test("platform builds that are out of scope may be skipped, but not when the sco
     ...builds.map(([workflow, name, suiteId]) => run(workflow, name, { suiteId, conclusion: "SKIPPED" })),
   ];
   assert.equal(evalGate({ contexts }).state, "success");
-  for (const [workflow, name] of [["Linux", "identity"], ["Windows", "identity"], ["Windows", "Windows GPUI (x64 build)"]]) {
+  for (const [workflow, name] of [["Linux", "identity"], ["Windows", "identity"], ["Windows", "Windows Desktop (x64 build)"]]) {
     for (const conclusion of ["FAILURE", "CANCELLED"]) {
       const broken = contexts.map((check) => (check.workflow === workflow && check.name === name ? { ...check, conclusion } : check));
       const verdict = evalGate({ contexts: broken });
@@ -290,15 +290,15 @@ test("platform builds that are out of scope may be skipped, but not when the sco
 });
 
 test("scoped desktop checks accept planned skips but every aggregate must pass", () => {
-  const aggregates = ["GPUI crates", "GPUI Linux shards"];
-  const skipped = ["GPUI macOS bundle", "GPUI macOS (native)", "GPUI Windows (x64)", "GPUI lint (Windows)"];
+  const aggregates = ["Desktop crates", "Desktop Linux shards"];
+  const skipped = ["Desktop macOS bundle", "Desktop macOS (native)", "Desktop Windows (x64)", "Desktop lint (Windows)"];
   const contexts = [
     ...green(),
-    ...aggregates.map((name) => run("GPUI", name, { suiteId: 50 })),
-    ...skipped.map((name) => run("GPUI", name, { suiteId: 50, conclusion: "SKIPPED" })),
-    run("Linux", "Linux GPUI (x64)"),
-    run("Windows", "Windows GPUI (x64)", { suiteId: 60 }),
-    run("Windows", "Windows GPUI (arm64)", { suiteId: 60 }),
+    ...aggregates.map((name) => run("Desktop", name, { suiteId: 50 })),
+    ...skipped.map((name) => run("Desktop", name, { suiteId: 50, conclusion: "SKIPPED" })),
+    run("Linux", "Linux Desktop (x64)"),
+    run("Windows", "Windows Desktop (x64)", { suiteId: 60 }),
+    run("Windows", "Windows Desktop (arm64)", { suiteId: 60 }),
   ];
   assert.equal(evalGate({ contexts }).state, "success");
   for (const name of aggregates) {
@@ -316,8 +316,8 @@ test("a running check waits, and a failure outranks it", () => {
 });
 
 test("only the latest run of a check counts, so a re-run that passed clears an old failure", () => {
-  const failed = run("GPUI", "GPUI crates", { conclusion: "FAILURE", id: 10 });
-  const passed = run("GPUI", "GPUI crates", { conclusion: "SUCCESS", id: 11 });
+  const failed = run("Desktop", "Desktop crates", { conclusion: "FAILURE", id: 10 });
+  const passed = run("Desktop", "Desktop crates", { conclusion: "SUCCESS", id: 11 });
   assert.equal(evalGate({ contexts: [...green(), passed, failed] }).state, "success");
   assert.equal(evalGate({ contexts: [...green(), { ...failed, id: 12, suiteId: 12 }, passed] }).state, "failure");
 });
@@ -330,7 +330,7 @@ test("jobs sharing a name inside one run all count, so a matrix leg's failure is
 });
 
 test("checks with the same name in different workflows are kept apart", () => {
-  const verdict = evalGate({ contexts: [...green(), run("GPUI", "gate", { conclusion: "SUCCESS", id: 50 }), run("iOS", "gate", { conclusion: "FAILURE", id: 40 })] });
+  const verdict = evalGate({ contexts: [...green(), run("Desktop", "gate", { conclusion: "SUCCESS", id: 50 }), run("iOS", "gate", { conclusion: "FAILURE", id: 40 })] });
   assert.equal(verdict.state, "failure");
 });
 
@@ -379,13 +379,13 @@ test("GraphQL nodes normalize to contexts", () => {
   const check = gate.normalizeContext({
     __typename: "CheckRun",
     databaseId: 4,
-    name: "GPUI crates",
+    name: "Desktop crates",
     status: "COMPLETED",
     conclusion: "SUCCESS",
     title: null,
-    checkSuite: { app: { slug: "github-actions" }, workflowRun: { workflow: { name: "GPUI" } } },
+    checkSuite: { app: { slug: "github-actions" }, workflowRun: { workflow: { name: "Desktop" } } },
   });
-  assert.deepEqual(check, { kind: "check", id: 4, suiteId: 0, app: "github-actions", workflow: "GPUI", event: "", runId: 0, name: "GPUI crates", status: "COMPLETED", conclusion: "SUCCESS", title: "" });
+  assert.deepEqual(check, { kind: "check", id: 4, suiteId: 0, app: "github-actions", workflow: "Desktop", event: "", runId: 0, name: "Desktop crates", status: "COMPLETED", conclusion: "SUCCESS", title: "" });
   assert.deepEqual(gate.normalizeContext({ __typename: "StatusContext", context: "bug-fix-only", state: "SUCCESS" }), { kind: "status", name: "bug-fix-only", state: "SUCCESS" });
   assert.equal(gate.normalizeContext({ __typename: "Other" }), null);
   assert.equal(gate.normalizeContext(null), null);
@@ -396,15 +396,15 @@ function workflowName(text) {
 }
 
 test("the Land workflow avoids per-check trigger storms and relies on PR events, schedule, and dispatch", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   const doc = YAML.parse(land);
-  assert.deepEqual(Object.keys(doc.on).sort(), ["pull_request_target", "schedule", "workflow_dispatch"]);
-  assert.equal(doc.on.workflow_run, undefined);
+  assert.deepEqual(Object.keys(doc.on).sort(), ["issue_comment", "issues", "pull_request_target", "push", "schedule", "workflow_dispatch", "workflow_run"]);
+  assert.deepEqual(doc.on.workflow_run, { workflows: ["Engine CI"], types: ["completed"] });
   assert.equal(doc.on.check_run, undefined);
-  assert.equal(doc.on.issue_comment, undefined);
+  assert.deepEqual(doc.on.issue_comment.types, ["created"]);
   const workflows = fs
     .readdirSync(WORKFLOWS)
-    .filter((name) => name.endsWith(".yml") && name !== "land.yml" && name !== "stale.yml")
+    .filter((name) => name.endsWith(".yml") && name !== "pr-gate.yml" && name !== "pr-gate.yml")
     .map((name) => fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))
     .filter((text) => /^ {2}(pull_request|pull_request_target):/m.test(text))
     .map(workflowName);
@@ -412,11 +412,11 @@ test("the Land workflow avoids per-check trigger storms and relies on PR events,
 });
 
 test("the anchor workflow runs on every pull request, with no path filter", () => {
-  const text = fs.readFileSync(path.join(WORKFLOWS, "conventions.yml"), "utf8");
+  const text = fs.readFileSync(path.join(WORKFLOWS, "ci.yml"), "utf8");
   assert.equal(workflowName(text), gate.ANCHOR_WORKFLOW);
   assert.match(text, /^ {2}pull_request:\s*$/m);
   const block = /^ {2}pull_request:\n((?: {4}.+\n)*)/m.exec(text);
-  assert.ok(!block || !/paths/.test(block[1]), "Conventions must run on every pull request");
+  assert.ok(!block || !/paths/.test(block[1]), "CI must run on every pull request");
 });
 
 test("a merge check left on an open PR never holds the gate, whether it is missing, skipped, running, failed or never started", () => {
@@ -438,12 +438,12 @@ test("a merge check left on an open PR never holds the gate, whether it is missi
 });
 
 test("the merge check gives a pull request's code no secret, no write access and no cache others read", () => {
-  const text = fs.readFileSync(path.join(WORKFLOWS, "merge-check.yml"), "utf8");
+  const text = fs.readFileSync(path.join(WORKFLOWS, "maintenance.yml"), "utf8");
   const doc = YAML.parse(text);
-  assert.deepEqual(Object.keys(doc.on), ["workflow_dispatch"]);
+  assert.match(doc.jobs.merged.if, /github.event_name == 'workflow_dispatch' && inputs.task == 'merge'/);
   assert.deepEqual(doc.permissions, { contents: "read" });
-  assert.doesNotMatch(text, /\bsecrets\b|github\.token|GITHUB_TOKEN/);
-  for (const job of Object.values(doc.jobs)) {
+  assert.doesNotMatch(JSON.stringify(doc.jobs.merged), /\bsecrets\b|github\.token|GITHUB_TOKEN/);
+  for (const job of [doc.jobs.merged]) {
     assert.equal(job["runs-on"], "ubuntu-24.04");
     for (const access of Object.values(job.permissions || {})) assert.equal(access, "read");
     for (const { uses = "", with: inputs = {} } of job.steps) {
@@ -454,33 +454,33 @@ test("the merge check gives a pull request's code no secret, no write access and
 });
 
 test("the Land workflow never checks out or runs pull request code", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   assert.match(land, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(land, /persist-credentials: false/);
-  assert.doesNotMatch(land, /head\.ref|head_branch|github\.head_ref|pull_request\.head\.sha \}\}\n\s+persist/);
+  for (const job of Object.values(YAML.parse(land).jobs)) for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) assert.equal(step.with.ref, DEFAULT_BRANCH_REF);
   assert.match(land, /^permissions: \{\}$/m);
   const evaluateJob = /^ {2}evaluate:\n([\s\S]*?)\n {2}sweep:/m.exec(land)[1];
   const sweepJob = /^ {2}sweep:\n([\s\S]*?)\n {2}labels:/m.exec(land)[1];
-  const labelsJob = /^ {2}labels:\n([\s\S]*)$/m.exec(land)[1];
+  const labelsJob = /^ {2}labels:\n([\s\S]*?)\n {2}nudge:/m.exec(land)[1];
   for (const job of [evaluateJob, sweepJob]) {
     assert.doesNotMatch(job, /contents: write|actions: write|pull-requests: write|issues: write/);
     assert.match(job, /checks: write/);
   }
-  assert.match(labelsJob, /if: \$\{\{ github\.event_name == 'schedule' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.sha == ''\) \}\}/);
+  assert.match(labelsJob, /inputs.task == 'land'.*inputs.sha == ''/);
   assert.doesNotMatch(labelsJob, /checks: write|contents: write/);
   assert.equal(workflowName(land), gate.GATE_WORKFLOW);
 });
 
 test("the gate filters label events to gate labels while polling checks and Codex inside serve()", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   const doc = YAML.parse(land);
-  assert.deepEqual(doc.on.pull_request_target, { types: ["opened", "edited", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "labeled", "unlabeled"] });
-  assert.equal(doc.on.workflow_run, undefined);
+  assert.deepEqual(doc.on.pull_request_target, { types: ["opened", "edited", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "labeled", "unlabeled", "closed"] });
+  assert.deepEqual(doc.on.workflow_run, { workflows: ["Engine CI"], types: ["completed"] });
   assert.equal(doc.on.check_run, undefined);
-  assert.equal(doc.on.issue_comment, undefined);
+  assert.deepEqual(doc.on.issue_comment.types, ["created"]);
   const condition = doc.jobs.evaluate.if;
   assert.match(condition, /^github\.event_name == 'pull_request_target' &&/);
-  assert.equal(doc.jobs.sweep.if, "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'");
+  assert.match(doc.jobs.sweep.if, /inputs.task == 'land'.*github.event.schedule/);
   assert.match(condition, /github\.event\.action != 'labeled' && github\.event\.action != 'unlabeled'/);
   assert.ok(`${gate.CODEX_APP}[bot]` === "chatgpt-codex-connector[bot]");
   assert.doesNotMatch(String(doc.jobs.labels.if), /issue_comment/);
@@ -488,7 +488,7 @@ test("the gate filters label events to gate labels while polling checks and Code
 });
 
 test("the labels the gate reads are the ones that re-run it", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   for (const name of [gate.HOLD, gate.AI_REVIEW_WAIVED, gate.CODEX_WAIVED, gate.UI_APPROVED, "vouch:trusted", "vouch:unvouched", "vouch:denounced"]) assert.ok(land.includes(`"${name}"`), name);
 });
 
@@ -511,14 +511,14 @@ test("events map to the head and the pull requests they name", () => {
 });
 
 const sha = (n) => String(n).repeat(40).slice(0, 40);
-const conventionsNode = { __typename: "CheckRun", databaseId: 3, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 300, event: "pull_request", workflow: { name: "Conventions" } } } };
+const conventionsNode = { __typename: "CheckRun", databaseId: 3, name: "checks", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 300, event: "pull_request", workflow: { name: "CI" } } } };
 const coderabbitNode = { __typename: "CheckRun", databaseId: 5, name: "CodeRabbit", status: "COMPLETED", conclusion: "SUCCESS", title: "Finished", checkSuite: { databaseId: 25, app: { slug: "coderabbitai" }, workflowRun: null } };
 const greptileNode = { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: "greptile-apps" }, workflowRun: null } };
 const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 31, app: { slug: "github-actions" }, workflowRun: { databaseId: 301, event: "pull_request_target", workflow: { name: "Linked issue" } } } };
 const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
 const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), baseOid = sha(9), labels = [], defaultLabels = ["vouch:trusted", "land"], contexts = [conventionsNode, coderabbitNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", repoName = "o/r", body = "Closes #12", bodyHTML = `<p>${body}</p>`, closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], fileTotal, moreFiles = false, fileCursor = "f1", codex = null, comments, reviewThreads = { totalCount: 0, nodes: [] } } = {}) {
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), baseOid = sha(9), labels = [], defaultLabels = ["vouch:trusted", "land"], contexts = [conventionsNode, coderabbitNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", repoName = "o/r", body = "Closes #12", bodyHTML = `<p>${body}</p>`, closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/state/src/lib.rs"], fileTotal, moreFiles = false, fileCursor = "f1", codex = null, comments, reviewThreads = { totalCount: 0, nodes: [] } } = {}) {
   const allLabels = [...defaultLabels, ...labels];
   return {
     number,
@@ -805,11 +805,11 @@ const waitingGate = () => gateNode("IN_PROGRESS", null, "Waiting: Running: Mac /
 const finishedElsewhere = { repo: REPO, eventName: "workflow_run", payload: { workflow_run: { head_sha: sha(8), pull_requests: [] } } };
 
 test("each PR's events are judged on their own while one sweep reads all the PRs an event could have changed", async () => {
-  const doc = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
+  const doc = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
   assert.deepEqual(doc.jobs.evaluate.concurrency, { group: "land-gate-pr-${{ github.event.pull_request.number }}", "cancel-in-progress": true });
   assert.deepEqual(doc.jobs.sweep.concurrency, { group: "land-gate-sweep", "cancel-in-progress": false });
   const release = fs.readFileSync(path.join(WORKFLOWS, "release.yml"), "utf8");
-  for (const { name } of [doc.jobs.evaluate, doc.jobs.sweep]) assert.ok(release.includes(`name == "${name}"`), `the release preflight skips ${name} by name`);
+  assert.deepEqual(YAML.parse(release).jobs.publish.needs, ["generalized-tests", "macos", "linux", "windows", "perf-gate"]);
   assert.deepEqual(Object.entries(doc.jobs).filter(([, job]) => job.permissions.checks === "write").map(([name]) => name), ["evaluate", "sweep"]);
   assert.ok(doc.jobs.sweep["timeout-minutes"] * 60_000 > gate.PASS_LIMIT_MS);
   const clock = serveClock();
@@ -1040,7 +1040,7 @@ test("a head waits until Vouch has labelled its author, and until the gate has r
 });
 
 test("a manual run that skips a job never hides what that job said on the pull request", () => {
-  const job = (event, conclusion, id) => run("Windows", "Windows GPUI (x64)", { event, conclusion, id, status: conclusion ? "COMPLETED" : "IN_PROGRESS" });
+  const job = (event, conclusion, id) => run("Windows", "Windows Desktop (x64)", { event, conclusion, id, status: conclusion ? "COMPLETED" : "IN_PROGRESS" });
   const verdict = (...checks) => evalGate({ contexts: [...green(), ...checks] }).state;
   assert.equal(verdict(job("pull_request", "FAILURE", 10), job("workflow_dispatch", "SKIPPED", 20)), "failure");
   assert.equal(verdict(job("pull_request", "", 10), job("workflow_dispatch", "SKIPPED", 20)), "pending");
@@ -1050,32 +1050,32 @@ test("a manual run that skips a job never hides what that job said on the pull r
   assert.equal(verdict(job("pull_request", "FAILURE", 10), job("pull_request", "SKIPPED", 20)), "success");
 });
 
-test("a skipped Conventions run never stands in for one that passed", () => {
+test("a skipped CI run never stands in for one that passed", () => {
   const verdict = evalGate({ contexts: [conventions({ conclusion: "SKIPPED" }), greptile()] });
   assert.equal(verdict.state, "failure");
-  assert.match(verdict.reasons.join("\n"), /Conventions didn't run/);
+  assert.match(verdict.reasons.join("\n"), /CI didn't run/);
 });
 
-test("a Conventions vouch gate that passed never stands in for the conventions it held back", () => {
-  const vouchGate = (conclusion) => run("Conventions", gate.ANCHOR_VOUCH_JOB, { conclusion });
-  const heldBack = [vouchGate("SUCCESS"), conventions({ conclusion: "SKIPPED" }), run("Conventions", "Cloud Vault plugin and service", { conclusion: "SKIPPED" }), greptile()];
+test("a CI vouch gate that passed never stands in for the conventions it held back", () => {
+  const vouchGate = (conclusion) => run("CI", gate.ANCHOR_VOUCH_JOB, { conclusion });
+  const heldBack = [{ ...vouchGate("SUCCESS"), suiteId: 4001 }, conventions({ conclusion: "SKIPPED", suiteId: 4001 }), run("CI", "web (vault)", { conclusion: "SKIPPED", suiteId: 4001 }), greptile()];
   const unvouched = evalGate({ trusted: false, labels: ["vouch:unvouched"], contexts: heldBack });
   assert.equal(unvouched.state, "failure");
   assert.match(unvouched.reasons.join("\n"), /An unvouched author's PR lands only by a maintainer's hand/);
-  assert.match(unvouched.reasons.join("\n"), /Conventions didn't run on this head/);
+  assert.match(unvouched.reasons.join("\n"), /CI didn't run on this head/);
   const vouchedLater = evalGate({ contexts: heldBack });
   assert.equal(vouchedLater.state, "failure");
-  assert.match(vouchedLater.reasons.join("\n"), /Conventions didn't run on this head/);
+  assert.match(vouchedLater.reasons.join("\n"), /CI didn't run on this head/);
   const gateOnly = evalGate({ contexts: [vouchGate("SUCCESS"), greptile()] });
   assert.equal(gateOnly.state, "pending");
-  assert.match(gateOnly.reasons.join("\n"), /Conventions hasn't started/);
+  assert.match(gateOnly.reasons.join("\n"), /CI hasn't started/);
   assert.deepEqual(evalGate({ contexts: [vouchGate("SKIPPED"), ...green()] }), { state: "success", reasons: [] });
   assert.deepEqual(evalGate({ contexts: [vouchGate("SUCCESS"), ...green()] }), { state: "success", reasons: [] });
 });
 
-test("the anchor's vouch job is the gate job conventions.yml declares", () => {
-  const jobs = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "conventions.yml"), "utf8")).jobs;
-  assert.ok(jobs[gate.ANCHOR_VOUCH_JOB], "conventions.yml has the vouch gate job");
+test("the anchor's vouch job is the gate job ci.yml declares", () => {
+  const jobs = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "ci.yml"), "utf8")).jobs;
+  assert.ok(jobs[gate.ANCHOR_VOUCH_JOB], "ci.yml has the vouch gate job");
   assert.ok(jobs[gate.ANCHOR_VOUCH_JOB].steps.some((step) => String((step.with && step.with.script) || "").includes("vouch.gate(")));
   assert.equal(jobs[gate.ANCHOR_VOUCH_JOB].name, undefined, "the gate's check run is named by its job id");
   for (const [id, job] of Object.entries(jobs)) {
@@ -1108,9 +1108,8 @@ test("PRs sharing a head on different sweep pages are judged together", async ()
 });
 
 test("an edited description, title or base re-runs the gate, which checks the closing issue itself", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  assert.match(land, /pull_request_target:\n {4}types: \[[^\]]*\bedited\b[^\]]*\]/);
-  assert.match(land, /pull_request_target:\n {4}types: \[[^\]]*\bsynchronize\b[^\]]*\]/);
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
+  for (const action of ["edited", "synchronize"]) assert.ok(YAML.parse(land).on.pull_request_target.types.includes(action));
   assert.ok(!fs.existsSync(path.join(WORKFLOWS, "linked-issue.yml")), "the gate replaced the Linked issue workflow");
 });
 
@@ -1124,7 +1123,7 @@ test("a dispatched run gates the PRs the sweep named, so a fork PR the commit lo
 });
 
 test("a Land gate check is recognised whichever suite GitHub put it in", () => {
-  const inSuite = run("Conventions", gate.GATE, { id: 900, status: "IN_PROGRESS", conclusion: "", title: "Waiting: x" });
+  const inSuite = run("CI", gate.GATE, { id: 900, status: "IN_PROGRESS", conclusion: "", title: "Waiting: x" });
   assert.equal(gate.latestGateRun([inSuite]).id, 900);
   assert.equal(evalGate({ contexts: [...green(), inSuite] }).state, "success");
 });
@@ -1139,7 +1138,7 @@ test("a PR lands only after its author opts in with the land label, and hold sti
 });
 
 test("adding or removing the land label re-runs the gate", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   assert.ok(land.includes(`"${gate.LAND}"`));
 });
 
@@ -1318,19 +1317,17 @@ const LAND_INPUTS = { LAND_SHA: "${{ inputs.sha }}", LAND_NUMBERS: "${{ inputs.n
 const VOUCH_MANAGE_INPUTS = { "issue-id": "${{ github.event.issue.number }}", "comment-id": "${{ github.event.comment.id }}", "vouched-file": ".github/VOUCHED.td" };
 const VOUCH_MANAGE_ENV = { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" };
 const METADATA_SCRIPTS = {
-  "land.yml": {
+  "pr-gate.yml": {
     evaluate: [[metadataScript("gate", "land/gate", "runWhenAllowed")]],
     sweep: [[metadataScript("gate", "land/gate", "serve", ", sha: process.env.LAND_SHA, numbers: process.env.LAND_NUMBERS"), LAND_INPUTS]],
     labels: [[metadataScript("gate", "land/gate", "labels")]],
     nudge: [[metadataScript("nudge", "land/nudge", "run", ", boardGeneratedAt: process.env.BOARD_GENERATED_AT"), { BOARD_GENERATED_AT: "${{ steps.board.outputs.generated_at }}" }]],
-  },
-  "land-tables.yml": { verify: [[metadataScript("tables", "land/engine-tables", "run")]] },
-  "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]], "cla-comment": [[metadataScript("cla", "cla/cla", "run")]] },
-  "stale.yml": { stale: [[metadataScript("stale", "stale/stale", "run")]] },
-  "vouch-check-pr.yml": { vouch: [[metadataScript("vouch", "vouch/vouch", "run")]] },
-  "vouch-manage.yml": { manage: [[metadataScript("vouch", "vouch/vouch", "listChanged")]] },
-  "engine-command.yml": { engine: [[metadataScript("engine", "vouch/engine", "engineCommand")]] },
-  "engine-store.yml": {
+    verify: [[metadataScript("tables", "land/engine-tables", "run")]],
+    cla: [[metadataScript("cla", "cla/cla", "run")]], "cla-comment": [[metadataScript("cla", "cla/cla", "run")]],
+    stale: [[metadataScript("stale", "stale/stale", "run")]],
+    vouch: [[metadataScript("vouch", "vouch/vouch", "run")]],
+    manage: [[metadataScript("vouch", "vouch/vouch", "listChanged")]],
+    engine: [[metadataScript("engine", "vouch/engine", "engineCommand")]],
     store: [
       [metadataScript("engine", "vouch/engine", "engineStoreTarget")],
       [metadataScript("engine", "vouch/engine", "engineStoredComment"), { PR: "${{ steps.who.outputs.pr }}", STORED: "${{ runner.temp }}/store/stored.json" }],
@@ -1344,7 +1341,7 @@ const ENGINE_TOKEN_INPUTS = {
   repositories: "${{ vars.ENGINES_REPO_NAME || 'engines' }}",
   "permission-contents": "write",
 };
-const ENGINE_STORE_RUN = 'scripts/engine/ci/store-pr-engines.sh --run "$RUN_ID" --attempt "$ATTEMPT" --pr "$PR" --head "$HEAD" --engines "$ENGINES" --work "$RUNNER_TEMP/store"';
+const ENGINE_STORE_RUN = 'engine/scripts/ci/store-pr-engines.sh --run "$RUN_ID" --attempt "$ATTEMPT" --pr "$PR" --head "$HEAD" --engines "$ENGINES" --work "$RUNNER_TEMP/store"';
 const NUDGE_BOARD_RUN = [
   'dir="$RUNNER_TEMP/pr-board"',
   'git -c init.defaultBranch=board init -q "$dir"',
@@ -1379,9 +1376,9 @@ function privilegeProblems(file, doc) {
     }
     if (job.permissions !== undefined && !explicit(job.permissions)) flag(name, `permissions ${JSON.stringify(job.permissions)} aren't an explicit list`);
     if (job.container || job.services || job.defaults || job.env || job.strategy || !REVIEWED_RUNNERS.includes(job["runs-on"])) flag(name, "changes the execution environment");
-    const engineStore = file === "engine-store.yml" && name === "store";
-    const vouchManage = file === "vouch-manage.yml" && name === "manage";
-    const landNudge = file === "land.yml" && name === "nudge";
+    const engineStore = file === "pr-gate.yml" && name === "store";
+    const vouchManage = file === "pr-gate.yml" && name === "manage";
+    const landNudge = file === "pr-gate.yml" && name === "nudge";
     let trustedCheckout = false;
     for (const [index, step] of (job.steps || []).entries()) {
       const label = step.name || step.id || `step ${index + 1}`;
@@ -1399,7 +1396,7 @@ function privilegeProblems(file, doc) {
         const paths = String(inputs["sparse-checkout"] || "").trim();
         const forListWriter = vouchManage && hasOnlyKeys(inputs, ["ref"]);
         const withoutCredentials = inputs["persist-credentials"] === false && hasOnlyKeys(inputs, ["ref", "persist-credentials", "sparse-checkout"]) &&
-          ([".github", ".github/land"].includes(paths) || (engineStore && paths === ".github\nscripts/engine/ci"));
+          ([".github", ".github/land"].includes(paths) || (engineStore && paths === ".github\nengine/scripts/ci"));
         trustedCheckout = !step.if && !step.env && inputs.ref === DEFAULT_BRANCH_REF && (forListWriter || withoutCredentials);
         if (!trustedCheckout) flag(name, `${label} doesn't check out the default branch with reviewed inputs`);
       }
@@ -1428,23 +1425,23 @@ test("every job an event from a pull request, comment, issue, check or another r
     .filter((name) => /\.ya?ml$/.test(name))
     .map((file) => ({ file, doc: YAML.parse(fs.readFileSync(path.join(WORKFLOWS, file), "utf8")) }))
     .filter(({ doc }) => isPrivileged(doc));
-  for (const file of ["land.yml", "land-tables.yml", "cla.yml", "stale.yml", "vouch-check-pr.yml", "vouch-manage.yml", "engine-command.yml", "engine-store.yml"]) assert.ok(workflows.some((workflow) => workflow.file === file), file);
+  assert.deepEqual(workflows.map(({ file }) => file), ["pr-gate.yml"]);
   assert.deepEqual(workflows.flatMap(({ file, doc }) => privilegeProblems(file, doc)), []);
   const vouchRules = { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write", checks: "read" };
   const permissions = {
-    "land.yml": {
+    "pr-gate.yml": {
       evaluate: { checks: "write", issues: "read", "pull-requests": "read", statuses: "read", contents: "read" },
       sweep: { checks: "write", issues: "read", "pull-requests": "read", statuses: "read", contents: "read" },
       labels: { issues: "write", contents: "read" },
       nudge: { actions: "write", contents: "read" },
+      verify: { contents: "read", "pull-requests": "write" },
+      cla: { contents: "write", "pull-requests": "write" }, "cla-comment": { actions: "write", contents: "write", "pull-requests": "write" },
+      stale: { contents: "read", issues: "write", "pull-requests": "write" },
+      vouch: vouchRules,
+      manage: { ...vouchRules, contents: "write" },
+      engine: { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write" },
+      store: { contents: "read", actions: "write", "pull-requests": "write", statuses: "read" },
     },
-    "land-tables.yml": { verify: { contents: "read", "pull-requests": "write" } },
-    "cla.yml": { cla: { contents: "write", "pull-requests": "write" }, "cla-comment": { actions: "write", contents: "write", "pull-requests": "write" } },
-    "stale.yml": { stale: { contents: "read", issues: "write", "pull-requests": "write" } },
-    "vouch-check-pr.yml": { vouch: vouchRules },
-    "vouch-manage.yml": { manage: { ...vouchRules, contents: "write" } },
-    "engine-command.yml": { engine: { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write" } },
-    "engine-store.yml": { store: { contents: "read", actions: "write", "pull-requests": "write", statuses: "read" } },
   };
   for (const { file, doc } of workflows) {
     const effective = Object.fromEntries(Object.entries(doc.jobs).map(([name, job]) => [name, job.permissions || doc.permissions]));
@@ -1475,46 +1472,46 @@ test("the privilege check catches a head checkout, an unpinned or unknown action
       broad: job([checkout()], { permissions: "write-all" }),
       runner: job([checkout(), call], { "runs-on": "self-hosted" }),
       labels: job([checkout(), call], { "runs-on": ["self-hosted", "ubuntu-24.04"] }),
-      paid: job([checkout(), call], { "runs-on": "blacksmith-2vcpu-ubuntu-2404" }),
+      paid: job([checkout(), call], { "runs-on": "blacksmith-4vcpu-ubuntu-2404" }),
     },
   };
-  const flagged = new Set(Object.entries(doc.jobs).filter(([, job]) => privilegeProblems("land.yml", { permissions: doc.permissions, jobs: { labels: job } }).length).map(([name]) => name));
+  const flagged = new Set(Object.entries(doc.jobs).filter(([, job]) => privilegeProblems("pr-gate.yml", { permissions: doc.permissions, jobs: { labels: job } }).length).map(([name]) => name));
   assert.deepEqual([...flagged].sort(), ["artifact", "broad", "early", "env", "head", "injected", "labels", "module", "newPin", "paid", "runner", "skipped", "unknown", "unpinned", "unsafe"]);
   for (const trigger of ["pull_request_target", "discussion", "issues", "fork"]) assert.ok(isPrivileged({ on: { [trigger]: {} } }) && isPrivileged({ on: [trigger] }) && isPrivileged({ on: trigger }), trigger);
   assert.ok(!isPrivileged({ on: { pull_request: {}, push: {} } }));
   assert.match(privilegeProblems("x.yml", { permissions: "read-all", jobs: {} }).join("\n"), /top-level permissions/);
-  const land = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
+  const land = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
   for (const [name, entry] of [["evaluate", "gate.runWhenAllowed("], ["sweep", "gate.serve("]]) {
     const step = land.jobs[name].steps[1];
     const original = step.with.script;
     for (const replacement of [original.replace("/land/gate.cjs", "/cla/cla.cjs"), original.replace(entry, "gate.sweep(")]) {
       assert.notEqual(replacement, original);
       step.with.script = replacement;
-      assert.match(privilegeProblems("land.yml", land).join("\n"), new RegExp(`${name}.*reviewed inputs`));
+      assert.match(privilegeProblems("pr-gate.yml", land).join("\n"), new RegExp(`${name}.*reviewed inputs`));
     }
   }
   for (const inputs of [{ "permission-contents": "read", "permission-actions": "write" }, { repositories: "ardia" }]) {
-    const store = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "engine-store.yml"), "utf8"));
+    const store = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
     Object.assign(store.jobs.store.steps.find(({ id }) => id === "token").with, inputs);
-    assert.match(privilegeProblems("engine-store.yml", store).join("\n"), /App token.*scope/);
+    assert.match(privilegeProblems("pr-gate.yml", store).join("\n"), /App token.*scope/);
   }
   for (const change of [(step) => (step.with["vouched-file"] = "other.td"), (step) => (step.uses = `mitchellh/vouch/action/manage-by-issue@${"1".repeat(40)}`)]) {
-    const manage = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
+    const manage = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
     change(manage.jobs.manage.steps.find(({ id }) => id === "manage"));
-    assert.notDeepEqual(privilegeProblems("vouch-manage.yml", manage), []);
+    assert.notDeepEqual(privilegeProblems("pr-gate.yml", manage), []);
   }
   for (const change of [(step) => (step.run = step.run.replace("refs/heads/pr-board", "refs/pull/1/head")), (step) => (step.env = { BOARD: "${{ github.event.pull_request.title }}" }), (step) => (step.id = "age")]) {
-    const changed = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
+    const changed = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
     change(changed.jobs.nudge.steps.find(({ run }) => run));
-    assert.match(privilegeProblems("land.yml", changed).join("\n"), /nudge.*unreviewed shell command/);
+    assert.match(privilegeProblems("pr-gate.yml", changed).join("\n"), /nudge.*unreviewed shell command/);
   }
-  const boardStep = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8")).jobs.nudge.steps.find(({ id }) => id === "board");
-  assert.match(privilegeProblems("land.yml", { permissions: {}, jobs: { labels: { "runs-on": "ubuntu-24.04", steps: [boardStep] } } }).join("\n"), /labels.*unreviewed shell command/);
-  const moved = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
-  assert.match(privilegeProblems("land.yml", { permissions: {}, jobs: { labels: moved.jobs.manage } }).join("\n"), /list writer outside/);
+  const boardStep = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8")).jobs.nudge.steps.find(({ id }) => id === "board");
+  assert.match(privilegeProblems("pr-gate.yml", { permissions: {}, jobs: { labels: { "runs-on": "ubuntu-24.04", steps: [boardStep] } } }).join("\n"), /labels.*unreviewed shell command/);
+  const moved = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
+  assert.match(privilegeProblems("pr-gate.yml", { permissions: {}, jobs: { labels: moved.jobs.manage } }).join("\n"), /list writer outside/);
 });
 
-const UI_FILE = "crates/ardia-ui/src/sidebar/row.rs";
+const UI_FILE = "crates/ui/src/sidebar/row.rs";
 const MEDIA = "https://raw.githubusercontent.com/ardia-browser/ardia/media/6859-sidebar";
 const ATTACHMENT = "https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
 const SHOT = "https://github.com/user-attachments/assets/2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
@@ -1531,7 +1528,7 @@ test("a UI PR with no screenshot or video in its description fails the gate and 
     const [reason] = verdict.reasons;
     assert.match(reason, /^Missing before\/after visual proof for UI changes \(attach a before\/after video or screenshots in the PR body\)/);
     assert.doesNotMatch(reason, /waive/i);
-    assert.match(reason, /crates\/ardia-ui\/src\/sidebar\/row\.rs/);
+    assert.match(reason, /crates\/ui\/src\/sidebar\/row\.rs/);
     assert.match(gate.gateTitle(verdict), /^Blocked: Missing before\/after visual proof for UI changes/);
   }
 });
@@ -1591,7 +1588,7 @@ test("no label waives visual proof: a UI PR without before/after media fails wha
   assert.equal(evalGate({ contexts: green(), visual: { state: "waived" }, labels }).state, "failure");
   assert.equal(gate.VISUAL_PROOF_WAIVED, undefined);
   assert.ok(gate.LABEL_SPECS.every((spec) => !/visual|proof|screenshot|video/i.test(`${spec.name} ${spec.description}`)));
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   assert.ok(!land.includes("visual-proof-waived"));
 });
 
@@ -1608,11 +1605,10 @@ test("media hidden in comments, pre/code blocks, picture sources, badges and pag
 
 test("test-only, doc-only, CI-only and engine changes need no visual proof", () => {
   const changes = [
-    ["crates/ardia-ui/src/tests/a11y_labels.rs", "crates/ardia-ui/src/onboarding/tests.rs", "crates/ardia-ui/src/sidebar/row_test.rs"],
-    ["crates/ardia-state/src/tabs.rs", "scripts/agent/land", "engine/chromium/ardia/core.cc", ".github/land/gate.cjs", "README.md"],
+    ["crates/ui/src/tests/a11y_labels.rs", "crates/ui/src/onboarding/tests.rs", "crates/ui/src/sidebar/row_test.rs"],
+    ["crates/state/src/tabs.rs", "scripts/dev/land", "engine/chromium/ardia/core.cc", ".github/land/gate.cjs", "README.md"],
     ["apps/site/src/content/release-notes/1.2.0.md", "apps/site/src/data/release.json", "apps/site/src/data/bench.json", "apps/site/src/pages/llms.txt.ts", "apps/site/src/data/paint.test.ts"],
-    ["crates/ardia-ui/src/settings/whats_sent.json", "crates/ardia-theme/src/tests/tokens.rs"],
-    ["packages/shaders/scripts/meadow.mjs", "packages/shaders/package.json", "packages/shaders/src/generated/native.ts", "packages/shaders/assets/meadow/posters.json", "packages/shaders/src/meadow.test.tsx"],
+    ["crates/ui/src/settings/whats_sent.json", "crates/theme/src/tests/tokens.rs"],
   ];
   for (const files of changes) {
     for (const file of files) assert.equal(gate.isUiFile(file), false, file);
@@ -1622,13 +1618,10 @@ test("test-only, doc-only, CI-only and engine changes need no visual proof", () 
 
 test("UI source in every visible surface needs visual proof", () => {
   const files = [
-    "crates/ardia-ui/src/sidebar/row.rs",
-    "crates/ardia-theme/src/tokens.rs",
+    "crates/ui/src/sidebar/row.rs",
+    "crates/theme/src/tokens.rs",
     "apps/site/src/components/Hero.astro",
     "apps/site/src/styles/global.css",
-    "packages/shaders/src/meadow.tsx",
-    "packages/shaders/assets/meadow/dawn-mid-1600.webp",
-    "packages/shaders/windows/meadow/page.ts",
   ];
   for (const file of files) {
     assert.equal(gate.isUiFile(file), true, file);
@@ -1691,7 +1684,7 @@ test("an empty video tag, a single uploaded screenshot and status badges are nev
     "<p>Closes #12</p><video controls width=\"600\"></video>",
     "<p>Closes #12</p><video src=\"\"><source src=\"before.mp4\"></video>",
     "<p>Closes #12</p><img alt=\"tests\" src=\"https://img.shields.io/badge/tests-passing-green.png\"><img alt=\"cov\" src=\"https://codecov.io/gh/o/r/branch/main/graph/badge.png\">",
-    "<p>Closes #12</p><img src=\"https://github.com/ardia-browser/ardia/actions/workflows/checks.yml/badge.svg\"><img src=\"https://badgen.net/badge/a/b.jpg\">",
+    "<p>Closes #12</p><img src=\"https://github.com/ardia-browser/ardia/actions/workflows/ci.yml/badge.svg\"><img src=\"https://badgen.net/badge/a/b.jpg\">",
     "<p>Closes #12</p><a href=\"https://vercel.com/new/clone\"><img alt=\"Deploy\" src=\"https://vercel.com/button\"></a><img alt=\"g\" src=\"https://greptile-static-assets.s3.amazonaws.com/badge.png\"><img alt=\"r\" src=\"https://storage.googleapis.com/coderabbit_public_assets/review.png\"><img alt=\"c\" src=\"https://coveralls.io/repos/github/o/r/badge.png\">",
   ];
   for (const bodyHTML of none) assert.equal(gate.visualProof(bodyHTML, "ardia-browser/ardia"), "none", bodyHTML);
@@ -1778,10 +1771,10 @@ test("a Dependabot PR never pages its changed files, while a PR labelled visual-
 });
 
 test("snapshot images and Android config XML aren't UI changes, while Android resources are", () => {
-  for (const file of ["packages/phone/android/res-system/xml/backup_rules.xml", "packages/phone/android/src/main/java/com/ardia/sync/SyncJoin.kt"]) {
+  for (const file of ["mobile/shared/android/res-system/xml/backup_rules.xml", "mobile/shared/android/src/main/java/com/ardia/sync/SyncJoin.kt"]) {
     assert.equal(gate.isUiFile(file), false, file);
   }
-  for (const file of ["packages/phone/android/res-system/layout/widget_mac_tabs_initial.xml", "packages/phone/android/res-launcher/mipmap-anydpi-v26/ic_launcher.xml", "packages/phone/android/ardia-design/src/main/java/com/ardia/design/Colors.kt", "packages/phone/android/ardia-design/src/main/res/values/strings.xml", "packages/phone/src/materialSchemes.ts"]) {
+  for (const file of ["mobile/shared/android/res-system/layout/widget_mac_tabs_initial.xml", "mobile/shared/android/res-launcher/mipmap-anydpi-v26/ic_launcher.xml", "mobile/shared/android/design/src/main/java/com/ardia/design/Colors.kt", "mobile/shared/android/design/src/main/res/values/strings.xml", "mobile/shared/src/materialSchemes.ts"]) {
     assert.equal(gate.isUiFile(file), true, file);
   }
 });
@@ -2027,13 +2020,13 @@ const PILL_PATCH = [
 
 test("a desktop UI PR adding visible chrome fails the gate until it has ui-approved, even with a bug label and video", async () => {
   const videoBody = `<p>Closes #9161</p><video src="${PRIVATE_VIDEO}"></video>`;
-  const files = ["crates/ardia-ui/src/omnibox/view.rs"];
+  const files = ["crates/ui/src/omnibox/view.rs"];
   const prFiles = { 5: [{ filename: files[0], patch: PILL_PATCH, changes: 2, additions: 1, deletions: 1 }] };
   const blocked = fakeGithub({ pulls: { 5: graphNode({ number: 5, files, bodyHTML: videoBody, labels: ["bug"] }) }, prFiles });
   await gate.gateHead(blocked, REPO, sha(5), [5], null);
   const [create] = writes(blocked);
   assert.equal(create.params.conclusion, "failure");
-  assert.match(create.params.output.summary, /Needs human UI sign-off \(`ui-approved` label\): adds or moves visible UI chrome or Settings controls in `crates\/ardia-ui\/src\/omnibox\/view\.rs` \(new_element, new_chrome_shape\) — a bug-fix issue or label never waives UI design review/);
+  assert.match(create.params.output.summary, /Needs human UI sign-off \(`ui-approved` label\): adds or moves visible UI chrome or Settings controls in `crates\/ui\/src\/omnibox\/view\.rs` \(new_element, new_chrome_shape\) — a bug-fix issue or label never waives UI design review/);
   assert.match(create.params.output.summary, /After reviewing before\/after visual proof, any human contributor or maintainer driving this session can approve the change/);
   assert.match(create.params.output.summary, /add ui-approved or explicitly ask their agent in chat to add it/);
   assert.match(create.params.output.summary, /If neither has label access, ask a maintainer who does/);
@@ -2046,7 +2039,7 @@ test("a desktop UI PR adding visible chrome fails the gate until it has ui-appro
 });
 
 test("non-UI PRs, Dependabot, pure desktop UI bug fixes and reverts pass without ui-approved", async () => {
-  const nonUi = fakeGithub({ pulls: { 1: graphNode({ number: 1, files: ["crates/ardia-state/src/tabs.rs"] }) } });
+  const nonUi = fakeGithub({ pulls: { 1: graphNode({ number: 1, files: ["crates/state/src/tabs.rs"] }) } });
   const pullNonUi = await gate.readPull(nonUi, REPO, 1);
   assert.equal(pullNonUi.uiSurface.state, "unneeded");
   assert.equal(gate.evaluate(pullNonUi).state, "success");
@@ -2144,11 +2137,11 @@ test("unvouched, draft, held or unqueued UI PRs never fetch patches, and cached 
 test("UI surface filenames with backticks or newlines cannot inject Markdown into gate output", () => {
   const verdict = evalGate({
     contexts: green(),
-    uiSurface: { state: "needs_approval", files: ["crates/ardia-ui/src/x` [click](https://phish.example)\n.rs"], signals: ["new_element"], more: false },
+    uiSurface: { state: "needs_approval", files: ["crates/ui/src/x` [click](https://phish.example)\n.rs"], signals: ["new_element"], more: false },
   });
   assert.equal(verdict.state, "failure");
   assert.ok(!verdict.reasons[0].includes("\n"));
-  assert.ok(verdict.reasons[0].includes("`crates/ardia-ui/src/x  [click](https://phish.example) .rs`"));
+  assert.ok(verdict.reasons[0].includes("`crates/ui/src/x  [click](https://phish.example) .rs`"));
 });
 
 test("a mid-fetch head or base move is returned as unknown and never cached under the old UI surface key", async () => {
@@ -2191,7 +2184,7 @@ test("serve() reuses issue, visual, and UI surface caches across passes and into
   const pagedPull = graphNode({
     number: 2,
     head: sha(2),
-    files: ["crates/ardia-state/src/lib.rs"],
+    files: ["crates/state/src/lib.rs"],
     moreFiles: true,
     fileTotal: 2,
     body: "Closes #12",
@@ -2213,11 +2206,11 @@ test("serve() reuses issue, visual, and UI surface caches across passes and into
     pulls: { 1: uiPull, 2: pagedPull },
     issues: { 12: "Issue" },
     filePages: {
-      2: { f1: [sha(2), ["crates/ardia-state/src/other.rs"], false, undefined, sha(9), 2] },
+      2: { f1: [sha(2), ["crates/state/src/other.rs"], false, undefined, sha(9), 2] },
     },
     prFiles: {
       1: [{ filename: UI_FILE, patch: cleanPatch, changes: 2, additions: 1, deletions: 1 }],
-      2: [{ filename: "crates/ardia-state/src/lib.rs", patch: "@@ -1 +1 @@\n-a\n+b", changes: 2, additions: 1, deletions: 1 }],
+      2: [{ filename: "crates/state/src/lib.rs", patch: "@@ -1 +1 @@\n-a\n+b", changes: 2, additions: 1, deletions: 1 }],
     },
   });
   const rawGraphql = github.graphql;
@@ -2551,7 +2544,7 @@ test("evaluate waits for a reset within its patience and then writes the real ve
 });
 
 test("evaluate's timeout leaves room for the wait, and every job checks out all the metadata code its script loads", () => {
-  const { jobs } = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
+  const { jobs } = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
   assert.ok(jobs.evaluate["timeout-minutes"] * 60_000 >= PATIENCE_MS + 5 * 60_000);
   const root = path.resolve(__dirname, "..", "..");
   const loaded = (file, seen = new Set()) => {
@@ -2574,7 +2567,7 @@ test("evaluate's timeout leaves room for the wait, and every job checks out all 
       }
     }
   }
-  for (const job of ["land.yml evaluate", "land.yml sweep", "land.yml labels", "pr-shepherd.yml shepherd"]) assert.ok(checked.includes(job), job);
+  for (const job of ["pr-gate.yml evaluate", "pr-gate.yml sweep", "pr-gate.yml labels", "maintenance.yml shepherd"]) assert.ok(checked.includes(job), job);
 });
 
 test("a dispatched head that met the limit is judged after the reset and leaves the run green, unless the reset is past the run's end", async () => {
@@ -2678,9 +2671,9 @@ test("evaluate waits when GitHub refuses the UI diff over REST, and any other fa
   }
 });
 
-test("whichever pull request workflow finishes last, the next pass sees it, with no list of workflows to keep in land.yml", async () => {
-  const names = fs.readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml") && name !== "land.yml").map((name) => YAML.parse(fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))).filter((doc) => doc.on && (typeof doc.on === "string" ? [doc.on] : Array.isArray(doc.on) ? doc.on : Object.keys(doc.on)).some((event) => event === "pull_request" || event === "pull_request_target")).map((doc) => doc.name);
-  for (const name of ["Linux engine fixtures", "Windows engine inputs"]) assert.ok(names.includes(name), name);
+test("whichever pull request workflow finishes last, the next pass sees it, with no list of workflows to keep in pr-gate.yml", async () => {
+  const names = fs.readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml") && name !== "pr-gate.yml").map((name) => YAML.parse(fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))).filter((doc) => doc.on && (typeof doc.on === "string" ? [doc.on] : Array.isArray(doc.on) ? doc.on : Object.keys(doc.on)).some((event) => event === "pull_request" || event === "pull_request_target")).map((doc) => doc.name);
+  for (const name of ["CI", "Engine CI", "Formal verification"]) assert.ok(names.includes(name), name);
   for (const name of names.filter((item) => item !== gate.ANCHOR_WORKFLOW)) {
     const suite = { databaseId: 70, status: "IN_PROGRESS", conclusion: null, app: { slug: "github-actions" }, workflowRun: { databaseId: 700, event: "pull_request", workflow: { name } } };
     const pull = graphNode({ number: 1, suites: [suite], contexts: [conventionsNode, coderabbitNode, gateNode("IN_PROGRESS", null, `Waiting: Running: ${name} (starting)`)] });
@@ -2768,12 +2761,12 @@ test("an all-skipped labeled run never hides an earlier failed, running, or draf
   const skippedJobs = (suiteId, workflow) => [
     run(workflow, "gate", { id: suiteId * 10 + 1, suiteId, conclusion: "SKIPPED" }),
     run(workflow, "identity", { id: suiteId * 10 + 2, suiteId, conclusion: "SKIPPED" }),
-    run(workflow, "Windows GPUI (x64)", { id: suiteId * 10 + 3, suiteId, conclusion: "SKIPPED" }),
+    run(workflow, "Windows Desktop (x64)", { id: suiteId * 10 + 3, suiteId, conclusion: "SKIPPED" }),
   ];
 
   const failedRun = [
     run("Windows", "identity", { id: 101, suiteId: 10, conclusion: "SUCCESS" }),
-    run("Windows", "Windows GPUI (x64)", { id: 102, suiteId: 10, conclusion: "FAILURE" }),
+    run("Windows", "Windows Desktop (x64)", { id: 102, suiteId: 10, conclusion: "FAILURE" }),
   ];
   const failedSuites = [
     { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "FAILURE" },
@@ -2781,7 +2774,7 @@ test("an all-skipped labeled run never hides an earlier failed, running, or draf
   ];
   const failedVerdict = evalGate({ contexts: [...green(), ...failedRun, ...skippedJobs(20, "Windows")], suites: failedSuites });
   assert.equal(failedVerdict.state, "failure");
-  assert.match(failedVerdict.reasons.join("\n"), /Windows GPUI \(x64\)/);
+  assert.match(failedVerdict.reasons.join("\n"), /Windows Desktop \(x64\)/);
 
   const runningSuites = [
     { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "IN_PROGRESS", conclusion: "" },
@@ -2802,7 +2795,7 @@ test("an all-skipped labeled run never hides an earlier failed, running, or draf
 
   const rerun = [
     run("Windows", "identity", { id: 301, suiteId: 30, conclusion: "SUCCESS" }),
-    run("Windows", "Windows GPUI (x64)", { id: 302, suiteId: 30, conclusion: "SUCCESS" }),
+    run("Windows", "Windows Desktop (x64)", { id: 302, suiteId: 30, conclusion: "SUCCESS" }),
   ];
   const rerunSuites = [
     ...failedSuites,
@@ -2814,5 +2807,5 @@ test("an all-skipped labeled run never hides an earlier failed, running, or draf
   const onlySkippedAnchor = [conventions({ id: 501, suiteId: 50, conclusion: "SKIPPED" })];
   const anchorVerdict = evalGate({ contexts: onlySkippedAnchor, suites: [skippedSuite(50, gate.ANCHOR_WORKFLOW)] });
   assert.equal(anchorVerdict.state, "failure");
-  assert.match(anchorVerdict.reasons.join("\n"), /Conventions didn't run/);
+  assert.match(anchorVerdict.reasons.join("\n"), /CI didn't run/);
 });

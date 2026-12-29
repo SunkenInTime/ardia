@@ -11,6 +11,7 @@ mod directx_renderer;
 mod dispatcher;
 mod display;
 mod events;
+mod external_drop;
 mod external_surface;
 mod fast;
 mod foreign_window_shade;

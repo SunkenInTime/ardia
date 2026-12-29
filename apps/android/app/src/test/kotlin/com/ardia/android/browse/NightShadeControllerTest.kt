@@ -152,8 +152,8 @@ class NightShadeControllerTest {
     fun theDarkeningCssMatchesTheIphoneAndEngineScripts() {
         val root = repoRoot()
         val sources = listOf(
-            File(root, "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift"),
-            File(root, "packages/phone/android/src/main/assets/ardia-browser/night-shade.js"),
+            File(root, "apps/ios/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift"),
+            File(root, "mobile/shared/android/src/main/assets/ardia-browser/night-shade.js"),
         )
         sources.forEach { file ->
             assertEquals(file.path, NightShadeScript.CSS, cssIn(file.readText()))
@@ -169,7 +169,7 @@ class NightShadeControllerTest {
     private fun repoRoot(): File {
         var dir: File? = File(System.getProperty("user.dir")).absoluteFile
         while (dir != null) {
-            if (File(dir, "apps/iphone").isDirectory && File(dir, "packages/phone").isDirectory) return dir
+            if (File(dir, "apps/ios").isDirectory && File(dir, "mobile/shared").isDirectory) return dir
             dir = dir.parentFile
         }
         error("repository root not found")

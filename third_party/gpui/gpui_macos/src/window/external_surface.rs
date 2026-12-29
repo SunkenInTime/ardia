@@ -27,8 +27,9 @@ pub(super) struct CaContextHost {
 
 impl CaContextHost {
     pub(super) fn new() -> Result<Self> {
-        let layer_host_class =
-            AnyClass::get(c"CALayerHost").context("this macOS has no CALayerHost")?;
+        let layer_host_class = AnyClass::get(c"CALayerHost").context(
+            gpui::UnsupportedExternalSurface("this macOS has no CALayerHost"),
+        )?;
         unsafe {
             let root = new_layer();
             let page = new_layer();
@@ -57,7 +58,9 @@ unsafe impl PlatformExternalSurface for CaContextHost {
 
     unsafe fn show(&self, surface: &ExternalSurface) -> Result<()> {
         let ExternalSurfaceHandle::CaContext(context_id) = surface.handle else {
-            bail!("macOS shows a CAContext, not {:?}", surface.handle);
+            bail!(gpui::UnsupportedExternalSurface(
+                "macOS requires a CAContext"
+            ));
         };
         ensure!(context_id != 0, "a CAContext id is never zero");
         let logical = surface.logical_size();

@@ -1,0 +1,13 @@
+id: selected-button
+valid:
+  - "fn f(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"tab\").a11y_tab(title, on).flex() }"
+  - "fn f(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"row\").a11y(Role::ListBoxOption, title).aria_selected(on) }"
+  - "fn f(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"mute\").a11y_button(title).a11y_toggled(on) }"
+  - "fn f(title: SharedString) -> Stateful<Div> { TabControl::action(\"close\", title, 20., 4.).flex_none() }"
+  - "#[test] fn f() { div().id(\"tab\").a11y_button(\"Tab\").aria_selected(true); }"
+invalid:
+  - "fn f(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"tab\").a11y_button(title).aria_selected(on) }"
+  - "fn f(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"tab\").a11y_button(title).flex().aria_selected(on).gap(px(4.)) }"
+  - "fn f(title: SharedString, on: bool) -> Stateful<Div> { TabControl::action(\"tab\", title, 20., 4.).aria_selected(on) }"
+  - "fn f<A: gpui::Action>(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"tab\").a11y_button(title).on_action::<A>(|_, _, _| {}).aria_selected(on) }"
+  - "fn f(p: &Palette, on: bool) -> Stateful<Div> { crate::primitives::controls::IconButton::toolbar_surface(\"smile\", \"Smile\", 20., 4., on, p).aria_selected(on) }"

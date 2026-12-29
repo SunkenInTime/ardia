@@ -637,7 +637,8 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
   const root = document.querySelector<HTMLElement>("[data-bench]");
   if (root) {
     const targets = [...root.querySelectorAll<HTMLElement>("[data-bench-land]")];
-    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const active = new Set<() => void>();
     const format = (v: number, decimals: number) =>
       v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
     const ease = (t: number) => 1 - Math.pow(1 - t, 4);
@@ -649,27 +650,27 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
       const list = pendingCounts.splice(0);
       for (const item of list) count(item.el, item.delay);
     };
-    addEventListener(
-      "scroll",
-      () => {
-        scrollingUntil = performance.now() + 160;
-        clearTimeout(scrollTimer);
-        if (pendingCounts.length) scrollTimer = window.setTimeout(flushPendingCounts, 180);
-      },
-      { passive: true },
-    );
+    const onScroll = () => {
+      scrollingUntil = performance.now() + 160;
+      clearTimeout(scrollTimer);
+      if (pendingCounts.length) scrollTimer = window.setTimeout(flushPendingCounts, 180);
+    };
 
     const count = (el: HTMLElement, delay: number) => {
       const to = Number(el.dataset.benchValue);
       const from = Number(el.dataset.benchFrom);
       const decimals = Number(el.dataset.benchDecimals);
+      const finish = () => {
+        cancelAnimationFrame(frame);
+        el.textContent = format(to, decimals);
+      };
       let lastText = format(from, decimals);
       el.textContent = lastText;
       const start = performance.now() + delay;
       let lastPaint = 0;
       const step = (now: number) => {
         if (now < scrollingUntil) {
-          requestAnimationFrame(step);
+          frame = requestAnimationFrame(step);
           return;
         }
         const t = Math.min(1, Math.max(0, (now - start) / 700));
@@ -681,9 +682,11 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
             el.textContent = next;
           }
         }
-        if (t < 1) requestAnimationFrame(step);
+        if (t < 1) frame = requestAnimationFrame(step);
+        else active.delete(finish);
       };
-      requestAnimationFrame(step);
+      let frame = requestAnimationFrame(step);
+      active.add(finish);
     };
 
     const land = (el: HTMLElement, delay: number) => {
@@ -701,11 +704,17 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
       }
     };
 
-    if (still || !("IntersectionObserver" in window)) {
+    const showAll = () => {
       for (const el of targets) el.classList.add("landed");
+    };
+    if (reduced.matches || !("IntersectionObserver" in window)) {
+      showAll();
     } else {
+      addEventListener("scroll", onScroll, { passive: true });
+      let settled = false;
       const io = new IntersectionObserver(
         (entries) => {
+          if (settled || reduced.matches) return;
           const arriving = entries.filter((e) => e.isIntersecting).map((e) => e.target as HTMLElement);
           arriving.forEach((el, i) => {
             io.unobserve(el);
@@ -715,6 +724,16 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
         { threshold: 0.15, rootMargin: "0px 0px -6% 0px" },
       );
       for (const el of targets) io.observe(el);
+      reduced.addEventListener("change", () => {
+        settled = true;
+        io.disconnect();
+        removeEventListener("scroll", onScroll);
+        clearTimeout(scrollTimer);
+        pendingCounts.length = 0;
+        for (const finish of active) finish();
+        active.clear();
+        showAll();
+      }, { once: true });
     }
   }
 </script>

@@ -115,15 +115,12 @@ export async function checkOpenIssues({ refs = trackedIssueRefs(), repository, t
   return errorsAfterMerge(refs, states, closing, { tablesChanged: false });
 }
 
-if (
-  process.argv[1] &&
-  existsSync(process.argv[1]) &&
-  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
-) {
+async function main() {
   const token = process.env.GH_TOKEN;
   if (!token) {
     console.error("parity-open-issues: set GH_TOKEN to a token that can read issues");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const refs = trackedIssueRefs();
   const repository = process.env.GITHUB_REPOSITORY ?? "ardia-browser/ardia";
@@ -131,6 +128,8 @@ if (
   const tablesChanged = process.env.TABLES_CHANGED !== "false";
   const errors = await checkOpenIssues({ refs, repository, token, pullRequest, tablesChanged });
   for (const error of errors) console.error(`parity-open-issues: ${error}`);
-  if (errors.length > 0) process.exit(1);
-  console.log(`parity-open-issues: ok (${refs.size} open issues)`);
+  if (errors.length > 0) process.exitCode = 1;
+  else console.log(`parity-open-issues: ok (${refs.size} open issues)`);
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

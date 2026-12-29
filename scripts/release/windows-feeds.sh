@@ -1,5 +1,5 @@
 windows_feeds_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-windows_update_key="${windows_update_key:-$windows_feeds_here/../windows/windows-update.pem}"
+windows_update_key="${windows_update_key:-$windows_feeds_here/../build/windows/windows-update.pem}"
 
 windows_feed_field() {
   local facts

@@ -19,6 +19,7 @@ pub(crate) mod draw_state;
 pub(crate) mod drop_target_helper;
 pub(crate) mod dynamic_textures;
 pub(crate) mod early_devices;
+pub(crate) mod font_faces;
 pub(crate) mod font_fallback;
 pub(crate) mod frame;
 pub(crate) mod frame_blur;

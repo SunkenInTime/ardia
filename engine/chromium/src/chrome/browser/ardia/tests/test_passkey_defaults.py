@@ -11,7 +11,7 @@ TESTS = pathlib.Path(__file__).resolve().parent
 ENGINE = TESTS.parents[5]
 PATCH = ENGINE / "patches/chromium-mac-passkey-configured-cached.patch"
 RESTORATION = ENGINE / "patches/chromium-mac-window-restoration.patch"
-WINDOW = ENGINE / "ardiacore/src/ardia/core/ardiacore_window.mm"
+WINDOW = ENGINE / "core/src/ardia/core/ardiacore_window.mm"
 
 
 def patched_source():

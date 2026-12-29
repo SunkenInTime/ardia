@@ -1,0 +1,180 @@
+name: engine-seed-mac
+description: engine-seed-mac
+inputs:
+  generation:
+    required: true
+  sha:
+    required: true
+  first:
+    default: 'false'
+  chunk:
+    required: true
+  from:
+    required: true
+  platform:
+    default: mac-arm64
+outputs:
+  done:
+    value: ${{ steps.build.outputs.result == 'built' }}
+  result:
+    value: ${{ steps.build.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - name: Parallel checkout
+      run: git config --global checkout.workers 0
+      shell: bash
+    - name: The checkout is the generation the plan named
+      run: |
+        [ "$(python3 -I engine/scripts/ci/plan.py --generation-only --only "${{ inputs.platform }}")" = "value=${{ inputs.generation }}" ] ||
+          { echo "::error::${{ inputs.sha }} isn't generation ${{ inputs.generation }}"; exit 1; }
+      shell: bash
+    - name: zstd before any cache step, so saves and restores agree on the cache version
+      run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
+      shell: bash
+    - id: prefix
+      run: engine/scripts/ci/mac_tree.sh prefix --platform "${{ inputs.platform }}" --generation "${{ inputs.generation }}" >> "$GITHUB_OUTPUT"
+      shell: bash
+    - id: restore
+      if: inputs.first != 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PREFIX: ${{ steps.prefix.outputs.prefix }}
+        FROM: ${{ inputs.from != 'any' && inputs.from || '' }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        if [[ "$PLATFORM" == mac-* ]]; then
+          env -u GH_TOKEN -u TRIPWIRE_KEY scripts/ci/metal-toolchain.sh &
+          metal=$!
+          trap 'kill "$metal" 2>/dev/null || true' EXIT
+        fi
+        found=$(python3 -I engine/scripts/ci/artifact_store.py fetch-index --prefix "$PREFIX" --kind seed-index --dest "$MAC_INDEX" --run "$FROM")
+        echo "$found"
+        grep -qx 'found=true' <<<"$found" || { echo "::error::no saved Mac seed for $PREFIX"; exit 1; }
+        mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
+        python3 -I engine/scripts/ci/snapshot_index.py check-signature --index "$MAC_PARTS/index.json" --prefix "$PREFIX"
+        python3 -I engine/scripts/ci/artifact_store.py fetch-parts --index "$MAC_PARTS/index.json" --parts "$MAC_PARTS"
+        if [[ "$PLATFORM" == mac-* ]]; then
+          wait "$metal"
+          trap - EXIT
+        fi
+      shell: bash
+    - if: inputs.first != 'true'
+      run: engine/scripts/ci/mac_tree.sh unpack --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+      shell: bash
+    - if: inputs.first == 'true'
+      run: engine/scripts/ci/tree.sh seed --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --generation "${{ inputs.generation }}"
+      shell: bash
+    - id: build
+      run: |
+        code=0
+        engine/scripts/ci/tree.sh build --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --budget-minutes "${{ inputs.first == 'true' && 200 || 290 }}" || code=$?
+        case "$code" in
+          0) echo "result=built" >> "$GITHUB_OUTPUT" ;;
+          3) echo "result=stopped" >> "$GITHUB_OUTPUT" ;;
+          *) echo "result=failed" >> "$GITHUB_OUTPUT"; echo "::error::the build failed with exit $code; its parts are saved and Engine seed with resume picks it up" ;;
+        esac
+      shell: bash
+    - id: pack
+      if: '!cancelled() && (steps.build.outputs.status == ''complete'' || steps.build.outputs.status == ''stopped'')'
+      run: |
+        engine/scripts/ci/mac_tree.sh pack --platform "${{ inputs.platform }}" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --prefix "${{ steps.prefix.outputs.prefix }}" \
+          --run "${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.chunk }}" --commit "${{ inputs.sha }}" \
+          ${{ inputs.first == 'true' && '--base' || '' }} ${{ steps.build.outputs.result == 'built' && '--complete' || '' }}
+        engine/scripts/ci/mac_tree.sh keys --parts "$MAC_PARTS" >> "$GITHUB_OUTPUT"
+        rm -rf "$MAC_INDEX" && mkdir -p "$MAC_INDEX" && cp "$MAC_PARTS/index.json" "$MAC_INDEX/index.json"
+      shell: bash
+    - if: steps.pack.outcome == 'success' && inputs.first == 'true' && steps.pack.outputs.base1 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.base1 }}
+        path: ${{ env.MAC_PARTS }}/base-1
+        retention-days: 90
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success' && inputs.first == 'true' && steps.pack.outputs.base2 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.base2 }}
+        path: ${{ env.MAC_PARTS }}/base-2
+        retention-days: 90
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success' && inputs.first == 'true' && steps.pack.outputs.base3 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.base3 }}
+        path: ${{ env.MAC_PARTS }}/base-3
+        retention-days: 90
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success' && inputs.first == 'true' && steps.pack.outputs.base4 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.base4 }}
+        path: ${{ env.MAC_PARTS }}/base-4
+        retention-days: 90
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success' && inputs.first == 'true' && steps.pack.outputs.base5 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.base5 }}
+        path: ${{ env.MAC_PARTS }}/base-5
+        retention-days: 90
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success' && inputs.first == 'true' && steps.pack.outputs.base6 != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.base6 }}
+        path: ${{ env.MAC_PARTS }}/base-6
+        retention-days: 90
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.overlay }}
+        path: ${{ env.MAC_PARTS }}/overlay
+        retention-days: 30
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.out }}
+        path: ${{ env.MAC_PARTS }}/out
+        retention-days: 30
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.pack.outputs.listing }}
+        path: ${{ env.MAC_PARTS }}/listing
+        retention-days: 30
+        compression-level: 0
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.prefix.outputs.prefix }}-seed-index
+        path: ${{ env.MAC_INDEX }}
+        retention-days: 30
+        overwrite: true
+        if-no-files-found: error
+    - if: steps.pack.outcome == 'success' && steps.build.outputs.result == 'built'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ${{ steps.prefix.outputs.prefix }}-index
+        path: ${{ env.MAC_INDEX }}
+        retention-days: 30
+        overwrite: true
+        if-no-files-found: error
+    - name: The chunk's verdict
+      if: always()
+      env:
+        RESULT: ${{ steps.build.outputs.result }}
+      run: '[ "$RESULT" = built ] || [ "$RESULT" = stopped ] || { echo "::error::the build ended ${RESULT:-before it started}"; exit 1; }'
+      shell: bash

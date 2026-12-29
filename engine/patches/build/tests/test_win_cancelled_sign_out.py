@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[4]
-WINDOWS = REPO / 'scripts/windows/engine'
+WINDOWS = REPO / 'engine/windows'
 NAME = 'chromium-win-cancelled-sign-out.patch'
 COMPILER = shutil.which('clang++') or shutil.which('g++')
 START = 'bool BrowserDesktopWindowTreeHostWin::PreHandleMSG('
