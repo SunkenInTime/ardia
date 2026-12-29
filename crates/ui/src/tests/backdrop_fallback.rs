@@ -930,6 +930,14 @@ fn the_docked_sidebar_shows_the_window_grain_without_native_materials(cx: &mut T
             .is_some_and(|backdrop| backdrop.over_material)
         {
             assert!(scene.grain.is_none(), "{appearance}");
+            assert!(
+                scene
+                    .opaque_quads
+                    .iter()
+                    .all(|(_, bounds)| area(bounds.intersect(&scene.panel))
+                        <= area(scene.panel) / 4.0),
+                "nothing opaque hides the material behind the {appearance} docked sidebar"
+            );
             continue;
         }
         assert!(scene.grain.is_some(), "{appearance}");
