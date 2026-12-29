@@ -461,14 +461,17 @@ impl Tx<'_> {
                     }
                 }
                 ProfileLane::List(group) => {
-                    if tab.pin.is_some() {
-                        self.set_pin(id, None)?;
-                    }
                     let joins = group
                         .as_ref()
                         .and_then(|g| self.s.groups.get(g))
                         .filter(|g| &g.profile_id == profile && g.window_id == tab.window_id)
                         .map(|g| g.id.clone());
+                    if tab.pin.is_some() {
+                        match &joins {
+                            Some(group) => self.unpin_into(group, std::slice::from_ref(id)),
+                            None => self.set_pin(id, None)?,
+                        }
+                    }
                     if self.s.group_of(id.as_str()).map(|g| g.id.clone()) != joins {
                         let left =
                             groups::leave_groups(&self.s.groups, &HashSet::from([id.clone()]));

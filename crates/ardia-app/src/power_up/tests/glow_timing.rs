@@ -140,20 +140,20 @@ fn a_window_test_waits_for_the_intro_test_that_owns_the_player() {
 fn a_pass_waits_while_an_exit_waits_out_the_frame_on_the_gpu() {
     let request = request("glow-exit");
     let unheld = Instant::now();
-    assert!(metal::delivered_page_image(&request, 0.5).is_some());
+    metal::delivered_page_image(&request, 0.5).expect("the page glow renders");
     let held_back = (unheld.elapsed() * 4).max(Duration::from_millis(500));
 
     let exiting = metal::last_frame_drawn().expect("the frame on the GPU finished");
     let (drew, drawn) = std::sync::mpsc::channel();
     let renderer = std::thread::spawn(move || {
-        let _ = drew.send(metal::delivered_page_image(&request, 0.5).is_some());
+        let _ = drew.send(metal::delivered_page_image(&request, 0.5).map(drop));
     });
     assert!(
         drawn.recv_timeout(held_back).is_err(),
         "a frame reached the GPU while the process was exiting"
     );
     drop(exiting);
-    assert_eq!(drawn.recv_timeout(RENDER_DEADLINE), Ok(true));
+    assert_eq!(drawn.recv_timeout(RENDER_DEADLINE), Ok(Ok(())));
     renderer.join().expect("the held back frame draws");
 }
 
@@ -182,10 +182,11 @@ fn after_exit_case() {
         return;
     }
     let request = request("glow-after-exit");
-    assert!(metal::delivered_page_image(&request, 0.5).is_some());
+    metal::delivered_page_image(&request, 0.5).expect("the page glow renders");
     metal::stop_drawing_once_the_gpu_is_done();
-    assert!(
-        metal::delivered_page_image(&request, 0.5).is_none(),
+    assert_eq!(
+        metal::delivered_page_image(&request, 0.5).err().as_deref(),
+        Some("Ardia is quitting"),
         "a glow pass reached the GPU after the exit hook ran"
     );
 }

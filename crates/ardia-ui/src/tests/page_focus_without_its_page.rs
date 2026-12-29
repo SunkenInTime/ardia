@@ -327,3 +327,36 @@ fn a_field_keeps_the_keyboard_when_the_page_goes(cx: &mut TestAppContext) {
         assert!(typing(cx), "the command bar still has the keyboard");
     }
 }
+
+#[gpui::test]
+fn a_frozen_copy_clips_the_picture_and_wash_beside_the_sidebar(cx: &mut TestAppContext) {
+    let p = Pinned::open(cx, TabPin::Row);
+    p.browser
+        .host
+        .set_window_corner(Some(crate::WindowCorner::same(26.0)));
+    p.browser.patch(
+        cx,
+        ardia_state::settings::SettingsPatch::new()
+            .set("pageFrame", 0)
+            .set("roundedCorners", true)
+            .set("addressBar", "sidebar"),
+    );
+    let half = p.split_behind(cx);
+    let tab = p.page_with_the_keyboard(cx);
+    p.end_the_split(cx, &half);
+    assert!(p.only_shows_a_picture());
+    p.browser.update(cx, |_, window, _| {
+        let bounds = window.debug_bounds(&format!("frozen-page:{tab}")).unwrap();
+        let scene = window.rendered_scene();
+        let scale = window.scale_factor();
+        assert!(scene.polychrome_sprites.iter().any(|sprite| {
+            let corners = sprite.corner_radii;
+            sprite.bounds == bounds.scale(scale)
+                && corners.top_left.0 == 26.0 * scale
+                && corners.bottom_left.0 == 26.0 * scale
+                && corners.top_right.0 == 0.0
+                && corners.bottom_right.0 == 0.0
+                && gpui::rounded_clip_group(scene, sprite.tile.texture_id).is_some()
+        }));
+    });
+}

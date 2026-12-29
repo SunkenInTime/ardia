@@ -462,14 +462,19 @@ impl TabViewport {
                             PageSlots::current(window),
                         ))
                         .into_any_element(),
-                    (None, None) => shell
-                        .when_some(PageSlots::current(window), |shell, slots| {
-                            shell.child(slots.measure(&self.tab))
-                        })
-                        .when_some(view, |shell, view| {
-                            shell.child(div().size_full().child(view))
-                        })
-                        .into_any_element(),
+                    (None, None) => {
+                        shell
+                            .when_some(PageSlots::current(window), |shell, slots| {
+                                shell.child(slots.measure_shaped(
+                                    &self.tab,
+                                    corners.map(|r| crate::scale::px(*r)),
+                                ))
+                            })
+                            .when_some(view, |shell, view| {
+                                shell.child(div().size_full().child(view))
+                            })
+                            .into_any_element()
+                    }
                 }
             }
             Placement::Duplicate | Placement::Foreign | Placement::Capped => {

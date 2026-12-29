@@ -96,7 +96,7 @@ struct StartBar: View {
     .searchAnchor(.startPlus, shape: .capsule, glyph: .symbol("plus"))
     .contextMenu {
       ForEach(StartPlusMenuItem.items(incognito: incognito, canReopen: canReopen), id: \.self) { item in
-        Button(item.title, systemImage: item.symbol) { actions.menu(item) }
+        Button { actions.menu(item) } label: { Label(item.title, symbol: item.symbol) }
       }
     }
     .capsuleMenuPreview()

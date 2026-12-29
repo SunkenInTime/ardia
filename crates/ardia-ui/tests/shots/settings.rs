@@ -147,7 +147,7 @@ pub(super) fn shoot_the_auto_hide_tabs_row_in_settings() {
     }
 }
 
-fn reveal_setting(shot: &mut Shot, id: &str) {
+pub(super) fn reveal_setting(shot: &mut Shot, id: &str) {
     shot.cx
         .update_window(shot.handle, |root, _, cx| {
             root.downcast::<ardia_ui::settings::SettingsWindowView>()

@@ -2,11 +2,12 @@ use std::time::Duration;
 
 use ardia_state::Action;
 use ardia_state::windows::{Toast, ToastKind};
-use gpui::TestAppContext;
+use gpui::accesskit::{Action as A11yAction, Live, Node, NodeId, Role};
+use gpui::{AnyWindowHandle, TestAppContext};
 
-use super::support::{Browser, SteppedClock};
+use super::support::{AnyWindow, Browser, SteppedClock};
 use crate::UiHost;
-use crate::popovers::toast::{copied, open_settings_action, toast};
+use crate::popovers::toast::{BUSY_TAB_ACTION, copied, open_settings_action, toast};
 use crate::popovers::toast_motion::{ARRIVE_DROP, ARRIVE_MS, LEAVE_MS, LEAVE_RISE};
 use crate::sidebar::motion_clock;
 
@@ -228,4 +229,110 @@ fn under_reduce_motion_a_pushed_out_toast_goes_at_once(cx: &mut TestAppContext) 
     let lingering = browser.bounds(cx, "toast-leaving");
     cx.update(|cx| cx.set_reduce_motion(false));
     assert!(lingering.is_none());
+}
+
+fn spoken(browser: &Browser, cx: &mut TestAppContext, label: &str) -> Option<(NodeId, Node)> {
+    browser.update(cx, |_, window, _| window.activate_a11y_for_tests());
+    browser.redraw(cx);
+    let (tree, unspoken) = browser.update(cx, |_, window, _| {
+        (
+            window.a11y_tree_for_tests().expect("a tree"),
+            window.a11y_unspoken_clickables_for_tests(),
+        )
+    });
+    assert!(
+        !unspoken.iter().any(|element| element.contains("toast")),
+        "{unspoken:?}"
+    );
+    tree.nodes
+        .into_iter()
+        .find(|(_, node)| node.label() == Some(label))
+}
+
+pub fn assert_message(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    message: &str,
+    role: Role,
+    live: Live,
+) {
+    let (_, node) = spoken(browser, cx, message).unwrap_or_else(|| panic!("{message} is spoken"));
+    assert_eq!(
+        (node.role(), node.value(), node.live()),
+        (role, Some(message), Some(live))
+    );
+}
+
+fn press(browser: &Browser, cx: &mut TestAppContext, button: &str) {
+    let (id, node) = spoken(browser, cx, button).unwrap_or_else(|| panic!("{button} is spoken"));
+    assert_eq!((node.role(), node.live()), (Role::Button, Some(Live::Off)));
+    let window: AnyWindowHandle = browser.handle.into();
+    window.with_view(cx, |_, window, cx| {
+        window.perform_a11y_action_for_tests(id, A11yAction::Click, cx)
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_toast_is_announced_and_its_buttons_work_until_it_leaves(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let cleared = browser.active();
+    let url = browser
+        .state()
+        .tab(cleared.as_str())
+        .expect("a tab")
+        .url
+        .clone();
+    browser.keys(cx, "shift-cmd-k");
+    settle(&browser, cx, ARRIVE_MS + 100.0);
+    assert_message(&browser, cx, "Cleared 1 Tab", Role::Status, Live::Polite);
+    assert!(browser.state().tab(cleared.as_str()).is_none());
+    press(&browser, cx, "Undo");
+    let restored = browser.active();
+    assert_eq!(
+        browser.state().tab(restored.as_str()).map(|t| &t.url),
+        Some(&url)
+    );
+    assert!(browser.bounds(cx, "toast-leaving").is_some());
+    for gone in ["Cleared 1 Tab", "Undo"] {
+        assert!(spoken(&browser, cx, gone).is_none(), "{gone} is fading out");
+    }
+    settle(&browser, cx, LEAVE_MS as f32 + 100.0);
+
+    for (kind, role, live) in [
+        (ToastKind::Info, Role::Status, Live::Polite),
+        (ToastKind::Undo, Role::Status, Live::Polite),
+        (ToastKind::Error, Role::Alert, Live::Assertive),
+    ] {
+        let message = format!("{kind:?} message");
+        let now = motion_clock::now_ms();
+        push(&browser, cx, toast(message.as_str(), kind, None, now));
+        assert_message(&browser, cx, &message, role, live);
+    }
+}
+
+#[gpui::test]
+fn a_two_button_toast_answers_the_keyboard_and_assistive_technology(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let action = format!("{BUSY_TAB_ACTION}7");
+    let busy = |browser: &Browser, cx: &mut TestAppContext| {
+        let now = motion_clock::now_ms();
+        push(
+            browser,
+            cx,
+            toast("Busy", ToastKind::Info, Some(&action), now),
+        );
+        settle(browser, cx, ARRIVE_MS + 100.0);
+    };
+    busy(&browser, cx);
+    assert_message(&browser, cx, "Busy", Role::Status, Live::Polite);
+    press(&browser, cx, "Sleep");
+    assert!(shown_ids(&browser).is_empty());
+    busy(&browser, cx);
+    browser.update(cx, |view, window, cx| window.focus(&view.focus, cx));
+    browser.keys(cx, "tab");
+    browser.keys(cx, "enter");
+    assert!(shown_ids(&browser).is_empty());
 }

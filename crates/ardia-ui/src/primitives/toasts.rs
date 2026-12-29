@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use crate::scale::px;
+use gpui::accesskit::Live;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
     ParentElement, SharedString, Styled, Window, div, prelude::*,
@@ -8,6 +9,7 @@ use gpui::{
 
 use crate::content::web_slot::{PageHoleShell, page_hole_shell};
 use crate::look::Palette;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{ClickHandler, theme_backdrop_layer};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::{
@@ -199,7 +201,45 @@ pub fn toast_card_lines(
         })
 }
 
+pub fn announced<E: StatefulInteractiveElement>(
+    card: E,
+    error: bool,
+    message: impl Into<SharedString>,
+) -> E {
+    let message = message.into();
+    let (role, live) = if error {
+        (Role::Alert, Live::Assertive)
+    } else {
+        (Role::Status, Live::Polite)
+    };
+    card.a11y_raw(role, message.clone())
+        .aria_value(message)
+        .aria_live(live)
+}
+
+pub fn status_card(
+    id: impl Into<ElementId>,
+    p: &Palette,
+    message: impl Into<SharedString>,
+    actions: Vec<AnyElement>,
+) -> gpui::Stateful<PageHoleShell<gpui::Div>> {
+    let message = message.into();
+    let card = toast_card(p, message.clone(), None, None, None, actions);
+    announced(card.id(id), false, message)
+}
+
 fn chip_base(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    p: &Palette,
+) -> gpui::Stateful<gpui::Div> {
+    let title = title.into();
+    chip_face(id, title.clone(), p)
+        .a11y_raw(Role::Button, title)
+        .aria_live(Live::Off)
+}
+
+pub fn chip_face(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
     p: &Palette,

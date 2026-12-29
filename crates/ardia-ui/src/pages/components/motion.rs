@@ -1,5 +1,6 @@
 use super::foundations::metric;
 use super::*;
+use crate::primitives::a11y::Scale;
 use crate::primitives::controls::Slider;
 use crate::primitives::tokens::{Curve, duration, hover_fade};
 use crate::sidebar::motion_clock;
@@ -54,9 +55,9 @@ impl Gallery {
                 this.playback.started = Some(motion_clock::now_in(cx));
                 cx.notify();
             }));
-        let percent = format!("{:.0}%", progress * 100.);
+        let percent = Scale::PERCENT.shown(progress);
         let scrub = Slider::new("motion-scrub", progress, p)
-            .keyboard("Animation progress", percent.clone())
+            .keyboard("Animation progress", Scale::PERCENT)
             .on_change(cx.processor(|this, value, _, cx| {
                 this.playback.started = None;
                 this.playback.position = value;

@@ -62,7 +62,9 @@ fn asked_files(app: &AppCoordinator) -> Vec<(Option<WindowId>, bool)> {
     app.take_effects()
         .into_iter()
         .filter_map(|effect| match effect {
-            ShellEffect::ChooseFilesToOpen { window, private } => Some((window, private)),
+            ShellEffect::ChooseFilesToOpen { ask, private } => {
+                Some((ask.window().cloned(), private))
+            }
             _ => None,
         })
         .collect()
@@ -76,6 +78,21 @@ fn open_file_asks_the_shell_for_files_and_not_the_engine() {
     assert_eq!(asked_files(&app), [(Some(window), false)]);
     app.run_command("openFile", None).unwrap();
     assert_eq!(asked_files(&app).len(), 1);
+}
+
+#[test]
+fn open_file_again_waits_for_the_open_dialog_and_works_after_its_answer() {
+    let app = app(false);
+    let (one, other) = (WindowId::new("one"), WindowId::new("other"));
+    app.choose_files_to_open(Some(one.clone())).unwrap();
+    let open = app.take_effects();
+    app.choose_files_to_open(Some(one.clone())).unwrap();
+    assert!(asked_files(&app).is_empty(), "its dialog is still open");
+    app.choose_files_to_open(Some(other.clone())).unwrap();
+    assert_eq!(asked_files(&app), [(Some(other), false)]);
+    drop(open);
+    app.choose_files_to_open(Some(one.clone())).unwrap();
+    assert_eq!(asked_files(&app), [(Some(one), false)]);
 }
 
 #[test]

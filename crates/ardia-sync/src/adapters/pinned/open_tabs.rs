@@ -711,6 +711,7 @@ impl OpenTabsAdapter {
             (OPEN_TAB, "t"),
             &mut values,
             &|k| cx.base(k),
+            &|_| false,
             cx.now,
         );
         let mut referenced: HashSet<String> = HashSet::new();

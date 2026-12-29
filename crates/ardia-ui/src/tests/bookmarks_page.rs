@@ -108,6 +108,13 @@ fn deleting_a_row_offers_undo(cx: &mut TestAppContext) {
     browser.keys(cx, "backspace");
     assert_eq!(bar_titles(&browser), ["Beta", "Gamma", "Work"]);
     assert!(browser.bounds(cx, "bookmarks-undo").is_some());
+    super::toast_frames::assert_message(
+        &browser,
+        cx,
+        "1 item deleted",
+        gpui::accesskit::Role::Status,
+        gpui::accesskit::Live::Polite,
+    );
     browser.click(cx, "bookmarks-undo-action");
     assert_eq!(bar_titles(&browser), ["Alpha", "Beta", "Gamma", "Work"]);
 }
@@ -266,4 +273,91 @@ fn the_open_folder_is_marked_like_a_selected_row_not_with_the_accent(cx: &mut Te
     });
     assert_eq!(shown, selected);
     assert_ne!(shown, accent);
+}
+
+#[gpui::test]
+fn the_row_last_picked_is_the_one_a_screen_reader_is_on(cx: &mut TestAppContext) {
+    use super::support::a11y_focus;
+    use gpui::accesskit::Role;
+    let browser = Browser::open(cx);
+    seed(&browser);
+    browser.new_tab(cx, "ardia://bookmarks");
+    click(&browser, cx, "bookmark-row:Alpha");
+    let option = |title: &str| (Role::ListBoxOption, title.to_owned());
+    assert_eq!(a11y_focus(&browser, cx), option("Alpha"));
+    browser.click_with(
+        cx,
+        "bookmark-row:Gamma",
+        gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(a11y_focus(&browser, cx), option("Gamma"));
+    click(&browser, cx, "bookmarks-cancel-selection");
+    assert_ne!(a11y_focus(&browser, cx).0, Role::ListBoxOption);
+}
+
+#[gpui::test]
+fn select_all_moves_a_screen_reader_off_a_row_that_was_dragged_away(cx: &mut TestAppContext) {
+    use super::support::a11y_focus;
+    use gpui::accesskit::Role;
+    let browser = Browser::open(cx);
+    seed(&browser);
+    browser.new_tab(cx, "ardia://bookmarks");
+    click(&browser, cx, "bookmark-row:Alpha");
+    let alpha = browser.drawn(cx, "bookmark-row:Alpha");
+    let work = browser.drawn(cx, "bookmark-row:Work");
+    drag(&browser, cx, alpha.center(), work.center());
+    assert_eq!(bar_titles(&browser), ["Beta", "Gamma", "Work"]);
+    browser.keys(cx, "cmd-a");
+    let option = |title: &str| (Role::ListBoxOption, title.to_owned());
+    assert_eq!(a11y_focus(&browser, cx), option("Beta"));
+}
+
+#[gpui::test]
+fn a_picked_row_scrolled_far_away_offers_no_unseen_button(cx: &mut TestAppContext) {
+    use super::support::a11y_focus;
+    use gpui::accesskit::Role;
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    for n in 0..200 {
+        let (name, url) = (format!("Page {n}"), format!("https://page-{n}.example/"));
+        edits::add_url_to_bar(browser.host.store(), &profile, &name, &url).unwrap();
+    }
+    browser.new_tab(cx, "ardia://bookmarks");
+    click(&browser, cx, "bookmark-row:Page 0");
+    let picked = (Role::ListBoxOption, "Page 0".to_owned());
+    let buttons_reached = |cx: &mut TestAppContext, back: bool| {
+        let mut reached = 0;
+        for _ in 0..80 {
+            browser.update(cx, |_, window, cx| {
+                if back {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            });
+            reached += usize::from(a11y_focus(&browser, cx).1 == "More actions");
+        }
+        reached
+    };
+    assert_eq!(a11y_focus(&browser, cx), picked);
+    assert_ne!(buttons_reached(cx, false), 0);
+    assert_ne!(buttons_reached(cx, true), 0);
+    click(&browser, cx, "bookmark-row:Page 0");
+    let list = browser.drawn(cx, "bookmarks-list");
+    browser.visual(cx).simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-4000.))),
+        ..Default::default()
+    });
+    browser.visual(cx).simulate_mouse_move(
+        gpui::point(gpui::px(1.), gpui::px(1.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    assert_eq!(a11y_focus(&browser, cx), picked);
+    assert_eq!(buttons_reached(cx, false), 0);
+    assert_eq!(buttons_reached(cx, true), 0);
 }

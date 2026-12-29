@@ -1,0 +1,21 @@
+id: letter-tile-asks-for-its-icon
+language: rust
+severity: error
+message: "Drawing letters by the Minimalism tiles setting alone hides an icon that a person picked for the tile"
+note: "Use crate::sidebar::tile_letters::letters_drawn, which gives the letters only when the tile has its own or no picked icon (#18845)."
+files:
+  - crates/ardia-ui/src/sidebar/**
+  - crates/ardia-ui/src/shell_widgets/**
+rule:
+  all:
+    - kind: field_identifier
+      regex: ^minimalism_pinned_icons$
+    - not:
+        inside:
+          kind: function_item
+          stopBy: end
+          has:
+            field: name
+            regex: ^draws_letters$
+    - not:
+        matches: in-test-code

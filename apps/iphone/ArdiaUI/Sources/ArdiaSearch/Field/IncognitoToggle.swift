@@ -36,7 +36,7 @@ struct IncognitoToggle: View {
         accessory
       }
       Button(action: flip) {
-        IncognitoEyes(isOpen: !isOn, size: IncognitoEyes.Size.searchToggle)
+        IncognitoEyes(size: IncognitoEyes.Size.inline)
           .foregroundStyle(SearchInk.color(isOn ? SearchInk.primary : SearchInk.tertiary, scheme: scheme, incognito: isOn))
           .frame(width: SearchGeometry.accessorySlot, height: SearchGeometry.accessorySlot)
           .contentShape(.rect)

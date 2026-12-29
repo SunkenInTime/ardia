@@ -4,6 +4,7 @@ use std::time::Duration;
 use ardia_engine::engine_api::*;
 
 pub(super) const SURFACE_KIND: u32 = ARDIA_ENGINE_SURFACE_WIN32;
+pub(super) const ASKS_BEFORE_ITS_QUITS: bool = false;
 pub(super) const WATCH_FD: Option<WatchFdFn> = None;
 pub(super) const UNWATCH_FD: Option<UnwatchFdFn> = None;
 pub(super) const DISPLAY: Option<DisplayFn> = None;

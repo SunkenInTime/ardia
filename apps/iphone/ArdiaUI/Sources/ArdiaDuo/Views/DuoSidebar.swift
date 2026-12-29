@@ -91,7 +91,7 @@ struct DuoSidebar: View {
 
   private func resetIncognito() {
     chosenIncognito = nil
-    model.isIncognito = incognito
+    if let selected = model.selectedTab { model.followMode(of: selected) }
   }
 
   private struct PinsLoad: Hashable {
@@ -196,7 +196,7 @@ struct DuoSidebar: View {
       chosenIncognito = !on
       model.isIncognito = !on
     } label: {
-      IncognitoEyes(isOpen: on, size: DuoMetrics.sidebarRowIcon)
+      SidebarIncognitoEyes(isOpen: on, size: DuoMetrics.sidebarRowIcon)
         .foregroundStyle(SemanticColor.text.scheme.style)
         .frame(width: DuoMetrics.hitTarget, height: DuoMetrics.hitTarget)
         .contentShape(.rect)
@@ -383,7 +383,7 @@ struct DuoSidebar: View {
         HStack(spacing: DuoMetrics.sidebarRowGap) {
           Group {
             if tab.isPrivate {
-              IncognitoEyes(size: DuoMetrics.sidebarRowIcon)
+              SidebarIncognitoEyes(size: DuoMetrics.sidebarRowIcon)
             } else {
               Favicon(image: nil, pageURL: tab.url, isPrivate: tab.isPrivate, size: DuoMetrics.sidebarRowIcon)
             }

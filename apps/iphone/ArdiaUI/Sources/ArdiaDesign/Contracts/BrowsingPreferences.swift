@@ -8,4 +8,5 @@ nonisolated public enum SwipeNavigationMode: String, CaseIterable, Hashable, Sen
 
 nonisolated extension EnvironmentValues {
   @Entry public var collapseBottomBar = true
+  @Entry public var incognitoRockMode = false
 }

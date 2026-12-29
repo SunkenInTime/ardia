@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -23,7 +24,7 @@ Object.assign(globalThis, {
   Element: class {},
   XPathResult: {},
   chrome: inert(),
-  browser: inertExcept({ webRequest: {} }),
+  browser: inertExcept({ webRequest: {}, publicSuffix: undefined }),
   document: inertExcept({ title: "uBlock Origin Background Page", createExpression: () => ({ evaluate() {} }) }),
   fetch: async (path) => new Response(readFileSync(packaged(path))),
   vAPI: inertExcept({
@@ -38,6 +39,47 @@ const { default: µb } = await import(packaged("js/background.js"));
 const { redirectEngine } = await import(packaged("js/redirect-engine.js"));
 await redirectEngine.loadBuiltinResources(async (url) => ({ url, content: "" }));
 
+async function checkEasyPrivacyFixes(compiled) {
+  const { default: engine } = await import(packaged("js/static-net-filtering.js"));
+  const { CompiledListReader } = await import(packaged("js/static-filtering-io.js"));
+  const { FilteringContext } = await import(packaged("js/filtering-context.js"));
+  const { default: publicSuffixes } = await import(packaged("lib/publicsuffixlist/publicsuffixlist.js"));
+  publicSuffixes.parse(readFileSync(packaged("assets/thirdparties/publicsuffix.org/list/effective_tld_names.dat"), "utf8"), (name) => new URL(`http://${name}`).hostname);
+  engine.reset();
+  engine.fromCompiled(new CompiledListReader(compiled));
+  engine.freeze();
+  function blocked(url, type = "xmlhttprequest", page = "https://x.com/home") {
+    const context = new FilteringContext();
+    context.setDocOriginFromURL(page);
+    context.setURL(url);
+    context.setType(type);
+    return engine.matchRequest(context) === 1;
+  }
+  for (const prefix of ["https://x.com/i/api/1.1/", "https://x.com/1.1/"]) {
+    const url = prefix + "graphql/app_context.json";
+    assert.equal(blocked(url), false, url);
+    assert.equal(blocked(url + "?variables=1"), false, url);
+    assert.equal(blocked(url + "/extra"), true, url);
+    assert.equal(blocked(url, "script"), true, url);
+    assert.equal(blocked(url, "xmlhttprequest", "https://example.org/"), true, url);
+    for (const path of ["graphql/error_log.json", "graphql/user_flow.json", "jot/client_event.json"]) {
+      assert.equal(blocked(prefix + path), true, prefix + path);
+    }
+  }
+  const watching = "https://www.hotstar.com/in/shows/1";
+  for (const path of ["v2/events", "v2/heartbeat"]) {
+    const url = "https://bifrost-api.hotstar.com/" + path;
+    assert.equal(blocked(url, "xmlhttprequest", watching), false, url);
+    assert.equal(blocked(url, "ping", watching), false, url);
+    assert.equal(blocked(url, "xmlhttprequest", "https://example.org/"), true, url);
+    assert.equal(blocked(url, "script", watching), true, url);
+  }
+  for (const url of ["https://logs.hotstar.com/event", "https://www.hotstar.com/v1/track", "https://www.hotstar.com/v1/identify"]) {
+    assert.equal(blocked(url, "xmlhttprequest", watching), true, url);
+  }
+}
+
+let easyPrivacy;
 const digest = createHash("sha256");
 const lists = [];
 for (const [assetKey, { content, contentURL }] of Object.entries(JSON.parse(readFileSync(packaged("assets/assets.json"), "utf8")))) {
@@ -45,8 +87,10 @@ for (const [assetKey, { content, contentURL }] of Object.entries(JSON.parse(read
   const file = [contentURL].flat().find((url) => !/^https?:/.test(url) && existsSync(packaged(url)));
   if (file === undefined) continue;
   const compiled = µb.compileFilters(readFileSync(packaged(file), "utf8"), { assetKey, trustedSource: µb.isTrustedList(assetKey) });
+  if (assetKey === "easyprivacy") easyPrivacy = compiled;
   digest.update(`${assetKey}\n${compiled}\n`);
   lists.push(assetKey);
 }
+await checkEasyPrivacyFixes(easyPrivacy);
 const result = JSON.stringify({ compiledMagic: µb.systemSettings.compiledMagic, lists, digest: digest.digest("hex") });
 process.stdout.write(result, () => process.exit(0));

@@ -14,7 +14,8 @@ DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
-                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
+                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_requests.h',
+                    'ac_desktop_extension_view.h',
                     'ac_desktop_extension_windows.h', 'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_swipe_back.h', 'ac_desktop_tab_observer.h',
@@ -132,6 +133,19 @@ class DesktopLayerTests(unittest.TestCase):
         self.assertEqual(sorted(routed), sorted(system))
 
 
+def run_with_real_code(name, parts):
+    program = (ROOT / 'tests' / name).read_text()
+    for part, code in parts.items():
+        program = program.replace(f'@@{part}@@', code)
+    with tempfile.TemporaryDirectory(prefix='ardia-extension-') as scratch:
+        unit = pathlib.Path(scratch, name)
+        unit.write_text(program)
+        binary = unit.with_suffix('')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                        '-I', str(ROOT / 'tests'), str(unit), '-o', str(binary)], check=True, timeout=120)
+        subprocess.run([str(binary)], check=True, timeout=60)
+
+
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
 class StandaloneHeaderTests(unittest.TestCase):
     def test_extension_view_ownership_for_integer_and_pointer_windows(self):
@@ -142,6 +156,28 @@ class StandaloneHeaderTests(unittest.TestCase):
                             str(ROOT / 'tests/extension_view_policy_test.cc'), '-o', str(binary)],
                            check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_popup_that_cannot_open_answers_its_own_call_in_every_order(self):
+        def cut(path, start, end):
+            text = path.read_text()
+            at = text.index(start)
+            return text[at:text.index(end, at) + len(end)]
+
+        requests = DESKTOP / 'ac_desktop_extension_requests.cc'
+        parts = {
+            'REQUESTS': cut(requests, 'bool IsExtensionPopupWaiting(', '\n}\n')
+            + cut(requests, 'void AnswerExtensionPopup(', '\n}\n'),
+            'OPEN': cut(DESKTOP / 'ac_desktop_extension_view.cc',
+                        'std::unique_ptr<DesktopExtensionView> DesktopExtensionView::Open(', '\n}\n'),
+            'LINUX': re.sub(r'\n    if \(IsRunningOnWayland\(\)\) \{.*?\n    \}\n', '\n', cut(
+                LINUX / 'ac_linux_app_host.cc', '    Browser* browser = ardia::desktop::ExtensionViewBrowser(',
+                '    if (!view) {\n      reply.SendDict(base::DictValue().Set("tab", base::Value()));\n'
+                '      return;\n    }\n'), flags=re.S),
+            'WINDOWS': cut(WIN / 'host.cc', '  Browser* browser = ardia::desktop::ExtensionViewBrowser(',
+                           '  if (!view) {\n    std::move(reply).Run(base::Value(base::DictValue().Set("tab", '
+                           'base::Value())));\n    return;\n  }\n'),
+        }
+        run_with_real_code('extension_view_open_test.cc', parts)
 
     def test_a_tab_muted_while_it_plays_keeps_its_media_session_in_every_order(self):
         name = 'chromium-muted-tab-keeps-media-session.patch'
@@ -3717,6 +3753,36 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('args.FindInt("pinned")', self.host)
         self.assertIn('found->second.state, active, pinned,', self.host)
 
+    def test_a_popup_is_never_opened_in_a_window_that_was_not_asked_for(self):
+        start = self.patch.index('ActionOpenPopupFunction::Run() {')
+        popup = self.patch[start:self.patch.index('\ndiff --git ', start)]
+        self.assertRegex(
+            popup,
+            r'GetWindowIdOfTab\(\s*\+?\s*active_tab->GetContents\(\)\) != window_id\) \{\n'
+            r'\+      return RespondNow\(Error\(kOpenPopupInactiveWindow\)\);',
+        )
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_the_window_checks_know_the_current_window_and_other_profiles(self):
+        checks = ('bool CanSee(', 'std::optional<int> SeenWindowId(', 'std::vector<content::WebContents*> TabsOf(',
+                  'bool HasNoWebTab(')
+        code = '\n'.join(patch_function(self.patch, f'+{check}') + '\n+}' for check in checks)
+        run_with_real_code('extension_window_checks_test.cc', {'CHECKS': re.sub(r'(?m)^\+', '', code)})
+
+    def test_a_call_for_a_window_without_a_web_tab_fails_before_it_acts(self):
+        guard = r'\+#if BUILDFLAG\(IS_LINUX\) \|\| BUILDFLAG\(IS_WIN\)\n'
+        refuses = (guard + r'\+  if \(params->options\.window_id &&\n'
+                   r'\+      ardia_app_windows::HasNoWebTab\(this, \*params->options\.window_id\)\) \{\n'
+                   r'\+    return RespondNow\(Error\("[^"]+"\)\);\n\+  \}\n\+#endif\n\+\n')
+        self.assertRegex(self.patch, refuses + r'   if \(params->options\.window_id\) \{\n     // Resolve the window ID')
+        self.assertRegex(self.patch, refuses + r'   SidePanelService\* service = GetService\(\);\n'
+                                               r'   base::expected<bool, std::string> close_panel_result;')
+        lacks = r'\+ +if \(ardia_app_windows::HasNoWebTab\(this, window_id\)\) \{\n'
+        self.assertRegex(self.patch, guard + lacks + r'\+    \*error = "[^"]+";\n\+    return nullptr;\n\+  \}\n\+#endif\n'
+                                     r'   WindowController\* window_controller =\n[^\n]+chrome_details_, window_id,')
+        self.assertRegex(self.patch, guard + lacks + r'\+      return RespondNow\(Error\("[^"]+"\)\);\n\+    \}\n\+#endif\n'
+                                     r'     target_window = ExtensionTabUtil::GetControllerFromWindowID\(')
+
     def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
         create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')
         self.assertRegex(create, r'if \(!browser\) \{\n\+    browser = ardia_app_windows::OpenEmptyWindowAnchor\(')
@@ -3919,10 +3985,25 @@ struct WebContents {
 MediaSession* MediaSession::GetIfExists(WebContents* tab) { return tab->session; }
 }
 
+struct Told { int player; std::optional<double> volume, rate; };
+std::vector<Told> told;
+std::optional<int> heard;
+namespace content {
+using MediaPlayerId = int;
+void ArdiaControlMediaPlayer(WebContents*, const MediaPlayerId& id, std::optional<double> volume, std::optional<double> rate) {
+  told.push_back({id, volume, rate});
+}
+}
+
 namespace ardia::desktop {
+struct DesktopTabObserver {
+  static const DesktopTabObserver* FromWebContents(content::WebContents*) { static DesktopTabObserver tab; return &tab; }
+  std::optional<int> heard_player() const { return heard; }
+};
 void RunDesktopMediaCommand(content::WebContents* contents, std::string_view action,
                             std::optional<double> seconds, content::RenderFrameHost* video_frame = nullptr);
 @SESSION_ACTIVE@
+@CONTROL_HEARD@
 @TRY_HANDLE@
 @DESKTOP@
 }
@@ -4092,8 +4173,86 @@ void KeepRoutedInlineFrames() {
   assert(inline_frame.calls == 4 && tab.main.calls == 0);
 }
 
+void ControlOnlyThePlayerYouHear() {
+  content::WebContents tab;
+  content::RenderFrameHost child;
+  tab.main.child = &child;
+  content::MediaSession session{&child};
+  tab.session = &session;
+  const ardia::desktop::DesktopTabCallHooks hooks = ardiacore::LinuxAppHostTabCallHooks();
+  int replies = 0;
+  const auto run = [&](const base::DictValue& command) {
+    ardia::desktop::DesktopTabCallReply reply{&replies};
+    assert(ardia::desktop::DispatchMediaTabCall(&tab, "mediaCommand", command, reply, hooks));
+    ardia_win::MediaCommand(&tab, command, {});
+  };
+  for (const bool active : {false, true}) {
+    session.active = active;
+    heard = 7;
+    told.clear();
+    run({"volume", 0.25});
+    run({"rate", 1.5});
+    assert(told.size() == 4 && child.calls == 0 && tab.main.calls == 0);
+    for (int at = 0; at < 4; ++at) {
+      assert(told[at].player == 7);
+      assert(told[at].volume == (at < 2 ? std::optional(0.25) : std::nullopt));
+      assert(told[at].rate == (at < 2 ? std::nullopt : std::optional(1.5)));
+    }
+    run({"volume", 1.5});
+    run({"rate", 17});
+    assert(told.size() == 4 && child.calls == 0 && tab.main.calls == 0);
+  }
+  heard.reset();
+  run({"volume", 0.25});
+  assert(told.size() == 4 && child.calls + tab.main.calls == 2 && session.operations == 0);
+
+  session.active = true;
+  for (int audible : {0, 1}) {
+    for (int first : {0, 1}) {
+      for (int stopped : {0, 1}) {
+        ardia::desktop_media::DesktopPlayerVolumes<int> players;
+        for (int id : {0, 1}) players.Note(id, id == audible ? 0.35 : 0.0);
+        players.Start(first, true);
+        players.Start(1 - first, true);
+        assert(players.HeardPlayer() == audible && players.Heard() == 0.35);
+        run({"pause", 0});
+        players.Stop(stopped);
+        assert(players.HeardPlayer() == 1 - stopped);
+        players.Stop(1 - stopped);
+        heard = players.HeardPlayer();
+        assert(heard == audible && players.Heard() == 0.35);
+        told.clear();
+        run({"rate", 1.5});
+        run({"volume", 0.65});
+        assert(told.size() == 4);
+        for (int at : {0, 1}) {
+          assert(told[at].player == audible && told[at].rate == 1.5);
+          assert(told[at + 2].player == audible && told[at + 2].volume == 0.65);
+        }
+        players.Note(told.back().player, *told.back().volume);
+        run({"play", 0});
+        players.Start(1 - first, true);
+        players.Start(first, true);
+        heard = players.HeardPlayer();
+        assert(heard == audible && players.Heard() == 0.65);
+        run({"rate", 1.0});
+        assert(told.size() == 6);
+        for (int at : {4, 5}) {
+          assert(told[at].player == audible && told[at].rate == 1.0);
+        }
+        players.Stop(audible);
+        assert(players.Heard() == 0.0);
+      }
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   assert(argc == 2);
+  if (std::string_view(argv[1]) == "heard-player") {
+    ControlOnlyThePlayerYouHear();
+    return 0;
+  }
   content::WebContents tab;
   content::RenderFrameHost child;
   tab.main.child = &child;
@@ -4192,6 +4351,7 @@ class MediaPolicyTests(unittest.TestCase):
         app_host = LINUX / 'ac_linux_app_host.cc'
         program = MEDIA_ROUTING_PROGRAM.replace('@DESKTOP@', function(DESKTOP / 'ac_desktop_tab_calls.cc', 'void RunDesktopMediaCommand'))
         program = program.replace('@SESSION_ACTIVE@', function(DESKTOP / 'ac_desktop_tab_calls.cc', 'bool SessionIsActive'))
+        program = program.replace('@CONTROL_HEARD@', function(DESKTOP / 'ac_desktop_tab_calls.cc', 'bool ControlHeardPlayer'))
         program = program.replace('@TRY_HANDLE@', function(DESKTOP / 'ac_desktop_tab_calls.cc', 'bool TryHandleDesktopMediaCommand'))
         program = program.replace('@WINDOWS@', function(WIN / 'tab_calls.cc', 'void MediaCommand'))
         program = program.replace('@LINUX@', function(linux_media, 'content::RenderFrameHost* LinuxReportedVideoFrame')
@@ -4205,9 +4365,59 @@ class MediaPolicyTests(unittest.TestCase):
             binary = unit.with_suffix('')
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
                             '-I', str(SOURCE), str(unit), '-o', str(binary)], check=True, timeout=120)
-            for platform in ('linux', 'windows', 'linux-video-reports', 'inline-frames', 'linux-app-host-tab-call'):
+            for platform in ('linux', 'windows', 'linux-video-reports', 'inline-frames', 'linux-app-host-tab-call', 'heard-player'):
                 with self.subTest(platform=platform):
                     subprocess.run([str(binary), platform], check=True, timeout=60)
+
+    def test_the_card_gets_the_volume_of_the_player_you_hear_in_every_order(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-player-volume-') as scratch:
+            binary = pathlib.Path(scratch, 'player_volume')
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                            str(ROOT / 'tests/player_volume_test.cc'), '-o', str(binary)], check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_the_app_sets_a_players_volume_and_speed_without_a_script_in_the_page(self):
+        patch = (REPO / 'engine/patches/chromium-media-volume-to-app.patch').read_text()
+        patched = '\n'.join(line[1:] for line in patch.splitlines() if line.startswith(('+', ' ')) and not line.startswith('+++'))
+
+        def body(start):
+            at = patched.index(start)
+            return patched[at:patched.index('\n}', at)]
+
+        volume = body('void HTMLMediaElement::ArdiaSetVolume(')
+        self.assertLess(volume.index('setVolume(volume, IGNORE_EXCEPTION);'), volume.index('if (volume > 0 && muted()) {\n    setMuted(false);'))
+        self.assertIn('setPlaybackRate(rate, IGNORE_EXCEPTION);', body('void HTMLMediaElement::ArdiaSetPlaybackRate('))
+        control = body('void ArdiaControlMediaPlayer(')
+        self.assertLess(control.index('IsMediaPlayerRemoteAvailable(id)'), control.index('GetMediaPlayerRemote(id)'))
+        self.assertIn('player->ArdiaSetVolume(*volume);', control)
+        self.assertIn('player->ArdiaSetPlaybackRate(*rate);', control)
+        web_audio = patch.split('+++ b/third_party/blink/renderer/modules/webaudio/audio_context.h', 1)[1]
+        for method in ('ArdiaSetVolume(double volume)', 'ArdiaSetPlaybackRate(double rate)'):
+            self.assertIn(f'void {method} override {{}}', web_audio)
+
+    def test_every_change_of_a_players_volume_reaches_the_app(self):
+        name = 'chromium-media-volume-to-app.patch'
+        self.assertIn(f'chromium {name} linux,win', (REPO / 'engine/patches/series').read_text().splitlines())
+        hunks = re.split(r'^@@.*$', (REPO / 'engine/patches' / name).read_text(), flags=re.M)
+        reports = [hunk for hunk in hunks if re.search(r'^\+ +ArdiaReportVolume\(\);$', hunk, re.M)]
+        self.assertEqual(len(reports), 3)
+        for place, times in (('web_media_player_->SetVolume(EffectiveMediaVolume());', 2), ('AddMediaPlayerObserverAndPassReceiver()', 1)):
+            self.assertEqual(sum(place in hunk for hunk in reports), times, place)
+        observer = (DESKTOP / 'ac_desktop_tab_observer.cc').read_text()
+        self.assertIn('content::g_ardia_media_volume = &DesktopTabObserver::NoteMediaVolume;', observer)
+
+        def body(name):
+            start = observer.index(f'void DesktopTabObserver::{name}(')
+            return observer[start:observer.index('\n}\n', start)]
+
+        for event in ('NoteMediaVolume', 'MediaStartedPlaying', 'MediaStoppedPlaying', 'MediaMetadataChanged', 'MediaDestroyed'):
+            self.assertIn('ReportVolumeSoon();', body(event), event)
+        self.assertIn('media_session_sample_.volume = player_volumes_.Heard();', body('UpdateNowPlaying'))
+        self.assertIn('volume_timer_.Stop();', body('WebContentsDestroyed'))
+        app = (REPO / 'crates/ardia-ui/src/media/session.rs').read_text()
+        self.assertIn('payload.Set("volume", ', body('EmitNowPlaying'))
+        self.assertIn('fields.get("volume")', app)
+        self.assertNotIn('endless', observer)
 
     def test_playback_rate_bounds_and_script_builder(self):
         compiler = os.environ.get('CXX', 'c++')

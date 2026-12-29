@@ -48,6 +48,23 @@ pub fn is_cloud_placeholder_attributes(attrs: u32) -> bool {
 mod tests {
     use super::is_cloud_placeholder_attributes;
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn read_bounded_accepts_exact_and_maximum_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("data"), b"hello").unwrap();
+        let folder = super::beneath::Folder::open(dir.path()).unwrap();
+        for limit in [5, usize::MAX] {
+            assert_eq!(
+                folder.read_bounded("data", limit).unwrap().as_deref(),
+                Some(b"hello".as_slice())
+            );
+        }
+        let err = folder.read_bounded("data", 4).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::FileTooLarge);
+        assert_eq!(folder.read_bounded("missing", 5).unwrap(), None);
+    }
+
     #[test]
     fn only_offline_or_recalled_files_are_placeholders() {
         for flag in [0x1000, 0x0040_0000, 0x0004_0000] {

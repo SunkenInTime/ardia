@@ -410,14 +410,16 @@ jobs:
     steps:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        timeout-minutes: 6
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           persist-credentials: false
           filter: blob:limit=300k
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
+          sparse-checkout: &repo-sparse |
             /*
             !/apps/videos/public/**/*.mp4
             !/apps/videos/public/**/*.wav
@@ -425,6 +427,31 @@ jobs:
             !/apps/videos/public/**/*.png
             !/apps/iphone/store/screenshots/**/*.png
             !/apps/site/public/release-videos/*.mp4
+      - name: Clear the stalled checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          left() { find /proc/[0-9]*/cwd -maxdepth 0 \( -lname "$GITHUB_WORKSPACE" -o -lname "$GITHUB_WORKSPACE/*" \) 2>/dev/null | cut -d/ -f3 || true; }
+          for _ in {1..100}; do
+            pids=$(left)
+            [ -n "$pids" ] || break
+            xargs kill -KILL <<<"$pids" 2>/dev/null || true
+            sleep 0.1
+          done
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          rm -f -- "$RUNNER_TEMP"/git-credentials-*.config
+      - name: Check out again without blobs
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          filter: blob:none
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *repo-sparse
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"

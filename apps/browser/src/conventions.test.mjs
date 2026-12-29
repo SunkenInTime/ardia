@@ -27,7 +27,7 @@ import {
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 import { unusedScripts } from "../scripts/conventions/unusedScripts.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "process-exit", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
@@ -86,6 +86,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
   const n = src.length;
   const comments = [];
   const strings = [];
+  const regexes = [];
   let i = 0;
   let regexOk = true;
 
@@ -187,7 +188,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
     i += src.startsWith(close, i) ? close.length : 1;
   };
   const regex = () => {
-    i++;
+    const start = i++;
     let inClass = false;
     while (i < n && src[i] !== "\n") {
       const c = src[i];
@@ -201,17 +202,34 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
       else if (c === "/" && !inClass) break;
     }
     while (i < n && /[a-z]/.test(src[i])) i++;
+    regexes.push([start, i]);
   };
   const code = (closer) => {
     let depth = 0;
+    let lineBreak = false;
     while (i < n) {
       const c = src[i];
       const next = src[i + 1];
+      if (/\s/.test(c)) {
+        if (/[\r\n\u2028\u2029]/.test(c)) lineBreak = true;
+        i++;
+        continue;
+      }
       if (lang !== "css" && c === "/" && next === "/" && (embedded ? /^$|[\s;{}(),]/.test(src[i - 1] ?? "") : src[i - 1] !== ":")) {
         lineComment();
         continue;
       }
-      if (c === "/" && next === "*" && blockComment()) continue;
+      if (c === "/" && next === "*" && blockComment()) {
+        lineBreak ||= /[\r\n\u2028\u2029]/.test(src.slice(comments.at(-1)[0], i));
+        continue;
+      }
+      if (lang === "js" && (c === "+" || c === "-") && next === c) {
+        regexOk ||= lineBreak;
+        lineBreak = false;
+        i += 2;
+        continue;
+      }
+      lineBreak = false;
       if (lang === "kotlin" && src.startsWith('"""', i)) {
         delimited(3, '"""');
         continue;
@@ -266,7 +284,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
       if (closer && depth === 0 && c === closer) return;
       if (c === "(" || c === "[" || c === "{") depth++;
       else if (c === ")" || c === "]" || c === "}") depth--;
-      if (!/\s/.test(c)) regexOk = !(c === ")" || c === "]" || c === "}" || (c === ">" && src[i - 1] !== "="));
+      regexOk = !(c === ")" || c === "]" || c === "}" || (c === ">" && src[i - 1] !== "="));
       i++;
     }
   };
@@ -284,7 +302,7 @@ function scanSource(src, lang, embedded = false, codeInStrings = true) {
     const text = withoutHoles(src, s).replace(/\\([\s\S])/g, (_, ch) => (ch === "\\" ? "  " : ` ${ch}`));
     for (const [start, end] of scanSource(text, "js", true).stray) stray.push([s.start + start, s.start + end]);
   }
-  return { comments, strings, stray, codeAndStrings };
+  return { comments, strings, regexes, stray, codeAndStrings };
 }
 
 function closesJsxTag(src, slash) {
@@ -413,7 +431,7 @@ function scanFile(src, lang, { embedded = false, codeInStrings = true, helpPrint
     const scanned = scanSource(src, lang, false, codeInStrings);
     const code = blank(scanned.codeAndStrings, scanned.strings.flatMap(stringContentRanges));
     const exempt = embedded ? () => false : helpExempt(lang, src, scanned, helpPrinters);
-    return { ...scanned, stray: scanned.stray.filter((range) => !exempt(range)), code, parts: [{ lang, src, code, codeAndStrings: scanned.codeAndStrings, strings: scanned.strings }] };
+    return { ...scanned, stray: scanned.stray.filter((range) => !exempt(range)), code, parts: [{ lang, src, code, codeAndStrings: scanned.codeAndStrings, strings: scanned.strings, regexes: scanned.regexes }] };
   }
   const isMarkup = lang === "html" || lang === "astro" || lang === "xml";
   const scanned = isMarkup ? scanMarkup(src, lang) : lang === "yaml" ? scanYaml(src, { executable: EXECUTABLE_YAML.test(path) }) : HASH_SCANNERS[lang](src);
@@ -468,6 +486,29 @@ function countInShell(part, count, depth = 0) {
   return found;
 }
 
+const ENDS_WHAT_KEEPS_RUNNING = "scripts/lib/end-soon.mjs";
+const processExits = ({ code, regexes }) => [...blank(code, regexes).matchAll(/(?<![\w$.])process\s*\.\s*exit\s*\(/g)].length;
+
+const NODE_EVAL = /(?:\bnode|\$\{?\w+\}?)"?(?:[ \t]+(?:--input-type[ \t]+(?!-)[^\s;&|]+|-[^\s'"]+))*?[ \t]+(?:-e|--eval|-p|-pe|--print)(?:[ \t]+|=)(?:'([^']*)'|"((?:\\[\s\S]|[^"\\])*)")/g;
+
+function* nodeCodeInShell({ code, codeAndStrings, strings }, depth = 0) {
+  const nested = [];
+  for (const { kind, redirect, start, end } of strings) {
+    if (kind !== "heredoc") continue;
+    const line = code.slice(code.lastIndexOf("\n", redirect) + 1, redirect);
+    const prefix = line.slice(1 + Math.max(line.lastIndexOf(";"), line.lastIndexOf("&"), line.lastIndexOf("|")));
+    const command = codeAndStrings.slice(redirect - prefix.length, redirect);
+    const body = codeAndStrings.slice(start, end);
+    if (/\bnode\b/.test(command)) yield body;
+    else if (depth < 4 && /\b(?:ba|da|k|z)?sh\b/.test(command)) {
+      nested.push([start, end]);
+      yield* nodeCodeInShell(scanFile(body, "shell", { embedded: true }).parts[0], depth + 1);
+    }
+  }
+  const joined = blank(codeAndStrings, nested).replace(/\\\r?\n/g, (pair, at) => code[at] === "\\" ? "" : pair);
+  for (const [, plain, quoted] of joined.matchAll(NODE_EVAL)) yield plain ?? quoted.replace(/\\\r?\n/g, "").replace(/\\(["$`\\])/g, "$1");
+}
+
 function houseRules(path, src, lang, parts, add, markers) {
   if (CHECKER_FILES.has(path)) return;
   if (!NO_SLEEP_RULE.test(path)) {
@@ -487,6 +528,12 @@ function houseRules(path, src, lang, parts, add, markers) {
       if (part.lang !== "js") continue;
       add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
       add("exit-output", path, jsOutputReadAtExit(part.code, part.codeAndStrings));
+    }
+  }
+  if (!TEST_FILE.test(path) && path !== ENDS_WHAT_KEEPS_RUNNING) {
+    for (const part of parts) {
+      if (part.lang === "js") add("process-exit", path, processExits(part));
+      if (part.lang === "shell") for (const text of nodeCodeInShell(part)) add("process-exit", path, processExits(scanFile(text, "js", { embedded: true })));
     }
   }
   for (const part of parts) {
@@ -914,6 +961,91 @@ if (ARGS.includes("--expired")) {
     assert.equal(early('await once(other, "exit");\n  await finished(child);'), 0);
     assert.equal(early('await once(child, "exit");', "scripts/ci/hello.test.mjs", "() => armed()"), 0);
     assert.equal(early('await once(child, "exit");', "scripts/ci/hello.mjs"), 0);
+  });
+  test("division after a postfix update leaves later process exits visible", () => {
+    const exits = (body) => violationsOf("scripts/hello.mjs", body)["process-exit"] ?? 0;
+    for (const value of ["n++", "n--", "a[i] ++", "obj.n--"]) {
+      assert.equal(exits(value + " / 2; process.exit(1);"), 1, value);
+    }
+    assert.equal(exits("n++ + /process.exit(1)/.test(s);"), 0);
+    assert.equal(exits("++n; --n; const r = /process.exit(1)/;"), 0);
+  });
+  test("an update after a line break can start with a regex operand", () => {
+    for (const gap of ["\n", "\r\n", "\u2028", "\u2029", " /*\n*/ "]) {
+      for (const op of ["++", "--"]) {
+        const code = "let n = 1; n" + gap + op + "/process.exit(1)/.lastIndex;";
+        assert.equal(violationsOf("scripts/hello.mjs", code)["process-exit"] ?? 0, 0, code);
+      }
+    }
+  });
+  test("single-quoted Node programs keep escaped newlines", () => {
+    assert.equal(violationsOf("scripts/hello.sh", "node -e '// note \\\nprocess.exit(1)'")["process-exit"], 1);
+  });
+  test("shell heredocs can contain Node commands with their own heredocs", () => {
+    const program = "node -e 'process.exit(1)'\nnode <<JS\nprocess.exit(1)\nJS\n";
+    assert.equal(violationsOf("scripts/hello.sh", "bash <<'BASH'\n" + program + "BASH\n")["process-exit"], 2);
+  });
+  test("continued Node eval commands in shell heredocs count exactly once", () => {
+    const exits = (body) => violationsOf("scripts/hello.sh", "bash <<'BASH'\n" + body + "\nBASH\n")["process-exit"] ?? 0;
+    const continued = "node \\\n  -e 'process.exit(1)'";
+    assert.equal(exits(continued), 1);
+    assert.equal(exits("node -e 'process.exit(1)'\n" + continued), 2);
+    assert.equal(exits("sh <<'SH'\n" + continued + "\nSH"), 1);
+    assert.equal(exits("node -e '// note \\\nprocess.exit(1)'"), 1);
+    assert.equal(exits("# node -e 'process.exit(1)'"), 0);
+  });
+  test("Node heredocs accept shell word punctuation and quoted option separators", () => {
+    for (const word of ["END+JS", "END:JS", "END/JS", "JS"]) {
+      const body = "node --title='a;b&c|d' <<" + word + "\nprocess.exit(1);\n" + word + "\n";
+      assert.equal(violationsOf("scripts/hello.sh", body)["process-exit"], 1, body);
+    }
+  });
+  test("Node eval options and continued commands expose their script to the exit check", () => {
+    const exits = (body) => violationsOf("scripts/hello.sh", body)["process-exit"] ?? 0;
+    for (const command of ["node --eval=", "node --input-type module -e ", "node \\\n  -e ", "node --input-type commonjs \\\n --eval="]) {
+      assert.equal(exits(command + "'process.exit(1)'"), 1, command);
+      assert.equal(exits(command + "'console.log(\"process.exit(1)\")'"), 0, command);
+    }
+    assert.equal(exits("node file.js -e 'process.exit(1)'"), 0);
+    assert.equal(exits("node\n-e 'process.exit(1)'"), 0);
+  });
+  test("Node heredocs end only on their full delimiter line", () => {
+    const exits = (body) => violationsOf("scripts/hello.sh", body)["process-exit"] ?? 0;
+    for (const header of ["<<'END-JS'", "<<END-JS", '<<"END-JS"']) {
+      assert.equal(exits("node " + header + "\nprocess.exit(1);\nEND-JS\n"), 1, header);
+    }
+    assert.equal(exits("node <<'JS'\nJS.toString();\nprocess.exit(1);\nJS\n"), 1);
+    assert.equal(exits("node <<-JS\n\tJS.extra();\n\tprocess.exit(1);\n\tJS\n"), 1);
+    assert.equal(exits("node <<JS\nJS\nprintf 'process.exit(1)'\nJS\n"), 0);
+    assert.equal(exits("cat <<'END-JS'\nprocess.exit(1);\nEND-JS\n"), 0);
+    assert.equal(exits("node -v; cat <<JS\nprocess.exit(1);\nJS\n"), 0);
+  });
+  test("process.exit counts outside tests, since it can freeze Node 24 for good (#19083)", () => {
+    const exits = (path, body) => violationsOf(path, body)["process-exit"] ?? 0;
+    assert.equal(exits("scripts/hello.mjs", "if (bad) process.exit(1);\nprocess . exit();\n"), 2);
+    assert.equal(exits("apps/bot/src/hello.ts", "process.exit(0);\n"), 1);
+    assert.equal(exits("scripts/hello.mjs", 'process.exitCode = 1;\nprocess.on("exit", done);\nconst text = "process.exit(1)";\nconst matcher = /process.exit(1)/;\nmy.process.exit(1);\n'), 0);
+    assert.equal(exits("scripts/hello.mjs", "if (/^a$/.test(b)) process.exit(1);\n"), 1);
+    assert.equal(exits("scripts/hello.test.mjs", "process.exit(0);\n"), 0);
+    assert.equal(exits(ENDS_WHAT_KEEPS_RUNNING, "process.exit(0);\n"), 0);
+    const shell = (body) => exits("scripts/hello.sh", `${body}\n`);
+    for (const body of [
+      "node -e 'if (bad) process.exit(1);' <in",
+      'node --no-warnings --eval "process.exit(\\"$a\\" ? 0 : 1)"',
+      '"$node" -p "process.exit(1)"',
+      "node --input-type=module - <<'JS'\nprocess.exit(1);\nJS",
+      "cat <<'BASH'\nnode -e 'process.exit(1)'\nBASH",
+    ]) assert.equal(shell(body), 1, body);
+    for (const body of [
+      "# node -e 'process.exit(1)'",
+      "printf '%s\\n' 'process.exit(1)'",
+      "node -e 'console.log(\"process.exit(1)\")'",
+      'node -e "console.log(\\"process.exit(1)\\")"',
+      "node -e 'const a = /process.exit(1)/;'",
+      "grep -e 'process.exit(1)' a",
+      "node -e 'process.exitCode = 1'",
+    ]) assert.equal(shell(body), 0, body);
+    assert.equal(exits(".github/workflows/hello.yml", 'jobs:\n  a:\n    steps:\n      - run: node -e "process.exit(1)"\n'), 1);
   });
   test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {
     const locks = (src) => violationsOf("scripts/hello.sh", `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
@@ -1496,6 +1628,17 @@ if (ARGS.includes("--expired")) {
     assert.ok(files.length > 100);
     assert.deepEqual(files.filter((path) => !allowed.has(path) && writes(readFileSync(REPO + path, "utf8"))), [], "add the setting to SettingsKey and keep it in LiveSettings");
   });
+  test("the iPhone changes its sync pairing through updatePairing, because a copy read before an await undoes a rename (#15627)", () => {
+    const writers = (text) => {
+      const { code } = scanFile(text, "swift");
+      const functions = [...code.matchAll(/\bfunc (\w+)/g)];
+      return [...code.matchAll(/\bpairingStore\s*\.\s*save\s*\(|(?<!\b(?:let|var)\s+)\bpairing\s*=(?!=)/g)].map(({ index }) => functions.findLast((match) => match.index < index)?.[1]);
+    };
+    assert.deepEqual(writers("func rename() {\n  try? pairingStore.save(updated)\n  self.pairing = updated\n}\nfunc move() { pairing=updated }\nfunc keep() {\n  pairingStore\n    .save(updated)\n}"), ["rename", "rename", "move", "keep"]);
+    assert.deepEqual(writers("func read() {\n  let pairing = load()\n  guard var pairing = self.pairing, self.pairing == pairing else { return }\n  updatePairing(of: id) { $0.deviceName = name }\n}"), []);
+    const allowed = ["performStart", "stamped", "adoptExpo", "adoptExpo", "updatePairing", "updatePairing", "connect", "connect", "stop"];
+    assert.deepEqual(writers(readFileSync(REPO + "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/SyncCoordinator.swift", "utf8")), allowed, "change the current pairing with updatePairing");
+  });
   test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
     const spec = readFileSync(REPO + "spec/cli.md", "utf8").replace(/\s+/g, " ");
     const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);
@@ -1534,14 +1677,14 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(found, [...firstLoads, ...repair, ...crashRecovery].map((call) => `WebTab.swift ${call}`), "move the page inside WebTab.afterHistoryRepair");
   });
   test("the phone apps copy, share and drag a page's address only through the link cleaner (#13385, #15221)", () => {
-    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\((?!.*\.ownProcess\b)|\bUIAction\(title: String\(localized: "Share"\)/;
+    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\.sharedText\(title: |\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\((?!.*\.ownProcess\b)|\bUIAction\(title: String\(localized: "Share"\)/;
     const roots = ["apps/iphone/App", "apps/iphone/Extensions", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources", "apps/android/app/src/main"];
     const paths = git(["ls-files", "-z", "--", ...roots]).toString().split("\0").filter((path) => /\.(?:swift|kt)$/.test(path));
     assert.ok(paths.length > 300);
     const sinkOf = (path, line) => {
       const [sink] = line.match(sinks) ?? [];
       const composeGesture = sink === "draggable(" && path.endsWith(".kt");
-      return sink && !composeGesture && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
+      return sink && !composeGesture && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(|\.sharedText\(title: [\w.]*\bcleanLinkTitle\(/.test(line) ? " cleaned" : ""}`;
     };
     const sinksIn = (path, text) => text.split("\n").map((line) => sinkOf(path, line)).filter(Boolean);
     const found = paths.flatMap((path) => sinksIn(path, readFileSync(REPO + path, "utf8")));
@@ -1557,7 +1700,7 @@ if (ARGS.includes("--expired")) {
       "DownloadsList.swift .draggableLink(",
       "DownloadsList.swift ShareLink(",
       "DraggableLink.swift draggable( cleaned",
-      "DuoBrowsing.swift TextShare.present(",
+      "DuoBrowsing.swift TextShare.present( cleaned",
       "LinkPasteboard.swift .setItems(",
       "LinkPasteboard.swift asteboard.url =",
       "LinkRow.swift .draggableLink( cleaned",
@@ -1570,7 +1713,7 @@ if (ARGS.includes("--expired")) {
       "PageMenu.kt ClipData.newPlainText( cleaned",
       "PageMenu.kt putExtra(Intent.EXTRA_TEXT, cleaned",
       "PageMenuRoot.swift ShareActivityView( cleaned",
-      "PageOverlayLayers.swift TextShare.present(",
+      "PageOverlayLayers.swift TextShare.present( cleaned",
       "ResearchView.swift asteboard.general.string =",
       "SearchPinsRow.swift .draggableLink( cleaned",
       "SearchStage.swift asteboard.general.string =",
@@ -1743,6 +1886,16 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(twinsWith("scripts/c/run.test.sh", '"$here/tool.sh"'), [], "a folder known only at run time could be either");
     const files = [...new Set(git(["ls-files", "-z"]).toString().split("\0"))].filter((path) => path && existsSync(REPO + path) && lstatSync(REPO + path).isFile());
     assert.deepEqual(unusedScripts(files, (path) => readFileSync(REPO + path, "utf8")), [], "nothing in the repository names these: delete them, or say in a guide or README when to run them");
+  });
+  test("job logs are fetched with --allow-escape-sequences, because gh api prints nothing for a log with colours (#18988)", () => {
+    const silent = (line) => /actions\/jobs\/[^\s"'`]*\/logs\b/.test(line) && !line.includes("--allow-escape-sequences");
+    assert.ok(silent("gh api repos/o/r/actions/jobs/$id/logs 2>/dev/null"));
+    assert.ok(!silent("gh api --allow-escape-sequences repos/o/r/actions/jobs/$id/logs"));
+    const kept = /(?:\.test|-fixtures)\.mjs$/;
+    const paths = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "scripts", ".github", ".agents", "tools", "spec", "AGENTS.md"]).toString().split("\0");
+    const files = [...new Set(paths)].filter((path) => path && !kept.test(path) && existsSync(REPO + path) && lstatSync(REPO + path).isFile());
+    const found = files.flatMap((path) => readFileSync(REPO + path, "utf8").split("\n").flatMap((line, at) => (silent(line) ? [`${path}:${at + 1}`] : [])));
+    assert.deepEqual(found, [], "read a job log with scripts/agent/ci-status --job-log <job>");
   });
   test("NOTICE names existing repository paths, a wrapped one included", () => {
     const asDoc = (text) => ["NOTICE", text.replaceAll("`", "").replace(/\/\n\s+(\S+)/g, "/$1\n").replace(/^.+$/gm, "`$&`")];

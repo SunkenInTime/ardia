@@ -329,6 +329,23 @@ class ExpoSyncMigrationTest {
     }
 
     @Test
+    fun aPairingThatCannotBeReadStillHasItsDeviceIdInTheKeyFileName() {
+        val directory = File(native, "keys")
+        val vault = SyncKeyVault(directory)
+        val pairings = SyncPairingStore(native)
+        assertEquals(emptyList<String>(), vault.deviceIds())
+        assertTrue(directory.mkdirs())
+        assertTrue(pairings.file.mkdirs())
+        for (name in listOf("key-$deviceId.sealed", ".key-$oldId.sealed.1.partial", "key-bad id.sealed", "key-.sealed", "key-$oldId")) {
+            assertTrue(File(directory, name).createNewFile())
+        }
+        assertEquals(SyncPairingRead.Unavailable, pairings.load())
+        assertEquals(listOf(deviceId), vault.deviceIds())
+        assertTrue(vault.delete(deviceId))
+        assertEquals(emptyList<String>(), vault.deviceIds())
+    }
+
+    @Test
     fun choosingTheSameFolderAgainKeepsTheExpoIdentity() {
         val pairing = SyncPairing(deviceId, "Pixel 9", tree, "Ardia Sync", "Ardia Sync", ExpoSyncMigration.expoTreeIdentity(tree, "Ardia Sync"))
         val same = pairing.at(SyncLocation.Folder(SyncFolderPlace(tree, "Ardia Sync", "Ardia Sync")))

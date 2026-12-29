@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use ardia_state::actions::{Action, PageUpdate, ProfilePatch};
 use ardia_state::model::TabPin;
+use ardia_state::settings::SettingsPatch;
 use ardia_state::{ProfileId, TabId, WindowId};
 
 use super::tests::{Mac, folder_files, mac, open_win, pstr, tmp};
@@ -249,6 +250,30 @@ fn going_back_right_after_sync_changed_a_page_in_a_closed_window_still_goes_out(
     }
     let expected = (PAGE.to_owned(), "back".to_owned());
     assert_eq!(there(&macs[1]), expected, "the page opened here went out");
+}
+
+#[test]
+fn a_page_in_a_closed_window_goes_out_although_somebody_renamed_the_pin() {
+    let (_folder, macs) = three_macs(Shared::GroupMember);
+    let act = Action::RenameTab {
+        tab: shared_tab(&macs[0]),
+        title: Some("Team".to_owned()),
+    };
+    macs[0].store.dispatch(act).unwrap();
+    macs[0].cycles(1);
+    let act = Action::UpdateSettings {
+        patch: SettingsPatch::new().set("pinnedTabsReopenAtPinnedUrl", false),
+        from_sync: false,
+    };
+    macs[2].store.dispatch(act).unwrap();
+    let second = format!("{PAGE}second");
+    show(&macs[2], &second, "second");
+    close_the_profiles_windows(&macs[2]);
+    assert_eq!(parked_page(&macs[2]), second);
+    macs[2].cycles(1);
+    macs[1].cycles(1);
+    assert_eq!(parked_page(&macs[2]), second);
+    assert_eq!(there(&macs[1]).0, second);
 }
 
 #[test]

@@ -18,6 +18,8 @@ pub const COSMETIC_SAVE_DELAY: Duration = Duration::from_secs(10);
 pub const EDITS_BEFORE_WAITING: usize = 3;
 
 pub use ardia_sync_merge::now_ms;
+#[cfg(feature = "test-hooks")]
+pub use ardia_sync_merge::test_clock::SteppedClock;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Interest {

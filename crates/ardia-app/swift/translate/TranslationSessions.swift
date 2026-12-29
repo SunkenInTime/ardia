@@ -38,7 +38,15 @@ enum TranslationSessions {
     return out
   }
 
-  static func translateBlocks(source: String, target: String, owner: String, _ blocks: [[String]]) async -> [[String]?] {
+  static func translateBlocks(source: String, target: String, owner: String, _ blocks: [[String]]) async -> (blocks: [[String]?], problem: Error?) {
+    let problem = WorkProblem()
+    let answers = await CurrentWork.$problem.withValue(problem) {
+      await translated(source: source, target: target, owner: owner, blocks)
+    }
+    return (answers, answers.contains { $0 == nil } ? problem.error : nil)
+  }
+
+  private static func translated(source: String, target: String, owner: String, _ blocks: [[String]]) async -> [[String]?] {
     let keys = blocks.map { PassageKey(source: source, target: target, pieces: $0) }
     var found: [PassageKey: [String]] = [:]
     var fresh: [PassageKey] = []
@@ -74,7 +82,7 @@ enum TranslationSessions {
     guard #available(macOS 26.4, *), let first = keys.first else { return nil }
     let pieces = keys.map(\.pieces)
     let text = PackedPassages.text(pieces)
-    guard let translated = try? await run(source: first.source, target: first.target, { try await $0.translate(text).attributedTargetText })
+    guard let translated = await answer(source: first.source, target: first.target, { try await $0.translate(text).attributedTargetText }) ?? nil
     else { return nil }
     return PackedPassages.parts(of: translated, over: pieces)
   }
@@ -121,12 +129,12 @@ enum TranslationSessions {
     await PassageDispatch.translate(
       key.pieces,
       plain: { text in
-        try? await run(source: key.source, target: key.target, standard: standard, { try await $0.translate(text).targetText })
+        await answer(source: key.source, target: key.target, standard: standard, { try await $0.translate(text).targetText })
       },
       linked: attributedAvailable ? { pieces in
         guard #available(macOS 26.4, *) else { return nil }
         let text = LinkedPieces.text(pieces)
-        guard let translated = try? await run(source: key.source, target: key.target, standard: standard, { try await $0.translate(text).attributedTargetText })
+        guard let translated = await answer(source: key.source, target: key.target, standard: standard, { try await $0.translate(text).attributedTargetText }) ?? nil
         else { return nil }
         return LinkedPieces.parts(of: translated, over: pieces)
       } : nil
@@ -159,6 +167,15 @@ enum TranslationSessions {
   private static func remember(_ key: PassageKey, _ parts: [String]) {
     if memo.count >= memoLimit { memo.removeAll() }
     memo[key] = parts
+  }
+
+  private static func answer<T: Sendable>(source: String, target: String, standard: Bool = false, _ work: @escaping @MainActor (TranslationSession) async throws -> T) async -> T? {
+    do {
+      return try await run(source: source, target: target, standard: standard, work)
+    } catch {
+      if !(TranslationError.alreadyCancelled ~= error) { CurrentWork.problem?.note(error) }
+      return nil
+    }
   }
 
   private static func run<T: Sendable>(source: String, target: String, standard: Bool = false, _ work: @escaping @MainActor (TranslationSession) async throws -> T) async throws -> T {
@@ -196,10 +213,21 @@ enum TranslationSessions {
     }
   }
 
+  static func ready(source: String, target: String) async -> Bool {
+    let from = Locale.Language(identifier: source), to = Locale.Language(identifier: target)
+    if await lowLatencyInstalled(from, to) { return true }
+    return await LanguageAvailability().status(from: from, to: to) == .installed
+  }
+
+  private static func lowLatencyInstalled(_ from: Locale.Language, _ to: Locale.Language) async -> Bool {
+    guard #available(macOS 26.4, *) else { return false }
+    return await LanguageAvailability(preferredStrategy: .lowLatency).status(from: from, to: to) == .installed
+  }
+
   private static func make(source: String, target: String, standard: Bool) async -> TranslationSession {
     let from = Locale.Language(identifier: source), to = Locale.Language(identifier: target)
     if standard { return TranslationSession(installedSource: from, target: to) }
-    if #available(macOS 26.4, *), await LanguageAvailability(preferredStrategy: .lowLatency).status(from: from, to: to) == .installed {
+    if #available(macOS 26.4, *), await lowLatencyInstalled(from, to) {
       lowLatencyPairs.insert(pairKey(source, target))
       return TranslationSession(installedSource: from, target: to, preferredStrategy: .lowLatency)
     }

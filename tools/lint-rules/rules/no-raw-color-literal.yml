@@ -24,11 +24,11 @@ rule:
     - any:
         - has:
             field: function
-            regex: '^(gpui::(Hsla::|Rgba::)?|Hsla::|Rgba::)(white|black)$'
+            regex: '^(gpui::|<?(gpui::)?(Hsla|Rgba)>?::)(white|black)$'
         - all:
             - has:
                 field: function
-                regex: '^((gpui::)?(rgb|rgba)|(?:ardia_theme::)?RgbaColor::(hex|hexa))$'
+                regex: '^((gpui::)?(rgb|rgba)|<?(?:ardia_theme::)?RgbaColor>?::(hex|hexa))$'
             - has:
                 field: arguments
                 has:
@@ -46,7 +46,7 @@ rule:
         - all:
             - has:
                 field: function
-                regex: '^((gpui::)?(rgb|rgba|hsla)|(?:ardia_theme::)?RgbaColor::(hex|hexa|rgba8|rgb8|new|white|black)|(?:gpui::)?(Hsla|Rgba)::new)$'
+                regex: '^((gpui::)?(rgb|rgba|hsla)|<?(?:ardia_theme::)?RgbaColor>?::(hex|hexa|rgba8|rgb8|new|white|black)|<?(?:gpui::)?(Hsla|Rgba)>?::new)$'
             - has:
                 field: arguments
                 has:

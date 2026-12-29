@@ -1974,7 +1974,10 @@ mod tests {
                 .icon(Icon::Incognito);
             assert_eq!(
                 badge.glyph(),
-                Some((Icon::Incognito, TypeSize::Small.points()))
+                Some((
+                    Icon::Incognito,
+                    Icon::Incognito.beside(TypeSize::Small.points())
+                ))
             );
             assert_eq!(badge.corner(), 10.0);
         }

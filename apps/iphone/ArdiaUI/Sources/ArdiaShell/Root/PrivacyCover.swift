@@ -11,7 +11,7 @@ struct PrivacyCover: ViewModifier {
       if model.hidesPrivateContent(in: scenePhase) {
         ZStack {
           IncognitoColors.panel.color
-          IncognitoEyes(size: IncognitoEyes.Size.bar * 2)
+          IncognitoEyes(size: IncognitoEyes.Size.cover)
             .foregroundStyle(IncognitoColors.caption.color)
         }
         .ignoresSafeArea()

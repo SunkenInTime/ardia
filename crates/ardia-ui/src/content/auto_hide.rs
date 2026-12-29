@@ -247,7 +247,7 @@ pub fn collapsed_bar(
         (m.progress(now), m.peek, m.trail)
     });
     let ink = ink_for(c, Some(tab));
-    let radius = c.layout.page_corner_radius();
+    let corners = c.layout.card_corners();
     let band_height = height + if peek { 0.0 } else { trail };
     let host = Arc::clone(c.host);
     let reveal = tab.id.clone();
@@ -271,7 +271,7 @@ pub fn collapsed_bar(
                 .w_full()
                 .h(px(band_height))
                 .when_some(ink.fill, |this, fill| {
-                    top_band(this, band_height, radius, fill)
+                    top_band(this, band_height, corners, fill)
                 })
                 .child(
                     div()
@@ -349,7 +349,8 @@ pub fn collapsed_bar(
                             ))
                             .child(crate::primitives::icons::icon(
                                 crate::primitives::icons::Icon::Incognito,
-                                11.,
+                                crate::primitives::icons::Icon::Incognito
+                                    .beside(crate::primitives::tokens::type_size::caption()),
                                 ink.secondary,
                             )),
                     )
@@ -376,8 +377,9 @@ pub fn collapsed_bar(
                         peek,
                         |this| {
                             let fill = ink.fill.unwrap_or_else(|| c.p.card.alpha(1.0));
-                            top_band(this, row_height, radius, fill).occlude().on_hover(
-                                move |hovered, window, _| {
+                            top_band(this, row_height, corners, fill)
+                                .occlude()
+                                .on_hover(move |hovered, window, _| {
                                     with_motion(&leave, |m| {
                                         if m.peek {
                                             m.leave_at =
@@ -385,8 +387,7 @@ pub fn collapsed_bar(
                                         }
                                     });
                                     window.refresh();
-                                },
-                            )
+                                })
                         },
                         |this| this.opacity(controls_fade(p)).overflow_hidden(),
                     )

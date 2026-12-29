@@ -15,6 +15,22 @@ valid:
             options.switch_to_open_tab = false;
         }
     }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let mut options = <SuggestOptions>::new(&engine, now);
+        options.switch_to_open_tab = state.settings.command_bar_switch_to_tab;
+        self.session.suggest(&self.typed, &options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = Wrapper::<SuggestOptions>::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = <OtherOptions>::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
+    }
 invalid:
   - |
     fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
@@ -32,4 +48,34 @@ invalid:
         let mut options = SuggestOptions::new(&engine, now);
         options.switch_to_open_tab = state.settings.search_suggestions;
         build(&options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = <SuggestOptions>::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = ardia_state::omnibox::suggest::SuggestOptions::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = <suggest::SuggestOptions>::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = <SuggestOptions<'_>>::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = SuggestOptions::<'_>::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
+    }
+  - |
+    fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
+        let options = <::ardia_state::omnibox::suggest::SuggestOptions>::new(&engine, now);
+        self.session.suggest(&self.typed, &options)
     }

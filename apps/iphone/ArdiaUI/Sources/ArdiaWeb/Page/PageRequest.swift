@@ -86,19 +86,30 @@ nonisolated public struct PageRequestCopy: Hashable, Sendable {
   }
 
   public static func clean(_ text: String, limit: Int = longestMessage) -> String {
+    clean(text, limit: limit, preservingTitleMarks: false)
+  }
+
+  static func pageTitle(_ text: String) -> String {
+    clean(text, limit: 300, preservingTitleMarks: true)
+  }
+
+  private static func clean(_ text: String, limit: Int, preservingTitleMarks: Bool) -> String {
     var scalars = String.UnicodeScalarView()
     var kept = 0
     for scalar in text.unicodeScalars {
       guard kept < limit * 4 else { break }
       if scalar != "\n" {
         switch scalar.properties.generalCategory {
-        case .control, .format, .privateUse, .unassigned, .surrogate: continue
+        case .format:
+          guard preservingTitleMarks, scalar.value == 0x061C || (0x200C...0x200F).contains(scalar.value) else { continue }
+        case .control, .privateUse, .unassigned, .surrogate: continue
         default: break
         }
       }
       scalars.append(scalar)
       kept += 1
     }
+    if preservingTitleMarks, scalars.allSatisfy({ $0.properties.generalCategory == .format }) { return "" }
     let cleaned = String(scalars)
     return cleaned.count > limit ? String(cleaned.prefix(limit - 1)) + "…" : cleaned
   }

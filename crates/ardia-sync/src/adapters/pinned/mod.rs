@@ -6,6 +6,7 @@ mod homes;
 mod ids;
 #[cfg(test)]
 mod old_key_tests;
+mod open_copies;
 pub mod open_tabs;
 mod removed_pins;
 mod shared_key;

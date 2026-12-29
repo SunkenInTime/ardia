@@ -16,7 +16,7 @@ use super::{PluginCtx, STOPPED, options_arg, text_arg};
 pub const TABS: &str = "ardia/tabs";
 pub const BROWSER: &str = "ardia/browser";
 pub const MAX_URL_BYTES: usize = 8 * 1024;
-pub const TAB_INFO: &str = "{ id: string; windowId: string; url: string; title: string; profile: string; profileName: string; space: string; loading: boolean; active: boolean; pinned: boolean; pinKind: \"tile\" | \"row\" | null; homeUrl: string | null; groupId: string | null; splitId: string | null; order: number | null; favicon: string | null; audible: boolean; muted: boolean; discarded: boolean; asleep: boolean; unloaded: boolean; canGoBack: boolean; canGoForward: boolean; unreadCount: number; lastActiveAt: number; private: boolean }";
+pub const TAB_INFO: &str = "{ id: string; windowId: string; url: string; title: string; profile: string; profileName: string; space: string; loading: boolean; active: boolean; pinned: boolean; pinKind: \"tile\" | \"row\" | null; homeUrl: string | null; groupId: string | null; splitId: string | null; order: number | null; favicon: string | null; icon: string | null; tileLetters: string | null; audible: boolean; muted: boolean; discarded: boolean; asleep: boolean; unloaded: boolean; canGoBack: boolean; canGoForward: boolean; unreadCount: number; lastActiveAt: number; private: boolean }";
 pub const CONTROL_METHODS: &[&str] = &[
     "tabs.list",
     "tabs.get",
@@ -78,6 +78,8 @@ pub struct TabInfo {
     pub split_id: Option<String>,
     pub order: Option<usize>,
     pub favicon: Option<String>,
+    pub icon: Option<String>,
+    pub tile_letters: Option<String>,
     pub audible: bool,
     pub muted: bool,
     pub discarded: bool,
@@ -109,6 +111,8 @@ impl TabInfo {
             "splitId": self.split_id,
             "order": self.order,
             "favicon": self.favicon,
+            "icon": self.icon,
+            "tileLetters": self.tile_letters,
             "audible": self.audible,
             "muted": self.muted,
             "discarded": self.discarded,
@@ -155,6 +159,11 @@ fn tab_info_with_order(state: &BrowserState, tab: &TabId, order: Option<usize>) 
         split_id: state.split_of(found.id.as_str()).map(|s| s.id.to_string()),
         order,
         favicon: found.favicon.clone(),
+        icon: found
+            .custom_icon
+            .clone()
+            .filter(|icon| ardia_state::tile_letters::picked_icon(Some(icon))),
+        tile_letters: found.tile_letters.clone(),
         audible: found.live.audible,
         muted: found.muted,
         discarded: found.live.discarded,
@@ -1261,5 +1270,89 @@ mod tests {
         assert!(gone.unloaded, "an unloaded Top App reads as unloaded");
         assert_eq!(gone.to_json()["unloaded"], json!(true));
         assert!(TAB_INFO.contains("asleep: boolean; unloaded: boolean"));
+    }
+
+    #[test]
+    fn a_tab_carries_the_icon_and_letters_picked_for_it() {
+        let store = ardia_state::BrowserStore::in_memory(
+            BrowserState::default(),
+            ardia_state::IdGen::with_launch("tab-icon"),
+        );
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://mail.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let tab = store
+            .snapshot()
+            .active_tab(window.as_str())
+            .unwrap()
+            .id
+            .clone();
+        let shown = |action: Action| {
+            store.dispatch(action).unwrap();
+            let sent = tab_info(&store.snapshot(), &tab).unwrap().to_json();
+            (sent["icon"].clone(), sent["tileLetters"].clone())
+        };
+        let icon = |icon: Option<&str>| Action::SetTabIcon {
+            tab: tab.clone(),
+            icon: icon.map(str::to_owned),
+        };
+        let letters = Action::SetTileLetters {
+            tab: tab.clone(),
+            letters: Some("GM".into()),
+        };
+        assert_eq!(shown(icon(None)), (json!(null), json!(null)));
+        let star = json!("symbol:star");
+        assert_eq!(shown(icon(star.as_str())), (star.clone(), json!(null)));
+        assert_eq!(shown(letters), (star, json!("GM")));
+        let no_icon = Some(ardia_state::tile_letters::NO_ROW_ICON);
+        assert_eq!(shown(icon(no_icon)), (json!(null), json!("GM")));
+        let sent = tab_info(&store.snapshot(), &tab).unwrap().to_json();
+        for field in sent.as_object().unwrap().keys() {
+            assert!(TAB_INFO.contains(&format!(" {field}: ")), "{field}");
+        }
+        assert_eq!(
+            TAB_INFO.matches(": ").count(),
+            sent.as_object().unwrap().len()
+        );
+    }
+
+    #[test]
+    fn the_tab_widgets_read_only_fields_that_a_tab_carries() {
+        let fields = |kind: &str| -> Vec<(String, String)> {
+            kind.trim_matches(['{', '}', ' '])
+                .split("; ")
+                .filter_map(|field| field.split_once(": "))
+                .map(|(name, kind)| (name.trim_end_matches('?').to_owned(), kind.to_owned()))
+                .collect()
+        };
+        let sent = fields(TAB_INFO);
+        let widgets = ardia_ui::shell_widgets::ardia_widgets();
+        let own = ["selected", "hoverable", "width", "depth", "actions"];
+        for name in [
+            "PinnedTile",
+            "TabRow",
+            "StripTab",
+            "PinnedFolder",
+            "TabHoverCard",
+        ] {
+            let props = widgets.get(name).unwrap().props_type();
+            let props = props.split("; actions?").next().unwrap();
+            let member = props.strip_prefix("{ members?: Array<");
+            let read = fields(member.map_or(props, |tab| tab.split_once(">;").unwrap().0));
+            assert!(read.iter().any(|(field, _)| field == "icon"), "{name}");
+            for field in read
+                .iter()
+                .filter(|(field, _)| !own.contains(&field.as_str()))
+            {
+                assert!(sent.contains(field), "{name} reads {field:?}");
+            }
+        }
     }
 }

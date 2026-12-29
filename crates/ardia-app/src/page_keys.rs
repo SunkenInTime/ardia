@@ -73,7 +73,8 @@ impl PageKeys {
         self.watched
             .retain(|watched| unsafe { IsWindow(watched.owner as HWND) } != 0);
         let owners: Vec<isize> = self.watched.iter().map(|watched| watched.owner).collect();
-        self.claims.retain(|claim| owners.contains(&claim.owner));
+        self.claims
+            .retain(|claim| claim.route == Route::Drop || owners.contains(&claim.owner));
         self.modifiers.retain(|held| owners.contains(&held.owner));
         self.snap.drop_closed(&owners);
     }
@@ -86,7 +87,7 @@ impl PageKeys {
     }
 
     fn sync_hook(&mut self) {
-        if self.watched.is_empty() {
+        if self.watched.is_empty() && self.claims.is_empty() {
             if !self.hook.is_null() {
                 unsafe { UnhookWindowsHookEx(self.hook) };
                 self.hook = std::ptr::null_mut();
@@ -138,18 +139,26 @@ impl PageKeys {
         }
     }
 
-    fn pressed_again(&mut self, key: usize, repeat: bool) -> Option<Route> {
-        let at = self.claims.iter().position(|claim| claim.key == key)?;
-        if !repeat {
-            self.claims.remove(at);
-            return None;
-        }
-        Some(self.claims[at].route)
+    fn pressed_again(&mut self, key: usize, scan: isize, repeat: bool) -> Option<Route> {
+        self.claims.retain(|claim| {
+            if claim.key == key {
+                return repeat;
+            }
+            let held = unsafe { GetKeyState(claim.key as i32) } < 0;
+            held && (repeat || scan == 0 || claim.scan != scan)
+        });
+        self.sync_hook();
+        self.claims
+            .iter()
+            .find(|claim| claim.key == key)
+            .map(|claim| claim.route)
     }
 
     fn release(&mut self, target: isize, key: usize) -> Route {
         if let Some(at) = self.claims.iter().position(|claim| claim.key == key) {
-            return self.claims.remove(at).route;
+            let route = self.claims.remove(at).route;
+            self.sync_hook();
+            return route;
         }
         if let Some(at) = self.modifiers.iter().position(|held| held.key == key) {
             let held = self.modifiers.remove(at);
@@ -165,7 +174,7 @@ impl PageKeys {
     fn typed_by_claimed_key(&self, target: isize, scan: isize) -> Route {
         self.claims
             .iter()
-            .find(|claim| claim.page == target && claim.scan == scan)
+            .find(|claim| scan != 0 && claim.page == target && claim.scan == scan)
             .map_or(Route::Leave, |claim| claim.route)
     }
 }
@@ -425,9 +434,26 @@ fn taken_for(
     match cx.update_window(window, |_, window, cx| {
         let plugins_listen = ardia_ui::keybindings::plugins::has_live_bindings(cx);
         if let Some(keystroke) = keystroke {
-            let watched = !plugins_listen || watch_keyboard_loss(target);
+            use ardia_ui::keybindings::{DEVTOOLS_CONTEXT, reserved_command_for};
+            let mut contexts = window.context_stack();
+            let picker_key = keystroke.key == "c"
+                && keystroke.modifiers == gpui::Modifiers::control_shift()
+                && docked_devtools_focused(target);
+            if picker_key {
+                contexts.push(gpui::KeyContext::parse(DEVTOOLS_CONTEXT).ok()?);
+            }
+            let command = reserved_command_for(&keystroke, &contexts, cx);
+            if picker_key && command.is_none() {
+                if plugins_listen {
+                    window.dispatch_event(gpui::PlatformInput::KeySequenceInterrupted, cx);
+                }
+                return None;
+            }
+            let holder = (KEYBOARD.get().holder)();
+            let watched =
+                !plugins_listen || (in_same_page(target, holder) && watch_keyboard_loss(holder));
             let event = gpui::KeyDownEvent {
-                keystroke: keystroke.clone(),
+                keystroke,
                 is_held: lparam & (1 << 30) != 0,
                 prefer_character_input: false,
             };
@@ -436,15 +462,14 @@ fn taken_for(
                 ardia_ui::keybindings::page_keyboard::page_lost_keyboard();
             }
             if by_plugin {
+                if !escape {
+                    ardia_ui::keybindings::plugins::forget_recovery_watch(
+                        window.window_handle().window_id(),
+                    );
+                }
                 return Some((window.focused(cx), true));
             }
-            use ardia_ui::keybindings::{COPY_URL_COMMAND, DEVTOOLS_CONTEXT, reserved_command_for};
-            let mut contexts = window.context_stack();
-            let command = reserved_command_for(&keystroke, &contexts, cx)?;
-            if command.as_ref() == COPY_URL_COMMAND && docked_devtools_focused(target) {
-                contexts.push(gpui::KeyContext::parse(DEVTOOLS_CONTEXT).ok()?);
-                reserved_command_for(&keystroke, &contexts, cx)?;
-            }
+            command?;
         } else if !dismiss {
             if plugins_listen {
                 window.dispatch_event(gpui::PlatformInput::KeySequenceInterrupted, cx);
@@ -463,6 +488,7 @@ fn taken_for(
             asked: None,
         }),
         Err(_) => {
+            ardia_ui::keybindings::page_keyboard::page_lost_keyboard();
             if unsafe { IsWindow(owner as HWND) } == 0 {
                 forget(window);
             }
@@ -507,8 +533,9 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
                 watch_for_snap_key(target);
                 return Route::Leave;
             }
-            let again =
-                PAGE_KEYS.with_borrow_mut(|keys| keys.pressed_again(wparam & 0xFFFF, repeat));
+            let again = PAGE_KEYS.with_borrow_mut(|keys| {
+                keys.pressed_again(wparam & 0xFFFF, scan_of(lparam), repeat)
+            });
             if let Some(route) = again {
                 return route;
             }
@@ -546,6 +573,7 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
                 return Route::Drop;
             }
             if !KEYBOARD.get().moves_to(owner as HWND) {
+                ardia_ui::keybindings::page_keyboard::page_lost_keyboard();
                 return Route::Leave;
             }
             give_back_if_untouched(taken, target as isize);
@@ -911,6 +939,199 @@ mod tests {
         assert_eq!(sent(ardia.owner, WM_KEYUP, X, true), nowhere);
         assert_eq!(runs.get(), 1);
         assert_eq!(FAKE_FOCUS.get(), ardia.page as isize);
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn the_element_picker_keeps_its_shortcut_from_plugins_in_docked_devtools(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let (runs, keys) = plugin_runs(&["ctrl-shift-c", "ctrl-shift-x t"], handle, cx);
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        FAKE_FOCUS.set(ardia.page as isize);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+        assert!(sent(ardia.page, WM_KEYDOWN, C, true).is_null());
+        assert!(sent(ardia.page, WM_KEYUP, C, true).is_null());
+        assert_eq!(runs.get(), 1);
+
+        DEVTOOLS_FOCUSED.set(true);
+        assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, C, true), ardia.page);
+        assert_eq!(sent(ardia.page, WM_KEYUP, C, true), ardia.page);
+        drop(held);
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, T, true),
+            ardia.page,
+            "picking an element ends a started plugin shortcut"
+        );
+        cx.update(|cx| cx.clear_key_bindings());
+        let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, C, true),
+            ardia.page,
+            "the picker keeps its key when Copy URL has no shortcut"
+        );
+        let give_the_key_to = |command: &str, cx: &mut gpui::TestAppContext| {
+            let mut state = ardia_state::BrowserState::default();
+            std::sync::Arc::make_mut(&mut state.settings)
+                .shortcuts
+                .insert(
+                    command.into(),
+                    ["c", "command", "shift"].map(String::from).to_vec(),
+                );
+            cx.update(|cx| ardia_ui::keybindings::sync(&state, cx));
+        };
+        give_the_key_to("reload", cx);
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, C, true),
+            ardia.page,
+            "Reload waits for the page, so the picker comes before it and before plugins"
+        );
+        give_the_key_to("newWindow", cx);
+        for held in [
+            sent(ardia.page, WM_KEYDOWN, C, true),
+            repeated(ardia.page, C),
+        ] {
+            assert!(
+                held.is_null(),
+                "a plugin runs before New Window there, as in a page, and keeps the held key"
+            );
+        }
+        assert!(sent(ardia.page, WM_KEYUP, C, true).is_null());
+        assert_eq!(runs.get(), 2);
+        drop(keys);
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, C, true),
+            ardia.owner,
+            "New Window runs there once it was given the key"
+        );
+        DEVTOOLS_FOCUSED.set(false);
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn a_plugin_shortcut_that_closes_its_window_keeps_the_held_key_from_the_next_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let closing = browser(cx);
+        let (runs, _keys) = plugin_runs(&["ctrl-shift-x t"], closing, cx);
+        let first = hosted();
+        let staying = browser(cx);
+        let next = hosted();
+        watch(next.owner as isize, staying, cx.to_async());
+        keyboard_moves(true);
+
+        for released in [true, false] {
+            watch(first.owner as isize, closing, cx.to_async());
+            FAKE_FOCUS.set(first.page as isize);
+            let held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+            assert!(sent(first.page, WM_KEYDOWN, X, true).is_null());
+            drop(held);
+            assert!(sent(first.page, WM_KEYDOWN, T, true).is_null());
+            forget(closing);
+            FAKE_FOCUS.set(next.page as isize);
+            for target in [next.page, next.owner] {
+                assert!(repeated(target, T).is_null());
+            }
+            if released {
+                assert!(sent(next.page, WM_KEYUP, T, true).is_null());
+            }
+            assert_eq!(sent(next.page, WM_KEYDOWN, T, true), next.page);
+            assert_eq!(repeated(next.page, T), next.page);
+            assert_eq!(sent(next.page, WM_KEYUP, T, true), next.page);
+        }
+        assert_eq!(runs.get(), 2);
+        forget(staying);
+    }
+
+    #[gpui::test]
+    fn a_plugin_shortcut_that_closes_the_last_browser_keeps_the_held_key_from_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let closing = browser(cx);
+        let (_, _keys) = plugin_runs(&["ctrl-shift-x"], closing, cx);
+        let first = hosted();
+        let settings = hosted();
+        keyboard_moves(true);
+        let hooked = || PAGE_KEYS.with_borrow(|keys| !keys.hook.is_null());
+
+        for (message, key, reaches_settings) in [
+            (WM_KEYUP, X, false),
+            (WM_KEYDOWN, X, true),
+            (WM_KEYDOWN, T, true),
+        ] {
+            watch(first.owner as isize, closing, cx.to_async());
+            FAKE_FOCUS.set(first.page as isize);
+            let held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+            assert!(sent(first.page, WM_KEYDOWN, X, true).is_null());
+            drop(held);
+            forget(closing);
+            {
+                let _held = Held::keys(&[X]);
+                assert_eq!(sent(settings.owner, WM_KEYDOWN, T, true), settings.owner);
+                assert!(hooked(), "X is still down");
+                assert!(repeated(settings.owner, X).is_null());
+            }
+            assert_eq!(
+                !sent(settings.owner, message, key, true).is_null(),
+                reaches_settings
+            );
+            assert!(!hooked(), "nothing is held and no browser is left");
+            assert_eq!(repeated(settings.owner, X), settings.owner);
+        }
+    }
+
+    #[gpui::test]
+    fn a_key_pressed_again_under_another_layout_types_in_the_page(cx: &mut gpui::TestAppContext) {
+        let handle = browser(cx);
+        let (_, _keys) = plugin_runs(&["ctrl-shift-x"], handle, cx);
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        FAKE_FOCUS.set(ardia.page as isize);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+        assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
+        drop(held);
+        let _held = Held::keys(&[X]);
+        let (other, scan) = (usize::from(b'Q'), scan_for(X));
+        for message in [WM_KEYDOWN, WM_CHAR, WM_KEYUP] {
+            assert_eq!(
+                sent_from(ardia.page, message, other, scan, true),
+                ardia.page
+            );
+        }
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn a_key_sent_without_a_scan_code_types_beside_a_held_shortcut(cx: &mut gpui::TestAppContext) {
+        let handle = browser(cx);
+        let (runs, _keys) = plugin_runs(&["ctrl-shift-x"], handle, cx);
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        FAKE_FOCUS.set(ardia.page as isize);
+
+        let shortcut = usize::from(X);
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+        assert!(sent_from(ardia.page, WM_KEYDOWN, shortcut, 0, true).is_null());
+        drop(held);
+        let _held = Held::keys(&[X]);
+        for message in [WM_KEYDOWN, WM_CHAR, WM_KEYUP] {
+            assert_eq!(
+                sent_from(ardia.page, message, usize::from(b'Q'), 0, true),
+                ardia.page
+            );
+        }
+        assert!(sent_from(ardia.page, WM_KEYDOWN, shortcut, 1 << 14, true).is_null());
+        assert!(sent_from(ardia.page, WM_KEYUP, shortcut, 0, true).is_null());
+        assert_eq!(runs.get(), 1);
+        forget(handle);
     }
 
     #[gpui::test]
@@ -936,6 +1157,31 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(runs.get(), expected);
         }
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn a_key_that_arrives_after_its_page_lost_the_keyboard_leaves_no_shortcut_waiting(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let (runs, _keys) = plugin_runs(&["ctrl-shift-x", "ctrl-shift-x t"], handle, cx);
+        let ardia = hosted();
+        let sibling = hosted();
+        unsafe { SetWindowLongPtrW(sibling.page_window, GWLP_HWNDPARENT, ardia.owner as isize) };
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        gpui::VisualTestContext::from_window(handle, cx).deactivate_window();
+
+        FAKE_FOCUS.set(sibling.page as isize);
+        {
+            let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+            assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
+        }
+        cx.executor()
+            .advance_clock(ardia_ui::keybindings::plugins::CHORD_TIMEOUT);
+        cx.run_until_parked();
+        assert_eq!(runs.get(), 0);
         forget(handle);
     }
 
@@ -997,10 +1243,13 @@ mod tests {
             unsafe { SetFocus(window) };
             assert_eq!(unsafe { GetFocus() }, window);
         };
-        let start = |page: HWND| {
+        let press = |page: HWND| {
             let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
-            focus(page);
             assert!(sent(page, WM_KEYDOWN, X, true).is_null());
+        };
+        let start = |page: HWND| {
+            focus(page);
+            press(page);
         };
         let wait = |cx: &mut gpui::TestAppContext| {
             cx.executor()
@@ -1058,6 +1307,19 @@ mod tests {
             focus(second);
             wait(cx);
             assert_eq!(runs.get(), 2);
+            for types in [true, false] {
+                focus(second);
+                press(first);
+                focus(sibling.page_window);
+                if types {
+                    assert_eq!(
+                        sent(sibling.page_window, WM_KEYDOWN, T, true),
+                        sibling.page_window
+                    );
+                }
+                wait(cx);
+                assert_eq!(runs.get(), 2);
+            }
         }
         forget(handle);
     }
@@ -1067,13 +1329,13 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let handle = browser(cx);
-        let (runs, _keys) = plugin_runs(&["ctrl-shift-x t"], handle, cx);
+        let (runs, _keys) = plugin_runs(&["ctrl-shift-x t", "ctrl-alt-q"], handle, cx);
         let ardia = hosted();
         watch(ardia.owner as isize, handle, cx.to_async());
         keyboard_moves(true);
         FAKE_FOCUS.set(ardia.page as isize);
         let german = keyboard_layout("00000407");
-        let layout_before = unsafe { ActivateKeyboardLayout(german, 0) };
+        let _typing = TypingOn::new(german);
         let alt_gr: &[u16] = &[VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU];
         let q = 0x51;
         let dead_circumflex = VK_OEM_5;
@@ -1085,20 +1347,28 @@ mod tests {
             (VK_PACKET, &[], false),
             (dead_circumflex, &[], false),
             (q, alt_gr, false),
+            (C, &[], false),
         ] {
-            runs.set(0);
-            {
-                let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
-                assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
+            for app_is_busy in [false, true] {
+                runs.set(0);
+                {
+                    let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+                    assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
+                }
+                {
+                    let _held = Held::keys(held);
+                    let press = || sent(ardia.page, WM_KEYDOWN, between, true);
+                    let reached = if app_is_busy {
+                        cx.update(|_| press())
+                    } else {
+                        press()
+                    };
+                    assert_eq!(reached, ardia.page);
+                }
+                assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true).is_null(), finishes);
+                assert_eq!(runs.get(), usize::from(finishes));
             }
-            {
-                let _held = Held::keys(held);
-                assert_eq!(sent(ardia.page, WM_KEYDOWN, between, true), ardia.page);
-            }
-            assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true).is_null(), finishes);
-            assert_eq!(runs.get(), usize::from(finishes));
         }
-        unsafe { ActivateKeyboardLayout(layout_before, 0) };
         forget(handle);
     }
 
@@ -1242,6 +1512,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let handle = browser(cx);
+        let (runs, _keys) = plugin_runs(&["ctrl-shift-x t"], handle, cx);
         let ardia = hosted();
         let id = ardia_state::WindowId::from("held-for-escape");
         watch(ardia.owner as isize, handle, cx.to_async());
@@ -1251,6 +1522,17 @@ mod tests {
             let _shift = Held::keys(&[VK_SHIFT]);
             assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true), ardia.page);
         }
+        keyboard_moves(false);
+        FAKE_FOCUS.set(ardia.page as isize);
+        {
+            let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+            assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
+        }
+        for key in [VK_ESCAPE, T] {
+            assert_eq!(sent(ardia.page, WM_KEYDOWN, key, true), ardia.page);
+        }
+        assert_eq!(runs.get(), 0);
+        keyboard_moves(true);
         assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true), ardia.owner);
         crate::page_inert::release(&id);
         assert_eq!(sent(ardia.page, WM_KEYUP, VK_ESCAPE, true), ardia.owner);
@@ -1326,10 +1608,25 @@ mod tests {
             "a held or modified Escape never counts"
         );
         let (runs, _keys) = plugin_runs(&["ctrl-shift-x escape"], handle, cx);
+        FAKE_FOCUS.set(ardia.page as isize);
+        let escape_in_window = || {
+            use ardia_ui::keybindings::plugins::{Stroke, note_recovery_key};
+            note_recovery_key(
+                handle.window_id(),
+                &Stroke::new("escape"),
+                std::time::Instant::now(),
+            )
+        };
+        assert_eq!([escape_in_window(), escape_in_window()], [None, None]);
         {
             let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
             assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
         }
+        assert_eq!(
+            escape_in_window(),
+            None,
+            "a plugin's key between two Escapes ends the run that resets the plugins"
+        );
         assert!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true).is_null());
         cx.run_until_parked();
         assert_eq!(runs.get(), 1);
@@ -2006,6 +2303,22 @@ mod tests {
         PAGE_KEYS.with_borrow(|keys| {
             assert!(keys.hook.is_null(), "with no window left the hook is out")
         });
+    }
+
+    struct TypingOn(HKL);
+
+    impl TypingOn {
+        fn new(layout: HKL) -> Self {
+            let before = unsafe { ActivateKeyboardLayout(layout, 0) };
+            assert!(!before.is_null(), "the layout is used");
+            Self(before)
+        }
+    }
+
+    impl Drop for TypingOn {
+        fn drop(&mut self) {
+            unsafe { ActivateKeyboardLayout(self.0, 0) };
+        }
     }
 
     fn keyboard_layout(id: &str) -> HKL {

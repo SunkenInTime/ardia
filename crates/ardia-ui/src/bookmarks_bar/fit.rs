@@ -114,11 +114,11 @@ pub fn drawn_height(window: &str) -> f32 {
     })
 }
 
-pub fn top_radius(layout: &ChromeLayout) -> f32 {
+pub fn corners(layout: &ChromeLayout, width: f32) -> gpui::Corners<f32> {
     if layout.toolbar_row > 0.0 {
-        0.0
+        gpui::Corners::default()
     } else {
-        layout.page_corner_radius()
+        layout.corners_in_card(crate::window::layout::Rect::new(0.0, 0.0, width, HEIGHT))
     }
 }
 

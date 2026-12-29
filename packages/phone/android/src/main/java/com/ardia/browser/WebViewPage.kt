@@ -54,12 +54,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 internal class WebViewPage(
-    override val id: String,
+    id: String,
     override val isPrivate: Boolean,
     internal val engine: DevelopmentWebViewEngine,
     setup: PageSetup,
     private var popup: PopupRequest?,
 ) : Page, DiscardablePage {
+    override var id: String = id
+        private set
     private val mutableState = MutableStateFlow(PageState(url = setup.url, title = setup.title))
     private val mutableView = MutableStateFlow<View?>(null)
     private val mutableRequest = MutableStateFlow<PageRequest?>(null)
@@ -120,7 +122,7 @@ internal class WebViewPage(
     private fun isCurrentMediaFrame(reply: JavaScriptReplyProxy): Boolean = mediaDocument?.admits(reply) == true
     internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying, ::isCurrentMediaFrame) {
         sound.reset()
-        engine.mediaDocumentStarted(id)
+        engine.mediaDocumentStarted(this@WebViewPage.id)
     }
     private val sound = PageSound<JavaScriptReplyProxy>(
         { frame, text -> if (isCurrentMediaFrame(frame)) frame.postMessage(text) },
@@ -197,7 +199,7 @@ internal class WebViewPage(
     internal var visibleDocument = 0L
         private set
     private var lastCommittedUrl: String? = null
-    internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = id)
+    internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = { this@WebViewPage.id })
     private var failedUrl: String? = null
     private var pageTitle = PageTitle(setup.title, setup.url)
     private var lastCommitFailed = false
@@ -337,6 +339,11 @@ internal class WebViewPage(
         webView?.let(::tearDown)
         savedBundle = null
         popup = null
+    }
+
+    internal fun renamed(newId: String) {
+        id = newId
+        media.renamed(newId)
     }
 
     override fun close() = engine.close(id)
@@ -1558,6 +1565,11 @@ internal class WebViewPage(
             true
         }
         web.requestFocusNodeHref(handler.obtainMessage())
+    }
+
+    override fun expandBar() {
+        scrollTracker.snapToLastOffset()
+        if (mutableState.value.scrollDirection != ScrollDirection.Up) update { it.copy(scrollDirection = ScrollDirection.Up) }
     }
 
     internal fun scrolled(web: WebView, scrollY: Int) {

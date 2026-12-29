@@ -160,7 +160,7 @@ struct AirTrafficRuleEditor: View {
             if case .space(let id) = draft.target, !spaces.contains(where: { $0.id == id }) {
               TileLabel(title: String(localized: "Missing Space"), systemImage: "questionmark.square.dashed", tint: SettingsTint.neutral).tag(draft.target)
             }
-            TileLabel(title: String(localized: "Incognito"), systemImage: "eyes", tint: SettingsTint.purple).tag(AirTrafficTarget.incognito)
+            TileLabel(title: String(localized: "Incognito"), systemImage: ArdiaSymbol.eyes, tint: SettingsTint.purple).tag(AirTrafficTarget.incognito)
           }
           .pickerStyle(.inline)
           .labelsHidden()

@@ -1,11 +1,24 @@
 use super::*;
-use crate::actions::pin_homes::same_address;
+use crate::actions::pin_homes::{same_address, went_on_in};
 
 pub(super) fn outlives_its_pin(w: &BrowserWindow, t: &Tab) -> bool {
     let shown = w.active_tab_ids.values().any(|active| *active == t.id);
     let off_screen_copy =
         matches!(t.page.kind, PageKind::Frozen { .. }) && t.profile_id != w.profile_id;
     t.page.has_page() || (shown && !off_screen_copy)
+}
+
+pub(super) fn stays_open(w: &BrowserWindow, t: &Tab, pins: &Section) -> bool {
+    outlives_its_pin(w, t) || has_own_page(t, pins)
+}
+
+fn has_own_page(t: &Tab, pins: &Section) -> bool {
+    let is_picture = matches!(t.page.kind, PageKind::Frozen { .. });
+    let is_still_pinned = |item: &Item| same_address(pin_home(&item.tab), pin_home(t));
+    crate::sync_writes::writing_from_sync()
+        && !is_picture
+        && went_on_in(t)
+        && !pins.items.iter().any(is_still_pinned)
 }
 
 fn is_page(url: &str) -> bool {
@@ -33,7 +46,7 @@ fn is_listed(s: &BrowserState, tab: &Tab, now: Millis) -> bool {
     entries.any(|c| c.closed_at == now || !reopens_in_its_pin(s, c))
 }
 
-pub(super) fn was_opened(tab: &Tab) -> bool {
+pub(in crate::actions) fn was_opened(tab: &Tab) -> bool {
     tab.page.wake.is_some() || tab.last_active_at > tab.created_at
 }
 

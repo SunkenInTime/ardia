@@ -39,6 +39,7 @@ const RUN_BY_NO_JOB_YET = [
   /^needs cargo and this workspace's dependencies already fetched$/,
   /^pnpm isn't installed$/,
   /^needs lld-link$/,
+  /^the Expo app is gone$/,
   /with cargo and a filled registry cache$/,
 ];
 const FULL_RUN_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -171,7 +172,7 @@ const CARGO_PATH_CONSUMERS = new Set([
   "scripts/linux/release.sh",
   "scripts/linux/update-verify.sh",
 ]);
-const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift))$/s;
+const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift|psm?1))$/s;
 const ENTRY_GUARDS_SCAN_PATTERN = /\.(?:[cm]?js|m?ts)$/;
 const CONTROL_START_SCAN_PATTERN = /^scripts\/.*\.(?:mjs|ps1)$/s;
 const END_GROUP_SCAN_PATTERN = /^scripts\/(?:.*\.(?:mjs|js|py|sh)|(?:.*\/)?[^./]+)$/s;
@@ -187,6 +188,7 @@ const SCANNED_PATHS = new Map([
 ]);
 const SCANNED_TEXT = new Map([
   ["scripts/agent/run.test.mjs", [/^(?:scripts|infra|engine|packages|\.agents\/skills)\//, /gh auth (?:status)/]],
+  ["scripts/agent/start-workflow.test.mjs", [/^(?:(?:\.agents|\.github|scripts)\/|.*\/README\.md$)/, /gh workflow (?:run)\b|\/(?:dispatches)\b/]],
   ["scripts/ci/metal-toolchain.test.mjs", [/^(?:\.github|scripts)\//, /-downloadComponent (?:MetalToolchain)/]],
   ["scripts/lib/cargo-path.test.mjs", [/^(?:scripts|(?:apps|packages)\/[^/]+\/scripts)\/(?!.*\.test\.(?:[cm]?[jt]s|ps1)$)/s, /\.cargo\}?[\\/]bin|rustup(?:\.sh)?"?\s+target\s+add\b/i]],
   ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|wav|png|jpg)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/, { skipsBinary: true }]],
@@ -684,7 +686,7 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
     const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
-    const deadline = setTimeout(() => {
+    const giveUp = () => {
       timedOut = true;
       const family = processFamily(child.pid);
       const seen = existsSync(progress) ? readFileSync(progress, "utf8") : "";
@@ -692,8 +694,16 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
       stop(child, family);
       child.stdout.destroy();
       child.stderr.destroy();
-    }, limit);
+    };
+    const startsWith = process.env.ROOT_TEST_FILE_TIMEOUT_STARTS_WITH;
+    let deadline = startsWith ? undefined : setTimeout(giveUp, limit);
+    const watch = startsWith && setInterval(() => {
+      if (!existsSync(startsWith)) return;
+      clearInterval(watch);
+      deadline = setTimeout(giveUp, limit);
+    }, 20);
     child.on("close", (code, signal) => {
+      clearInterval(watch);
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
       const skips = timedOut ? [] : jsonLines(skipped);
@@ -787,7 +797,17 @@ async function runMacTests() {
   console.log(`${files.length - failed.length} of ${files.length} test files passed`);
   if (failed.length) {
     console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
-    process.exit(1);
+    process.exitCode = 1;
+  }
+}
+
+async function runNamedTests(files) {
+  if (!files.length) throw new Error("--files needs the test files to run");
+  const failed = (await runPool(files, availableParallelism())).filter((outcome) => outcome.code !== 0);
+  console.log(`${files.length - failed.length} of ${files.length} test files passed`);
+  if (failed.length) {
+    console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
+    process.exitCode = 1;
   }
 }
 
@@ -826,7 +846,7 @@ async function runTests() {
   console.log(`Slowest: ${slowest.map((item) => `${item.name} (${(item.durationMs / 1000).toFixed(1)}s${longestTest(item.output)})`).join("\n  ")}`);
   if (failed.length) {
     console.error(`Failed files: ${failed.map((item) => item.name).join(", ")}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -838,12 +858,14 @@ if (isMain) {
     runPlan();
   } else if (process.argv.includes("--run")) {
     await runTests();
+  } else if (process.argv[2] === "--files") {
+    await runNamedTests(process.argv.slice(3));
   } else if (process.argv.includes("--plan-mac")) {
     runMacPlan();
   } else if (process.argv.includes("--run-mac")) {
     await runMacTests();
   } else {
-    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run|--plan-mac|--run-mac>");
-    process.exit(64);
+    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run|--files FILE…|--plan-mac|--run-mac>");
+    process.exitCode = 64;
   }
 }

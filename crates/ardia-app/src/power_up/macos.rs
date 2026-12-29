@@ -65,11 +65,12 @@ pub(super) static RENDERERS_MADE: std::sync::atomic::AtomicUsize =
 pub(super) fn work(inbox: std::sync::mpsc::Receiver<Job>) {
     #[cfg(test)]
     RENDERERS_MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let renderer = metal::Renderer::new();
+    let renderer = metal::Renderer::new()
+        .map_err(|problem| log::warn!("the new tab glow can't be drawn: {problem}"));
     for job in inbox {
         match &renderer {
-            Some(renderer) => metal::play(renderer, &job.request, &job.clip),
-            None => job.clip.finish(0.0),
+            Ok(renderer) => metal::play(renderer, &job.request, &job.clip),
+            Err(()) => job.clip.finish(0.0),
         }
     }
 }

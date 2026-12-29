@@ -29,17 +29,6 @@ const { values } = parseArgs({
     help: { type: "boolean", short: "h", default: false },
   },
 });
-if (values.help) {
-  console.log(HELP);
-  process.exit(0);
-}
-for (const key of ["target", "sibling", "dsym", "out"]) {
-  if (!values[key]) {
-    console.error(`error: --${key} is required (--help)`);
-    process.exit(1);
-  }
-}
-
 function objcNames(path, base, arch) {
   const run = spawnSync("dyld_info", ["-arch", arch, "-objc", path], { encoding: "utf8", maxBuffer: 1 << 28 });
   const names = new Map();
@@ -50,17 +39,30 @@ function objcNames(path, base, arch) {
   return parseObjc(run.stdout, base);
 }
 
-const targetBuffer = readFileSync(values.target);
-const found = imageFor(targetBuffer, null, "arm64");
-if (!found) {
-  console.error(`error: ${values.target} has no arm64 slice`);
-  process.exit(1);
+function main() {
+  for (const key of ["target", "sibling", "dsym", "out"]) {
+    if (!values[key]) {
+      console.error(`error: --${key} is required (--help)`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  const targetBuffer = readFileSync(values.target);
+  const found = imageFor(targetBuffer, null, "arm64");
+  if (!found) {
+    console.error(`error: ${values.target} has no arm64 slice`);
+    process.exitCode = 1;
+    return;
+  }
+  const { map, counts, functions } = nameStripped({
+    targetBuffer,
+    siblingBuffer: readFileSync(values.sibling),
+    dsymBuffer: readFileSync(values.dsym),
+    objc: objcNames(values.target, found.image.base, found.image.arch),
+  });
+  writeFileSync(values.out, values.out.endsWith(".gz") ? gzipSync(serializeMap(map)) : serializeMap(map));
+  console.error(`${map.uuid}: ${functions} functions, named ${counts.objc} from Objective-C, ${counts.code} by identical code, ${counts.position} by position; ${counts.none} left unnamed`);
 }
-const { map, counts, functions } = nameStripped({
-  targetBuffer,
-  siblingBuffer: readFileSync(values.sibling),
-  dsymBuffer: readFileSync(values.dsym),
-  objc: objcNames(values.target, found.image.base, found.image.arch),
-});
-writeFileSync(values.out, values.out.endsWith(".gz") ? gzipSync(serializeMap(map)) : serializeMap(map));
-console.error(`${map.uuid}: ${functions} functions, named ${counts.objc} from Objective-C, ${counts.code} by identical code, ${counts.position} by position; ${counts.none} left unnamed`);
+
+if (values.help) console.log(HELP);
+else main();

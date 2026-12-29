@@ -45,16 +45,15 @@ pub fn scrim_band(
     frame: &PeekFrame,
     g: &StageGeometry,
     area_height: f32,
-    radius: f32,
+    corners: gpui::Corners<f32>,
 ) -> gpui::Stateful<gpui::Div> {
+    use crate::window::layout::RoundEach;
     use gpui::Styled;
-    let scrim = scrim
-        .h(px(gpui_scrim_height(frame, g, area_height)))
-        .rounded_t(px(radius));
+    let scrim = scrim.h(px(gpui_scrim_height(frame, g, area_height)));
     if frame.mesh.is_some() {
-        scrim
+        scrim.round_top(corners).continuous_corners()
     } else {
-        scrim.rounded_b(px(radius))
+        scrim.round_each(corners).continuous_corners()
     }
 }
 
@@ -149,6 +148,7 @@ mod tests {
     use super::*;
     use crate::content::peek_motion::{stage_geometry, stage_input};
     use ardia_state::settings::PeekButtons;
+    use ardia_theme::PageFrame;
 
     #[test]
     fn a_warping_frame_hands_the_page_its_mesh_in_window_points() {
@@ -181,8 +181,7 @@ mod tests {
         let g = stage_geometry(stage_input(
             area,
             Rect::new(area.x, area.y + 40.0, area.w, area.h - 40.0),
-            9.0,
-            10.0,
+            PageFrame::default_window(9.0),
             PeekButtons::Top,
             None,
         ));
@@ -273,6 +272,7 @@ mod tests {
                 page_top: 40.0,
                 inset: 9.0,
                 radius: 10.0,
+                rounds_top: false,
                 buttons: PeekButtons::Top,
                 from: Some([150.0, 120.0]),
                 at_tab_size: false,
@@ -339,8 +339,7 @@ mod tests {
             stage_geometry(stage_input(
                 Rect::new(0.0, 0.0, 1200.0, 800.0),
                 Rect::new(0.0, 40.0, 1200.0, 760.0),
-                9.0,
-                10.0,
+                PageFrame::default_window(9.0),
                 PeekButtons::Top,
                 Some([150.0, 120.0]),
             )),
@@ -369,6 +368,7 @@ mod tests {
                     page_top: 40.0,
                     inset: 9.0,
                     radius: 10.0,
+                    rounds_top: false,
                     buttons,
                     from: Some([150.0, 120.0]),
                     at_tab_size: false,

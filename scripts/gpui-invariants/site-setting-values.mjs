@@ -18,7 +18,7 @@ test("Ardia offers Ask for exactly the site settings whose Ask the pinned Chromi
 
 test("every place that offers or takes a site setting's value asks the one rule", () => {
   assert.match(functionBody(production(read(RULE)), "site_values_for"), /\bchoices_for\(kind\)/);
-  assert.match(functionBody(production(read(`${ui}/settings/subpages.rs`)), "site_page"), /let items = crate::site::choices::site_values_for\(setting\.kind\)/);
+  assert.match(functionBody(production(read(`${ui}/settings/subpages/sites.rs`)), "site_page"), /let items = crate::site::choices::site_values_for\(setting\.kind\)/);
   assert.match(production(read(`${ui}/site/menus.rs`)), /\bchoices::choices_for\(kind\)/);
   const socket = production(read(`${app}/control_ops/sites.rs`));
   assert.match(functionBody(socket, "can_hold"), /\bchoices_for\(kind\)/);

@@ -338,8 +338,17 @@ extern "C" fn cancel(
     )
 }
 
+extern "C" fn fit_page(class: &AnyClass, _: Sel, page: Option<&NSView>) {
+    if let Some(page) = page
+        && valid_call(class)
+    {
+        fit_render_widget_layers(page);
+    }
+}
+
 pub(super) fn register(decl: &mut ClassBuilder) {
     unsafe {
+        decl.add_class_method(sel!(gpui_v1_fitPage:), fit_page as extern "C" fn(_, Sel, _));
         decl.add_class_method(
             sel!(gpui_v1_pendingContainerForPage:host:frame:token:),
             create as extern "C" fn(_, Sel, _, _, NSRect, _) -> *mut NSView,

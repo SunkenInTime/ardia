@@ -231,6 +231,7 @@ pub enum SettingKey {
     MiniPlayer,
     MiniPlayerEverySpace,
     MediaSkipSeconds,
+    IncognitoRockMode,
     ClearDataOnExit,
     ClearDataOnExitPending,
     HiddenHistory,

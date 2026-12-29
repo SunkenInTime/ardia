@@ -816,7 +816,7 @@ public final class WebTab: NSObject {
   }
 
   private static func title(of view: WKWebView) -> String {
-    PageRequestCopy.clean(view.title ?? "", limit: 300)
+    PageRequestCopy.pageTitle(view.title ?? "")
   }
 
   private func returnFromFullscreen(_ view: WKWebView) {

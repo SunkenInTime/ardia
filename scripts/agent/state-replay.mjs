@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build, counted, grouped, startProblem, testRuns } from "./state-hunt.mjs";
@@ -91,11 +91,24 @@ function commitOf(root, ref) {
   return git(root, ["rev-parse", "FETCH_HEAD"]);
 }
 
+function onDisk(file) {
+  try {
+    lstatSync(file);
+    return true;
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
 function seeEveryChange(root, env) {
-  const flagged = git(root, ["ls-files", "-v", "-z"], env).split("\0").filter((entry) => /^[a-zS] /.test(entry));
-  const onDisk = flagged.map((entry) => entry.slice(2)).filter((file) => existsSync(join(root, file)));
-  if (!onDisk.length) return;
-  for (const flag of ["--no-assume-unchanged", "--no-skip-worktree"]) git(root, ["update-index", flag, "-z", "--stdin"], env, onDisk.map((file) => `${file}\0`).join(""));
+  const files = git(root, ["ls-files", "-v", "-z"], env).split("\0")
+    .filter((entry) => /^[a-zS] /.test(entry))
+    .filter((entry) => !/^s/i.test(entry) || onDisk(join(root, entry.slice(2))))
+    .map((entry) => entry.slice(2));
+  if (!files.length) return;
+  const input = files.join("\0") + "\0";
+  for (const flag of ["--no-assume-unchanged", "--no-skip-worktree"]) git(root, ["update-index", flag, "-z", "--stdin"], env, input);
 }
 
 function checkoutAsCommit(root, scratch) {
@@ -112,7 +125,7 @@ async function replayAt(tree, commit, inputs, { jobs, targetDir, test, halt }) {
   const id = `${commit.slice(0, 11)}_${randomBytes(4).toString("hex")}`;
   git(tree, ["checkout", "--quiet", "--force", "--detach", commit]);
   appendFileSync(join(tree, TESTS), replayTests(inputs, id, checkOf(readFileSync(join(tree, TESTS), "utf8"), test)));
-  const built = build(tree, targetDir);
+  const built = await build(tree, targetDir, halt);
   if (!built) return null;
   const exe = join(tree, "..", `tests-${id}`);
   copyFileSync(built, exe);
@@ -183,8 +196,10 @@ export async function replay(root, { list, before, jobs, show, out, test }) {
       report(said, failures.filter(Boolean), verdict === "same" ? 0 : show);
     }
   } finally {
-    spawnSync("git", ["worktree", "remove", "--force", tree], { cwd: root });
-    rmSync(scratch, { recursive: true, force: true });
+    if (!halt.keepTree) {
+      spawnSync("git", ["worktree", "remove", "--force", tree], { cwd: root });
+      rmSync(scratch, { recursive: true, force: true });
+    }
     for (const signal of SIGNALS) process.off(signal, interrupt);
   }
 }

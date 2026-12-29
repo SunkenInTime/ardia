@@ -1257,17 +1257,36 @@ impl Known {
 enum ProbeGroup {
     Keys,
     Folds,
+    OuterFoldsInside,
+    OuterFoldsOutside,
+    InnerFolds,
     Reveal,
     TourAnchors,
 }
 
 impl ProbeGroup {
-    fn of(probe: Probe) -> Self {
-        match probe {
-            Probe::Key(_) => ProbeGroup::Keys,
-            Probe::Fold { .. } => ProbeGroup::Folds,
-            Probe::Reveal => ProbeGroup::Reveal,
-            Probe::TourAnchors => ProbeGroup::TourAnchors,
+    fn holds(self, probe: Probe) -> bool {
+        let outer_fold = |inside: bool| {
+            probe
+                == Probe::Fold {
+                    level: Level::Outer,
+                    active_inside: inside,
+                }
+        };
+        match self {
+            ProbeGroup::Keys => matches!(probe, Probe::Key(_)),
+            ProbeGroup::Folds => matches!(probe, Probe::Fold { .. }),
+            ProbeGroup::OuterFoldsInside => outer_fold(true),
+            ProbeGroup::OuterFoldsOutside => outer_fold(false),
+            ProbeGroup::InnerFolds => matches!(
+                probe,
+                Probe::Fold {
+                    level: Level::Inner,
+                    ..
+                }
+            ),
+            ProbeGroup::Reveal => probe == Probe::Reveal,
+            ProbeGroup::TourAnchors => probe == Probe::TourAnchors,
         }
     }
 }
@@ -1275,7 +1294,7 @@ impl ProbeGroup {
 type MatrixPart = (ProbeGroup, TabLayout);
 
 fn in_part((group, layout): MatrixPart, probe: Probe, config: &Config) -> bool {
-    ProbeGroup::of(probe) == group && config.layout == layout
+    group.holds(probe) && config.layout == layout
 }
 
 fn swept(full: bool, probe: Probe, config: &Config) -> bool {
@@ -2095,7 +2114,9 @@ macro_rules! fast_matrix_parts {
 fast_matrix_parts! {
     the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar => (Keys, Sidebar),
     the_fast_matrix_matches_its_baseline_for_keys_in_the_top_strip => (Keys, Top),
-    the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar => (Folds, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_outer_folds_with_the_active_tab_inside_in_the_sidebar => (OuterFoldsInside, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_outer_folds_with_the_active_tab_outside_in_the_sidebar => (OuterFoldsOutside, Sidebar),
+    the_fast_matrix_matches_its_baseline_for_inner_folds_in_the_sidebar => (InnerFolds, Sidebar),
     the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip => (Folds, Top),
     the_fast_matrix_matches_its_baseline_for_reveal_in_the_sidebar => (Reveal, Sidebar),
     the_fast_matrix_matches_its_baseline_for_tour_anchors_in_the_sidebar => (TourAnchors, Sidebar),
@@ -2374,14 +2395,18 @@ fn part_index(part: MatrixPart) -> usize {
         .expect("a fast matrix part")
 }
 
-fn fold_finding(check: &'static str, layout: &str) -> Finding {
-    let config = format!("layout={layout} sidebar=docked depth=2");
-    Finding::new(
-        "fold outer group, active tab inside".to_owned(),
-        check,
-        config,
-        "40 rows".to_owned(),
-    )
+fn finding_in(part: MatrixPart, check: &'static str) -> Finding {
+    let probes = probes(false);
+    configs()
+        .iter()
+        .find_map(|config| {
+            let probe = probes
+                .iter()
+                .find(|p| swept(false, **p, config) && in_part(part, **p, config))?;
+            let what = "40 rows".to_owned();
+            Some(Finding::new(probe.name(), check, config.label(), what))
+        })
+        .expect("a swept case in the part")
 }
 
 #[test]
@@ -2390,38 +2415,33 @@ fn a_spanning_custom_entry_is_decided_once_by_the_first_part_it_can_show_in() {
         r#"[{"finding": "every fold rebuilds rows", "probe": "fold", "check": "rows rebuilt", "config": []}]"#,
     );
     let (configs, probes) = (configs(), probes(false));
-    let (folds_sidebar, folds_top) = (
-        (ProbeGroup::Folds, TabLayout::Sidebar),
+    let mut homes = known_homes(&custom[0], &configs, &probes);
+    let folds = [
+        (ProbeGroup::OuterFoldsInside, TabLayout::Sidebar),
+        (ProbeGroup::OuterFoldsOutside, TabLayout::Sidebar),
+        (ProbeGroup::InnerFolds, TabLayout::Sidebar),
         (ProbeGroup::Folds, TabLayout::Top),
-    );
-    let homes = known_homes(&custom[0], &configs, &probes);
-    assert_eq!(
-        homes,
-        BTreeSet::from([part_index(folds_sidebar), part_index(folds_top)])
-    );
-    let owner = FAST_PARTS[*homes.first().expect("a home")];
-    let other = if owner == folds_sidebar {
-        folds_top
-    } else {
-        folds_sidebar
-    };
-    let other_layout = other.1.key();
+    ];
+    assert_eq!(homes, BTreeSet::from(folds.map(part_index)));
+    let owner = FAST_PARTS[homes.pop_first().expect("a home")];
     let mut swept = Vec::new();
-    let lines = fast_part_differences(owner, &[], &custom, |_, others| {
-        swept.push(others.clone());
+    let lines = fast_part_differences(owner, &[], &custom, |_, elsewhere| {
+        swept.push(elsewhere.clone());
         Vec::new()
     });
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("every fold rebuilds rows no longer shows"));
-    assert_eq!(swept, vec![BTreeSet::from([part_index(other)])]);
-    let lines = fast_part_differences(owner, &[], &custom, |_, _| {
-        vec![fold_finding("rows rebuilt", other_layout)]
-    });
-    assert!(lines.is_empty(), "{lines:?}");
-    let lines = fast_part_differences(other, &[], &custom, |_, _| {
-        panic!("only the owning part sweeps elsewhere")
-    });
-    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(swept, vec![homes.clone()]);
+    for other in homes.into_iter().map(|i| FAST_PARTS[i]) {
+        let lines = fast_part_differences(owner, &[], &custom, |_, _| {
+            vec![finding_in(other, "rows rebuilt")]
+        });
+        assert!(lines.is_empty(), "{lines:?}");
+        let lines = fast_part_differences(other, &[], &custom, |_, _| {
+            panic!("only the owning part sweeps elsewhere")
+        });
+        assert!(lines.is_empty(), "{lines:?}");
+    }
 }
 
 #[test]
@@ -2449,16 +2469,11 @@ fn spanning_custom_entries_sharing_a_label_are_each_decided_on_their_own() {
         ]"#,
     );
     let (configs, probes) = (configs(), probes(false));
-    let owner = FAST_PARTS[*known_homes(&custom[0], &configs, &probes)
-        .first()
-        .expect("a home")];
-    let other_layout = if owner.1 == TabLayout::Sidebar {
-        "top"
-    } else {
-        "sidebar"
-    };
+    let homes = known_homes(&custom[0], &configs, &probes);
+    let [owner, other] = [homes.first(), homes.last()].map(|i| FAST_PARTS[*i.expect("a home")]);
+    assert_ne!(owner, other);
     let lines = fast_part_differences(owner, &[], &custom, |_, _| {
-        vec![fold_finding("rows rebuilt", other_layout)]
+        vec![finding_in(other, "rows rebuilt")]
     });
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("[fold] frame budget"), "{lines:?}");

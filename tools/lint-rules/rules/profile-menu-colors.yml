@@ -29,7 +29,7 @@ rule:
             - kind: call_expression
               has:
                 field: function
-                regex: '(^|::)((PopUpChoice|Choice|MenuRow|MenuItem)::(new|raw)|raw_choice_popup|choice_popup|popup|popup_sized)$'
+                regex: '(^|::)((PopUpChoice|Choice|MenuRow|MenuItem)::(new|raw)|raw_choice_popup|choice_popup|popup|popup_sized)$|^<(\w*::)*(PopUpChoice|Choice|MenuRow|MenuItem)>::(new|raw)$'
             - kind: struct_expression
               has:
                 field: name

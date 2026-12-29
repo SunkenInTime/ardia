@@ -1060,13 +1060,8 @@ impl<'a> Runner<'a> {
                     return Err(fail(format!("tab {id} isn't pinned as asked.")));
                 }
             } else if let Some(group) = &p.group {
-                let in_group = match group {
-                    Some(g) => state
-                        .group(g.as_str())
-                        .is_some_and(|g| g.tab_ids.contains(id)),
-                    None => groups::innermost_group_of(&state.groups, id.as_str()).is_none(),
-                };
-                if !in_group || t.pin.is_some() {
+                let actual = state.group_of(id.as_str()).map(|g| &g.id);
+                if actual != group.as_ref() || t.pin.is_some() {
                     return Err(fail(match group {
                         Some(g) => format!("tab {id} isn't in group {g}."),
                         None => format!("tab {id} is still in a group."),
@@ -1183,6 +1178,27 @@ impl<'a> Runner<'a> {
         })
     }
 
+    fn pinned_homes(&self, ids: &[TabId]) -> Vec<(TabId, String)> {
+        let state = self.s();
+        ids.iter()
+            .filter(|id| state.in_pinned_container(id.as_str()))
+            .filter_map(|id| Some((id.clone(), state.tab(id.as_str())?.pinned_url.clone()?)))
+            .collect()
+    }
+
+    fn keep_homes(&self, homes: Vec<(TabId, String)>) {
+        for (tab, url) in homes {
+            let state = self.s();
+            if state.in_pinned_container(tab.as_str())
+                && state
+                    .tab(tab.as_str())
+                    .is_some_and(|t| t.pinned_url.as_ref() != Some(&url))
+            {
+                self.act(Action::KeepPinnedUrl { tab, url });
+            }
+        }
+    }
+
     fn moved_into(&self, ids: &[TabId], to: &Space) -> Vec<TabId> {
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -1254,23 +1270,20 @@ impl<'a> Runner<'a> {
             }
             match &p.group {
                 Some(Some(group)) => {
-                    if groups::innermost_group_of(&self.s().groups, id.as_str()).as_ref()
-                        != Some(group)
+                    if !state
+                        .groups
+                        .get(group)
+                        .is_some_and(|g| g.tab_ids.contains(id))
                     {
                         self.act(Action::AddToGroup {
                             group: group.clone(),
                             tabs: vec![id.clone()],
                         });
+                    } else {
+                        self.lift_tabs(std::slice::from_ref(id), Some(group));
                     }
                 }
-                Some(None)
-                    if groups::innermost_group_of(&self.s().groups, id.as_str()).is_some() =>
-                {
-                    self.act(Action::RemoveFromGroups {
-                        tabs: vec![id.clone()],
-                    });
-                }
-                Some(None) => {}
+                Some(None) => self.lift_tabs(std::slice::from_ref(id), None),
                 None => {}
             }
         }
@@ -1315,11 +1328,7 @@ impl<'a> Runner<'a> {
             .filter(|id| self.s().in_pinned_container(id.as_str()))
             .cloned()
             .collect();
-        if !pinned_members.is_empty() {
-            self.act(Action::RemoveFromGroups {
-                tabs: pinned_members,
-            });
-        }
+        self.lift_tabs(&pinned_members, None);
         let open: Vec<TabId> = ids
             .iter()
             .filter(|id| self.s().tab(id.as_str()).is_some())
@@ -1563,14 +1572,12 @@ impl<'a> Runner<'a> {
             _ => Vec::new(),
         };
         self.guard_emptied(&leaving, &staying)?;
+        let homes = self.pinned_homes(&panes);
         let ids = self.moved_into(&ids, &to);
         if let Some(placement) = &placement {
-            if placement.pinned || placement.group == Some(None) {
-                self.move_top_level(&ids, &to, placement);
-            } else {
-                self.place_each(&ids, placement);
-            }
+            self.place_moved(&ids, &to, placement);
         }
+        self.keep_homes(homes);
         let changed = Changed {
             tabs: panes.iter().map(|t| t.to_string()).collect(),
             groups: Vec::new(),
@@ -1683,9 +1690,7 @@ impl<'a> Runner<'a> {
                 pin: None,
             });
         }
-        if !members.is_empty() {
-            self.act(Action::RemoveFromGroups { tabs: members });
-        }
+        self.lift_tabs(&members, None);
         let changed = Changed {
             tabs: panes.iter().map(|t| t.to_string()).collect(),
             groups: Vec::new(),
@@ -1780,6 +1785,7 @@ impl<'a> Runner<'a> {
             if given.is_empty() && created.is_empty() {
                 self.open_tabs(&[String::new()], &to, None, &mut created)?;
             }
+            let homes = self.pinned_homes(&given);
             let moved = self.moved_into(&given, &to);
             let ids: Vec<TabId> = moved.iter().chain(created.iter()).cloned().collect();
             let before = before.clone().or_else(|| {
@@ -1787,7 +1793,7 @@ impl<'a> Runner<'a> {
                     .then(|| self.besides_own_group(&ids, &to))
                     .flatten()
             });
-            let placement = if dest.is_some() && pinned && parent_id.is_none() {
+            let placement = if pinned && parent_id.is_none() {
                 Placement {
                     pinned: true,
                     row: Some(true),
@@ -1802,7 +1808,7 @@ impl<'a> Runner<'a> {
                     before,
                 }
             };
-            self.place_each(&ids, &placement);
+            self.place_moved(&ids, &to, &placement);
             let name = op.text("name").unwrap_or_default().to_owned();
             let id = self
                 .act(Action::GroupTabs {
@@ -1834,6 +1840,7 @@ impl<'a> Runner<'a> {
                     parent: Some(parent.clone()),
                 });
             }
+            self.keep_homes(homes);
             self.expect_group(
                 &id,
                 &Expect {
@@ -2244,11 +2251,17 @@ impl<'a> Runner<'a> {
         } else {
             given.map(str::to_owned)
         };
-        self.act(Action::SetTabIcon {
-            tab: id.clone(),
-            icon: icon.clone(),
-        });
-        if self.s().tab(id.as_str()).map(|t| t.custom_icon.clone()) != Some(icon) {
+        let shows = |icon: &Option<String>| {
+            let state = self.s();
+            state.tab(id.as_str()).map(|t| &t.custom_icon) == Some(icon)
+        };
+        if !shows(&icon) {
+            self.act(Action::SetTabIcon {
+                tab: id.clone(),
+                icon: icon.clone(),
+            });
+        }
+        if !shows(&icon) {
             return Err(fail(format!("tab {id}'s icon didn't change.")));
         }
         Ok(OpResult::tabs(std::slice::from_ref(&id)))

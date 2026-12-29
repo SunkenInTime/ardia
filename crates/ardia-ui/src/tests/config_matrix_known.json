@@ -1,7 +1,23 @@
 [
  {
   "finding": "W97-5 owner complaint 1: every sidebar fold frame rebuilds every visible row",
-  "probe": "fold",
+  "probe": "fold outer group, active tab inside",
+  "check": "rows rebuilt",
+  "config": [
+   "layout=sidebar"
+  ]
+ },
+ {
+  "finding": "W97-5 owner complaint 1: every sidebar fold frame rebuilds every visible row",
+  "probe": "fold outer group, active tab outside",
+  "check": "rows rebuilt",
+  "config": [
+   "layout=sidebar"
+  ]
+ },
+ {
+  "finding": "W97-5 owner complaint 1: every sidebar fold frame rebuilds every visible row",
+  "probe": "fold inner group",
   "check": "rows rebuilt",
   "config": [
    "layout=sidebar"

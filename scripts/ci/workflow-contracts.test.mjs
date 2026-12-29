@@ -136,7 +136,7 @@ test("a pull request says that engine builds and /engine are off while ENGINE_CI
   const { notice, summary } = announced(t, step);
   assert.match(notice, /^::notice::Engine build skipped — /);
   for (const text of [notice, summary]) {
-    for (const part of ["Engine build skipped", "/engine", "ENGINE_CI_ENABLED", "gh workflow run engine-ci.yml --ref <branch>"]) assert.ok(text.includes(part), part);
+    for (const part of ["Engine build skipped", "/engine", "ENGINE_CI_ENABLED", "scripts/agent/start-workflow engine-ci.yml --ref <branch>"]) assert.ok(text.includes(part), part);
   }
 });
 

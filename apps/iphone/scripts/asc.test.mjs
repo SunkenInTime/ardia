@@ -34,6 +34,31 @@ function fakeAppStoreConnect() {
   };
 }
 
+test("every command ends by itself, because process.exit can freeze Node 24 for good (#19050)", () => {
+  assert.doesNotMatch(readFileSync(script, "utf8"), /process\.exit\(/);
+  const freeze = `process.exit = (code) => { console.error("process.exit(" + code + ")"); process.kill(process.pid, "SIGKILL"); }; globalThis.fetch = async () => { throw new Error("offline"); };`;
+  const run = (...args) => spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(freeze)}`, script, ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  for (const [code, ...args] of [[0], [0, "--help"], [64, "bogus"], [64, "wait"], [64, "next-build"], [64, "listing", "--timeout", "soon"], [1, "app-store", "--build", "12", "--ios-dir", tmpdir()]]) {
+    const { status, signal, stderr } = run(...args);
+    assert.deepEqual([status, signal], [code, null], `${args.join(" ")}: ${stderr}`);
+  }
+});
+
+test("a server error whose body stays open doesn't keep the command waiting (#19086)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "asc-"));
+  const key = join(dir, "AuthKey.p8");
+  writeFileSync(key, generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }));
+  const fake = () => {
+    let asked = 0;
+    globalThis.setTimeout = (resume) => queueMicrotask(resume);
+    globalThis.fetch = async () => ++asked < 4
+      ? new Response(new ReadableStream({ cancel: () => console.error("let go") }), { status: 500 })
+      : new Response(JSON.stringify({ errors: [{ detail: "down" }] }), { status: 500 });
+  };
+  const run = spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(`(${fake})();`)}`, script, "next-build"], { encoding: "utf8", env: { ...process.env, ASC_KEY: key, ASC_KEY_ID: "key", ASC_ISSUER: "issuer" } });
+  assert.deepEqual([run.status, run.stderr.match(/^let go$/gm)?.length], [1, 3], run.stderr);
+});
+
 function publicLink(groups) {
   const dir = mkdtempSync(join(tmpdir(), "asc-"));
   const key = join(dir, "AuthKey.p8");

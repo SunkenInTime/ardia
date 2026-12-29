@@ -14,5 +14,7 @@ rule:
     - any:
         - pattern: NativeView::new($$$)
         - pattern: gpui::NativeView::new($$$)
+        - pattern: <NativeView>::new($$$)
+        - pattern: <gpui::NativeView>::new($$$)
     - not:
         matches: in-test-code

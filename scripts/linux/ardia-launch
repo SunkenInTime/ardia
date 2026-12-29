@@ -349,11 +349,12 @@ fi
 
 hand_off_web_links() {
   local data_dir=${ARDIA_DATA_DIR:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/ardia-gpui} link
-  [[ ${#desktop_links[@]} -gt 0 && -S "$data_dir/ArdiaControl.sock" ]] || return 1
+  [[ ${#desktop_links[@]} -gt 0 && -S "$data_dir/ArdiaControl.sock" && -f "$data_dir/ardia.lock" ]] || return 1
   for link in "${desktop_links[@]}"; do
     [[ "$link" =~ ^[Hh][Tt][Tt][Pp][Ss]?://. ]] || return 1
   done
   LC_ALL=C grep -aFq -- '--ardia-hand-off-only' "$browser" || return 1
+  flock -sn "$data_dir/ardia.lock" true 2>/dev/null && return 1
   exec "$browser" --ardia-hand-off-only "${desktop_links[@]}"
 }
 

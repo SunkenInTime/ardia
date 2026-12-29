@@ -23,9 +23,7 @@ pub(super) fn tile_art(c: &Chrome, tab: &Tab, width: f32) -> TileArt {
         style.mode,
         width,
     );
-    let letters = (style.quiet
-        && c.state.settings.minimalism_pinned_icons != MinimalismPinnedIcons::Logos)
-        .then(|| crate::sidebar::tile_letters::tile_letters_of(tab));
+    let letters = crate::sidebar::tile_letters::letters_drawn(c.state, tab).filter(|_| style.quiet);
     let asleep = tab.page.is_asleep();
     let dimmed = row_look::row_marks(c.state, tab).icon_dimmed();
     let custom_icon = tab.custom_icon.is_some();

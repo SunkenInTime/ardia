@@ -224,10 +224,18 @@ impl SyncFolderWatch {
     }
 
     fn watcher(engine: &std::sync::Weak<SyncEngine>) -> Arc<FolderWatcher> {
+        Self::watcher_telling(engine, |_| {})
+    }
+
+    fn watcher_telling(
+        engine: &std::sync::Weak<SyncEngine>,
+        also: impl Fn(&[String]) + Send + Sync + 'static,
+    ) -> Arc<FolderWatcher> {
         let weak = engine.clone();
         Arc::new(FolderWatcher::with_changed_paths(
             Duration::from_millis(50),
             Box::new(move |paths| {
+                also(&paths);
                 if let Some(engine) = weak.upgrade() {
                     engine.note_folder_changed_paths(&paths);
                 }
@@ -319,6 +327,23 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn files_under(folder: &std::path::Path) -> std::collections::HashSet<String> {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    files_under(&path)
+                } else {
+                    [path.to_string_lossy().into_owned()].into()
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
     #[test]
     fn sync_folder_watch_delivers_external_file_events_to_sync_engine() {
         let data_a = tempfile::tempdir().unwrap();
@@ -347,7 +372,10 @@ mod tests {
         engine_a.run_cycle_now(false, false);
 
         let watch = SyncFolderWatch::default();
-        let watcher = SyncFolderWatch::watcher(&Arc::downgrade(&engine_b));
+        let (report, reported) = std::sync::mpsc::channel();
+        let watcher = SyncFolderWatch::watcher_telling(&Arc::downgrade(&engine_b), move |paths| {
+            let _ = report.send(paths.to_vec());
+        });
         let built = watcher.clone();
         watch.start_with(&engine_b, move || built.clone());
         watch.settle();
@@ -379,21 +407,40 @@ mod tests {
             .expect("sender tab")
             .id
             .clone();
-        assert!(engine_a.send_tab(&tab, &target_device));
-        engine_a.run_cycle_now(false, false);
-
-        let arrived = || {
-            store_b
-                .snapshot()
+        let (store, stored) = std::sync::mpsc::channel();
+        store_b.on_commit(move |state| {
+            if state
                 .tabs
                 .values()
                 .any(|t| t.url == "https://folder-watch-e2e.example/")
-        };
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline && !arrived() {
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert!(arrived());
+            {
+                let _ = store.send(());
+            }
+        });
+        let real_folder = folder.canonicalize().unwrap();
+        reported.try_iter().for_each(drop);
+        let before = files_under(&real_folder);
+        assert!(engine_a.send_tab(&tab, &target_device));
+        engine_a.run_cycle_now(false, false);
+        let mut unreported = files_under(&real_folder);
+        unreported.retain(|file| !before.contains(file));
+        assert!(!unreported.is_empty(), "the sender wrote no file");
+
+        crate::folder_watch::write_until_seen(
+            |_| {},
+            || {
+                for path in reported.try_iter().flatten() {
+                    unreported.retain(|file| !crate::folder_watch::touches(&path, file));
+                }
+                unreported.is_empty()
+            },
+            "no file event for what the sender wrote",
+        );
+        crate::folder_watch::write_until_seen(
+            |_| {},
+            || stored.try_recv().is_ok(),
+            "the receiver never stored the sent tab",
+        );
         let _ = engine_b.shutdown_by(std::time::Instant::now() + Duration::from_secs(2));
         SyncFolderWatch::stop(watch.stop_handle());
         watch.follow_folder();
@@ -732,18 +779,15 @@ mod tests {
         );
         watcher.watch(vec![watched]);
         let probe = dir.path().join("changed-file.nns");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let mut saw_file = false;
-        while std::time::Instant::now() < deadline {
-            std::fs::write(&probe, b"payload").unwrap();
-            if let Ok(paths) = rx.recv_timeout(Duration::from_millis(100))
-                && paths.iter().any(|p| p.ends_with("changed-file.nns"))
-            {
-                saw_file = true;
-                break;
-            }
-        }
+        crate::folder_watch::write_until_seen(
+            |touch| std::fs::write(&probe, touch.to_string()).unwrap(),
+            || {
+                rx.try_iter()
+                    .flatten()
+                    .any(|path: String| path.ends_with("changed-file.nns"))
+            },
+            "changed-paths watcher must deliver file names",
+        );
         watcher.stop();
-        assert!(saw_file, "changed-paths watcher must deliver file names");
     }
 }

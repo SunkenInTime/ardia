@@ -47,45 +47,46 @@ const { values } = parseArgs({
   },
 });
 
-if (values.help) {
-  console.log(HELP);
-  process.exit(0);
-}
-
-const env = process.env;
-const reader = clickhouse({ url: env.CLICKHOUSE_URL, user: env.CLICKHOUSE_USER, password: env.CLICKHOUSE_PASSWORD });
-if (!reader) {
-  console.error("error: set CLICKHOUSE_URL, CLICKHOUSE_USER and CLICKHOUSE_PASSWORD (the telemetry reader) (--help)");
-  process.exit(1);
-}
-const sandbox = clickhouse({
-  url: env.TRIAGE_CLICKHOUSE_URL || env.CLICKHOUSE_URL,
-  user: env.TRIAGE_CLICKHOUSE_USER || "sandbox",
-  password: env.TRIAGE_CLICKHOUSE_PASSWORD,
-});
-const log = (line) => console.error(line);
-const store = new SymbolStore({ cache: resolve(values.cache), repo: values.repo, token: env.GITHUB_TOKEN, mapDirs: values.maps.map((d) => resolve(d)), log });
-
-try {
-  const { rows, summary } = await run({
-    reader,
-    sandbox,
-    db: env.TRIAGE_CLICKHOUSE_DATABASE || "sandbox",
-    store,
-    days: Number(values.days),
-    dryRun: values["dry-run"],
-    log,
+async function main() {
+  const env = process.env;
+  const reader = clickhouse({ url: env.CLICKHOUSE_URL, user: env.CLICKHOUSE_USER, password: env.CLICKHOUSE_PASSWORD });
+  if (!reader) {
+    console.error("error: set CLICKHOUSE_URL, CLICKHOUSE_USER and CLICKHOUSE_PASSWORD (the telemetry reader) (--help)");
+    process.exitCode = 1;
+    return;
+  }
+  const sandbox = clickhouse({
+    url: env.TRIAGE_CLICKHOUSE_URL || env.CLICKHOUSE_URL,
+    user: env.TRIAGE_CLICKHOUSE_USER || "sandbox",
+    password: env.TRIAGE_CLICKHOUSE_PASSWORD,
   });
-  if (values["dry-run"]) for (const r of rows) console.log(`${r.image}\t${r.uuid}\t0x${r.offset.toString(16)}\t${r.source}\t${r.symbol ? `${r.symbol} + ${r.symbol_offset}` : ""}`);
-  const named = rows.filter((r) => r.symbol).length;
-  const report = [
-    `Named ${named} of ${rows.length} new frames${values["dry-run"] ? " (dry run, nothing written)" : ""}.`,
-    `By source: ${JSON.stringify(summary.bySource)}. By image: ${JSON.stringify(summary.byImage)}.`,
-    summary.buildsWithoutSymbols.length ? `Builds without symbols: ${summary.buildsWithoutSymbols.join(", ")}.` : "Every build had symbols.",
-  ].join("\n");
-  console.error(report);
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${report.replace(/\n/g, "\n\n")}\n`);
-} catch (error) {
-  console.error(`error: ${error.message}`);
-  process.exit(1);
+  const log = (line) => console.error(line);
+  const store = new SymbolStore({ cache: resolve(values.cache), repo: values.repo, token: env.GITHUB_TOKEN, mapDirs: values.maps.map((d) => resolve(d)), log });
+
+  try {
+    const { rows, summary } = await run({
+      reader,
+      sandbox,
+      db: env.TRIAGE_CLICKHOUSE_DATABASE || "sandbox",
+      store,
+      days: Number(values.days),
+      dryRun: values["dry-run"],
+      log,
+    });
+    if (values["dry-run"]) for (const r of rows) console.log(`${r.image}\t${r.uuid}\t0x${r.offset.toString(16)}\t${r.source}\t${r.symbol ? `${r.symbol} + ${r.symbol_offset}` : ""}`);
+    const named = rows.filter((r) => r.symbol).length;
+    const report = [
+      `Named ${named} of ${rows.length} new frames${values["dry-run"] ? " (dry run, nothing written)" : ""}.`,
+      `By source: ${JSON.stringify(summary.bySource)}. By image: ${JSON.stringify(summary.byImage)}.`,
+      summary.buildsWithoutSymbols.length ? `Builds without symbols: ${summary.buildsWithoutSymbols.join(", ")}.` : "Every build had symbols.",
+    ].join("\n");
+    console.error(report);
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${report.replace(/\n/g, "\n\n")}\n`);
+  } catch (error) {
+    console.error(`error: ${error.message}`);
+    process.exitCode = 1;
+  }
 }
+
+if (values.help) console.log(HELP);
+else await main();

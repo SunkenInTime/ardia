@@ -11,10 +11,20 @@ require(upgradeTarget in listOf(null, "dev", "store", "play")) { "Expected ardia
 val storeUpgrade = upgradeTarget == "store"
 val playStore = upgradeTarget == "play"
 val releaseTarget = storeUpgrade || playStore
-val nativePackage = when (upgradeTarget) {
-    "store", "play" -> "com.ardia.browser.android"
-    "dev" -> "com.ardia.browser.android.dev"
-    else -> "com.shivamhwp.ardiarust"
+val chromium = providers.gradleProperty("ardiaChromium").orNull?.let { file(it) }
+if (chromium != null) {
+    require(upgradeTarget == null && chromium.resolve("ArdiaChromium.aar").isFile())
+}
+val comparison = providers.gradleProperty("ardiaEngineComparison").orNull == "true"
+if (comparison) require(upgradeTarget == null)
+val nativePackage = when {
+    chromium != null -> "com.ardia.browser.chromium.preview"
+    comparison -> "com.ardia.browser.webview.preview"
+    else -> when (upgradeTarget) {
+        "store", "play" -> "com.ardia.browser.android"
+        "dev" -> "com.ardia.browser.android.dev"
+        else -> "com.shivamhwp.ardiarust"
+    }
 }
 val phoneShared = projectDir.resolve("../../../packages/phone")
 
@@ -369,6 +379,18 @@ android {
     compileSdk = 37
     ndkVersion = "29.0.14206865"
     val architectures = providers.gradleProperty("ardia.core.abis").orElse("arm64-v8a,x86_64").get().split(",")
+    sourceSets.getByName("main").kotlin.directories.add(if (chromium == null) "src/system/kotlin" else "src/chromium/kotlin")
+    if (comparison || chromium != null) {
+        sourceSets.getByName("androidTest").kotlin.directories.add("src/engineTest/kotlin")
+        defaultConfig.testInstrumentationRunner = "com.ardia.android.EngineComparison"
+        packaging.jniLibs.useLegacyPackaging = false
+    }
+    if (chromium != null) {
+        require(architectures == listOf(chromium.resolve("abi").readText().trim()))
+        sourceSets.getByName("androidTest").kotlin.directories.add("src/chromiumTest/kotlin")
+        defaultConfig.testInstrumentationRunner = "com.ardia.android.ChromiumSmoke"
+        androidResources.noCompress += listOf("pak", "bin", "dat")
+    }
     val phonon = providers.gradleProperty("ardiaPhononDir").orNull?.let { file(it) }
     if (releaseTarget) requireNotNull(phonon) { "Build Talk to Me with scripts/phonon/build-phonon-android first" }
     if (phonon != null) {
@@ -382,6 +404,10 @@ android {
     }
     defaultConfig {
         applicationId = nativePackage
+        if (chromium != null) {
+            ndk.abiFilters.add(architectures.single())
+            buildConfigField("String", "CHROMIUM_VERSION", "\"${chromium.resolve("version").readText().trim()}\"")
+        }
         val clientVariable = if (releaseTarget) "ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID" else "ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID"
         val client = providers.environmentVariable(clientVariable).orElse("").get()
         require(client.isEmpty() || client.matches(Regex("[0-9]+-[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com"))) {
@@ -464,6 +490,7 @@ tasks.withType<Test>().configureEach {
 }
 
 androidComponents {
+    beforeVariants(selector().withBuildType("release")) { if (comparison || chromium != null) it.enable = false }
     beforeVariants(selector().withBuildType("debug")) { variant ->
         if (releaseTarget) variant.enable = false
     }
@@ -477,6 +504,15 @@ androidComponents {
 }
 
 dependencies {
+    if (chromium != null) {
+        implementation(files(chromium.resolve("ArdiaChromium.aar")))
+        implementation("androidx.core:core:1.20.0")
+        implementation("androidx.core:core-animation:1.0.0")
+        implementation("androidx.documentfile:documentfile:1.1.0")
+        implementation("androidx.interpolator:interpolator:1.0.0")
+        implementation("androidx.recyclerview:recyclerview:1.4.0")
+        implementation("com.google.android.gms:play-services-location:21.4.0")
+    }
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.google.android.gms:play-services-auth:21.5.1")
     implementation("androidx.glance:glance-appwidget:1.2.0")

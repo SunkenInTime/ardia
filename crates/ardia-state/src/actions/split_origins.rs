@@ -524,6 +524,7 @@ impl Tx<'_> {
             Action::PinTabs { tabs, .. } | Action::DropPinnedRows { tabs, .. } => {
                 crate::tidy::with_split_rows(self.s, tabs)
             }
+            Action::MoveIntoFolder { tab, .. } => self.with_split_partners(vec![tab.clone()]),
             Action::CreateGroup { tabs, .. }
             | Action::GroupTabs { tabs, .. }
             | Action::AddToGroup { tabs, .. }

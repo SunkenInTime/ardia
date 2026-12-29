@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId};
 use ardia_state::pin_handoff::{
-    CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PictureRequest, PinHandoffs, SECOND_LOOK,
+    CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PictureRequest, PinHandoffs, RENEWAL_WAIT,
+    SECOND_LOOK,
 };
 use ardia_state::splits::SplitSide;
 use ardia_state::{Action, BrowserState, TabId, WindowId};
@@ -159,7 +160,7 @@ impl AppCoordinator {
                     let while_loading = holder.live.loading
                         || begun
                             .tab(request.holder.as_str())
-                            .is_some_and(|t| t.live.loading);
+                            .is_some_and(|t| t.live.loading || t.url != holder.url);
                     bridge.pin_handoffs.keep_frame(
                         &request.copy,
                         holder,
@@ -258,11 +259,14 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_pictured_page_event(&self, event: &EngineEvent) {
-        if let EngineEvent::LoadingChanged { tab, loading: true } = event {
-            let mut bridge = self.bridge.lock();
-            if let Some(holder) = bridge.tabs.by_right(tab).cloned() {
-                bridge.pin_handoffs.note_load_began(&holder);
-            }
+        let (tab, loads) = match event {
+            EngineEvent::LoadingChanged { tab, loading } => (tab, *loading),
+            EngineEvent::UrlChanged { tab, .. } => (tab, false),
+            _ => return,
+        };
+        let mut bridge = self.bridge.lock();
+        if let Some(holder) = bridge.tabs.by_right(tab).cloned() {
+            bridge.pin_handoffs.note_page_changed(&holder, loads);
         }
     }
 
@@ -289,6 +293,35 @@ impl AppCoordinator {
                     move |me| me.look_again(&first),
                 );
             }
+            self.take_missing_picture(request);
+        }
+        let waits = self.bridge.lock().pin_handoffs.new_waits(&state);
+        for wait in waits {
+            let due = wait.clone();
+            if !self.after_renewal_wait(move |me| me.renew_picture(&due)) {
+                self.bridge.lock().pin_handoffs.drop_wait(&wait);
+            }
+        }
+    }
+
+    fn after_renewal_wait(&self, over: impl FnOnce(&AppCoordinator) + Send + 'static) -> bool {
+        #[cfg(test)]
+        if crate::held_clock_tests::holds() {
+            let me = self.weak();
+            return crate::held_clock_tests::hold_unless_refused(RENEWAL_WAIT, move || {
+                if let Some(me) = me.upgrade() {
+                    over(&me);
+                }
+            });
+        }
+        let token = crate::counted::token();
+        self.later_under("ardia-pin-renewal", token, RENEWAL_WAIT, over)
+    }
+
+    fn renew_picture(&self, wait: &(TabId, u64)) {
+        let state = self.store.snapshot();
+        let request = self.bridge.lock().pin_handoffs.wait_over(&state, wait);
+        if let Some(request) = request {
             self.take_missing_picture(request);
         }
     }
@@ -319,6 +352,7 @@ impl AppCoordinator {
                 .picture_answered(&state, &request, picture);
             if kept {
                 me.signal.emit(HostTopics::PAGE);
+                me.wake();
             }
         });
     }
@@ -467,6 +501,9 @@ impl AppCoordinator {
 fn paint_wait() -> Duration {
     PAINT_DEADLINE.min(Duration::from_millis(34))
 }
+
+#[cfg(test)]
+mod renewal_tests;
 
 #[cfg(test)]
 mod tests {

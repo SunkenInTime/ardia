@@ -1,6 +1,5 @@
 package com.ardia.blocking
 
-
 enum class RequestType(internal val bit: Int) {
     DOCUMENT(1),
     SUBDOCUMENT(2),
@@ -283,9 +282,12 @@ object FilterParser {
             return true
         }
 
-        fun build() = ParsedFilterList(
-            id, converted, skipped, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, reasons, units, chars, scriptlets, regexOverBudget,
-        )
+        fun build(): ParsedFilterList {
+            for (rule in Preparser.listFixes(id, seenNetwork)) line(rule, 0, rule.length)
+            return ParsedFilterList(
+                id, converted, skipped, network, cosmetic, badfilters, documentAllows, elemhideAllows, genericHideAllows, reasons, units, chars, scriptlets, regexOverBudget,
+            )
+        }
     }
 
     internal fun hostsFileDomain(line: String): String? {

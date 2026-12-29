@@ -59,6 +59,7 @@ mod parked_pins;
 mod peek_link_tabs;
 mod pin_guard;
 mod pin_homes;
+mod pin_moves_keep_homes;
 mod pinned_blank_address;
 mod pinned_grouping;
 mod pinned_homes;

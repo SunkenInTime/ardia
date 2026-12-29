@@ -18,7 +18,11 @@ rule:
     - kind: scoped_identifier
       regex: '^(objc2\w*|block2|windows_sys|windows|x11rb|x11|xcb|wayland_client)::'
     - kind: attribute_item
-      regex: 'cfg\w*\(.*\b(target_os|windows|unix|target_family)\b'
+      regex: '^#\s*\[\s*cfg\w*\s*\('
+      has:
+        stopBy: end
+        kind: identifier
+        regex: '^(r#)?(target_os|windows|unix|target_family)$'
     - any:
         - kind: identifier
         - kind: type_identifier

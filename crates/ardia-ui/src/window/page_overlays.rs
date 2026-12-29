@@ -30,8 +30,9 @@ use crate::scale::px;
 use crate::window::agent_mark::agent_mark;
 use crate::window::chrome::Chrome;
 use crate::window::control_pill_hide::{HideReveal, hide_button};
-use crate::window::layout::{ChromeLayout, Rect};
+use crate::window::layout::{ChromeLayout, Rect, RoundEach};
 use crate::window::motion::{Curve, Motion};
+use crate::window::outside_drop::{OutsideDrop as _, opens_in_tab};
 use crate::window::place_at::PlaceAt;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,6 +79,7 @@ pub struct ProgramControl {
     pub runs: u64,
     pub caller: Option<ControlCaller>,
     pub hidden: bool,
+    pub off: bool,
 }
 
 pub fn control_line(caller: Option<&ControlCaller>) -> (String, String, String) {
@@ -593,8 +595,8 @@ pub fn takes_tab_drops<E: InteractiveElement>(
     let items_to = to.clone();
     let items_emit = c.emit.clone();
     element
-        .on_drop(crate::window::file_drop::window_drop(to, c.emit))
-        .on_drop(move |items: &gpui::ExternalItems, window, cx| {
+        .on_dropped_files(crate::window::file_drop::window_drop(to, c.emit))
+        .on_dropped_items(opens_in_tab, move |items, window, cx| {
             if !items.paths().is_empty() {
                 return crate::window::file_drop::open_dropped_files(
                     items.paths(),
@@ -772,7 +774,10 @@ impl ControlPresence {
         let appear = self.appear.get_or_insert(Motion::rest(0.0));
         let ran = self.seen_runs.is_some_and(|seen| seen != control.runs);
         self.seen_runs = Some(control.runs);
-        if control.connected || ran {
+        if control.off {
+            self.live = false;
+            self.hide_at = None;
+        } else if control.connected || ran {
             self.hide_at = (!control.connected).then_some(now + CONTROL_HOLD_TIMEOUT);
             self.live = true;
             let keep_caller = self
@@ -1217,14 +1222,9 @@ fn status_bubble(
         .into_any_element()
 }
 
-fn pane_corners(div: gpui::Div, c: &Chrome) -> gpui::Div {
-    let corner = px(c.layout.page_corner_radius());
-    let div = div.continuous_corners();
-    if c.layout.toolbar > 0.0 {
-        div.rounded_bl(corner).rounded_br(corner)
-    } else {
-        div.rounded(corner)
-    }
+fn pane_corners(div: gpui::Div, c: &Chrome, page: Rect) -> gpui::Div {
+    div.round_each(c.layout.corners_in_window(page))
+        .continuous_corners()
 }
 
 fn crashed_page(c: &Chrome, page: Rect, tab: &TabId, gone: PageGone) -> AnyElement {
@@ -1270,6 +1270,7 @@ fn crashed_page(c: &Chrome, page: Rect, tab: &TabId, gone: PageGone) -> AnyEleme
             .justify_center()
             .p(px(space::XXXL)),
         c,
+        page,
     )
     .debug_selector(move || selector.into())
     .child(
@@ -1568,6 +1569,7 @@ fn agent_edge(c: &Chrome, page: Rect) -> AnyElement {
                 .border(px(AGENT_EDGE))
                 .border_color(c.p.accent.opacity(ardia_theme::tokens::agent::RING_ALPHA)),
             c,
+            page,
         ))
         .child(edge_hole().top_0().left_0().w_full().h(px(AGENT_EDGE)))
         .child(edge_hole().bottom_0().left_0().w_full().h(px(AGENT_EDGE)))
@@ -2382,6 +2384,7 @@ mod tests {
                 title: Some("Settings QA".into()),
             }),
             hidden: false,
+            off: false,
         };
         assert_eq!(
             control_line(on.caller.as_ref()),
@@ -2452,6 +2455,46 @@ mod tests {
     }
 
     #[test]
+    fn turning_control_off_takes_the_pill_away_in_every_order() {
+        const STEPS: [&str; 5] = ["connects", "leaves", "runs", "turns off", "turns on"];
+        let at_once = Duration::from_millis(1);
+        for order in 0..STEPS.len().pow(5) {
+            let mut now = Instant::now();
+            let mut pill = ControlPresence::default();
+            let mut control = ProgramControl::default();
+            pill.sync(&control, false, now);
+            let mut left = order;
+            let mut path = Vec::new();
+            let mut unused_since_off = false;
+            for _ in 0..5 {
+                let step = STEPS[left % STEPS.len()];
+                left /= STEPS.len();
+                path.push(step);
+                match step {
+                    "connects" => control.connected = true,
+                    "leaves" => control.connected = false,
+                    "runs" => control.runs += 1,
+                    "turns off" => control.off = true,
+                    _ => control.off = false,
+                }
+                let used = !control.off && (control.connected || step == "runs");
+                unused_since_off = control.off || (unused_since_off && !used);
+                now += at_once;
+                pill.sync(&control, false, now);
+                let goes = pill.appear.is_some_and(|appear| appear.target() > 0.0);
+                if control.off {
+                    assert!(!pill.interactive() && !goes, "{path:?}: still there");
+                    assert!(pill.hide_at.is_none(), "{path:?}: waits to come back");
+                } else if used {
+                    assert!(pill.interactive() && goes, "{path:?}: not shown");
+                } else if unused_since_off {
+                    assert!(!pill.interactive(), "{path:?}: shown for an old run");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn dismissing_during_the_hold_ends_the_session() {
         let start = Instant::now();
         let mut pill = ControlPresence::default();
@@ -2480,6 +2523,7 @@ mod tests {
             paths: Vec::new(),
             urls: urls.iter().map(|u| (*u).to_owned()).collect(),
             text: text.map(str::to_owned),
+            links_left_out: false,
         };
         assert_eq!(
             dropped_entries(
@@ -2572,12 +2616,12 @@ mod tests {
     fn a_link_file_that_is_a_pipe_or_a_folder_is_refused_without_waiting() {
         let dir = scratch_dir("pipe-drop");
         let pipe = dir.join("Pipe.webloc");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&pipe)
-                .status()
-                .unwrap()
-                .success()
+        let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
         );
         let folder = dir.join("Folder.url");
         std::fs::create_dir(&folder).unwrap();

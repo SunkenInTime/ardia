@@ -10,7 +10,7 @@ use ardia_state::windows::Popover;
 use ardia_state::{Action, TabId};
 use base64::Engine as _;
 use futures::StreamExt as _;
-use gpui::{App, Context, Image, Window};
+use gpui::{AnyElement, App, Context, Image, Window};
 use serde::Serialize;
 
 use crate::msg::{MenuTarget, Msg};
@@ -82,11 +82,28 @@ pub struct Shown {
     menus: Rc<RefCell<Answers>>,
 }
 
+struct Waiting {
+    popover: Popover,
+    generation: u64,
+    over: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Native,
+    Waits,
+    BuiltIn,
+}
+
 const REOPEN_GUARD: Duration = Duration::from_millis(400);
+const LOAD_POLL: Duration = Duration::from_millis(10);
+const LOAD_POLLS: usize = 30;
 
 #[derive(Default)]
 pub struct NativePopovers {
     shown: Option<Shown>,
+    waiting: Option<Waiting>,
+    built_in: Option<Popover>,
     generation: u64,
     dismissed: Option<(Popover, Option<TabId>, Instant)>,
 }
@@ -94,6 +111,51 @@ pub struct NativePopovers {
 impl NativePopovers {
     pub fn is_open(&self) -> bool {
         self.shown.is_some()
+    }
+
+    fn turn(&mut self, popover: &Popover, ready: bool, wake: impl FnOnce(u64)) -> Turn {
+        if ready {
+            self.waiting = None;
+            return Turn::Native;
+        }
+        match &self.waiting {
+            Some(waiting) if waiting.over => {
+                self.waiting = None;
+                self.built_in = Some(popover.clone());
+                Turn::BuiltIn
+            }
+            Some(_) => Turn::Waits,
+            None => {
+                self.generation += 1;
+                self.waiting = Some(Waiting {
+                    popover: popover.clone(),
+                    generation: self.generation,
+                    over: false,
+                });
+                wake(self.generation);
+                Turn::Waits
+            }
+        }
+    }
+
+    fn forget_other(&mut self, popover: Option<&Popover>) {
+        if self.built_in.as_ref() != popover {
+            self.built_in = None;
+        }
+        self.waiting
+            .take_if(|waiting| Some(&waiting.popover) != popover);
+    }
+
+    fn waited(&mut self, generation: u64) -> bool {
+        let Some(waiting) = self
+            .waiting
+            .as_mut()
+            .filter(|waiting| waiting.generation == generation)
+        else {
+            return false;
+        };
+        waiting.over = true;
+        true
     }
 
     pub fn closed_by_user(&mut self, generation: u64, now: Instant) -> bool {
@@ -225,7 +287,7 @@ pub fn site_wanted(c: &Chrome, spec: &PanelSpec, anchor: Rect) -> Wanted {
                 id: action.id.to_owned(),
                 symbol: action.symbol,
                 title: action.title,
-                on: action.on,
+                on: action.on == Some(true),
             }
         })
         .collect();
@@ -312,6 +374,32 @@ pub struct Surface<'a> {
 pub(crate) struct Presentation<'a> {
     pub gpui: Option<&'a Popover>,
     pub immediate: Option<&'a Popover>,
+    waits: Option<&'a Popover>,
+}
+
+impl Presentation<'_> {
+    pub fn press_away(&self, c: &Chrome, enabled: bool) -> Option<AnyElement> {
+        (enabled && self.waits == Some(&Popover::Downloads))
+            .then(|| crate::popovers::downloads::press_away_while_waiting(c))
+    }
+}
+
+fn wake_once_loaded(c: &Chrome, generation: u64, window: &Window, cx: &App) {
+    let host = c.host.clone();
+    let emit = c.emit.clone();
+    window
+        .spawn(cx, async move |cx| {
+            for _ in 0..LOAD_POLLS {
+                cx.background_executor().timer(LOAD_POLL).await;
+                if host.prepare_native_popovers() || !host.native_popovers() {
+                    break;
+                }
+            }
+            let _ = cx.update(|window, cx| {
+                emit.send(Msg::NativePopoverWaited(generation), window, cx);
+            });
+        })
+        .detach();
 }
 
 pub(crate) fn present<'a>(
@@ -326,12 +414,19 @@ pub(crate) fn present<'a>(
         .shown
         .as_ref()
         .is_some_and(|shown| Some(&shown.popover) == popover);
-    let native = popover.filter(|kind| {
-        c.host.native_popovers() && fits(kind, c, window, cx) && c.host.prepare_native_popovers()
+    state.forget_other(popover);
+    let asked = popover.filter(|kind| {
+        state.built_in.is_none() && c.host.native_popovers() && fits(kind, c, window, cx)
     });
     let wait_for_owner =
-        matches!(native, Some(Popover::Downloads)) && !was_native && !window.is_window_active();
-    let wanted = match native.filter(|_| !wait_for_owner) {
+        matches!(asked, Some(Popover::Downloads)) && !was_native && !window.is_window_active();
+    let turn = asked.filter(|_| !wait_for_owner).map(|kind| {
+        state.turn(kind, c.host.prepare_native_popovers(), |generation| {
+            wake_once_loaded(c, generation, window, cx);
+        })
+    });
+    let waits = asked.filter(|_| turn == Some(Turn::Waits));
+    let wanted = match asked.filter(|_| turn == Some(Turn::Native)) {
         Some(Popover::SiteControls) => surface.tab.map(|tab| {
             crate::site::render::native_site_wanted(
                 c,
@@ -350,14 +445,21 @@ pub(crate) fn present<'a>(
         _ => None,
     };
     sync(state, c, wanted, window, cx);
-    let native = state.is_open() || wait_for_owner;
+    let native = state.is_open() || wait_for_owner || waits.is_some();
     Presentation {
         gpui: popover.filter(|_| !native),
         immediate: popover.filter(|_| native || was_native),
+        waits,
     }
 }
 
 impl BrowserWindowView {
+    pub(crate) fn native_popover_waited(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.native_popovers.waited(generation) {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn native_popover_closed(
         &mut self,
         generation: u64,

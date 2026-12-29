@@ -67,6 +67,26 @@ fn noop_poll(task: &mut LocalTask) -> Poll<()> {
     task.as_mut().poll(&mut context)
 }
 
+#[cfg(test)]
+pub(crate) struct ParkedFromHere<'a> {
+    app: &'a AppCoordinator,
+    earlier: Vec<LocalTask>,
+}
+
+#[cfg(test)]
+impl ParkedFromHere<'_> {
+    pub(crate) fn poll_earlier(&mut self) -> usize {
+        self.earlier.retain_mut(|task| noop_poll(task).is_pending());
+        self.earlier.len()
+    }
+
+    pub(crate) fn waiting(&self) -> usize {
+        self.app.poll_parked();
+        let side = self.app.side.get().expect("on the main thread");
+        side.borrow().parked.len()
+    }
+}
+
 impl AppCoordinator {
     pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
         *self.waker.lock() = Some(Arc::new(waker));
@@ -140,6 +160,15 @@ impl AppCoordinator {
         let left = still.len();
         side.borrow_mut().parked.extend(still);
         left
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parked_from_here(&self) -> ParkedFromHere<'_> {
+        let side = self.side.get().expect("on the main thread");
+        ParkedFromHere {
+            app: self,
+            earlier: std::mem::take(&mut side.borrow_mut().parked),
+        }
     }
 
     pub fn post(&self, job: impl FnOnce(&AppCoordinator) + Send + 'static) {
@@ -264,6 +293,7 @@ impl AppCoordinator {
             self.note_cli_active_tab_update(topics, update.revision);
         }
         if topics.intersects(Topics::SETTINGS) {
+            self.end_requests_on_newly_excluded_sites(update);
             self.post(|coordinator| coordinator.sync_control_server());
             let everywhere = update.state.settings.block_autoplay_everywhere;
             self.post(move |coordinator| {
@@ -396,6 +426,9 @@ impl AppCoordinator {
             self.wake();
         }
         let touched = std::mem::take(&mut *self.touched.lock());
+        if self.is_started() && !showing_windows && (report.rounds > 0 || !touched.is_empty()) {
+            self.offer_pages_to_other_devices();
+        }
         report.repaint = touched
             .iter()
             .filter(|(_, repaint)| **repaint)

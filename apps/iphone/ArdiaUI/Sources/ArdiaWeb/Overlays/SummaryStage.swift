@@ -11,7 +11,7 @@ public struct SummaryStage: View {
   let snapshot: UIImage?
   let look: SpaceLook
   let safeTop: CGFloat
-  let share: (String) -> Void
+  let share: (PageSummaryResult) -> Void
   let close: () -> Void
 
   @Environment(\.colorScheme) private var scheme
@@ -23,7 +23,7 @@ public struct SummaryStage: View {
   public init(
     phase: SummaryPhase, title: String, host: String, isPrivate: Bool,
     snapshot: UIImage? = nil, look: SpaceLook = SpaceLook(preset: .neutral), safeTop: CGFloat = 0,
-    share: @escaping (String) -> Void, close: @escaping () -> Void
+    share: @escaping (PageSummaryResult) -> Void, close: @escaping () -> Void
   ) {
     self.phase = phase
     self.title = title
@@ -307,22 +307,22 @@ public struct SummaryStage: View {
     .transition(.opacity.combined(with: .scale(scale: 0.9)))
   }
 
-  private var shareableText: String? {
-    if case .done(let result) = phase { result.sharedText(title: title) } else { nil }
+  private var finishedSummary: PageSummaryResult? {
+    if case .done(let result) = phase { result } else { nil }
   }
 
   private var footer: some View {
     GlassEffectContainer(spacing: Spacing.tight) {
       HStack(spacing: Spacing.tight) {
-        Button { if let text = shareableText { share(text) } } label: {
+        Button { if let finishedSummary { share(finishedSummary) } } label: {
           Image(systemName: "square.and.arrow.up")
             .textRole(.title).fontWeight(.regular)
             .frame(minWidth: HitTarget.control, minHeight: HitTarget.control)
         }
         .buttonStyle(.ardiaGlyphOnGlass)
         .clarityGlass(.regular.interactive(), in: .circle)
-        .opacity(shareableText == nil ? 0.3 : 1)
-        .disabled(shareableText == nil)
+        .opacity(finishedSummary == nil ? 0.3 : 1)
+        .disabled(finishedSummary == nil)
         .accessibilityLabel(String(localized: "Share Summary"))
         Button(action: close) {
           HStack(spacing: 6) {

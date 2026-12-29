@@ -13,6 +13,7 @@ import { deflateSync } from "node:zlib";
 import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFeatureChecks } from "../verify-packaged-features.mjs";
 import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
+import { endSoon } from "../lib/end-soon.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
 import { browserProcess, noBrowserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
 import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
@@ -2423,6 +2424,7 @@ export async function runSmoke(options) {
     const { tool, args } = recorderCommand({ ...spec, file, wfRecorder: options.wfRecorder, ffmpeg: options.ffmpeg });
     let spawned = null;
     try {
+      launching();
       await startRecorder({ tool, args, env, file, log: join(outRoot, RECORDER_LOG), startMs: options.recorderStartMs, stopMs: options.recorderStopMs, onSpawn: (handle) => {
         spawned = handle;
         recording.hold(handle);
@@ -2437,6 +2439,9 @@ export async function runSmoke(options) {
   const summaryPath = join(outRoot, "smoke-gpui.md");
   const resultsPath = join(outRoot, "results.json");
   let interrupted = false;
+  const launching = () => {
+    if (interrupted) throw new Error("stopped before the next launch");
+  };
   let tornDown = null;
   const teardown = () =>
     (tornDown ??= (async () => {
@@ -2503,7 +2508,7 @@ export async function runSmoke(options) {
     if (interrupted) return;
     interrupted = true;
     results.push(`FAIL  interrupted by ${signal}`);
-    teardown().finally(() => process.exit(128 + osConstants.signals[signal]));
+    teardown().finally(() => endSoon(128 + osConstants.signals[signal]));
   };
   const trackFamily = (watched) => {
     family = watched;
@@ -2545,6 +2550,7 @@ export async function runSmoke(options) {
         throw new Error(`'${layout.runtime}' has no ${SHARED_WAYLAND_LIBRARY}, so this engine can't run pages natively on Wayland`);
       }
       swayRuntime = mkdtempSync(join(tmpdir(), "ardia-sway-"));
+      launching();
       sway = await startSway(swayRuntime, {
         command: options.sway ?? "sway",
         swaymsg: options.swaymsg ?? "swaymsg",
@@ -2560,6 +2566,7 @@ export async function runSmoke(options) {
     }
 
     seedSession(dataDir);
+    launching();
     server = await startSmokeServer();
     if (sway || options.menu) probeDir = writeProbeExtension(mkdtempSync(join(tmpdir(), "ardia-smoke-probe-")));
 
@@ -2581,6 +2588,7 @@ export async function runSmoke(options) {
         debuggerPath: options.debugger,
       });
     const launchedAt = Date.now();
+    launching();
     proc = spawn(command, args, {
       cwd: layout.runtime,
       env,
@@ -2861,6 +2869,7 @@ export async function runSmoke(options) {
     if (info.handsOff && basename(info.chrome) === PACKAGED_BROWSER) {
       rmSync(join(dataDir, "Chromium", "SingletonSocket"), { force: true });
       const handOff = async (label, url) => {
+        launching();
         const launch = await runLaunch(layout.launcher, [...ardiaArgs, url], layout.runtime, env, 45_000);
         if (launch.code !== 0) throw new Error(`a ${label} exited ${launch.code ?? launch.signal}: ${launch.output.trim().slice(-600)}`);
         if (!launch.output.includes(HAND_OFF_MARKER)) throw new Error(`a ${label} never handed off: ${launch.output.trim().slice(-600)}`);
@@ -2881,6 +2890,7 @@ export async function runSmoke(options) {
       const thirdUrl = `${server.url}?third-launch`;
       const third = await handOff("third launch after the hand-off released the singleton", thirdUrl);
       results.push(`PASS  third launch after the hand-off released the singleton -> handed ${thirdUrl} to the running Ardia (${third.id}), exit 0`);
+      launching();
       const bare = await runLaunch(layout.launcher, ardiaArgs, layout.runtime, env, 45_000);
       if (bare.code !== 0 || !bare.output.includes(HAND_OFF_MARKER)) {
         throw new Error(`a launch without a link after the hand-off released the singleton exited ${bare.code ?? bare.signal}: ${bare.output.trim().slice(-600)}`);
@@ -2888,6 +2898,7 @@ export async function runSmoke(options) {
       if (exitInfo) throw new Error(`Ardia exited (code=${exitInfo.code}) after a launch without a link`);
       results.push("PASS  launch without a link after the hand-off released the singleton -> reported the running Ardia, exit 0");
       const headlessArgs = ["--headless=new", `--user-data-dir=${join(dataDir, "Chromium")}`, ...(options.noSandbox ? ["--no-sandbox"] : []), "about:blank"];
+      launching();
       const headless = await runLaunch(info.chrome, headlessArgs, layout.runtime, env, 45_000);
       if (headless.code !== PROFILE_IN_USE_EXIT || !PROFILE_IN_USE_LINE.test(headless.output)) {
         throw new Error(`a headless launch on the running Ardia's profile exited ${headless.code ?? headless.signal} instead of refusing it: ${headless.output.trim().slice(-600)}`);
@@ -2942,6 +2953,7 @@ export async function runSmoke(options) {
       if (skipped) results.push(`SKIP  launch work: ${skipped}`);
       else {
         if (family) await family.stop();
+        launching();
         const lines = await checkLaunchWork({ layout, dataDir, env: process.env, out: outRoot, noSandbox: options.noSandbox, onFamily: trackFamily });
         results.push(...lines);
         if (lines.some((line) => line.startsWith("FAIL"))) throw new Error("this launch does more work before its first window than scripts/linux/launch-work.json allows");
@@ -2987,7 +2999,8 @@ async function main() {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(`smoke-gpui.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
@@ -2996,8 +3009,7 @@ async function main() {
   try {
     await runSmoke({ ...options, launchWork: true });
   } catch (error) {
-    console.error(`smoke-gpui.mjs: ${error.message}`);
-    process.exit(1);
+    if (endSoon(1)) console.error(`smoke-gpui.mjs: ${error.message}`);
   }
 }
 

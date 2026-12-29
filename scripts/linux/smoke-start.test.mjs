@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -122,6 +122,16 @@ test("the package test opens its tab only after the first frame, however late th
   assert.equal(failure, null, text);
   assert.deepEqual(trace.slice(0, 7), ["hello", "status", "debug.windows", "debug.windows", "debug.windows", "debug.windows", "new_tab"]);
   assert.match(text, /PASS {2}first frame -> drawn/);
+});
+
+test("every Linux script that opens a tab waits for the first frame", () => {
+  const home = new URL("./", import.meta.url);
+  const programs = readdirSync(home, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(mjs|py|sh)$/.test(entry.name) && !/\.test\.mjs$|^test_|-fixtures\.mjs$/.test(entry.name))
+    .flatMap(({ name, parentPath }) => readFileSync(join(parentPath, name), "utf8").split(/<<["']PY["']\n/).map((text, part) => ({ name: `${name}#${part}`, text })))
+    .filter(({ text }) => /["']new_tab["']/.test(text));
+  assert.deepEqual(programs.map(({ name }) => name).sort(), ["crash-report-test.sh#1", "drm-check.mjs#0", "flatpak-install-test.sh#1", "flatpak-install-test.sh#2", "location-check.mjs#0", "smoke-gpui.mjs#0"]);
+  for (const { name, text } of programs) assert.match(text, /waitForFirstFrame\(|first_frame_drawn/, `${name} sends new_tab without waiting for the first frame`);
 });
 
 test("a stuck Ardia still fails: without a first frame no tab is asked for, and a late answer after it isn't forgiven", async (t) => {

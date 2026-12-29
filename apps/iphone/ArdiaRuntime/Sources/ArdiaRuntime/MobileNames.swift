@@ -50,3 +50,7 @@ nonisolated func mobileCoreVersion() -> String {
 nonisolated func mobileMarkdownLink(title: String, url: String) -> String {
   markdownLink(title: title, url: url)
 }
+
+nonisolated func mobileCleanLinkTitle(_ title: String, url: String) -> String {
+  cleanLinkTitle(title: title, url: url)
+}

@@ -1,6 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use ardia_state::WindowId;
 use ardia_state::platform::PlatformProfile;
 use futures::channel::oneshot;
 
@@ -132,6 +134,42 @@ impl PathPickers {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OpenFileAsks(Arc<parking_lot::Mutex<HashSet<Option<WindowId>>>>);
+
+impl OpenFileAsks {
+    pub(crate) fn ask(&self, window: Option<WindowId>) -> Option<OpenFileAsk> {
+        self.0.lock().insert(window.clone()).then(|| OpenFileAsk {
+            window,
+            asks: self.clone(),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct OpenFileAsk {
+    window: Option<WindowId>,
+    asks: OpenFileAsks,
+}
+
+impl OpenFileAsk {
+    pub fn window(&self) -> Option<&WindowId> {
+        self.window.as_ref()
+    }
+}
+
+impl PartialEq for OpenFileAsk {
+    fn eq(&self, other: &Self) -> bool {
+        self.window == other.window
+    }
+}
+
+impl Drop for OpenFileAsk {
+    fn drop(&mut self) {
+        self.asks.0.lock().remove(&self.window);
+    }
+}
+
 impl AppCoordinator {
     pub(crate) fn pending_path_picker(&self, id: u64) -> bool {
         self.bridge.lock().path_pickers.is_waiting(id)
@@ -152,6 +190,22 @@ pub(crate) mod slow_file_tests;
 mod tests {
     use super::*;
     use futures::executor::block_on;
+
+    #[test]
+    fn a_window_asks_for_files_to_open_once_until_its_answer() {
+        let asks = OpenFileAsks::default();
+        let (one, other) = (Some(WindowId::new("one")), Some(WindowId::new("other")));
+        let first = asks.ask(one.clone()).expect("nothing is open yet");
+        assert!(asks.ask(one.clone()).is_none(), "its dialog is still open");
+        let elsewhere = asks.ask(other.clone()).expect("another window may ask");
+        let nowhere = asks.ask(None).expect("so may the app without one");
+        assert!(asks.ask(None).is_none());
+        drop(first);
+        assert!(asks.ask(other).is_none(), "an answer frees only its window");
+        let again = asks.ask(one).expect("it was answered");
+        drop((elsewhere, nowhere, again));
+        assert!(asks.0.lock().is_empty());
+    }
 
     #[test]
     fn each_request_asks_the_platform_for_one_path_of_its_kind() {

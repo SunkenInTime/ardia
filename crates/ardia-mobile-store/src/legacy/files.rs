@@ -98,16 +98,16 @@ pub(super) fn write_settled_shares(scratch: &Path, ids: &[String]) -> StoreResul
     write_durably(&scratch.join(SETTLED_SHARES), &json)
 }
 
-pub(super) fn read_settled_shares(scratch: &Path) -> Vec<String> {
+pub(super) fn read_settled_shares(scratch: &Path) -> StoreResult<Vec<String>> {
     let file = scratch.join(SETTLED_SHARES);
-    if !matches!(entry(&file), Ok(Entry::File)) {
-        return Vec::new();
+    if !matches!(entry(&file)?, Entry::File) {
+        return Ok(Vec::new());
     }
-    fs::read(&file)
-        .ok()
-        .filter(|bytes| bytes.len() <= 1024 * 1024)
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    let bytes = fs::read(&file)?;
+    if bytes.len() > 1024 * 1024 {
+        return Ok(Vec::new());
+    }
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
 fn since_epoch(time: SystemTime) -> Option<u128> {

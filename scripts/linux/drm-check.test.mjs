@@ -11,7 +11,7 @@ function makeTempDir(t) {
   return dir;
 }
 
-function fakeApp({ installs = true, plays = true } = {}) {
+function fakeApp({ installs = true, plays = true, frames = ["drawn"] } = {}) {
   return `#!/usr/bin/env node
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -31,6 +31,7 @@ if (${installs} && process.argv.includes(${JSON.stringify(FETCH_SWITCH)})) {
   }, 300);
 }
 const tabs = [];
+const frames = ${JSON.stringify(frames)};
 const server = net.createServer((socket) => {
   let buf = "";
   socket.setEncoding("utf8");
@@ -40,10 +41,15 @@ const server = net.createServer((socket) => {
     while (nl >= 0) {
       const req = JSON.parse(buf.slice(0, nl));
       buf = buf.slice(nl + 1);
+      appendFileSync(process.argv[1] + ".methods", req.method + "\\n");
       const reply = (result) => socket.write(JSON.stringify({ id: req.id, result }) + "\\n");
       if (req.method === "hello") reply({ app: "Ardia", version: "0.2.51-nightly.2", protocol: 4 });
       else if (req.method === "status") reply({ started: true, windows: 1 });
-      else if (req.method === "new_tab") {
+      else if (req.method === "debug.windows") {
+        const frame = frames.length > 1 ? frames.shift() : frames[0];
+        if (frame === "unanswered") socket.write(JSON.stringify({ id: req.id, error: { code: "failed", message: "Ardia didn't answer in time; the request may still run." } }) + "\\n");
+        else reply({ windows: [{ category: "main", first_frame_drawn: frame === "drawn" }] });
+      } else if (req.method === "new_tab") {
         const tab = { id: "tab-1", url: req.params.url, title: "", loading: true };
         tabs.push(tab);
         http.get(req.params.url, (res) => {
@@ -148,6 +154,16 @@ test("the check waits for the CDM with component updates on, restarts, and passe
   assert.match(report, /PASS  quit -> exited cleanly with code 0/);
   assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, true);
   assert.ok(existsSync(join(out, "fetch.stderr.log")) && existsSync(join(out, "play.stderr.log")));
+});
+
+test("the restarted Ardia is asked for the Widevine tab only after its first frame, however late that is", async (t) => {
+  const dir = makeTempDir(t);
+  const { app } = fakeInstall(dir, { frames: ["unanswered", "undrawn", "drawn"] });
+  const { results } = await runCheck(checkOptions(app, join(dir, "out")));
+  const asked = readFileSync(join(app, "lib/ardia/chrome.methods"), "utf8").trim().split("\n");
+  const second = asked.slice(asked.indexOf("quit") + 1);
+  assert.deepEqual(second.slice(0, 6), ["hello", "status", "debug.windows", "debug.windows", "debug.windows", "new_tab"]);
+  assert.ok(results.some((line) => line.startsWith("PASS  first frame -> drawn")));
 });
 
 test("the Debian package check extracts the launcher and runs both Widevine launches", async (t) => {

@@ -43,12 +43,13 @@ nonisolated public struct ThemeDrawing: Hashable, Sendable {
 
 public enum ThemeTextures {
   public static var tile: (String) -> [UInt8]? = { _ in nil }
-  static let side = 128
   static var images: [String: CGImage] = [:]
 
   static func image(_ texture: String) -> CGImage? {
     if let cached = images[texture] { return cached }
-    guard let alpha = tile(texture), alpha.count == side * side else { return nil }
+    guard let alpha = tile(texture) else { return nil }
+    let side = Int(Double(alpha.count).squareRoot())
+    guard side > 0, side * side == alpha.count else { return nil }
     var bytes = [UInt8](repeating: 0, count: side * side * 4)
     for index in 0..<(side * side) { bytes[index * 4 + 3] = alpha[index] }
     guard let provider = CGDataProvider(data: Data(bytes) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB),

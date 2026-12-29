@@ -17,6 +17,9 @@ indexmap = { version = "2", features = ["serde"] }
 parking_lot.workspace = true
 thiserror.workspace = true
 
+[features]
+test-hooks = []
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

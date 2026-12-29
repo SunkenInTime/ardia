@@ -7,6 +7,7 @@ use ardia_engine::engine_api::*;
 use super::note;
 
 pub(super) const SURFACE_KIND: u32 = ARDIA_ENGINE_SURFACE_X11;
+pub(super) const ASKS_BEFORE_ITS_QUITS: bool = true;
 pub(super) const WATCH_FD: Option<WatchFdFn> = Some(watch_fd);
 pub(super) const UNWATCH_FD: Option<UnwatchFdFn> = Some(unwatch_fd);
 pub(super) const DISPLAY: Option<DisplayFn> = Some(display);

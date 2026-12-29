@@ -49,6 +49,7 @@
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/zoom/zoom_controller.h"
 #include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/media_player_id.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/page.h"
@@ -61,6 +62,13 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
+
+namespace content {
+void ArdiaControlMediaPlayer(WebContents* contents,
+                             const MediaPlayerId& id,
+                             std::optional<double> volume,
+                             std::optional<double> rate);
+}
 
 namespace ardia::desktop {
 
@@ -738,6 +746,24 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
   return false;
 }
 
+bool ControlHeardPlayer(content::WebContents* contents,
+                        const desktop_media::DesktopMediaCommandPlan& plan) {
+  const DesktopTabObserver* tab = DesktopTabObserver::FromWebContents(contents);
+  const std::optional<content::MediaPlayerId> player =
+      tab ? tab->heard_player() : std::nullopt;
+  if (!player) {
+    return false;
+  }
+  if (plan.operation == desktop_media::DesktopMediaCommandOp::kVolume) {
+    content::ArdiaControlMediaPlayer(contents, *player, plan.seconds,
+                                     std::nullopt);
+  } else {
+    content::ArdiaControlMediaPlayer(contents, *player, std::nullopt,
+                                     plan.seconds);
+  }
+  return true;
+}
+
 bool TryHandleDesktopMediaCommand(content::WebContents* contents,
                                   std::string_view action,
                                   std::optional<double> seconds) {
@@ -761,7 +787,7 @@ bool TryHandleDesktopMediaCommand(content::WebContents* contents,
   }
   if (plan->operation == desktop_media::DesktopMediaCommandOp::kRate ||
       plan->operation == desktop_media::DesktopMediaCommandOp::kVolume) {
-    return false;
+    return ControlHeardPlayer(contents, *plan);
   }
   if (session && session_active) {
     using SuspendType = media_session::mojom::MediaSession::SuspendType;

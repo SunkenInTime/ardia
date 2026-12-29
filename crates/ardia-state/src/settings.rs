@@ -484,6 +484,7 @@ settings! {
     container_indicator: "containerIndicator" => ContainerIndicator = ContainerIndicator::Tint, any, true;
     page_frame: "pageFrame" => f64 = f64::from(PAGE_FRAME_DEFAULT), page_frame, true;
     borderless_mode: "borderlessMode" => bool = false, any, true;
+    rounded_corners: "roundedCorners" => bool = false, any, true;
     tab_corner_radius: "tabCornerRadius" => Option<f64> = None, tab_corners, true;
     minimalism_mode: "minimalismMode" => bool = false, any, true;
     minimalism_pinned_icons: "minimalismPinnedIcons" => MinimalismPinnedIcons = MinimalismPinnedIcons::Letters, any, true;
@@ -685,6 +686,14 @@ impl Settings {
             .clamp(f64::from(PAGE_FRAME_MIN), f64::from(PAGE_FRAME_MAX)) as u8
     }
 
+    pub fn frameless(&self) -> bool {
+        self.borderless_mode || self.page_frame <= 0.0
+    }
+
+    pub fn rounds_frameless_cards(&self, minimalism: bool) -> bool {
+        self.rounded_corners && (minimalism || self.frameless())
+    }
+
     pub fn frame_rules(&self, full_screen: bool, tabs_hidden: bool) -> FrameRules {
         FrameRules {
             menu_bar_shown: false,
@@ -842,7 +851,7 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 165);
+        assert_eq!(SETTINGS.len(), 166);
         assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 19);
     }
 

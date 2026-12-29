@@ -144,6 +144,7 @@ pub(super) fn shoot_the_control_pill() {
                         title: None,
                     }),
                     hidden: false,
+                    off: false,
                 });
             });
         });

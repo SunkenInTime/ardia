@@ -191,10 +191,6 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
   if (_contents->WasDiscarded()) {
     return @[];
   }
-  NSMutableArray<NSNumber*>* vetoes = [NSMutableArray array];
-  for (ardiacore::DiscardVeto veto : ardiacore::DiscardVetoesFor(_contents)) {
-    [vetoes addObject:@(static_cast<int>(veto))];
-  }
   if (!PerformanceManager::IsAvailable()) {
     return unavailable;
   }
@@ -202,6 +198,11 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
       PerformanceManager::GetPrimaryPageNodeForWebContents(_contents);
   if (!page) {
     return unavailable;
+  }
+  NSMutableArray<NSNumber*>* vetoes = [NSMutableArray array];
+  for (ardiacore::DiscardVeto veto :
+       ardiacore::DiscardVetoesFor(_contents, page.get())) {
+    [vetoes addObject:@(static_cast<int>(veto))];
   }
   performance_manager::Graph* graph = page->GetGraph();
   auto* eligibility = policies::DiscardEligibilityPolicy::GetFromGraph(graph);
@@ -511,6 +512,14 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
   }
   return !(bridge && bridge->closing_after_unload()) &&
          _contents->NeedToFireBeforeUnload();
+}
+
+- (void)endSilentPageForDocument:(int)document {
+  if (_contents) {
+    if (auto* bridge = ardiacore::TabBridge::FromWebContents(_contents)) {
+      bridge->EndSilentPage(document);
+    }
+  }
 }
 
 - (void)askBeforeLeaving:(void (^)(BOOL leave))answer {

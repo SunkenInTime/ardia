@@ -113,8 +113,30 @@ fn target(mtm: MainThreadMarker) -> Retained<MenuChoice> {
     })
 }
 
+const DRAWN_SYMBOL_SIDE: f64 = 16.0;
+const DRAWN_SYMBOL_SCALE: u32 = 3;
+
 fn symbol(name: &str) -> Option<Retained<NSImage>> {
+    if name.starts_with("ardia.") {
+        return drawn_symbol(name);
+    }
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
+}
+
+fn drawn_symbol(name: &str) -> Option<Retained<NSImage>> {
+    let glyph = ardia_ui::primitives::icons::Icon::from_symbol(name)?;
+    let pixels = ardia_ui::primitives::favicon::svg_raster(
+        glyph.svg().as_bytes(),
+        DRAWN_SYMBOL_SIDE as u32 * DRAWN_SYMBOL_SCALE,
+    )?;
+    let drawn = premultiplied_image(pixels)?;
+    let image = NSImage::initWithCGImage_size(
+        NSImage::alloc(),
+        &drawn,
+        NSSize::new(DRAWN_SYMBOL_SIDE, DRAWN_SYMBOL_SIDE),
+    );
+    image.setTemplate(true);
+    Some(image)
 }
 
 pub(crate) fn premultiplied_image(mut pixels: image::RgbaImage) -> Option<CFRetained<CGImage>> {
@@ -301,6 +323,14 @@ fn a_cold_logo_falls_back_to_its_symbol_instead_of_decoding_on_the_menu_thread()
         decoded_logo(item.image.as_deref().expect("logo")),
         PreparedImage::Pending
     ));
+}
+
+#[test]
+fn a_menu_draws_ardias_own_glyph_as_a_template() {
+    let item = NativeMenuItem::new("incognito", "Incognito Window", "ardia.eyes");
+    let image = menu_image(&item).expect("the bundled glyph");
+    assert_eq!(image.size(), NSSize::new(16., 16.));
+    assert!(image.isTemplate());
 }
 
 fn build(

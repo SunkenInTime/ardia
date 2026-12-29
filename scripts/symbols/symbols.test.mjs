@@ -725,3 +725,10 @@ test("a run that only learned which archives lack a build still saves what it le
   for (const text of [condition, save]) assert.deepEqual(text.match(/hashFiles\('[^']*'\)/g), ["hashFiles('dist/frame-symbols/maps/*')"]);
   assert.match(readFileSync(new URL("./releases.mjs", import.meta.url), "utf8"), /join\(this\.cache, "maps", `\$\{tag\}--\$\{archive\}\.ids`\)/);
 });
+
+test("a refused symbol download whose body stays open is let go, so it can't keep the job waiting (#19083)", async () => {
+  let letGo = 0;
+  const store = new SymbolStore({ cache: join(scratch, "refused"), repo: "ardia-browser/ardia", fetch: async () => new Response(new ReadableStream({ cancel: () => void letGo++ }), { status: 404 }) });
+  await assert.rejects(store.get("https://example.invalid/a"), /HTTP 404/);
+  assert.equal(letGo, 1);
+});

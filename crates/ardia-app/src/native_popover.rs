@@ -26,7 +26,7 @@ pub fn prepare() -> bool {
 #[cfg(popover_shim)]
 mod swift {
     use std::ffi::{CStr, CString, c_char, c_void};
-    use std::sync::OnceLock;
+    use std::sync::{Once, OnceLock};
 
     use ardia_ui::native_popover::PopoverEvent;
     use futures::channel::mpsc;
@@ -84,16 +84,37 @@ mod swift {
         }
     }
 
-    fn api() -> Option<&'static Api> {
-        API.get_or_init(open).as_ref()
+    fn load_in_background() {
+        static ASKED: Once = Once::new();
+        ASKED.call_once(|| {
+            let started = ardia_telemetry::counted::thread_under(
+                "ardia-popovers-load",
+                ardia_telemetry::counted::token(),
+                || {
+                    API.get_or_init(open);
+                },
+            );
+            if let Err(problem) = started {
+                log::warn!(
+                    "[popovers] couldn't load the native popovers in the background: {problem}"
+                );
+                let _ = API.set(None);
+            }
+        });
     }
 
     fn loaded() -> Option<&'static Api> {
         API.get().and_then(Option::as_ref)
     }
 
+    fn wait_until_loaded() -> Option<&'static Api> {
+        load_in_background();
+        API.wait().as_ref()
+    }
+
     pub(super) fn prepare() -> bool {
-        api().is_some()
+        load_in_background();
+        loaded().is_some()
     }
 
     pub(super) fn available() -> bool {
@@ -162,7 +183,7 @@ mod swift {
     }
 
     pub fn show(json: &str) -> Option<mpsc::UnboundedReceiver<PopoverEvent>> {
-        let api = api()?;
+        let api = loaded()?;
         let (sender, receiver) = mpsc::unbounded();
         let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
         unsafe { (api.show)(c_text(json).as_ptr(), context, verify_download, event) };
@@ -182,14 +203,14 @@ mod swift {
     }
 
     pub fn downloads_size(json: &str) -> Option<(f64, f64)> {
-        let api = api()?;
+        let api = wait_until_loaded()?;
         let (mut width, mut height) = (0.0, 0.0);
         unsafe { (api.size)(c_text(json).as_ptr(), &mut width, &mut height) };
         Some((width, height))
     }
 
     pub fn downloads_open_work() -> Option<super::OpenWork> {
-        let api = api()?;
+        let api = wait_until_loaded()?;
         let (mut icons, mut rows) = (0, 0);
         unsafe { (api.work)(&mut icons, &mut rows) };
         Some(super::OpenWork {

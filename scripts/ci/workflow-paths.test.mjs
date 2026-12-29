@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -14,6 +15,7 @@ import { globToRegExp, readRootTestGlobs } from "./select-root-tests.mjs";
 import { SUITES } from "./linux-fixture-scope.mjs";
 import { changeFilters, embeddedInputs, globPattern, matched, REPO, tracked, triggerPaths, workflow } from "./workflow-embeds.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -753,7 +755,15 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(macos.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, "-C link-arg=-Wl,-no_deduplicate");
   const gpuiJobs = YAML.parse(workflow("gpui.yml")).jobs;
   const windows = gpuiJobs["windows-build"];
-  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE");
+  assert.equal(windows.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS, "-C link-arg=/DEBUG:NONE -C link-arg=/DEBUG:SYMTAB");
+  assert.doesNotMatch(JSON.stringify(windows.steps), /crash-dumps|\.dmp/, "a crash dump holds the whole environment, and anyone can download an artifact");
+  const uploads = windows.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@")).flatMap((step) => step.with.path.trim().split("\n"));
+  assert.ok(uploads.length > 0);
+  const cannotHoldDumps = (path) => /^\$\{\{ runner\.temp \}\}\/gpui-(?!crash)[\w.-]+$/.test(path.trim().replace(/\$\{\{ steps\.[\w.-]+ \}\}/g, "x"));
+  for (const path of uploads) assert.ok(cannotHoldDumps(path), `${path} could include a crash dump`);
+  for (const path of ["", "/", "/*", "/gpui-*", "/gpui-crash-dumps-x", "/gpui-x/..", "/gpui-x/../gpui-crash-dumps-x", "/gpui-[c]rash-dumps-x", "/gpui-${{ env.X }}"]) {
+    assert.ok(!cannotHoldDumps("${{ runner.temp }}" + path), path);
+  }
   assert.equal(windows.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
   assert.equal(windows.env.CARGO_PROFILE_DEV_CODEGEN_UNITS, "128");
   assert.equal(gpuiJobs.linux.env.CARGO_PROFILE_DEV_OPT_LEVEL, "0");
@@ -1159,12 +1169,11 @@ test("Linux readers overlap unmount with upload and propagate the worker result"
     writeFileSync(join(dir, "findmnt"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(dir, "sudo"), `#!/bin/bash
 echo "$@" >> "$RUNNER_TEMP/calls"
-until [[ -f "$RUNNER_TEMP/upload" || $SECONDS -ge 5 ]]; do sleep 0.05; done
-[[ -f "$RUNNER_TEMP/upload" ]] || exit 1
+until [[ -f "$RUNNER_TEMP/upload" ]]; do [[ -d "$RUNNER_TEMP" ]] || exit 1; sleep 0.05; done
 exit ${code}
 `, { mode: 0o755 });
     const result = spawnSync("bash", ["--norc", "-ec", [steps[start].run, 'touch "$RUNNER_TEMP/upload"', steps.at(-1).run].join("\n")], {
-      cwd: REPO, encoding: "utf8", timeout: 10000,
+      cwd: REPO, encoding: "utf8", timeout: STUCK,
       env: { PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: dir, CARGO_TARGET_DIR: join(dir, "target") },
     });
     assert.equal(result.status, code, result.stdout + result.stderr);
@@ -2065,7 +2074,7 @@ test("Mac release checkouts omit unrelated media and skip release videos before 
     ...cargoWorkspaces(tracked()).find(({ manifest }) => manifest === "Cargo.toml").members.flatMap((dir) => [
       dir + "/Cargo.toml", ...explicitCargoTargets(dir, paths).map(({ entry }) => entry),
     ]),
-    ".github/release/mac-setup.sh", ".github/actions/rust-env/toolchain.sh",
+    ".github/release/mac-setup.sh", ".github/release/macos-cargo-copy.sh", ".github/actions/rust-env/toolchain.sh",
     "scripts/build-gpui-macos.sh", "scripts/lib/releases.sh", "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh",
     "scripts/lib/engine-symbols-published.sh", "scripts/engine/ci/release-eligible.sh",
     "scripts/ci/rustup.sh", "scripts/ci/xcode-cache-build.sh", "scripts/ci/metal-inputs.py",
@@ -2131,10 +2140,10 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     const rust = steps.findIndex((s) => s.run?.includes("start_rustup"));
     assert.ok(index("cargo-inputs") >= 0 && index("cargo-inputs") < start && start < index("rustup-cache"));
     assert.ok(index("rustup-cache") < rust && rust < index("gpui-cache"));
-    assert.ok(start < index("gpui-cache") && index("gpui-cache") + 1 === index("metal") && index("metal") < setup);
+    assert.ok(start < index("gpui-cache") && index("gpui-cache") + 1 === index("gpui-cache-copy") && index("gpui-cache-copy") + 1 === index("metal") && index("metal") < setup);
     assert.equal(steps.filter((s) => s.run?.includes("metal-toolchain.sh")).length, 1);
     const metal = steps[index("metal")];
-    assert.equal(metal.env.MATCHED, "${{ steps.gpui-cache.outputs.cache-matched-key }}");
+    assert.equal(metal.env.MATCHED, "${{ steps.gpui-cache.outputs.cache-matched-key || steps.gpui-cache-copy.outputs.restored }}");
     assert.equal(metal.env.XCODE, "${{ steps.xcode.outputs.build }}");
     assert.match(metal.run, /-n "\$MATCHED" && -x scripts\/ci\/metal-fallback\/xcrun/);
     assert.match(metal.run, /start_bg metal scripts\/ci\/metal-toolchain.sh/);
@@ -2180,11 +2189,12 @@ test("Mac release builds overlap engine and Metal setup and join both before arc
     assert.match(prepare.run, /rm -rf "\$GPUI_TARGET_DIR\/gpui-ubo\/ubo"/);
     assert.match(prepare.run, /find "\$GPUI_TARGET_DIR" -maxdepth 6 -type d \\\( -name deps -o -name \.fingerprint -o -name 'gpui-\*' \\\) -prune/);
     assert.match(prepare.run, /find "\$GPUI_TARGET_DIR" -type d \\\( -name \.fingerprint -o -name 'gpui-\*' \\\) -prune -o -type f \\\( -name '\*\.d' -o -name '\*\.rcgu\.o' \\\) -exec rm -f \{\} \+/);
-    assert.equal(prepare.if, steps[index("save-gpui-cache")].if);
+    assert.equal(prepare.if, steps[index("save-gpui-cache")].if.replace("steps.gpui-cache.outputs.cache-hit != 'true'", "(steps.gpui-cache.outputs.cache-hit != 'true' || steps.cargo-copy-fresh.outputs.upload == 'true')"));
+    assert.ok(verify < index("cargo-copy-fresh") && index("cargo-copy-fresh") + 1 === index("prepare-cache"));
     assert.match(steps[index("enable-fast-zstd")].run, /exec zstd -T0 -1 "\$@"/);
     assert.equal(steps[index("restore-default-zstd")].if, "always()");
     assert.match(steps[index("restore-default-zstd")].run, /rm -f "\$RUNNER_TEMP\/gpui-release-zstd\/zstdmt"/);
-    assert.match(prepare.if, /success\(\).*steps.gpui-cache.outputs.cache-hit != 'true'/);
+    assert.match(steps[index("save-gpui-cache")].if, /success\(\).*steps.gpui-cache.outputs.cache-hit != 'true' \}\}$/);
     assert.equal(prepare.env.XCODE, metal.env.XCODE);
     for (const [step, command] of [[metal, "cached"], [prepare, "record"]]) {
       assert.ok(step.run.includes('metal-inputs.py ' + command + ' "$GPUI_TARGET_DIR/gpui-metal-inputs.sha256" --root "$GPUI_TREE" --profile "$METAL_PROFILE"'));
@@ -2264,7 +2274,7 @@ test("Linux binary uploads join the writer and propagate record, prune and timeo
   const stub = join(dir, "python3");
   writeFileSync(stub, '#!/bin/sh\necho "$3"\nif [ "$3" = record ]; then exit "$RECORD"; fi\nexit "$PRUNE"\n', { mode: 0o755 });
   const run = (command, env = {}) => spawnSync("bash", ["-euc", command], {
-    encoding: "utf8", timeout: 5000, cwd: dir,
+    encoding: "utf8", timeout: STUCK, cwd: dir,
     env: { ...process.env, PATH: dir + ":" + process.env.PATH, STICKY_ROOT: dir, GITHUB_SHA: "head", GITHUB_OUTPUT: output, RUNNER_TEMP: dir, work, ...env },
   });
   assert.equal(run(start, { STICKY_WRITER: "skipped" }).status, 0);
@@ -2485,7 +2495,7 @@ test("Native release checks start on each completed format and keep the release 
     writeFileSync(join(dir, "chrome"), "ArdiaAppStart ardia-shared-wayland-display");
     writeFileSync(join(dir, "libwayland-client.so.0"), "");
     const result = spawnSync("bash", ["-c", fixture + run], {
-      cwd: dir, encoding: "utf8", timeout: 10000,
+      cwd: dir, encoding: "utf8", timeout: STUCK,
       env: { ...process.env, LANE: lane, CPU: cpu, VERSION: "1.0.0", GITHUB_SHA: "sha", ENGINE_DIR: dir, RUNNER_TEMP: dir,
         GITHUB_RUN_ID: "42", GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_OUTPUT: join(dir, "output"), FLATHUB_LINT: "lint",
         FAIL: fail, ORDER: order, EXPECTED: expected },
@@ -2612,7 +2622,7 @@ test("Missing Linux release tool status blocks native packaging but only drops F
     writeFileSync(join(dir, "apt-release.log"), "installing");
     const result = spawnSync("bash", ["-ec", `sleep() { SECONDS=1000; }\n${wait.run}`], {
       env: { ...process.env, ...wait.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output },
-      timeout: 5000,
+      timeout: STUCK,
     });
     assert.equal(result.status, kind === "flatpak" ? 0 : 1);
     assert.equal(readFileSync(output, "utf8"), "");
@@ -2765,8 +2775,7 @@ test("Linux verifies each recorded display independently and keeps both failure 
           if [[ "$*" == *AppImage* ]]; then
             return 44
           fi
-          until [[ -f "$RUNNER_TEMP/location-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-          test -f "$RUNNER_TEMP/location-started" || return 48
+          until [[ -f "$RUNNER_TEMP/location-started" ]]; do [[ -d "$RUNNER_TEMP" ]] || return 48; sleep 0.01; done
           return 43
         fi
         if [[ "$*" == *location-check* ]]; then
@@ -2774,15 +2783,14 @@ test("Linux verifies each recorded display independently and keeps both failure 
           [[ "$HOME $XDG_RUNTIME_DIR" == "$RUNNER_TEMP/location-home $RUNNER_TEMP/location-runtime" ]] || return 47
           return 46
         fi
-        until [[ -f "$RUNNER_TEMP/reauth-started" || $SECONDS -ge 4 ]]; do sleep 0.01; done
-        test -f "$RUNNER_TEMP/reauth-started" || return 45
+        until [[ -f "$RUNNER_TEMP/reauth-started" ]]; do [[ -d "$RUNNER_TEMP" ]] || return 45; sleep 0.01; done
         echo "$HOME $XDG_RUNTIME_DIR $*"
         if [[ "$*" == *--wayland* ]]; then return 42; fi
         return 41
       }
     `;
     const result = spawnSync("bash", ["-c", mock + smoke.run], {
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: STUCK,
       env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "test", CPU: "x64",
         CHECKS: "smoke reauth", SMOKE_DISPLAY: display, HAS_LOADER: "true", HAS_WAYLAND: "true", ENGINE_EXACT: "true", DRM_CHECK: "false" },
     });
@@ -2808,7 +2816,7 @@ test("Linux verifies each recorded display independently and keeps both failure 
     }
   `;
   const skipped = spawnSync("bash", ["-c", skipMock + smoke.run], {
-    encoding: "utf8", timeout: 10000,
+    encoding: "utf8", timeout: STUCK,
     env: { ...process.env, RUNNER_TEMP: skippedDir, GITHUB_STEP_SUMMARY: skippedSummary, VERSION: "test", CPU: "x64",
       CHECKS: "smoke reauth", SMOKE_DISPLAY: "Wayland", HAS_LOADER: "true", HAS_WAYLAND: "false", HAS_WAYLAND_LIB: "false", HAS_WAYLAND_SWITCH: "false", ENGINE_EXACT: "true", DRM_CHECK: "false" },
   });
@@ -2936,7 +2944,7 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
     ...tracked().filter((path) => path.startsWith(".agents/skills/release/scripts/"))];
   assert.equal(jobs["intel-launch"]["runs-on"], "blacksmith-6vcpu-macos-27");
   assert.deepEqual(selected("intel-launch", tracked()).sort(), launch.sort());
-  for (const id of ["intel-launch", "gpui-smoke", "gpui-update-smoke"]) {
+  for (const id of ["intel-launch", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke"]) {
     assert.equal(checkout(id)["fetch-depth"], 1);
     assert.equal(checkout(id)["persist-credentials"], false);
     assert.match(jobs[id].steps[0].run, /git config --global checkout.workers 0/);
@@ -2945,12 +2953,30 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
   }
 });
 
+test("the two carryover jobs differ only in their half and the cache they save, and the one that downloads every zip saves them", () => {
+  const { jobs } = YAML.parse(workflow("release.yml"));
+  const saves = (step) => step.uses?.startsWith("actions/cache/save@");
+  const { steps: gpuiSteps, env: gpuiEnv, ...gpui } = jobs["gpui-smoke"];
+  const { steps: nativeSteps, env: nativeEnv, ...native } = jobs["gpui-smoke-rn"];
+  assert.equal(native["runs-on"], "macos-26");
+  assert.deepEqual(native, gpui);
+  assert.deepEqual([gpuiEnv, nativeEnv], [{ GPUI_SMOKE_SCOPE: "carryover-gpui" }, { GPUI_SMOKE_SCOPE: "carryover-rn" }]);
+  assert.deepEqual(nativeSteps.filter((step) => !saves(step)), gpuiSteps.filter((step) => !saves(step)));
+  const savers = (prefix) => Object.entries(jobs).flatMap(([id, job]) => (job.steps ?? []).filter((step) => saves(step) && step.with.key.startsWith(prefix)).map(() => id));
+  assert.deepEqual(savers("gpui-smoke-zips-v1-"), ["gpui-smoke-rn"]);
+  assert.deepEqual(savers("sparkle-sdk-v1-"), ["gpui-smoke"]);
+  const saved = nativeSteps.find(saves);
+  const restored = nativeSteps.find((step) => step.id === "smoke-zips");
+  assert.equal(saved.if, "${{ success() && steps.smoke-zips.outputs.cache-hit != 'true' }}");
+  assert.deepEqual([saved.with.key, saved.with.path], [restored.with.key, restored.with.path]);
+});
+
 test("a release job restores the keychain settings whenever it saved them, and only then", () => {
   const { jobs } = YAML.parse(workflow("release.yml"));
   const at = (steps, call) => steps.findIndex((step) => step.run?.includes(call));
   const saving = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "save_keychains ") >= 0);
   const restoring = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "restore_keychains ") >= 0);
-  assert.deepEqual(saving, ["gpui-smoke", "gpui-update-smoke"]);
+  assert.deepEqual(saving, ["gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke"]);
   assert.deepEqual(restoring, saving);
   for (const id of saving) {
     const { steps } = jobs[id];
@@ -3033,7 +3059,7 @@ test("GPUI Linux shards keep runtime source scans, harness manifests and fixture
   const dir = mkdtempSync(join(tmpdir(), "linux-shard-checkout-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const run = (script) => spawnSync("bash", ["-c", script], {
-    cwd: dir, encoding: "utf8", timeout: 10000, env: { ...process.env, RUNNER_TEMP: dir, ...steps[start].env },
+    cwd: dir, encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: dir, ...steps[start].env },
   });
   const setup = run(`set -e
     git init -q
@@ -3185,7 +3211,7 @@ test("desktop sparse checkout retries are bounded and preserve each job's failur
     const dir = mkdtempSync(join(tmpdir(), "checkout-retry-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const run = (script) => spawnSync("bash", ["-ec", script], {
-      cwd: dir, encoding: "utf8", timeout: 10000,
+      cwd: dir, encoding: "utf8", timeout: STUCK,
       env: { ...process.env, ...windows.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output"), PATH: `${dir}:${process.env.PATH}` },
     });
     writeFileSync(join(dir, "git"), `#!/bin/bash\necho attempt >> calls\ncat >/dev/null\n[[ $(wc -l < calls) -eq ${success} ]] || exit 42\n`, { mode: 0o755 });
@@ -3292,7 +3318,7 @@ test("Windows configures Git through the environment and selects the newest work
   writeFileSync(join(bin, "cygpath"), '#!/bin/bash\necho "$2"\n', { mode: 0o755 });
   const env = { RUNNER_TEMP: dir, RUNNER_TOOL_CACHE: dir, GITHUB_ENV: join(dir, "env"), GITHUB_OUTPUT: join(dir, "output"), GITHUB_PATH: join(dir, "path") };
   writeFileSync(join(dir, "node24.part"), "incomplete");
-  const pending = spawnSync("bash", ["-eo", "pipefail", "-c", select.run], { env: { ...process.env, ...env }, timeout: 5000 });
+  const pending = spawnSync("bash", ["-eo", "pipefail", "-c", select.run], { env: { ...process.env, ...env }, timeout: STUCK });
   assert.equal(pending.status, 0, pending.error?.message);
   assert.ok(!existsSync(env.GITHUB_OUTPUT) && !existsSync(env.GITHUB_PATH));
   for (const [arch, onPath, expected] of [["X64", true, ""], ["X64", false, "24.12.1/x64"], ["ARM64", false, "24.8.0/arm64"], ["X86", false, ""]]) {
@@ -3382,7 +3408,7 @@ test("Windows reuses only a nonempty exact verifier hit and retains the Cargo fa
       `;
       const run = (script) => {
         const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
-          cwd: dir, encoding: "utf8", timeout: 20000, env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir, PATH: `${tools}:${process.env.PATH}`,
+          cwd: dir, encoding: "utf8", timeout: STUCK, env: { ...process.env, ...env, APP_PROFILE: "ci-package", RUNNER_TEMP: dir, PATH: `${tools}:${process.env.PATH}`,
             GITHUB_OUTPUT: join(dir, "output"), GITHUB_STEP_SUMMARY: join(dir, "summary") },
         });
         assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
@@ -3660,7 +3686,7 @@ test("desktop builds expand sources during setup and join before reusing timesta
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const run = (cmd, args, options = {}) => {
       const result = spawnSync(cmd, args, {
-        encoding: "utf8", cwd: dir, timeout: 10000,
+        encoding: "utf8", cwd: dir, timeout: STUCK,
         env: { ...process.env, ...steps[start].env, RUNNER_TEMP: dir, CARGO_TARGET_DIR: job.env?.CARGO_TARGET_DIR, STICKY_ROOT: dir, GITHUB_SHA: "example", GITHUB_JOB: job === gpui ? "windows-build" : "" }, ...options,
       });
       assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
@@ -3725,14 +3751,19 @@ test("desktop builds expand sources during setup and join before reusing timesta
   }
 });
 
-test("Windows starts Peek after smoke navigation, joins both processes and reports both failures", (t) => {
+test("Windows starts Peek after smoke navigation, then checks the unmarked package, and reports every failure", (t) => {
   const { jobs } = YAML.parse(workflow("windows.yml"));
   const smoke = (job) => jobs[job].steps.find((step) => step.name === "Smoke test and Peek clicks");
   const { run } = smoke("gpui-x64-smoke");
   assert.equal(smoke("gpui-x64-build").run, run);
+  for (const job of ["gpui-x64-build", "gpui-x64-smoke"]) {
+    const kept = jobs[job].steps.find((step) => step.with?.name === "smoke-gpui-windows-${{ env.SLUG }}");
+    assert.match(kept.if, /always\(\)/);
+    for (const folder of ["smoke-gpui", "smoke-gpui-unmarked"]) assert.ok(kept.with.path.includes(`/${folder}/content-blocker.json\n`), `${job} ${folder}`);
+  }
   const script = repoFile("scripts/windows/smoke-gpui.ps1");
   assert.match(script, /ARDIA_BACKGROUND"\] = "1"[\s\S]*if \(-not \$loadedTab\)[\s\S]*WriteAllText\(\$ReadyFile[\s\S]*& node @featureArgs/);
-  for (const [smokeCode, peekCode] of [[0, 0], [0, 42], [17, 0], [17, 42]]) {
+  for (const [smokeCode, peekCode, unmarkedCode] of [[0, 0, 0], [0, 42, 0], [17, 0, 0], [17, 42, 0], [0, 0, 5]]) {
     const dir = mkdtempSync(join(tmpdir(), "windows smoke "));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const summary = join(dir, "summary");
@@ -3740,13 +3771,19 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
       pwsh() {
         [[ $4 == -App && $6 == -Out ]] || return 88
         mkdir -p "$7"
+        if [[ $7 == */smoke-gpui-unmarked ]]; then
+          [[ $3 == scripts/windows/smoke-gpui.ps1 && $8 == -ExpectedVersion && $9 == 1.2.3 && \${10} == -NoFeatures && $# == 10 ]] || return 93
+          echo unmarked > "$7/smoke-gpui.md"
+          echo "unmarked ran"
+          return "$UNMARKED_CODE"
+        fi
         name=\${7##*/}
         echo "$name" > "$7/$name.md"
         if [[ $3 == scripts/windows/smoke-gpui.ps1 ]]; then
           [[ $8 == -ExpectedVersion && $9 == 1.2.3 && \${10} == -ReadyFile ]] || return 89
           if [[ $SMOKE_CODE == 17 && $PEEK_CODE == 0 ]]; then return 17; fi
           touch "\${11}"
-          read -r -t 5 < signal || return 90
+          read -r < signal || return 90
           return "$SMOKE_CODE"
         fi
         [[ $3 == scripts/windows/peek-clicks-gpui.ps1 ]] || return 91
@@ -3759,13 +3796,15 @@ test("Windows starts Peek after smoke navigation, joins both processes and repor
       mkfifo signal
     `;
     const result = spawnSync("bash", ["-c", stub + run], {
-      encoding: "utf8", cwd: dir, timeout: 10000,
-      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode },
+      encoding: "utf8", cwd: dir, timeout: STUCK,
+      env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary, VERSION: "1.2.3", SMOKE_CODE: smokeCode, PEEK_CODE: peekCode, UNMARKED_CODE: unmarkedCode },
     });
-    assert.equal(result.status, smokeCode || peekCode ? 1 : 0, result.error?.message ?? result.stdout + result.stderr);
+    assert.equal(result.status, smokeCode || peekCode || unmarkedCode ? 1 : 0, result.error?.message ?? result.stdout + result.stderr);
     assert.ok(result.stdout.includes(`smoke-gpui (exit ${smokeCode})`), result.stdout);
     assert.ok(result.stdout.includes(`peek-clicks (exit ${peekCode})`), result.stdout);
-    assert.equal(readFileSync(summary, "utf8"), "smoke-gpui\npeek-clicks\n");
+    assert.ok(result.stdout.indexOf("unmarked ran") > result.stdout.indexOf("peek-clicks (exit"), result.stdout);
+    assert.equal(result.stdout.includes("::error::smoke-gpui-unmarked exited with status 5"), unmarkedCode === 5, result.stdout);
+    assert.equal(readFileSync(summary, "utf8"), "smoke-gpui\npeek-clicks\nunmarked\n");
   }
 });
 
@@ -4074,7 +4113,8 @@ for (const file of desktopWorkflows) test(`${file} bounds every checkout and pas
         Object.assign(settings, Object.fromEntries(readFileSync(output, "utf8").trim().split("\n").map((line) => line.split("="))));
       }
       if (!step.uses?.startsWith("actions/checkout@")) continue;
-      assert.equal(step["timeout-minutes"], 6, id);
+      const limit = file !== "checks.yml" || id !== "repo" ? 6 : step.id === "checkout" ? 1 : 5;
+      assert.equal(step["timeout-minutes"], limit, id);
       assert.ok(job["timeout-minutes"] > step["timeout-minutes"], id);
       const git = spawnSync("git", ["config", "--list", "--show-scope"], {
         cwd: dir, encoding: "utf8", env: { ...baseEnv, ...settings, ...step.env },
@@ -4174,13 +4214,13 @@ test("Windows Defender runs detached and publishes the worker result after the l
   stub("powershell.exe", `
     echo "$*"
     exec 3<>release
-    read -r -t 10 result <&3 || exit 1
+    until read -r -t 1 result <&3; do [[ -d "$RUNNER_TEMP" ]] || exit 1; done
     echo "worker finished"
     exit "$result"
   `);
   const run = (script) => {
     const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: STUCK,
       env: { ...process.env, RUNNER_TEMP: dir, PATH: `${dir}:${process.env.PATH}` },
     });
     assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
@@ -4192,7 +4232,7 @@ test("Windows Defender runs detached and publishes the worker result after the l
   for (const code of [0, 42]) {
     run(start);
     assert.ok(!existsSync(join(dir, "defender.status")));
-    const output = run(`sleep() { echo ${code} > "$RUNNER_TEMP/release"; unset -f sleep; }\n${wait}`);
+    const output = run(`unset SECONDS\ndate() { echo 0; }\nsleep() { echo ${code} > "$RUNNER_TEMP/release"; unset -f sleep; }\n${wait}`);
     assert.match(readFileSync(join(dir, "defender.pid"), "utf8"), /^\d+ 5678\n$/);
     assert.equal(readFileSync(join(dir, "defender.status"), "utf8"), `${code}\n`);
     assert.match(output, /-NoProfile -NonInteractive -ExecutionPolicy Bypass -File defender-exclusions.ps1\nworker finished\n/);
@@ -4214,7 +4254,7 @@ test("Windows Defender timeout only terminates the matching native worker tree",
         taskkill.exe() { echo "$*" > killed; return 1; }
       `;
       const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
-        encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: dir },
+        encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: dir },
       });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /::warning::.*timed out.*15 seconds/);
@@ -4239,7 +4279,7 @@ test("Windows Defender join deducts elapsed setup time from the 15-second wait b
       taskkill.exe() { echo "$*" > killed; }
     `;
     const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
-      encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: expired },
+      encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: expired },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.ok(!existsSync(join(expired, "slept")));
@@ -4259,7 +4299,7 @@ test("Windows Defender join deducts elapsed setup time from the 15-second wait b
       taskkill.exe() { echo "$*" > killed; }
     `;
     const result = spawnSync("bash", ["-eo", "pipefail", "-c", mock + wait], {
-      encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: partial },
+      encoding: "utf8", timeout: STUCK, env: { ...process.env, RUNNER_TEMP: partial },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(readFileSync(join(partial, "ticks"), "utf8"), "tick\n");
@@ -5183,7 +5223,7 @@ test("Rust smoke suites isolate outputs and report every failure in launch order
   for (const platform of ["linux", "macos"]) {
     const step = jobs["core-" + platform].steps.find((step) => step.run?.includes("core-smoke.sh"));
     const result = spawnSync("bash", ["-ec", step.run], {
-      cwd: join(REPO, "packages/core-rs"), encoding: "utf8", timeout: 30000,
+      cwd: join(REPO, "packages/core-rs"), encoding: "utf8", timeout: STUCK,
       env: { ...process.env, RUNNER_TEMP: dir, ORIGINAL_PATH: process.env.PATH, PATH: dir + ":" + process.env.PATH },
     });
     assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -5805,17 +5845,21 @@ function sparseCheckoutsOf(name, text) {
       : []));
 }
 
+function sparseFiles(file, rules, cone, paths) {
+  writeFileSync(file, rules);
+  const result = spawnSync("git", ["sparse-checkout", "check-rules", cone ? "--cone" : "--no-cone", "--rules-file", file], {
+    cwd: REPO, input: paths.join("\n") + "\n", encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return new Set(result.stdout.trim().split("\n"));
+}
+
 function sparseCheckoutsMissingCargoPath(workflows, dir) {
   const consumers = cargoPathConsumers();
   const insideFolder = (consumer) => `${posix.dirname(consumer)}/sparse-probe/file`;
   return Object.entries(workflows).flatMap(([name, text]) => sparseCheckoutsOf(name, text).flatMap(({ where, rules, cone, job }, index) => {
     const file = join(dir, `${name}-${index}`);
-    writeFileSync(file, rules);
-    const result = spawnSync("git", ["sparse-checkout", "check-rules", cone ? "--cone" : "--no-cone", "--rules-file", file], {
-      cwd: REPO, input: [...consumers, ...consumers.map(insideFolder), CARGO_PATH].join("\n") + "\n", encoding: "utf8",
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const kept = new Set(result.stdout.trim().split("\n"));
+    const kept = sparseFiles(file, rules, cone, [...consumers, ...consumers.map(insideFolder), CARGO_PATH]);
     const sourcing = consumers.filter((consumer) => kept.has(consumer) && (!cone || kept.has(insideFolder(consumer)) || job.includes(consumer)));
     return sourcing.length && !kept.has(CARGO_PATH) ? [`${where} checks out ${sourcing.join(", ")} without ${CARGO_PATH}`] : [];
   }));
@@ -6322,10 +6366,44 @@ test("engine-series.yml uses blobless sparse checkout, main-only cache save, and
   assert.equal(save.with.key, restore.with.key);
   const checker = steps.find((step) => step.name === "Checker tests");
   assert.equal(checker.if, "steps.since.outputs.run_checker_tests == 'true'");
-  const checksRepo = YAML.parse(workflow("checks.yml")).jobs.repo.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
-  assert.equal(checksRepo.filter, "blob:limit=300k");
   const conv = YAML.parse(workflow("conventions.yml")).jobs.conventions.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   assert.equal(conv.filter, "blob:none");
+});
+
+test("a stalled Checks checkout is cut off after a minute, cleared and fetched again without blobs (#19220)", async (t) => {
+  const { steps } = YAML.parse(workflow("checks.yml")).jobs.repo;
+  const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+  assert.equal(checkouts.length, 2);
+  const [first, retry] = checkouts;
+  const at = steps.indexOf(first);
+  const clear = steps[at + 1];
+  assert.equal(steps[at + 2], retry);
+  assert.deepEqual([first.id, first.if, first["timeout-minutes"], first["continue-on-error"], first.with.filter], ["checkout", undefined, 1, true, "blob:limit=300k"]);
+  assert.deepEqual([retry.uses, retry["timeout-minutes"], retry["continue-on-error"]], [first.uses, 5, undefined]);
+  assert.deepEqual(retry.with, { ...first.with, filter: "blob:none" });
+  assert.equal(retry.with["persist-credentials"], false);
+  for (const step of [clear, retry]) assert.equal(step.if, "steps.checkout.outcome != 'success'");
+  assert.deepEqual([clear["continue-on-error"], clear["working-directory"]], [undefined, "${{ runner.temp }}"]);
+
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "stalled-checkout-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [workspace, temp] = [join(dir, "work"), join(dir, "temp")];
+  mkdirSync(join(workspace, ".git/objects/pack"), { recursive: true });
+  mkdirSync(temp);
+  for (const file of [".git/shallow.lock", ".git/objects/pack/tmp_pack_1", "-partial", "a file"]) writeFileSync(join(workspace, file), "");
+  for (const file of ["git-credentials-1a.config", "kept"]) writeFileSync(join(temp, file), "");
+  const [stalled, other] = [workspace, dir].map((cwd) => spawn("sleep", ["600"], { cwd, stdio: "ignore" }));
+  t.after(() => [stalled, other].forEach((child) => child.kill("SIGKILL")));
+  const ended = once(stalled, "exit");
+  const run = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", clear.run], {
+    cwd: temp,
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: temp },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual([readdirSync(workspace), readdirSync(temp)], [[], ["kept"]]);
+  if (process.platform === "linux") assert.deepEqual(await ended, [null, "SIGKILL"], "a git left running can't write into the next checkout");
+  assert.doesNotThrow(() => process.kill(other.pid, 0));
 });
 
 test("engine-series.yml runs the checker's test files side by side, one per processor, and fails when any does (#18039)", (t) => {
@@ -6344,7 +6422,7 @@ name=\${3##*/}
 touch "seen/$name" "running/$name"
 [ "$(ls running | wc -l)" -le ${processors} ] || { echo "more run than there are processors"; exit 96; }
 case "$name" in ${files.map((name, at) => `${name}) group=${Math.min(files.length, (Math.floor(at / processors) + 1) * processors)} ;;`).join(" ")} esac
-for _ in $(seq 200); do
+while [ -d seen ]; do
   if [ "$(ls seen | wc -l)" -ge "$group" ]; then
     echo "first line of $name"
     sleep 0.05
@@ -6354,11 +6432,10 @@ for _ in $(seq 200); do
   fi
   sleep 0.05
 done
-echo "$name ran alone"
 exit 97
 `, { mode: 0o755 });
     writeFileSync(join(dir, "bin/nproc"), `#!/bin/sh\necho ${processors}\n`, { mode: 0o755 });
-    const done = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, encoding: "utf8", env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: join(dir, "tmp") } });
+    const done = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: dir, encoding: "utf8", timeout: STUCK, env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, RUNNER_TEMP: join(dir, "tmp") } });
     return { code: done.status, out: done.stdout };
   };
   const shown = (codes = {}) => real.map((name) => {
@@ -6737,6 +6814,88 @@ test("a run that started as a draft never stands in for the ready one, whatever 
   }
 });
 
+function enginePathspecs(platform) {
+  const out = spawnSync(join(REPO, "engine/engine-key.sh"), ["--platform", platform, "--paths"], { cwd: REPO, encoding: "utf8" });
+  assert.equal(out.status, 0, out.stderr);
+  assert.ok(out.stdout.trim(), platform);
+  return out.stdout.trim().split("\n");
+}
+
+function engineFiles(platform) {
+  const specs = enginePathspecs(platform);
+  const files = spawnSync("git", ["ls-files", "--", ...specs], { cwd: REPO, encoding: "utf8" });
+  assert.equal(files.status, 0, files.stderr);
+  const required = new Set(files.stdout.trim().split("\n"));
+  for (const path of specs) {
+    if (!path.startsWith(":(") && statSync(join(REPO, path)).isFile()) required.add(path);
+  }
+  return [...required, "engine/engine-key.sh", "engine/engine-key.py", "engine/engine-key.test-paths"];
+}
+
+test("sparse workflow callers of fetch-engine.sh and engine-key.sh include every platform input", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "engine-inputs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const inputs = {};
+  const missing = new Set();
+  for (const [name, text] of Object.entries(allWorkflows())) {
+    if (!/(?:fetch-engine|engine-key)\.sh/.test(text)) continue;
+    const { jobs } = YAML.parse(text, { merge: true, maxAliasCount: -1 });
+    for (const [id, job] of Object.entries(jobs)) {
+      const checkouts = new Map();
+      for (const step of job.steps ?? []) {
+        if (step.uses?.startsWith("actions/checkout@")) checkouts.set(step.with?.path ?? ".", step.with);
+        const run = step.run ?? "";
+        if (step.env?.RELEASE_SOURCES && run.includes("git sparse-checkout set")) {
+          checkouts.set(".", { "sparse-checkout": step.env.RELEASE_SOURCES, "sparse-checkout-cone-mode": false });
+        }
+        if (!/(?:fetch-engine|engine-key)\.sh/.test(run)) continue;
+        const platforms = new Set([...run.matchAll(/engine-key\.sh["']?\s+--platform\s+(\w+)/g)].map((match) => match[1]));
+        if (run.includes("fetch-engine.sh")) {
+          platforms.add(run.includes("scripts/linux/fetch-engine.sh") || run.includes("--arch") ? "linux" : "macos");
+        }
+        assert.ok(platforms.size, `${name} ${id} must identify its engine platform`);
+        for (const [path, checkout] of checkouts) {
+          if (path !== "." && !run.includes(`${path}/`) && !/\$(?:tree|GPUI_TREE)\//.test(run)) continue;
+          let rules = checkout?.["sparse-checkout"];
+          if (!rules) continue;
+          if (run.includes('git sparse-checkout add "${paths[@]}"')) {
+            const paths = run.match(/paths=\(([^)]+)\)/)[1].trim().split(/\s+/);
+            rules += "\n" + paths.join("\n");
+          }
+          for (const platform of platforms) {
+            const required = inputs[platform] ??= engineFiles(platform);
+            const kept = sparseFiles(join(dir, "rules"), rules, checkout["sparse-checkout-cone-mode"] !== false, required);
+            for (const file of required) {
+              if (!kept.has(file)) missing.add(`${name} ${id} (${path}, ${platform}) misses ${file}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual([...missing], []);
+});
+
+test("release ubo-seed publishes a directory only after a successful nonempty engine fetch", (t) => {
+  const job = YAML.parse(workflow("release.yml")).jobs["ubo-seed"];
+  const step = job.steps.find((s) => s.id === "engine");
+  const dir = mkdtempSync(join(tmpdir(), "ubo-fetch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fetch = join(dir, "packages/ardiacore/scripts/fetch-engine.sh");
+  mkdirSync(dirname(fetch), { recursive: true });
+  writeFileSync(fetch, '#!/bin/bash\n[[ "$*" == "--arch linux-x86_64" ]] || exit 2\necho "$RESULT"\nexit "$STATUS"\n', { mode: 0o755 });
+  const output = join(dir, "output");
+  for (const [status, result] of [[42, "/partial"], [0, ""], [0, "/engine path"]]) {
+    writeFileSync(output, "");
+    const run = spawnSync("bash", ["-ec", step.run], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, ...job.env, GITHUB_OUTPUT: output, STATUS: String(status), RESULT: result },
+    });
+    const ok = status === 0 && result !== "";
+    assert.equal(run.status === 0, ok, `fetch returned ${status} and '${result}': ${run.stderr}`);
+    assert.equal(readFileSync(output, "utf8"), ok ? `dir=${result}\n` : "");
+  }
+});
+
 test("Engine CI and PGO blobless checkouts use sparse checkout covering every engine-key input and stream macOS PGO restore", (t) => {
   const engineCi = YAML.parse(workflow("engine-ci.yml"));
   const enginePgo = YAML.parse(workflow("engine-pgo.yml"));
@@ -6785,9 +6944,7 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
   ]);
   const repoFiles = tracked();
   for (const platform of ["macos", "linux", "win"]) {
-    const out = spawnSync(join(REPO, "engine/engine-key.sh"), ["--platform", platform, "--paths"], { cwd: REPO, encoding: "utf8" });
-    assert.equal(out.status, 0, out.stderr);
-    for (const line of out.stdout.split("\n")) {
+    for (const line of enginePathspecs(platform)) {
       if (!line || line.startsWith(":(")) continue;
       const prefix = `${line}/`;
       const matchedFiles = repoFiles.filter((file) => file === line || file.startsWith(prefix));
@@ -6872,7 +7029,7 @@ test("Mac release builds reuse preflight engine key and signing/smoke jobs probe
   assert.doesNotMatch(intelKeyMatch[1], /engine-key\.sh/);
   assert.match(intelKeyMatch[2], /key=\$\("\$tree\/engine\/engine-key\.sh" --platform macos\)/);
   assert.doesNotMatch(intelEngine.run.slice(intelKeyMatch.index + intelKeyMatch[0].length), /(?:^|\n)\s*key=/);
-  for (const id of ["sign-package", "intel-sign-package", "gpui-invariants", "gpui-smoke"]) {
+  for (const id of ["sign-package", "intel-sign-package", "gpui-invariants", "gpui-smoke", "gpui-smoke-rn"]) {
     const { steps } = jobs[id];
     const probe = steps.findIndex((s) => s.id === "mac-node");
     const setup = steps.findIndex((s) => s.uses?.startsWith("actions/setup-node@"));
@@ -7124,6 +7281,7 @@ test("every release workflow gates every entry job to its allowlist file", () =>
   }
   const gates = [
     ["release.yml", ".github/OWNER.td", owners],
+    ["windows-signpath.yml", ".github/OWNER.td", owners],
     ["ios-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
     ["android-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
     ["mobile-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],

@@ -61,6 +61,56 @@ pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 const FILE_PICKER_PORTAL_MISSING: &str = "Your system has no file picker for apps. Install xdg-desktop-portal and the version for your desktop, then try again.";
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
+const FILE_PICKER_STOPPED: &str =
+    "The desktop service that shows it stopped before you chose. Try again.";
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn unless_the_portal_stops<T>(
+    request: impl Future<Output = Result<T, ashpd::Error>>,
+) -> Result<T> {
+    let watch = async {
+        let stops = portal_stops().await.inspect_err(|problem| {
+            log::warn!("can't tell when the file dialog's service stops: {problem}");
+        });
+        async move {
+            match stops {
+                Ok(stops) => stops.await,
+                Err(_) => std::future::pending().await,
+            }
+        }
+    };
+    ask_once_watched(watch, request).await
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn ask_once_watched<T>(
+    watch: impl Future<Output = impl Future<Output = ()>>,
+    request: impl Future<Output = Result<T, ashpd::Error>>,
+) -> Result<T> {
+    use futures::future::{Either, select};
+
+    let stops = watch.await;
+    match select(std::pin::pin!(request), std::pin::pin!(stops)).await {
+        Either::Left((answer, _)) => answer.map_err(file_picker_problem),
+        Either::Right(_) => Err(anyhow!(FILE_PICKER_STOPPED)),
+    }
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+async fn portal_stops() -> ashpd::zbus::Result<impl Future<Output = ()>> {
+    use futures::StreamExt as _;
+
+    let bus = ashpd::zbus::Connection::session().await?;
+    let mut leaves = ashpd::zbus::fdo::DBusProxy::new(&bus)
+        .await?
+        .receive_name_owner_changed_with_args(&[(0, "org.freedesktop.portal.Desktop"), (2, "")])
+        .await?;
+    Ok(async move {
+        leaves.next().await;
+    })
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
 fn file_picker_problem(error: ashpd::Error) -> anyhow::Error {
     use ashpd::zbus;
 
@@ -1246,7 +1296,12 @@ impl Platform for LinuxPlatform {
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let (identifier, picker) = {
             let connection = self.connection.borrow();
-            (connection.window_identifier(), connection.picker_opened())
+            let Ok(picker) = connection.open_picker() else {
+                log::info!("this window's file dialog is already open");
+                let _ = done_tx.send(Ok(None));
+                return done_rx;
+            };
+            (connection.window_identifier(), picker)
         };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1259,19 +1314,18 @@ impl Platform for LinuxPlatform {
                     "Open File"
                 };
 
-                let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
+                let request = ashpd::desktop::file_chooser::OpenFileRequest::default()
                     .identifier(identifier.await)
                     .modal(true)
                     .title(title)
                     .accept_label(options.prompt.as_ref().map(gpui::SharedString::as_str))
                     .multiple(options.multiple)
                     .directory(options.directories)
-                    .send()
-                    .await
-                {
+                    .send();
+                let request = match unless_the_portal_stops(request).await {
                     Ok(request) => request,
                     Err(err) => {
-                        let _ = done_tx.send(Err(file_picker_problem(err)));
+                        let _ = done_tx.send(Err(err));
                         return;
                     }
                 };
@@ -1307,7 +1361,12 @@ impl Platform for LinuxPlatform {
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let (identifier, picker) = {
             let connection = self.connection.borrow();
-            (connection.window_identifier(), connection.picker_opened())
+            let Ok(picker) = connection.open_picker() else {
+                log::info!("this window's file dialog is already open");
+                let _ = done_tx.send(Ok(None));
+                return done_rx;
+            };
+            (connection.window_identifier(), picker)
         };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1330,10 +1389,10 @@ impl Platform for LinuxPlatform {
                         request_builder = request_builder.current_name(suggested_name.as_str());
                     }
 
-                    let request = match request_builder.send().await {
+                    let request = match unless_the_portal_stops(request_builder.send()).await {
                         Ok(request) => request,
                         Err(err) => {
-                            let _ = done_tx.send(Err(file_picker_problem(err)));
+                            let _ = done_tx.send(Err(err));
                             return;
                         }
                     };
@@ -1738,13 +1797,36 @@ pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn read_fd_with_timeout(
-    mut fd: filedescriptor::FileDescriptor,
+    fd: filedescriptor::FileDescriptor,
     timeout: Duration,
+) -> Result<Vec<u8>> {
+    read_fd(fd, |_| Ok(timeout))
+}
+
+#[cfg(feature = "wayland")]
+pub(super) fn read_fd_up_to(
+    fd: filedescriptor::FileDescriptor,
+    limit: usize,
+    until: std::time::Instant,
+) -> Result<Vec<u8>> {
+    read_fd(fd, |read| {
+        anyhow::ensure!(read <= limit, "more than {limit} bytes on the pipe");
+        until
+            .checked_duration_since(std::time::Instant::now())
+            .context("no time is left to read the pipe")
+    })
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn read_fd(
+    mut fd: filedescriptor::FileDescriptor,
+    mut wait: impl FnMut(usize) -> Result<Duration>,
 ) -> Result<Vec<u8>> {
     fd.set_non_blocking(true)?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        let timeout = wait(buffer.len())?;
         let mut poll_fds = [filedescriptor::pollfd {
             fd: fd.as_raw_fd(),
             events: filedescriptor::POLLIN,
@@ -2174,6 +2256,56 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_file_dialog_whose_service_stops_ends_and_any_other_waits_for_its_answer() {
+        use futures::{FutureExt as _, channel::oneshot};
+
+        let (answer, answered) = oneshot::channel::<u8>();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let asked = |answered: oneshot::Receiver<u8>, stopped: oneshot::Receiver<()>| {
+            Box::pin(ask_once_watched(
+                std::future::ready(stopped.map(|_| ())),
+                answered.map(|answer| Ok(answer.unwrap())),
+            ))
+        };
+        let mut dialog = asked(answered, stopped);
+        assert!(dialog.as_mut().now_or_never().is_none(), "it is open");
+        answer.send(7).unwrap();
+        stop.send(()).unwrap();
+        assert_eq!(dialog.now_or_never().unwrap().unwrap(), 7);
+
+        let (_unanswered, answered) = oneshot::channel::<u8>();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let mut dialog = asked(answered, stopped);
+        assert!(dialog.as_mut().now_or_never().is_none());
+        stop.send(()).unwrap();
+        let problem = dialog.now_or_never().unwrap().unwrap_err();
+        assert_eq!(problem.to_string(), FILE_PICKER_STOPPED);
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_file_dialog_is_asked_for_only_once_its_service_is_watched() {
+        use futures::{FutureExt as _, channel::oneshot};
+
+        let (watch, watching) = oneshot::channel::<std::future::Ready<()>>();
+        let asked = std::cell::Cell::new(false);
+        let mut dialog = Box::pin(ask_once_watched(
+            watching.map(|stops| stops.unwrap()),
+            async {
+                asked.set(true);
+                std::future::pending::<Result<(), ashpd::Error>>().await
+            },
+        ));
+        assert!(dialog.as_mut().now_or_never().is_none());
+        assert!(!asked.get(), "a service that stops now would go unseen");
+        watch.send(std::future::ready(())).unwrap();
+        let problem = dialog.now_or_never().unwrap().unwrap_err();
+        assert_eq!(problem.to_string(), FILE_PICKER_STOPPED);
+        assert!(asked.get());
+    }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]
@@ -2852,6 +2984,44 @@ mod tests {
 
             let bytes = read_fd_with_timeout(pipe.read, PIPE_READ_TIMEOUT).unwrap();
             assert_eq!(bytes, b"hello clipboard");
+        }
+
+        #[cfg(feature = "wayland")]
+        #[test]
+        fn a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles() {
+            use super::super::{read_fd, read_fd_up_to};
+            let sent = |bytes: usize| {
+                let mut pipe = filedescriptor::Pipe::new().unwrap();
+                pipe.write.write_all(&vec![b'a'; bytes]).unwrap();
+                pipe
+            };
+            let started = Instant::now();
+            let soon = started + PIPE_READ_TIMEOUT;
+            let pipe = sent(100);
+            drop(pipe.write);
+            let whole = read_fd_up_to(pipe.read, 100, soon).unwrap();
+            assert_eq!(whole.len(), 100);
+
+            let pipe = sent(101);
+            let huge = read_fd_up_to(pipe.read, 100, soon).unwrap_err();
+            assert!(huge.to_string().contains("more than 100 bytes"));
+
+            let pipe = sent(10);
+            let late = read_fd_up_to(pipe.read, 100, started).unwrap_err();
+            assert!(late.to_string().contains("no time is left"));
+
+            let mut pipe = sent(1);
+            let mut waits = 0;
+            let dribbled = read_fd(pipe.read, |read| {
+                assert_eq!(read, waits);
+                anyhow::ensure!(waits < 5, "no time left");
+                waits += 1;
+                if waits > 1 {
+                    pipe.write.write_all(b"a")?;
+                }
+                Ok(PIPE_READ_TIMEOUT)
+            });
+            assert!(dribbled.unwrap_err().to_string().contains("no time left"));
         }
 
         #[test]

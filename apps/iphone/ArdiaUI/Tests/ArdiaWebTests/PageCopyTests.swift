@@ -127,6 +127,16 @@ import Testing
     #expect(PageRequestCopy.make(.httpAuthentication(realm: nil, isProxy: true, failedBefore: false, isSecure: true), host: "p").title == "Proxy Sign In")
   }
 
+  @Test func `page titles keep joiners and direction marks while dialogs still strip them`() {
+    let title = "👨‍👩‍👧 می\u{200C}خو \u{061C}ا \u{200E}x \u{200F}א"
+    #expect(PageRequestCopy.pageTitle(title) == title)
+    #expect(PageRequestCopy.clean(title) == "👨👩👧 میخو ا x א")
+    #expect(PageRequestCopy.pageTitle("\u{200F}\u{200D}") == "")
+    #expect(PageRequestCopy.pageTitle("a\u{202E}b\u{2066}c\u{0007}") == "abc")
+    let prefix = String(repeating: "x", count: 298) + "👨‍👩‍👧"
+    #expect(PageRequestCopy.pageTitle(prefix + "yz") == prefix + "…")
+  }
+
   @Test func `page text is cleaned of control and bidi characters and capped`() {
     #expect(PageRequestCopy.clean("a\u{202E}b\u{0007}c\nd") == "abc\nd")
     let long = PageRequestCopy.clean(String(repeating: "x", count: 5000))

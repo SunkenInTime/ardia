@@ -23,6 +23,47 @@ impl LanguageStatus {
 
 pub type Blocks = Vec<Option<Vec<String>>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    NotInstalled,
+    Other(String),
+}
+
+impl Problem {
+    pub fn text(self) -> String {
+        match self {
+            Problem::NotInstalled => LANGUAGES_NOT_READY.to_owned(),
+            Problem::Other(text) => text,
+        }
+    }
+}
+
+pub const LANGUAGES_NOT_READY: &str = "the languages aren't downloaded yet";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answered {
+    pub blocks: Blocks,
+    pub problem: Option<Problem>,
+}
+
+impl Answered {
+    #[cfg(any(translate_shim, test))]
+    fn read(mut value: serde_json::Value, count: usize) -> Answered {
+        let not_installed = value["notInstalled"].as_bool() == Some(true);
+        let problem = value["problem"].as_str().map(str::to_owned);
+        let mut blocks: Blocks = serde_json::from_value(value["blocks"].take()).unwrap_or_default();
+        blocks.resize(count, None);
+        Answered {
+            blocks,
+            problem: if not_installed {
+                Some(Problem::NotInstalled)
+            } else {
+                problem.map(Problem::Other)
+            },
+        }
+    }
+}
+
 pub trait Translator: Send + Sync {
     fn available(&self) -> bool;
     fn user_languages(&self) -> Vec<String>;
@@ -31,13 +72,14 @@ pub trait Translator: Send + Sync {
     fn status(&self, source: &str, target: &str) -> Answer<LanguageStatus>;
     fn supported_languages(&self) -> Answer<Vec<String>>;
     fn prepare(&self, source: &str, target: &str) -> Answer<()>;
+    fn ready(&self, source: &str, target: &str) -> Answer<bool>;
     fn translate_blocks(
         &self,
         source: &str,
         target: &str,
         blocks: Vec<Vec<String>>,
         owner: &str,
-    ) -> Answer<Blocks>;
+    ) -> Answer<Answered>;
     fn open(&self, owner: &str) -> Answer<()>;
     fn cancel(&self, owner: &str);
 }
@@ -73,14 +115,23 @@ impl Translator for NoTranslator {
         Box::pin(async { Err("needs macOS 26".to_owned()) })
     }
 
+    fn ready(&self, _source: &str, _target: &str) -> Answer<bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     fn translate_blocks(
         &self,
         _source: &str,
         _target: &str,
         blocks: Vec<Vec<String>>,
         _owner: &str,
-    ) -> Answer<Blocks> {
-        Box::pin(async move { Ok(blocks.iter().map(|_| None).collect()) })
+    ) -> Answer<Answered> {
+        Box::pin(async move {
+            Ok(Answered {
+                blocks: blocks.iter().map(|_| None).collect(),
+                problem: None,
+            })
+        })
     }
 
     fn open(&self, _owner: &str) -> Answer<()> {
@@ -142,7 +193,7 @@ mod swift {
     use futures::channel::oneshot;
     use serde_json::{Value, json};
 
-    use super::{Answer, Blocks, LanguageStatus, Translator};
+    use super::{Answer, Answered, LanguageStatus, Translator};
 
     type Reply = extern "C" fn(*mut c_void, *const c_char);
 
@@ -305,24 +356,24 @@ mod swift {
             Box::pin(async move { reply.await.map(|_| ()) })
         }
 
+        fn ready(&self, source: &str, target: &str) -> Answer<bool> {
+            let reply = call("ready", json!({ "source": source, "target": target }));
+            Box::pin(async move { Ok(reply.await?.as_bool() == Some(true)) })
+        }
+
         fn translate_blocks(
             &self,
             source: &str,
             target: &str,
             blocks: Vec<Vec<String>>,
             owner: &str,
-        ) -> Answer<Blocks> {
+        ) -> Answer<Answered> {
             let count = blocks.len();
             let reply = call(
                 "translateBlocks",
                 json!({ "source": source, "target": target, "owner": owner, "blocks": blocks }),
             );
-            Box::pin(async move {
-                let value = reply.await?;
-                let mut answers: Blocks = serde_json::from_value(value).unwrap_or_default();
-                answers.resize(count, None);
-                Ok(answers)
-            })
+            Box::pin(async move { Ok(Answered::read(reply.await?, count)) })
         }
 
         fn open(&self, owner: &str) -> Answer<()> {
@@ -348,6 +399,43 @@ mod tests {
         assert!(!major_at_least(Some("16.0"), TRANSLATION_MACOS));
         assert!(!major_at_least(Some(""), TRANSLATION_MACOS));
         assert!(!major_at_least(None, TRANSLATION_MACOS));
+    }
+
+    #[test]
+    fn an_answer_keeps_what_the_mac_said_went_wrong() {
+        let read = |value| Answered::read(value, 2);
+        let done = Some(vec!["Hello".to_owned()]);
+        assert_eq!(
+            read(
+                serde_json::json!({ "blocks": [["Hello"], null], "problem": "Unable to Translate" })
+            ),
+            Answered {
+                blocks: vec![done.clone(), None],
+                problem: Some(Problem::Other("Unable to Translate".to_owned())),
+            }
+        );
+        assert_eq!(
+            read(
+                serde_json::json!({ "blocks": [null, null], "problem": "x", "notInstalled": true })
+            ),
+            Answered {
+                blocks: vec![None, None],
+                problem: Some(Problem::NotInstalled),
+            }
+        );
+        assert_eq!(
+            read(serde_json::json!({ "blocks": [["Hello"]] })),
+            Answered {
+                blocks: vec![done, None],
+                problem: None,
+            },
+            "a short answer is filled up"
+        );
+        assert_eq!(
+            read(serde_json::Value::Null).blocks,
+            vec![None, None],
+            "an unreadable answer translates nothing"
+        );
     }
 
     #[cfg(translate_shim)]

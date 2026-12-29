@@ -6,11 +6,6 @@ const { values: o, positionals: files } = parseArgs({
   allowPositionals: true,
   options: { top: { type: "string", default: "40" }, thread: { type: "string", default: "CrBrowserMain" }, proc: { type: "string", default: "Browser" } },
 });
-if (files.length !== 2) {
-  console.error("usage: node launch-trace.mjs <a/results.json> <b/results.json> [--top n]");
-  process.exit(64);
-}
-
 function analyze(file) {
   const ev = JSON.parse(readFileSync(file, "utf8")).traceEvents;
   const procName = new Map(), threadName = new Map();
@@ -55,20 +50,28 @@ function analyze(file) {
   return { marks, byName };
 }
 
-const sides = files.map((f) => {
-  const r = JSON.parse(readFileSync(f, "utf8"));
-  return { label: r.meta?.label ?? f, runs: (r.launch ?? []).filter((l) => l.trace).map((l) => analyze(l.trace)) };
-});
-const fmt = (x) => (Number.isFinite(x) ? x.toFixed(1) : "–");
-const cell = (xs) => `${fmt(median(xs))} [${xs.filter(Number.isFinite).map((x) => Math.round(x)).sort((a, b) => a - b).join(",")}]`;
-console.log(`ms after the browser process was created; n = ${sides.map((s) => s.runs.length).join(" / ")}; ${sides.map((s) => s.label).join(" → ")}`);
-const marks = [...new Set(sides.flatMap((s) => s.runs.flatMap((r) => Object.keys(r.marks))))];
-for (const m of marks) console.log(`${m.padEnd(36)} ${sides.map((s) => cell(s.runs.map((r) => r.marks[m]))).join("  →  ")}`);
-const names = new Set(sides.flatMap((s) => s.runs.flatMap((r) => [...r.byName.keys()])));
-const rows = [...names].map((n) => {
-  const meds = sides.map((s) => median(s.runs.map((r) => r.byName.get(n) ?? 0)));
-  return { n, meds, d: meds[1] - meds[0] };
-});
-rows.sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
-console.log(`\nmain-thread slices up to BrowserMain + 400 ms, inclusive ms (median), biggest change first:`);
-for (const r of rows.slice(0, +o.top)) console.log(`${fmt(r.meds[0]).padStart(8)} ${fmt(r.meds[1]).padStart(8)} ${(r.d >= 0 ? "+" : "") + fmt(r.d)}  ${r.n}`);
+function compare() {
+  const sides = files.map((f) => {
+    const r = JSON.parse(readFileSync(f, "utf8"));
+    return { label: r.meta?.label ?? f, runs: (r.launch ?? []).filter((l) => l.trace).map((l) => analyze(l.trace)) };
+  });
+  const fmt = (x) => (Number.isFinite(x) ? x.toFixed(1) : "–");
+  const cell = (xs) => `${fmt(median(xs))} [${xs.filter(Number.isFinite).map((x) => Math.round(x)).sort((a, b) => a - b).join(",")}]`;
+  console.log(`ms after the browser process was created; n = ${sides.map((s) => s.runs.length).join(" / ")}; ${sides.map((s) => s.label).join(" → ")}`);
+  const marks = [...new Set(sides.flatMap((s) => s.runs.flatMap((r) => Object.keys(r.marks))))];
+  for (const m of marks) console.log(`${m.padEnd(36)} ${sides.map((s) => cell(s.runs.map((r) => r.marks[m]))).join("  →  ")}`);
+  const names = new Set(sides.flatMap((s) => s.runs.flatMap((r) => [...r.byName.keys()])));
+  const rows = [...names].map((n) => {
+    const meds = sides.map((s) => median(s.runs.map((r) => r.byName.get(n) ?? 0)));
+    return { n, meds, d: meds[1] - meds[0] };
+  });
+  rows.sort((a, b) => Math.abs(b.d) - Math.abs(a.d));
+  console.log(`\nmain-thread slices up to BrowserMain + 400 ms, inclusive ms (median), biggest change first:`);
+  for (const r of rows.slice(0, +o.top)) console.log(`${fmt(r.meds[0]).padStart(8)} ${fmt(r.meds[1]).padStart(8)} ${(r.d >= 0 ? "+" : "") + fmt(r.d)}  ${r.n}`);
+}
+
+if (files.length === 2) compare();
+else {
+  console.error("usage: node launch-trace.mjs <a/results.json> <b/results.json> [--top n]");
+  process.exitCode = 64;
+}

@@ -417,20 +417,21 @@ mod tests {
     fn a_timer_ends_with_its_own_hold_even_when_a_new_swipe_holds_again() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let swiped = Swiped::new();
+        let app = &swiped.world.app;
+        let parked = app.parked_from_here();
         swiped.slide();
         swiped.switch();
-        let app = &swiped.world.app;
-        let one_timer = app.poll_parked();
+        assert_eq!(parked.waiting(), 1, "the first hold's timer");
         for _ in 0..3 {
             assert!(app.release_swipe_tail());
             app.reconcile_for_swipe(swiped.window.clone());
         }
-        assert_eq!(app.poll_parked(), one_timer + 3, "none has woken yet");
+        assert_eq!(parked.waiting(), 4, "none has woken yet");
         swiped.at(LOOK_AGAIN);
-        assert_eq!(app.poll_parked(), one_timer);
+        assert_eq!(parked.waiting(), 1, "only the newest hold's timer");
         assert!(app.swipe_tail_waits(), "the newest hold still waits");
         swiped.at(Duration::from_secs(1));
-        assert!(app.poll_parked() < one_timer);
+        assert_eq!(parked.waiting(), 0);
         assert!(swiped.hidden_zoomed());
     }
 

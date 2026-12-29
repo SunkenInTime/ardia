@@ -59,7 +59,7 @@ async function main([mode, file]) {
     if (said) console.log(said);
   } else {
     console.error("usage: quiet-mac.mjs wait|round <file>");
-    process.exit(64);
+    process.exitCode = 64;
   }
 }
 

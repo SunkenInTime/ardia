@@ -4,6 +4,22 @@ The native app uses Compose, WebView and the Rust mobile core. The default build
 (`com.shivamhwp.ardiarust`), beside the released app. `android-release.yml` ships this app as
 `com.ardia.browser.android`, in place of the older Expo app.
 
+## Page engine
+
+Ardia draws the browser controls in Compose. The shipping app uses Android’s Chromium-based WebView.
+The [embedded Chromium preview](engine/chromium/README.md) uses a separate debug package and profile.
+Android selects the provider, which can receive updates independently of Ardia. This keeps a second
+copy of Chromium out of the APK, but the web features available depend on the phone’s provider.
+
+Chromium Checker can report 131 even on a newer WebView. Its
+[Chromium 132 checks](https://github.com/wavebox/chromium-checker-site/blob/master/src/detector/descriptors.js#L380-L394)
+require [`navigator.devicePosture`, which Android WebView lacks](https://caniwebview.com/features/web-feature-device-posture/).
+The [detector](https://github.com/wavebox/chromium-checker-site/blob/master/src/detector/index.js)
+stops at the version before the first failed check.
+
+Typing `ardia://version` or `chrome://version` in the address field opens the same native About screen.
+These shortcuts don’t expose Chrome’s internal pages or register new links for other apps.
+
 ## Build
 
 From the repository root, run `cd apps/android`, then
@@ -70,6 +86,7 @@ These count migration outcomes and retries, so they do not measure unique phones
   those files empty. Only a file that comes back with other contents is removed.
 - Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
   can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
+  Connecting anyway still retires the old device: its id is taken from the name of its sync key file.
 - Lists of old sync devices are newest first and `SyncPairing.uniqueIds` keeps the first 16, so the oldest are forgotten.
 - Stop Syncing runs in the app's scope, not the page's, and takes turns with connecting and renaming on one lock.
 - Password filling requires a compatible WebView, synced logins and device authentication.
@@ -109,6 +126,8 @@ isn't heard (#13833).
 
 A tab's picture is a file in `files/pictures`. Pictures of Incognito tabs stay in memory (`PictureShelf`), and every
 start deletes picture files that no open or archived tab owns.
+The tab switcher never shows an Incognito tab's picture: its card draws the Incognito eyes, as on iPhone (#19265). The
+picture is for opening the switcher and swiping between tabs.
 
 ## Retrying a download
 
@@ -150,7 +169,8 @@ when sync next connects, for up to a day. Expo's snapshot, queue and pinned page
 
 ## Copied and shared links
 
-`copyLink`, `shareLink` and the tab export in `ui/` drop trackers with the core's `cleanUrl`, the desktop's rule. If the
+`copyLink`, `shareLink` and the tab export in `ui/` drop trackers with the core's `cleanUrl`, the desktop's rule.
+Shared titles go through its `cleanLinkTitle`, which cleans a title only when all of it is an address. If the
 core can't load, the link goes out as it is. `conventions.test.mjs` lists every place that writes to the clipboard or
 share sheet on both phones and fails on a new one.
 

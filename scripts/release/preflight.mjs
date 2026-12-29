@@ -160,6 +160,8 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
   for (let attempt = 1; attempt <= fetchAttempts; attempt++) {
     try {
       const response = await fetchImpl(source, { redirect: "follow", signal: AbortSignal.timeout(fetchTimeoutMs) });
+      const bytes = Number(response.headers?.get?.("content-length") ?? 0);
+      if (!response.ok || bytes > MAX_FEED_BYTES) await response.body?.cancel().catch(() => {});
       if (response.status === 404 && allowNoFeed) return { xml: "", none: true, note: `${source} answers 404: no feed yet, this release starts it` };
       if (!response.ok) {
         if ((response.status === 429 || response.status >= 500) && attempt < fetchAttempts) {
@@ -168,7 +170,7 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
         }
         return { error: `${source} answered HTTP ${response.status}` };
       }
-      if (Number(response.headers?.get?.("content-length") ?? 0) > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
+      if (bytes > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
       const text = await boundedText(response);
       if (text === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
       return { xml: text };
@@ -336,17 +338,18 @@ function parseArgs(argv) {
   return options;
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+async function main() {
   let options;
   try {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(`error: ${error.message}\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
-    process.exit(0);
+    return;
   }
   const started = Date.now();
   const { results, ok } = await preflight(options);
@@ -359,7 +362,10 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   if (!ok) {
     console.error(`preflight: ${options.version} can't be released (${options.mode}, ${seconds} s)`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   console.log(`preflight: ${options.version} is clear (${options.mode}, ${seconds} s)`);
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

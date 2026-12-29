@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+use ardia_state::actions::{away_from_home, same_address};
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::title_rest::TITLE_REST_MS;
+use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
 
@@ -83,6 +85,42 @@ fn with_told<T>(
     f(&mut cx.memory.lock().slot::<ToldPages>(&slot).0)
 }
 
+#[derive(Clone, Default)]
+pub struct HeldPages(HashMap<String, String>);
+
+impl HeldPages {
+    pub(super) fn has(&self, tab: &Tab) -> bool {
+        self.0.get(tab.id.as_str()) == Some(&tab.url)
+    }
+
+    pub(super) fn keeps(
+        &self,
+        tab: &Tab,
+        was: Option<Value>,
+        record: (&Option<String>, &str),
+    ) -> bool {
+        self.has(tab) || away_from_home(tab) && !brings_a_page(was, record)
+    }
+}
+
+fn brings_a_page(was: Option<Value>, (group, url): (&Option<String>, &str)) -> bool {
+    let Some(was) = was.filter(|was| !was.is_null()) else {
+        return true;
+    };
+    let was_in_a_folder = was.get("g").is_some_and(|g| !g.is_null());
+    let known = was.get("u").and_then(Value::as_str);
+    was_in_a_folder != group.is_some() || known.is_none_or(|known| !same_address(known, url))
+}
+
+fn held_slot(prefix: &str, profile: &ProfileId) -> String {
+    format!("held-pages:{prefix}{}", profile.as_str())
+}
+
+pub(super) fn held_pages(cx: &CycleContext, profile: &ProfileId) -> HeldPages {
+    let slot = held_slot(PIN_TAB, profile);
+    cx.memory.lock().slot::<HeldPages>(&slot).clone()
+}
+
 pub(super) struct Outgoing {
     prefix: &'static str,
     now: i64,
@@ -103,6 +141,7 @@ pub(super) fn hold_told_pages(
     (prefix, title): (&'static str, &str),
     values: &mut IndexMap<String, Value>,
     base: &dyn Fn(&str) -> Option<Value>,
+    may_be_old: &dyn Fn(&str) -> bool,
     now: i64,
 ) -> Outgoing {
     let page_of = |v: &Value| {
@@ -114,6 +153,7 @@ pub(super) fn hold_told_pages(
     };
     let copies = sent_pages(s, profile, prefix);
     let mut pages = HashMap::new();
+    let mut held = HeldPages::default();
     with_told(cx, profile, prefix, |told| {
         told.retain(|key, _| values.contains_key(key));
         for (key, value) in values.iter_mut().filter(|(k, _)| k.starts_with(prefix)) {
@@ -124,6 +164,7 @@ pub(super) fn hold_told_pages(
                 continue;
             };
             let shared = page_of(&was);
+            let tab = s.tabs.get(here.0.as_str());
             let group = value.get("g").filter(|g| !g.is_null());
             let moved = group != was.get("g").filter(|g| !g.is_null());
             let home_set = prefix == PIN_TAB && group.is_none() && here.1.url != shared.url;
@@ -136,6 +177,11 @@ pub(super) fn hold_told_pages(
                     value["u"] = Value::String(shared.url);
                     value[title] = Value::String(shared.title);
                 }
+                Next::Goes if !home_set && tab.is_some() && may_be_old(key) => {
+                    held.0.extend(tab.map(|t| (here.0, t.url.clone())));
+                    value["u"] = Value::String(shared.url);
+                    value[title] = Value::String(shared.title);
+                }
                 Next::Rests if same_but_for(title, value, &was) => {
                     value[title] = Value::String(shared.title);
                 }
@@ -145,6 +191,8 @@ pub(super) fn hold_told_pages(
             }
         }
     });
+    let slot = held_slot(prefix, profile);
+    *cx.memory.lock().slot::<HeldPages>(&slot) = held;
     Outgoing { prefix, now, pages }
 }
 
@@ -181,6 +229,10 @@ pub(super) fn forget_pages_sync_wrote(
     let after = sent_pages(&after, profile, prefix);
     with_told(cx, profile, prefix, |told| {
         told.retain(|key, _| before.get(key) == after.get(key));
+        let became_pins = after.iter().filter(|(key, _)| !before.contains_key(*key));
+        for (key, sent) in became_pins.filter(|_| prefix == PIN_TAB) {
+            told.insert(key.clone(), Told::after(None, sent.clone(), None));
+        }
     });
 }
 

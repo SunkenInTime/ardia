@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES};
+use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, earliest};
 use ardia_state::sync_engine::IndexMap;
 
 type Updates = IndexMap<String, Option<HistoryEntry>>;
@@ -12,9 +12,7 @@ fn merged_entry(now: &HistoryEntry, update: &HistoryEntry) -> HistoryEntry {
         .chain(update.visit_times.iter())
         .copied()
         .collect();
-    let mut times: Vec<i64> = times.into_iter().collect();
-    times = times.split_off(times.len().saturating_sub(MAX_VISIT_TIMES));
-    HistoryEntry {
+    let mut entry = HistoryEntry {
         url: now.url.clone(),
         title: if now.title.is_empty() {
             update.title.clone()
@@ -24,8 +22,11 @@ fn merged_entry(now: &HistoryEntry, update: &HistoryEntry) -> HistoryEntry {
         favicon: now.favicon.clone(),
         visits: now.visits.max(update.visits),
         last_visit: times.last().copied().unwrap_or(update.last_visit),
-        visit_times: times,
-    }
+        visit_times: times.into_iter().collect(),
+        earlier_visit: earliest([now.earlier_visit, update.earlier_visit]),
+    };
+    entry.keep_newest_visits();
+    entry
 }
 
 pub(super) fn merged_history(current: &History, updates: &Updates) -> Option<History> {
@@ -112,7 +113,63 @@ mod tests {
                 visits: self.below(4) as u32,
                 last_visit: times[times.len() - 1],
                 visit_times: times,
+                earlier_visit: (self.below(2) == 0).then(|| -(self.below(5) as i64)),
             }
+        }
+    }
+
+    #[test]
+    fn a_synced_copy_of_the_remembered_visit_is_cleared_once() {
+        let url = "https://often.example/";
+        let first = 1_750_000_000_000;
+        let mut cleared = History::default();
+        for visit in 0..=100 {
+            cleared.record_visit(url, "", None, first + 10 * visit);
+        }
+        cleared.remove_between(first + 590, first + 1_001);
+        let entry = cleared.get(url).unwrap();
+        assert_eq!((entry.visits, entry.earlier_visit), (59, Some(first)));
+        for (synced, admitted) in [(-2, true), (-1, false), (0, false), (1, false), (2, true)] {
+            let key = format!("h:{url}");
+            let value = serde_json::json!({ "t": "", "n": 1, "vt": [first + synced] });
+            let visible = [(key.clone(), value)].into_iter().collect();
+            let changed = [key].into_iter().collect();
+            let plan = super::super::plan_apply(&cleared, &visible, &changed, first + 9_999);
+            let plan = plan.expect("a valid record");
+            assert_eq!(!plan.add.is_empty(), admitted, "{synced} ms apart");
+            let mut history =
+                merged_history(&cleared, &plan.updates).unwrap_or_else(|| cleared.clone());
+            let listed = &history.get(url).unwrap().visit_times;
+            assert_eq!(listed.contains(&(first + synced)), admitted);
+            history.remove_between(first - 1, first + 2);
+            let left = history.get(url).unwrap().visits;
+            if !admitted {
+                assert_eq!(left, 58, "{synced} ms apart");
+            }
+        }
+    }
+
+    #[test]
+    fn a_merged_page_remembers_the_oldest_visit_it_drops() {
+        let page = |times: std::ops::RangeInclusive<i64>, earlier_visit| HistoryEntry {
+            url: "https://a.example/".into(),
+            title: String::new(),
+            favicon: None,
+            visits: 40,
+            last_visit: *times.end(),
+            visit_times: times.collect(),
+            earlier_visit,
+        };
+        for (now, update, earlier) in [
+            (page(1..=40, None), page(41..=80, None), Some(1)),
+            (page(41..=80, None), page(1..=40, Some(-5)), Some(-5)),
+            (page(1..=20, Some(-5)), page(21..=40, Some(-9)), Some(-9)),
+            (page(1..=20, None), page(21..=40, None), None),
+        ] {
+            let merged = merged_entry(&now, &update);
+            assert_eq!(merged.earlier_visit, earlier);
+            assert_eq!(merged.last_visit, now.last_visit.max(update.last_visit));
+            assert_eq!(merged.visit_times.iter().max(), Some(&merged.last_visit));
         }
     }
 
@@ -150,6 +207,7 @@ mod tests {
             visits: 1,
             last_visit: i,
             visit_times: vec![i],
+            earlier_visit: None,
         };
         let current = History::from_entries((0..5_000).map(row));
         let updates = Updates::from([(row(9_000).url, Some(row(9_000)))]);
@@ -188,6 +246,7 @@ mod tests {
             visits: 1,
             last_visit: t,
             visit_times: vec![t],
+            earlier_visit: None,
         };
 
         let mut cases = 0usize;

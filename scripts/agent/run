@@ -65,11 +65,19 @@
 #                    When GitHub's rate limit is used up, the log and the artifact wait for its reset, inside --timeout.
 #                    A run that passes without its artifact in place here ends with 1, never with "passed".
 #   --no-download    leave the --artifact on CI, for another run to use: it isn't copied here, and the run ends by printing
-#                    the RUN_ID/NAME that --download takes. CI keeps it for a day, packed as artifact.tgz. It needs
-#                    --artifact and always goes to CI.
+#                    the RUN_ID/NAME that --download takes. CI keeps it for a day. It needs --artifact and always
+#                    goes to CI.
 #   --download RUN_ID/NAME  an artifact of another run in this repository, such as 50951110938/linux-ci-bins-x64, that
-#                    CI puts in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts; give it once per artifact. It
-#                    always goes to CI, and the command itself never gets a GitHub token.
+#                    CI puts in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts; give it once per artifact. What
+#                    another run's --artifact made is unpacked there, beside its artifact.tgz; one that holds a file of
+#                    that name itself stays packed. One that would write outside that folder, or take the run's
+#                    artifacts over 10 GB or 500,000 files and folders unpacked, fails the run. Each archive's
+#                    list of files also has a total budget of 1 KB per allowed file and a limit of 8 MB per entry.
+#                    It always goes to CI, and the command itself never gets a GitHub token.
+#                    Before anything is pushed, GitHub is asked once per
+#                    RUN_ID whether they are there: a missing or expired one stops the run with 66 and starts no
+#                    machine. An app that film-linux-app or film-macos-app kept may be gone, since the run builds it
+#                    again. When GitHub can't answer, the run goes on.
 #   --fail-on-revert PATH  prove that the command needs the fix in PATH, a repository-relative file or folder; give it
 #                    once per path. In a scratch checkout it runs the command twice: first as it is, which has to pass,
 #                    then with PATH as it was where this branch left origin/main, which has to fail. The run passes only
@@ -126,7 +134,8 @@
 # A CI run ends with its last 120 lines, after a failed run's earlier failure lines (scripts/agent/ci-log-digest.mjs);
 # the whole output stays in $TMPDIR/ardia-agent-run-logs for a week.
 # `--touched` is resolved here into the crate list, so CI tests the crates this branch changed. Exits with the
-# command's status; 75 when neither a slot, another Mac nor CI could take it, 65 when private work kept it from CI.
+# command's status; 75 when neither a slot, another Mac nor CI could take it, 65 when private work kept it from CI,
+# 66 when an artifact --download names isn't there.
 set -uo pipefail
 
 help() {
@@ -1023,7 +1032,41 @@ list_what_goes_public() {
   [[ -z "$files" ]] || printf '%s\n' "$files" | sed -n '1,20s/^/run:   /p' >&2
   ((count <= 20)) || say "  and $((count - 20)) more"
 }
+first_words() { printf '%s\n' "$1" | sed 's/^.*}gh: /gh: /' | awk 'NF && !said++ { print substr($0, 1, 200) }'; }
+refuse_missing_downloads() {
+  local run wanted name listed answered kept has why missing=""
+  for run in $(printf '%s\n' $downloads | awk -F / '!seen[$1]++ { print $1 }'); do
+    listed=$("$here/deadline" --timeout "${AC_RUN_LOOKUP_TIMEOUT:-60}" -- gh api --paginate "repos/{owner}/{repo}/actions/runs/$run/artifacts?per_page=100" \
+      --jq '.artifacts[] | "expired=\(.expired) \(.name)"' 2>&1)
+    answered=$?
+    if ((answered != 0)) && [[ "$listed" != *"(HTTP 404)"* ]]; then
+      ((answered != 124)) || listed="no answer in time"
+      say "couldn't check whether the artifacts of run $run are there ($(first_words "$listed")); going on"
+      [[ "$listed" != *"rate limit"* ]] || break
+      continue
+    fi
+    kept=$(sed -n 's/^expired=false //p' <<<"$listed" | LC_ALL=C tr -cd '\n -~')
+    for wanted in $(printf '%s\n' $downloads | awk -F / -v run="$run" '$1 == run && !seen[$0]++'); do
+      name=${wanted#*/}
+      ! grep -qxF -- "$name" <<<"$kept" || continue
+      why="run $run has none of that name: it expired, was never made, or that run is still going"
+      ((answered == 0)) || why="this repository has no run $run"
+      ! grep -qxF -- "expired=true $name" <<<"$listed" || why="it has expired, so GitHub deleted it"
+      if [[ "$name" == film-linux-app-* || "$name" == film-macos-app-* ]]; then
+        say "$wanted is gone ($why); going on, since the run builds that app again"
+        continue
+      fi
+      has=$(awk 'NF && NR <= 10 { printf "%s%s", sep, $0; sep = ", " } END { if (NR > 10) printf " and %d more", NR - 10 }' <<<"$kept")
+      missing="${missing:+$missing$'\n'}  --download $wanted: $why${has:+. It has: $has}"
+    done
+  done
+  [[ -n "$missing" ]] || return 0
+  say "not sent to CI: an artifact it needs isn't there. Nothing was pushed"
+  while IFS= read -r wanted; do say "$wanted"; done <<<"$missing"
+  exit 66
+}
 refuse_private_work
+[[ -z "$downloads" ]] || refuse_missing_downloads
 branch="agent-check/$nonce"
 say "$blocked; sending it to CI"
 list_what_goes_public

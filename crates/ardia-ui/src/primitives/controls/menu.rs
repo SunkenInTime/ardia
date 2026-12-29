@@ -49,7 +49,7 @@ pub struct MenuRow {
     trailing: Option<SharedString>,
     destructive: bool,
     checked: bool,
-    choice: Option<bool>,
+    choice: Option<Role>,
     disabled: bool,
     selected: bool,
     detail: Option<SharedString>,
@@ -182,8 +182,12 @@ impl MenuRow {
         self
     }
 
-    pub(super) fn choice(mut self, checked: bool) -> Self {
-        self.choice = Some(checked);
+    pub(super) fn choice(mut self, checked: bool, one_of_many: bool) -> Self {
+        self.choice = Some(if one_of_many {
+            Role::MenuItemRadio
+        } else {
+            Role::MenuItemCheckBox
+        });
         self.check_column(true).checked(checked)
     }
 
@@ -256,8 +260,8 @@ impl RenderOnce for MenuRow {
         div().px(px(inset)).child(
             keyboard_only(div().id(self.id), &focus)
                 .debug_selector(move || selector.to_string())
-                .a11y_raw(Role::MenuItem, title)
-                .when_some(self.choice, |row, checked| row.aria_selected(checked))
+                .a11y_raw(self.choice.unwrap_or(Role::MenuItem), title)
+                .when(self.choice.is_some(), |row| row.a11y_toggled(self.checked))
                 .aria_disabled(self.disabled)
                 .min_h(px(panel::ROW_HEIGHT))
                 .when(self.disabled, |this| {

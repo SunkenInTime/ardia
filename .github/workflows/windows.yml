@@ -911,7 +911,9 @@ jobs:
             "scripts/windows/gpui-layout.test.ps1",
             "scripts/windows/pe-imports.test.ps1",
             "scripts/windows/inno-compiler.test.ps1",
-            "scripts/windows/update-verify.test.ps1"
+            "scripts/windows/smoke-gpui.test.ps1",
+            "scripts/windows/update-verify.test.ps1",
+            "scripts/windows/verify-authenticode.test.ps1"
           )) {
             $global:LASTEXITCODE = 0
             & $test
@@ -1023,6 +1025,16 @@ jobs:
               failed=1
             fi
           done
+          rc=0
+          echo "::group::smoke-gpui-unmarked"
+          pwsh -NoProfile -File scripts/windows/smoke-gpui.ps1 -App "$app" -Out "$RUNNER_TEMP/smoke-gpui-unmarked" -ExpectedVersion "$VERSION" -NoFeatures || rc=$?
+          echo "::endgroup::"
+          summary="$RUNNER_TEMP/smoke-gpui-unmarked/smoke-gpui.md"
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+          if (( rc != 0 )); then
+            echo "::error::smoke-gpui-unmarked exited with status $rc"
+            failed=1
+          fi
           exit "$failed"
       - if: ${{ success() && env.SMOKE == 'true' && steps.prep.outputs.engine_ok == 'true' && steps.engine-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1035,11 +1047,17 @@ jobs:
           name: smoke-gpui-windows-${{ env.SLUG }}
           path: |
             ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
+            ${{ runner.temp }}/smoke-gpui/content-blocker.json
             ${{ runner.temp }}/smoke-gpui/features
             ${{ runner.temp }}/smoke-gpui/stdout.log
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/smoke-gpui/scratch-data/session.json
+            ${{ runner.temp }}/smoke-gpui-unmarked/smoke-gpui.md
+            ${{ runner.temp }}/smoke-gpui-unmarked/content-blocker.json
+            ${{ runner.temp }}/smoke-gpui-unmarked/stdout.log
+            ${{ runner.temp }}/smoke-gpui-unmarked/stderr.log
+            ${{ runner.temp }}/smoke-gpui-unmarked/scratch-data/logs
           if-no-files-found: ignore
           retention-days: 14
       - if: ${{ always() && env.PACKAGE_BUILD == 'true' && env.SMOKE == 'true' }}
@@ -1102,7 +1120,7 @@ jobs:
           cat > node24.sh <<'BASH'
           set -eo pipefail
           is_node24() {
-            "$1" -e "process.exit(process.versions.node.split('.')[0] === '24' ? 0 : 1)"
+            "$1" -e "process.exitCode = process.versions.node.split('.')[0] === '24' ? 0 : 1"
           }
           if is_node24 node; then
             echo > node24.part
@@ -1464,11 +1482,17 @@ jobs:
           name: smoke-gpui-windows-${{ env.SLUG }}
           path: |
             ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
+            ${{ runner.temp }}/smoke-gpui/content-blocker.json
             ${{ runner.temp }}/smoke-gpui/features
             ${{ runner.temp }}/smoke-gpui/stdout.log
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/smoke-gpui/scratch-data/session.json
+            ${{ runner.temp }}/smoke-gpui-unmarked/smoke-gpui.md
+            ${{ runner.temp }}/smoke-gpui-unmarked/content-blocker.json
+            ${{ runner.temp }}/smoke-gpui-unmarked/stdout.log
+            ${{ runner.temp }}/smoke-gpui-unmarked/stderr.log
+            ${{ runner.temp }}/smoke-gpui-unmarked/scratch-data/logs
           if-no-files-found: ignore
           retention-days: 14
       - if: always()
@@ -1985,7 +2009,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1,6,7", "2,5", "3,4"]
+        shard: ["1,6,7", "2", "5", "3,4"]
     env:
       SLUG: x64
       FULL: "true"
@@ -2035,7 +2059,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1,6,7", "2,5", "3,4"]
+        shard: ["1,6,7", "2", "5", "3,4"]
     env:
       SLUG: arm64
       FULL: "true"

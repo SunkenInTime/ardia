@@ -27,6 +27,20 @@ impl<'a> Tx<'a> {
         Ok(())
     }
 
+    pub(super) fn keep_pinned_url(&mut self, id: &TabId, url: String) -> Result<(), ActionError> {
+        self.require_listed_tab(id)?;
+        if url.is_empty() || !self.s.in_pinned_container(id.as_str()) {
+            return Err(ActionError::Invalid(
+                "only a pinned tab has a pinned address",
+            ));
+        }
+        self.update_pane_origin_url(id, &url);
+        if let Some(t) = self.tab_mut(id) {
+            t.pinned_url = Some(url);
+        }
+        Ok(())
+    }
+
     pub(super) fn drop_pinned_rows(
         &mut self,
         ids: &[TabId],

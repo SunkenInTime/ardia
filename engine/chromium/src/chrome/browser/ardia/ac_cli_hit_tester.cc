@@ -49,11 +49,14 @@ void FrameHitTester::ForgetScroll() {
   }
 }
 
-void FrameHitTester::HitAt(gfx::PointF global, int target, HitDone done) {
+void FrameHitTester::HitAt(gfx::PointF global,
+                           int target,
+                           HitDone done,
+                           bool confirm_unlisted) {
   if (!probe_ || !model_) {
     return std::move(done).Run(kHitUnavailable);
   }
-  HitIn({generation_, global, target, std::move(done)});
+  HitIn({generation_, global, target, std::move(done), confirm_unlisted});
 }
 
 void FrameHitTester::HitIn(PendingHit hit) {
@@ -142,8 +145,18 @@ void FrameHitTester::Located(PendingHit hit, CdpResult result) {
   const int in_frame = token ? model_->FrameWithToken(*token) : -1;
   const int item =
       node && in_frame >= 0 ? model_->Find(in_frame, *node) : -1;
-  if (item < 0 || hit.depth >= kMaxHitDepth) {
+  const int target = hit.target;
+  const bool checkable = target >= 0 && in_frame == hit.frame &&
+                         model_->items[target].frame == in_frame &&
+                         model_->items[target].dom > 0;
+  if (hit.depth >= kMaxHitDepth) {
     return std::move(hit.done).Run(item);
+  }
+  if (item < 0) {
+    if (!node || !checkable || !hit.confirm_unlisted) {
+      return std::move(hit.done).Run(item);
+    }
+    return ConfirmTarget(std::move(hit), item);
   }
   const int child = model_->items[item].frame_host
                         ? model_->ChildFrameOfHost(item)
@@ -154,14 +167,15 @@ void FrameHitTester::Located(PendingHit hit, CdpResult result) {
     ++hit.depth;
     return HitIn(std::move(hit));
   }
-  const int target = hit.target;
-  if (target < 0 || item == target || in_frame != hit.frame ||
-      model_->items[target].frame != in_frame || model_->items[target].dom <= 0 ||
-      !model_->IsAncestor(item, target)) {
+  if (!checkable || item == target || !model_->IsAncestor(item, target)) {
     return std::move(hit.done).Run(item);
   }
-  hit.ancestor = item;
-  const AxFrame& frame = model_->frames[in_frame];
+  ConfirmTarget(std::move(hit), item);
+}
+
+void FrameHitTester::ConfirmTarget(PendingHit hit, int otherwise) {
+  hit.ancestor = otherwise;
+  const AxFrame& frame = model_->frames[hit.frame];
   probe_->Send("Page.createIsolatedWorld",
                cli_hit_probe_internal::WorldParams(frame.token),
                base::BindOnce(&FrameHitTester::WorldCreated,

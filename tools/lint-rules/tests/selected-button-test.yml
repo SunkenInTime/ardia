@@ -10,3 +10,4 @@ invalid:
   - "fn f(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"tab\").a11y_button(title).flex().aria_selected(on).gap(px(4.)) }"
   - "fn f(title: SharedString, on: bool) -> Stateful<Div> { TabControl::action(\"tab\", title, 20., 4.).aria_selected(on) }"
   - "fn f<A: gpui::Action>(title: SharedString, on: bool) -> Stateful<Div> { div().id(\"tab\").a11y_button(title).on_action::<A>(|_, _, _| {}).aria_selected(on) }"
+  - "fn f(p: &Palette, on: bool) -> Stateful<Div> { crate::primitives::controls::IconButton::toolbar_surface(\"smile\", \"Smile\", 20., 4., on, p).aria_selected(on) }"

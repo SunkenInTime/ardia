@@ -40,7 +40,7 @@ bool LinuxTheme::SetSampled(std::optional<Sample> sample, content::WeakDocumentP
   auto* frame = document.AsRenderFrameHostIfValid();
   if (!contents || !frame || frame != contents->GetPrimaryMainFrame()) return false;
   sampled_ = std::move(sample);
-  sampled_document_ = std::move(document);
+  sampled_document_ = sampled_ ? std::move(document) : content::WeakDocumentPtr();
   return Emit();
 }
 
@@ -53,7 +53,16 @@ void LinuxTheme::Reset() {
   Observe(nullptr);
 }
 
-void LinuxTheme::DidChangeThemeColor() { Emit(); }
+void LinuxTheme::DidChangeThemeColor() {
+  auto* contents = lease_ ? lease_->contents() : nullptr;
+  auto* frame = sampled_document_.AsRenderFrameHostIfValid();
+  if (contents && frame && frame == contents->GetPrimaryMainFrame()) {
+    sampled_.reset();
+    return;
+  }
+  Emit();
+}
+
 void LinuxTheme::WebContentsDestroyed() { Reset(); }
 
 }

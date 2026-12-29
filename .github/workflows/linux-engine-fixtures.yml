@@ -43,6 +43,7 @@ on:
       - "crates/ardia-omnibox/src/bangs.rs"
       - "crates/ardia-theme/src/layout.rs"
       - "crates/ardia-ui/src/keybindings.rs"
+      - "crates/ardia-ui/src/media/session.rs"
       - "crates/ardia-ui/src/report/state.rs"
       - "crates/ardia-ui/src/sidebar/tab_switcher.rs"
       - "crates/ardia-ui/src/window/browser_window.rs"
@@ -84,6 +85,7 @@ on:
       - "infra/site/nginx.conf"
       - "scripts/lib/cargo-path.sh"
       - "scripts/lib/control-start.mjs"
+      - "scripts/lib/end-soon.mjs"
       - "scripts/lib/engine-fresh.sh"
       - "scripts/lib/engine-newer.py"
       - "scripts/lib/git-fetch"
@@ -329,6 +331,7 @@ jobs:
             /crates/ardia-state/src/live/
             /crates/ardia-theme/src/layout.rs
             /crates/ardia-ui/src/keybindings.rs
+            /crates/ardia-ui/src/media/session.rs
             /crates/ardia-ui/src/report/state.rs
             /crates/ardia-ui/src/sidebar/tab_switcher.rs
             /crates/ardia-ui/src/window/browser_window.rs

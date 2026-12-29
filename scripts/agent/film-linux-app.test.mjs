@@ -83,7 +83,18 @@ function lab(t) {
   cpSync(script, join(repo, "scripts/agent/film-linux-app"));
   cpSync(join(root, "scripts/agent/deadline"), join(repo, "scripts/agent/deadline"));
   cpSync(join(root, "scripts/lib/git-fetch"), join(repo, "scripts/lib/git-fetch"));
-  const builder = `#!/bin/bash\nset -e\necho "$(cat source) $*" >> "${dir}/builds"\nenv | grep -E 'RUSTFLAGS|CARGO_PROFILE|CARGO_INCREMENTAL' | sort > "${dir}/env" || true\nmkdir -p "${dir}/target"\ncat source > "${dir}/target/built.so"\nif [ -e "${dir}/read" ]; then mkdir -p "${dir}/target/x86_64-unknown-linux-gnu/ci-package"; echo "${dir}/target/built.so: $(cat "${dir}/read")" > "${dir}/target/x86_64-unknown-linux-gnu/ci-package/libardia_app_host.d"; fi\necho "${dir}/target/built.so"\n`;
+  for (const helper of ["package.py", "glibc_baseline.py", "interruptible.py", "linux_formats.py", "runtime_files.py"]) {
+    cpSync(join(root, "scripts/linux", helper), join(repo, "scripts/linux", helper));
+  }
+  const builder = `#!/bin/bash
+set -e
+echo "$(cat source) $*" >> "${dir}/builds"
+env | grep -E 'RUSTFLAGS|CARGO_PROFILE|CARGO_INCREMENTAL' | sort > "${dir}/env" || true
+mkdir -p "${dir}/target"
+printf '%s%s' "$(cat source)" "\${ARDIA_RELEASE_VERSION:+:$ARDIA_RELEASE_VERSION}" > "${dir}/target/built.so"
+if [ -e "${dir}/read" ]; then mkdir -p "${dir}/target/x86_64-unknown-linux-gnu/ci-package"; echo "${dir}/target/built.so: $(cat "${dir}/read")" > "${dir}/target/x86_64-unknown-linux-gnu/ci-package/libardia_app_host.d"; fi
+echo "${dir}/target/built.so"
+`;
   writeFileSync(join(repo, "scripts/linux/build-gpui.sh"), builder, { mode: 0o755 });
   const commit = (source) => {
     writeFileSync(join(repo, "source"), source);
@@ -98,10 +109,10 @@ function lab(t) {
   const head = commit("head");
   git("remote", "add", "origin", repo);
   const file = join(repo, "scripts/agent/film-linux-app");
-  const run = (args, { system = UBUNTU, runner = "first", env = {} } = {}) => {
+  const run = (args, { system = UBUNTU, runner = "first", env = {}, setup = "" } = {}) => {
     const temp = join(dir, runner);
     mkdirSync(temp, { recursive: true });
-    return python(`film.system = lambda: tuple(json.loads(${JSON.stringify(JSON.stringify(system))}))\nsys.argv = ["film-linux-app", *${JSON.stringify(args)}]\nsys.exit(film.main())`, {
+    return python(`film.system = lambda: tuple(json.loads(${JSON.stringify(JSON.stringify(system))}))\n${setup}\nsys.argv = ["film-linux-app", *${JSON.stringify(args)}]\nsys.exit(film.main())`, {
       file,
       env: { GITHUB_ACTIONS: "true", RUNNER_TEMP: temp, AGENT_DOWNLOADS: join(dir, "downloads"), CARGO_TARGET_DIR: join(dir, "target"), ...env },
     });
@@ -307,8 +318,17 @@ test("nothing compiles outside CI or on another system", (t) => {
   assert.deepEqual(films.built(), []);
 });
 
+const bash = (run, env) => spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", run], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
+
+function uploads(temp) {
+  const output = join(temp, "out");
+  writeFileSync(output, "");
+  const ran = bash(step("Find the builds to keep for later films").run, { RUNNER_TEMP: temp, GITHUB_OUTPUT: output });
+  assert.equal(ran.status, 0, ran.stderr);
+  return readFileSync(output, "utf8");
+}
+
 test("the workflow keeps only a before build this run made, and a missing one doesn't stop the run", (t) => {
-  const bash = (run, env) => spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", run], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
   const dir = scratch(t);
   const names = (...folders) => {
     const temp = mkdtempSync(join(dir, "temp-"));
@@ -316,10 +336,7 @@ test("the workflow keeps only a before build this run made, and a missing one do
       mkdirSync(join(temp, "film-linux-app", folder), { recursive: true });
       writeFileSync(join(temp, "film-linux-app", folder, "manifest.json"), "{}");
     }
-    writeFileSync(join(temp, "out"), "");
-    const ran = bash(step("Find the builds to keep for later films").run, { RUNNER_TEMP: temp, GITHUB_OUTPUT: join(temp, "out") });
-    assert.equal(ran.status, 0, ran.stderr);
-    return readFileSync(join(temp, "out"), "utf8");
+    return uploads(temp);
   };
   assert.equal(names(), "");
   assert.match(names(nameOf(SHA)), new RegExp(`^before-name=${nameOf(SHA)}\nbefore-path=/.*/film-linux-app/${nameOf(SHA)}\n$`));
@@ -462,4 +479,105 @@ test("the build scripts use nothing from the film folders on CI, because a chang
   const builders = ["scripts/build-gpui-macos.sh", "scripts/linux/build-gpui.sh", "scripts/linux/app_symbols.py", "scripts/lib/cargo-path.sh", "scripts/lib/runtime-shaders.sh", "scripts/lib/releases.sh", "engine/engine-key.sh", "scripts/release/gpui-premain-dylibs.mjs", "scripts/ubo/seed.mjs"];
   const uses = builders.flatMap((path) => readFileSync(join(root, path), "utf8").split("\n").filter((line) => !line.startsWith("  ") || line.includes("$repo") || line.includes("$root")).filter((line) => /(^|[\s"'/])(scripts\/agent|\.agents|film)\//.test(line)).map((line) => line.trim()));
   assert.deepEqual(uses, ['[[ -z "${CI:-}" && -x "$repo/scripts/agent/locked" ]] && slot=("$repo/scripts/agent/locked" cargo --wait 1500 --)']);
+});
+
+test("release films find and reuse only the matching version on both sides", (t) => {
+  const films = afterLab(t);
+  const version = "0.2.50-nightly.1";
+  const run = (runner, release, expected) => {
+    const flags = release ? ["--release-version", release] : [];
+    for (const [side, args, source] of [["before", ["--before", films.base], "base"], ["after", [], "head"]]) {
+      const result = films.run([side, ...args, ...flags, "--out", films.out], { runner, env: { ARDIA_RELEASE_VERSION: "9.9.9" } });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.startsWith(`${side}: ${expected} `), result.stdout);
+      assert.equal(films.library(films.out), release ? `${source}:${release}` : source);
+    }
+  };
+  run("first", version, "built and kept");
+  const names = Object.fromEntries(uploads(join(films.dir, "first")).trim().split("\n").map((line) => line.split("=")));
+  films.download("first");
+  films.write("film/run.sh", "another take");
+  films.commit();
+  const found = films.run(["find", "--before", films.base, "--after", "--release-version", version], {
+    setup: 'film.find = lambda name: f"9/{name}"',
+  });
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, `--download 9/${names["before-name"]} --download 9/${names["after-name"]}\n`);
+  run("retry", version, "reused");
+  assert.equal(films.built().length, 2);
+  run("stable", "0.2.50", "built and kept");
+  run("dev", null, "built and kept");
+  films.write("source", "dirty");
+  const dirty = films.run(["after", "--release-version", version, "--out", films.out], { runner: "dirty" });
+  assert.equal(dirty.status, 0, dirty.stderr);
+  assert.equal(films.library(films.out), `dirty:${version}`);
+  assert.equal(films.keptBy("dirty"), false);
+});
+
+test("release films reject invalid versions before lookup or build and leave macOS unchanged", (t) => {
+  const films = lab(t);
+  for (const args of [["find"], ["find", "--after"], ["before", "--before", films.base, "--out", films.out], ["after", "--out", films.out]]) {
+    const refused = films.run([...args, "--release-version", "v0.2.50"]);
+    assert.equal(refused.status, 1, refused.stderr);
+    assert.equal(refused.stdout, args[0] === "find" ? "--film-find-failed\n" : "");
+    assert.match(refused.stderr, /bad version/);
+  }
+  assert.deepEqual(films.built(), []);
+  const mac = spawnSync("python3", ["-I", "-B", join(root, "scripts/agent/film-macos-app"), "find", "--release-version", "0.2.50"], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(mac.stdout, "--film-find-failed\n");
+  assert.match(mac.stderr, /unrecognized arguments: --release-version/);
+});
+
+test("release films report import and syntax errors in the package validator without a traceback", (t) => {
+  const films = lab(t);
+  for (const broken of ["import missing_film_module", "def broken("]) {
+    writeFileSync(join(films.repo, "scripts/linux/package.py"), broken);
+    const result = films.run(["find", "--release-version", "0.2.50"]);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, "--film-find-failed\n");
+    assert.match(result.stderr, /couldn't load .*package\.py/);
+    assert.doesNotMatch(result.stderr, /Traceback/);
+  }
+});
+
+test("a busy film runner waits for the shared library or times out before building", (t) => {
+  const films = afterLab(t);
+  const setup = `import fcntl, os
+from unittest.mock import Mock
+holder = (pathlib.Path(os.environ["RUNNER_TEMP"]) / "film-linux-app.lock").open("a")
+fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+film.time = Mock()
+film.time.monotonic.return_value = 0`;
+  const args = ["after", "--out", films.out];
+  const busy = films.run(args, { setup: `${setup}
+film.time.sleep.side_effect = lambda seconds: setattr(film.time.monotonic, "return_value", film.LONGEST_STEP)` });
+  assert.equal(busy.status, 1, busy.stderr);
+  assert.match(busy.stderr, /timed out waiting for the film build/);
+  assert.deepEqual(films.built(), []);
+  const ready = films.run(args, { setup: `${setup}
+film.time.sleep.side_effect = lambda seconds: holder.close()` });
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.equal(films.built().length, 1);
+});
+
+test("release films hold the runner lock through the last copy of the shared library", (t) => {
+  const films = afterLab(t);
+  const setup = `import fcntl, os
+def guarded(action):
+    def check(*args):
+        with (pathlib.Path(os.environ["RUNNER_TEMP"]) / "film-linux-app.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return action(*args)
+            raise AssertionError(f"{action} ran without the lock")
+    return check
+film.APP = film.APP._replace(build=guarded(film.APP.build), keep=guarded(film.APP.keep), place=guarded(film.APP.place))`;
+  for (const args of [["before", "--before", films.base], ["after"]]) {
+    for (const flags of [[], ["--release-version", "0.2.50"]]) {
+      const result = films.run([...args, ...flags, "--out", films.out], { setup });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /built and kept/);
+    }
+  }
 });

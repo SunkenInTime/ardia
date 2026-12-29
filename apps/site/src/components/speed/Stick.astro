@@ -66,4 +66,10 @@ const { browser } = Astro.props;
       transition-duration: 90ms;
     }
   }
+  @media (prefers-reduced-motion: reduce) {
+    i,
+    i::before {
+      transition: none;
+    }
+  }
 </style>

@@ -9,9 +9,10 @@ const crate = "crates/ardia-app";
 const giveUp = String.raw`(?:super::)*GIVE_UP\b`;
 const sameOpen = String.raw`(?:(?!\.open\()[^;])*`;
 const writeOnly = String.raw`(?<!\.read\(true\)\s*)\.write\(true\)(?!\s*\.read\(true\))`;
+const fifoProcess = /\bCommand::new\(\s*"mkfifo"/g;
 const polledFifos = [
   new RegExp(String.raw`${writeOnly}${sameOpen}\bO_NONBLOCK\b|\bO_NONBLOCK\b${sameOpen}${writeOnly}`, "g"),
-  /\bCommand::new\(\s*"mkfifo"/g,
+  fifoProcess,
 ];
 const shortWaits = [
   new RegExp(String.raw`\bInstant::now\(\)\s*\+(?!\s*(?:${giveUp}|within\b))`, "g"),
@@ -19,6 +20,7 @@ const shortWaits = [
   new RegExp(String.raw`(?<!\bfn )\bwait_for\(\s*&?\w+,(?!\s*${giveUp})(?![^|;]*\|_\| false\))`, "g"),
   ...polledFifos,
 ];
+const rustIn = (folder) => readdirSync(join(root, folder), { recursive: true }).map((name) => `${folder}/${name.replaceAll("\\", "/")}`).filter((path) => path.endsWith(".rs")).sort();
 const offenders = (source, patterns = shortWaits) => {
   const code = withoutComments(source);
   return patterns.flatMap((pattern) => [...code.matchAll(pattern)].map((found) => code.slice(0, found.index).split("\n").length)).sort((a, b) => a - b);
@@ -31,7 +33,7 @@ test("a race lab wait only gives up when the test is stuck, never because the ma
 });
 
 test("a held read in any app test lasts until its test lets go of it (#18550, #18676)", () => {
-  const sources = readdirSync(join(root, crate), { recursive: true }).filter((name) => name.endsWith(".rs")).map((name) => `${crate}/${name.replaceAll("\\", "/")}`).sort();
+  const sources = rustIn(crate);
   for (const folder of ["src/race_lab", "src/import/tests", "tests/integration"]) assert.ok(sources.some((path) => path.startsWith(`${crate}/${folder}/`)), `${folder} moved: this check must still read every folder of ${crate}`);
   const held = sources.filter((path) => /\/(?:integration\/(?:sync_init\w*|held_file)|shared_folders\/guard_tests)\.rs$/.test(path));
   assert.ok(held.length >= 4, "the tests that hold a file moved: point this check at them");
@@ -40,11 +42,20 @@ test("a held read in any app test lasts until its test lets go of it (#18550, #1
   assert.deepEqual(found, [], "hold a read with HeldFile and let_go(), wait with pump_until or up to GIVE_UP, and make a FIFO with libc::mkfifo");
 });
 
+test("no Rust test starts a process to make a FIFO (#18743)", () => {
+  const sources = ["crates", "packages/core-rs/crates"].flatMap(rustIn);
+  for (const path of ["crates/ardia-mobile-store/src/outbox.rs", "crates/ardia-ui/src/window/page_overlays.rs", "packages/core-rs/crates/ardia-update-verify/tests/cli.rs"]) assert.ok(sources.includes(path), `${path} moved: this check must still read every crate`);
+  const found = sources.filter((path) => read(path).includes("mkfifo")).flatMap((path) => offenders(read(path), [fifoProcess]).map((line) => `${path}:${line}`));
+  assert.deepEqual(found, [], "make a FIFO with libc::mkfifo");
+});
+
 test("a sync cold start lab quits out of time at once instead of waiting out the real quit limit (#10507)", () => {
   assert.doesNotMatch(read(`${lab}/cold_init.rs`), /\.quit\(\)/, "use lab.quit_within(Duration::ZERO): the held key can't arrive during the quit, so each replay would wait all of QUIT_WAIT");
 });
 
 test("the race lab wait rule rejects short and polled waits and allows the shared limit", () => {
+  assert.deepEqual(offenders('\nstd::process::Command::new(\n"mkfifo",\n)', [fifoProcess]), [2]);
+  assert.deepEqual(offenders("unsafe { libc::mkfifo(name.as_ptr(), 0o600) }", [fifoProcess]), []);
   for (const bad of [
     "let deadline = Instant::now() + Duration::from_secs(5);",
     "let deadline = std::time::Instant::now() + Duration::from_secs(5);",

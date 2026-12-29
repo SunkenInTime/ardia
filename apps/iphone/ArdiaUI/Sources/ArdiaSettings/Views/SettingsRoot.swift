@@ -172,6 +172,7 @@ struct SettingsPageView: View {
     case .whatsSent: WhatsSentPage(syncs: services.offers.sync)
     case .notifications: NotificationsPage(services: services)
     case .airTraffic: AirTrafficPage()
+    case .incognito: IncognitoPage(services: services)
     }
   }
 }

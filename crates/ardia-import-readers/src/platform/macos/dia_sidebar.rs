@@ -3,9 +3,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::NoPadding};
+use ardia_browsing_core::icon_face::{IconFace, icon_face};
 use base64::Engine;
 use hmac::{Hmac, Mac};
-use serde_json::Value;
 use sha2::{Sha256, Sha512};
 
 use crate::sqlite::Snapshot;
@@ -99,14 +99,16 @@ pub fn read(db: &Snapshot, profile_id: &str) -> Result<DiaSidebar, String> {
                     .and_then(|id| node_of_entity.get(&format!("group:{id}")).copied())
             });
             if let Some(node) = node {
-                groups.insert(
-                    node,
-                    Group {
-                        title: row.text("title").unwrap_or_default(),
-                        icon: emoji(row.text("icon").as_deref()),
-                        color: group_color(row.text("theme").as_deref()),
-                    },
-                );
+                let icon = row
+                    .byte_len("icon")
+                    .filter(|&len| len <= 4096)
+                    .and_then(|_| row.text("icon"));
+                let group = Group {
+                    title: row.text("title").unwrap_or_default(),
+                    icon: emoji(icon.as_deref()),
+                    color: group_color(row.text("theme").as_deref()),
+                };
+                groups.insert(node, group);
             }
             true
         })?;
@@ -393,11 +395,9 @@ impl Tree<'_> {
 }
 
 fn emoji(json: Option<&str>) -> Option<String> {
-    let icon: Value = serde_json::from_str(json?).ok()?;
-    icon.get("emoji")
-        .and_then(Value::as_str)
-        .filter(|e| !e.is_empty() && e.chars().count() <= 4)
-        .map(str::to_owned)
+    let icon: serde_json::Value = serde_json::from_str(json?).ok()?;
+    let raw = icon.get("emoji")?.as_str()?.trim();
+    matches!(icon_face(raw)?, IconFace::Emoji(_)).then(|| raw.to_owned())
 }
 
 fn group_color(theme: Option<&str>) -> Option<String> {
@@ -885,6 +885,23 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .expect("a pipe doesn't hold the read up");
             assert!(outcome.is_err());
+        }
+    }
+
+    #[test]
+    fn dia_group_icons_preserve_one_emoji_as_stored() {
+        for valid in ["🚀", "❤", "❤️", "👋🏿", "🇵🇱", "1️⃣", "🏳️‍⚧️", "👨‍👩‍👧‍👦", "👩🏽‍❤️‍💋‍👨🏽", "🏴󠁧󠁢󠁥󠁮󠁧󠁿"]
+        {
+            let json = serde_json::json!({ "emoji": valid }).to_string();
+            assert_eq!(emoji(Some(&json)).as_deref(), Some(valid), "{valid:?}");
+        }
+        let long = "👩\u{200d}".repeat(32) + "👩";
+        for invalid in ["", "work", "😀😀", "🚀\u{200d}", "symbol:star.fill", &long] {
+            let json = serde_json::json!({ "emoji": invalid }).to_string();
+            assert_eq!(emoji(Some(&json)), None, "{invalid:?}");
+        }
+        for raw in [None, Some("not json"), Some("{}"), Some(r#"{"emoji":123}"#)] {
+            assert_eq!(emoji(raw), None, "{raw:?}");
         }
     }
 }

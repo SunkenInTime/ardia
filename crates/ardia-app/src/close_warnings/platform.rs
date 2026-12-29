@@ -100,7 +100,6 @@ mod tests {
 
     const NOBODY: u64 = u64::MAX;
     const CALLER: u64 = 7;
-    const PROCESS: u32 = 4_000_002;
 
     type Reply = mpsc::Receiver<Result<Value, ControlError>>;
 
@@ -230,13 +229,6 @@ mod tests {
             self.warn(false);
             let asking = self.pages_that_ask(count);
             let pages: Vec<_> = asking.into_iter().map(|(_, page)| page).collect();
-            let session = |page| self.engine.tab_info(page).expect("a page").tab_id;
-            let tasks: Vec<_> = (PROCESS..)
-                .zip(&pages)
-                .map(|(pid, page)| json!({ "type": "renderer", "pid": pid, "tabIds": [session(*page)] }))
-                .collect();
-            self.engine
-                .set_service_handler("ac_tasks_list", move |_, _| Ok(json!({ "tasks": tasks })));
             let started = Instant::now();
             self.app.set_clock(move || started);
             let reply = self.close(connection);
@@ -636,34 +628,55 @@ mod tests {
     #[test]
     fn a_silent_page_lives_until_a_late_download_is_confirmed() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let already = crate::coordinator::leaving::ended().len();
-        let ended = || crate::coordinator::leaving::ended().split_off(already);
         for yes in [false, true] {
             let rig = Rig::new();
             let (page, reply) = rig.silent_page(0);
+            let document = rig.engine.tab_info(page).unwrap().committed_document_count;
+            let requests = || rig.engine.silent_page_requests();
             rig.download("downloading");
             rig.answer_time_passes();
             let asked = rig.wait_for_question();
             assert_eq!(asked.title, "A download is still in progress");
-            assert!(ended().is_empty(), "nothing ends while it asks");
+            assert!(requests().is_empty(), "nothing ends while it asks");
             rig.app.answer_confirm(asked.id, yes);
             rig.settle();
             if yes {
-                assert_eq!(ended(), [PROCESS], "now it ends");
+                assert_eq!(requests(), [(page, document)], "now it ends");
                 rig.engine.answer_leave_prompt(page, true);
             }
             assert_eq!(rig.answer(reply).is_ok(), yes);
             assert_eq!(rig.is_open(), !yes);
             assert!(rig.engine.agreed_closes().is_empty(), "it never said yes");
             assert_eq!(rig.engine.tab_info(page).is_ok(), !yes);
-            assert_eq!(ended(), vec![PROCESS; usize::from(yes)]);
+            assert_eq!(requests(), vec![(page, document); usize::from(yes)]);
+        }
+    }
+
+    #[test]
+    fn leave_errors_refuse_window_close_before_and_after_timeout() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        for late in [false, true] {
+            let rig = Rig::new();
+            let (pages, reply) = rig.silent_pages(2, 0);
+            if late {
+                rig.answer_time_passes();
+            }
+            rig.engine
+                .fail_leave_prompt(pages[0], ardia_engine::EngineError::Cancelled);
+            if late {
+                assert!(rig.engine.answer_leave_prompt(pages[1], true));
+            }
+            rig.answer(reply).expect_err("the page never agreed");
+            assert!(rig.is_open());
+            assert!(rig.engine.silent_page_requests().is_empty());
+            assert!(rig.engine.agreed_closes().is_empty());
+            assert!(pages.iter().all(|page| rig.engine.tab_info(*page).is_ok()));
         }
     }
 
     #[test]
     fn a_page_that_says_yes_late_is_closed_as_agreed() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let already = crate::coordinator::leaving::ended().len();
         let rig = Rig::new();
         let (pages, reply) = rig.silent_pages(2, 0);
         let document = |page| {
@@ -681,13 +694,12 @@ mod tests {
         let as_asked = asked.iter().all(|asked| agreed.contains(asked));
         assert!(as_asked, "{asked:?} against {agreed:?}");
         assert_eq!(agreed.len(), 2);
-        assert_eq!(crate::coordinator::leaving::ended().len(), already);
+        assert!(rig.engine.silent_page_requests().is_empty());
     }
 
     #[test]
     fn no_silent_page_ends_once_another_wants_to_stay() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let already = crate::coordinator::leaving::ended().len();
         let rig = Rig::new();
         let (pages, reply) = rig.silent_pages(2, 0);
         rig.answer_time_passes();
@@ -698,73 +710,53 @@ mod tests {
         assert!(rig.is_open());
         let live = |page| rig.engine.tab_info(page).is_ok();
         assert!(pages.into_iter().all(live), "so does the silent one");
-        assert_eq!(crate::coordinator::leaving::ended().len(), already);
+        assert!(rig.engine.silent_page_requests().is_empty());
     }
 
     #[test]
     fn no_silent_page_ends_once_an_agreed_one_opened_another_page() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let already = crate::coordinator::leaving::ended().len();
         let rig = Rig::new();
         let (pages, reply) = rig.silent_pages(2, 0);
         let (silent, agreed) = (pages[0], pages[1]);
-        let session = rig.engine.tab_info(silent).expect("a page").tab_id;
-        let (engine, opened) = (rig.engine.clone(), std::sync::Once::new());
-        rig.engine
-            .set_service_handler("ac_tasks_list", move |_, _| {
-                opened.call_once(|| {
-                    let url = "https://three.example/";
-                    engine.load_url(agreed, url, true).expect("a new page");
-                    let asks = engine.set_asks_before_leaving(agreed, true);
-                    asks.expect("it asks, too");
-                });
-                let task = json!({ "type": "renderer", "pid": PROCESS, "tabIds": [session] });
-                Ok(json!({ "tasks": [task] }))
-            });
         rig.answer_time_passes();
         assert!(rig.engine.answer_leave_prompt(agreed, true));
+        rig.engine
+            .load_url(agreed, "https://three.example/", true)
+            .unwrap();
+        rig.engine.set_asks_before_leaving(agreed, true).unwrap();
         rig.settle();
-        assert_eq!(crate::coordinator::leaving::ended().len(), already);
+        assert!(rig.engine.silent_page_requests().is_empty());
         assert!(rig.engine.leave_prompts().contains(&agreed), "asked again");
         assert!(rig.engine.answer_leave_prompt(agreed, false));
         rig.answer(reply).expect_err("the new page stays");
         assert!(rig.is_open());
         assert!(rig.engine.tab_info(silent).is_ok());
-        assert_eq!(crate::coordinator::leaving::ended().len(), already);
+        assert!(rig.engine.silent_page_requests().is_empty());
     }
 
     #[test]
     fn no_silent_page_ends_once_a_quiet_page_starts_to_ask() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let already = crate::coordinator::leaving::ended().len();
         let rig = Rig::new();
         let quiet = rig.pages_that_ask(2)[1].1;
         let asks = rig.engine.set_asks_before_leaving(quiet, false);
         asks.expect("it asks nothing yet");
         let (silent, reply) = rig.silent_page(0);
-        let session = rig.engine.tab_info(silent).expect("a page").tab_id;
-        let engine = rig.engine.clone();
-        rig.engine
-            .set_service_handler("ac_tasks_list", move |_, _| {
-                let asks = engine.set_asks_before_leaving(quiet, true);
-                asks.expect("now it asks");
-                let task = json!({ "type": "renderer", "pid": PROCESS, "tabIds": [session] });
-                Ok(json!({ "tasks": [task] }))
-            });
+        rig.engine.set_asks_before_leaving(quiet, true).unwrap();
         rig.answer_time_passes();
-        assert_eq!(crate::coordinator::leaving::ended().len(), already);
+        assert!(rig.engine.silent_page_requests().is_empty());
         assert!(rig.engine.leave_prompts().contains(&quiet), "it is asked");
         assert!(rig.engine.answer_leave_prompt(quiet, false));
         rig.answer(reply).expect_err("the page stays");
         assert!(rig.is_open());
         assert!(rig.engine.tab_info(silent).is_ok());
-        assert_eq!(crate::coordinator::leaving::ended().len(), already);
+        assert!(rig.engine.silent_page_requests().is_empty());
     }
 
     #[test]
     fn a_silent_page_lives_when_its_caller_leaves() {
         let _scope = crate::control_scope::ControlScope::isolated();
-        let already = crate::coordinator::leaving::ended().len();
         let rig = Rig::new();
         let caller = rig.caller();
         let (page, reply) = rig.silent_page(CALLER);
@@ -776,7 +768,7 @@ mod tests {
         rig.answer_time_passes();
         rig.answer(reply).expect_err("nobody waits");
         assert!(rig.is_open() && rig.engine.tab_info(page).is_ok());
-        assert_eq!(crate::coordinator::leaving::ended().len(), already);
+        assert!(rig.engine.silent_page_requests().is_empty());
     }
 
     #[test]

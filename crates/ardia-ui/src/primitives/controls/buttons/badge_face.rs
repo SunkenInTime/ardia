@@ -79,7 +79,7 @@ impl Badge {
 
     pub fn glyph(&self) -> Option<(Icon, f32)> {
         let (_, size, _) = self.size.metrics();
-        self.icon.map(|icon| (icon, size.points()))
+        self.icon.map(|icon| (icon, icon.beside(size.points())))
     }
 
     pub fn corner(&self) -> f32 {

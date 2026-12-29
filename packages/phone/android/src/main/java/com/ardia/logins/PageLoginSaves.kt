@@ -32,7 +32,7 @@ interface LoginSaveHost {
     fun failed()
 }
 
-class SystemLoginSaveHost(context: Context, private val tabId: String?, private val counter: (String) -> Unit) : LoginSaveHost {
+class SystemLoginSaveHost(context: Context, private val tabId: () -> String?, private val counter: (String) -> Unit) : LoginSaveHost {
     private val app = context.applicationContext ?: context
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
@@ -51,11 +51,12 @@ class SystemLoginSaveHost(context: Context, private val tabId: String?, private 
 
     override fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit) {
         val sync = SyncController.active?.takeIf { it.savesLogins }
-        if (sync == null || tabId == null) {
+        val tab = tabId()
+        if (sync == null || tab == null) {
             password.fill('\u0000')
             return done(null)
         }
-        sync.prepareLogin(origin, username, password, { com.ardia.phone.PhoneSync.source(app).profileOf(tabId) }) { prepared -> main.post { done(prepared) } }
+        sync.prepareLogin(origin, username, password, { com.ardia.phone.PhoneSync.source(app).profileOf(tab) }) { prepared -> main.post { done(prepared) } }
     }
 
     override fun current(prepared: PreparedLogin): Boolean = SyncController.active?.isCurrent(prepared) == true

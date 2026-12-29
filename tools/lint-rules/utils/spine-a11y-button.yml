@@ -12,7 +12,7 @@ rule:
     - has:
         field: function
         kind: scoped_identifier
-        regex: ^(\w+::)*TabControl::action$
+        regex: ^(\w+::)*(TabControl::action|IconButton::toolbar_surface(_on)?)$
     - has:
         field: function
         kind: field_expression

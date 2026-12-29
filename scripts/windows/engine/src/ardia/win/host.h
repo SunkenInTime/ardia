@@ -71,6 +71,7 @@ class Host : public TabStripModelObserver,
             ValueReply reply);
   bool Keeps(const BrowserWindowInterface* browser) const;
   bool IsAutomationBrowser(const BrowserWindowInterface* browser) const;
+  bool HidesFromExtensions(const BrowserWindowInterface* browser) const;
   bool InAutomationWindow(content::WebContents* contents) const;
   void CloseBrowsersOf(Profile* profile);
   void ForgetProfile(Profile* profile);
@@ -180,6 +181,7 @@ class Host : public TabStripModelObserver,
       std::string source,
       GURL url,
       ardia::desktop::DesktopExtensionViewKind kind,
+      int popup_request,
       HWND parent,
       ValueReply reply,
       Profile* profile);
@@ -198,6 +200,7 @@ class Host : public TabStripModelObserver,
   content::WebContents* FindOffered(const std::string& adopt) const;
   Browser* BrowserFor(HWND parent, Profile* profile);
   Browser* FreePageFor(HWND parent, Profile* profile, const Browser* except);
+  bool IsOwnPageParent(HWND parent) const;
   Browser* NewPage(HWND parent, Profile* profile);
   bool Fits(const Hosted& hosted, HWND parent, const std::string& key) const;
   bool MoveTab(content::WebContents* contents, Browser* from, Browser* target);
@@ -253,6 +256,8 @@ class Host : public TabStripModelObserver,
   std::map<HWND, uint64_t> attach_generation_;
   uint64_t next_attach_generation_ = 0;
   std::set<HWND> automation_parents_;
+  std::set<HWND> internal_parents_;
+  bool creating_own_page_ = false;
   std::map<HWND, std::string> keyboard_wanted_;
   std::map<HWND, std::string> front_pages_;
   HWND users_parent_ = nullptr;

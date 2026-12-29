@@ -23,7 +23,7 @@ pub fn glyph_for(symbol: Option<&str>) -> Option<Icon> {
         "plus.app" => Icon::Plus,
         "rectangle.split.2x1" => Icon::Split,
         "macwindow" | "macwindow.badge.plus" => Icon::Window,
-        "eyeglasses" => Icon::Incognito,
+        "ardia.eyes" => Icon::Incognito,
         "folder" | "folder.badge.plus" => Icon::Folder,
         "link" => Icon::Link,
         "pencil" => Icon::Reader,

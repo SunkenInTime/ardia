@@ -38,16 +38,19 @@ export async function findPreviousNightly(candidate, fetchPage, { maxPages = MAX
   return "";
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+async function main() {
   const candidate = process.argv[2];
   if (!candidate) {
     console.error("usage: node quick-gate-previous.mjs <candidate version>: prints the newest published Mac nightly with a DMG that isn't the candidate");
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   try {
     process.stdout.write(await findPreviousNightly(candidate, githubPages("ardia-browser/ardia")));
   } catch (error) {
     console.error(`quick-gate-previous: ${error.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

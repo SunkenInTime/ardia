@@ -515,7 +515,7 @@ def pick(after, before):
     def exact(sha):
         found = next(built(f"head_sha={sha}"), None)
         if not found:
-            raise Problem(f"no Linux run of {sha[:10]} still has {BINS}, which are kept for one day. For a branch whose last commit this is, start one with: gh workflow run linux.yml -R {REPO} --ref BRANCH -f cpu=x64 -f build=app (if GitHub doesn't know `build`, merge main into the branch and push first, then film that new commit)")
+            raise Problem(f"no Linux run of {sha[:10]} still has {BINS}, which are kept for one day. For a branch whose last commit this is, start one with: scripts/agent/start-workflow linux.yml -R {REPO} --ref BRANCH -f cpu=x64 -f build=app (if GitHub doesn't know `build`, merge main into the branch and push first, then film that new commit)")
         return found
 
     chosen = exact(after)

@@ -10,6 +10,8 @@ pub mod order;
 mod outgoing;
 mod rest;
 pub mod scope;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_clock;
 pub mod title_rest;
 
 pub use ardia_sync_core as sync_core;
@@ -27,6 +29,10 @@ pub use scope::{
 pub type Millis = i64;
 
 pub fn now_ms() -> Millis {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(at) = test_clock::step() {
+        return at;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| {

@@ -11,6 +11,15 @@ pub fn link_left_rows(
     }
 }
 
+pub fn outside_drag_ended(window: &ardia_state::WindowId) {
+    with_window(window.as_str(), |s| {
+        if matches!(s.phase, DragState::External { .. }) {
+            s.phase = DragState::Idle;
+        }
+    });
+    crate::sidebar::strip_drag::external_dropped(window);
+}
+
 pub fn items_drop(
     window: &ardia_state::WindowId,
     index: Option<usize>,

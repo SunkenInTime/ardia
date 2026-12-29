@@ -42,7 +42,7 @@ rule:
                   kind: call_expression
                   has:
                     field: function
-                    regex: '(^|::)Duration::from_millis$'
+                    regex: '(^|::)Duration::from_millis$|^<(\w*::)*Duration>::from_millis$'
                   all:
                     - has:
                         field: arguments

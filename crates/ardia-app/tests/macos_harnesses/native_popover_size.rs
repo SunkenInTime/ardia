@@ -1,5 +1,26 @@
 mod mac {
-    use ardia_app::native_popover::{downloads_open_work, downloads_panel_size};
+    use std::ffi::{CStr, c_void};
+    use std::sync::Mutex;
+
+    use ardia_app::native_popover::{downloads_open_work, downloads_panel_size, prepare};
+
+    unsafe extern "C" {
+        fn _dyld_register_func_for_add_image(added: extern "C" fn(*const c_void, isize));
+    }
+
+    static LOADED_ON_MAIN: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+
+    extern "C" fn image_added(header: *const c_void, _slide: isize) {
+        let mut image: libc::Dl_info = unsafe { std::mem::zeroed() };
+        if unsafe { libc::dladdr(header, &mut image) } == 0 || image.dli_fname.is_null() {
+            return;
+        }
+        let path = unsafe { CStr::from_ptr(image.dli_fname) };
+        if path.to_bytes().ends_with(b"/libardia_popovers.dylib") {
+            let on_main = unsafe { libc::pthread_main_np() } != 0;
+            LOADED_ON_MAIN.lock().unwrap().push(on_main);
+        }
+    }
 
     fn downloading(id: &str) -> serde_json::Value {
         serde_json::json!({
@@ -86,10 +107,18 @@ mod mac {
     }
 
     pub fn main() {
+        unsafe { _dyld_register_func_for_add_image(image_added) };
+        prepare();
         let Some(empty) = downloads_panel_size(&panel(Vec::new())) else {
             eprintln!("native_popover_size: built without the native popovers, nothing to measure");
             return;
         };
+        assert_eq!(
+            *LOADED_ON_MAIN.lock().unwrap(),
+            [false],
+            "the library loads once, and never on the main thread"
+        );
+        assert!(prepare(), "the library is ready once the worker loaded it");
         let one = downloads_panel_size(&panel(vec![downloading("first")])).expect("one row");
         let two = downloads_panel_size(&panel(vec![downloading("first"), downloading("second")]))
             .expect("two rows");

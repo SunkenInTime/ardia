@@ -61,7 +61,7 @@ struct DuoTabRail: View {
     } label: {
       Group {
         if tab.isPrivate {
-          IncognitoEyes(size: IncognitoEyes.Size.pill)
+          IncognitoEyes(size: IncognitoEyes.Size.control)
         } else {
           Favicon(image: nil, pageURL: tab.url, isPrivate: tab.isPrivate, size: TabRail.glyph)
         }

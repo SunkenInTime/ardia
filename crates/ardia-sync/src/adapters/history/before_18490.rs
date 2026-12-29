@@ -156,6 +156,7 @@ fn plan_apply(
                         visits,
                         last_visit: last,
                         visit_times: times,
+                        earlier_visit: None,
                     }),
                 );
             }

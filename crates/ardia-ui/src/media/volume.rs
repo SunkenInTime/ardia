@@ -14,7 +14,7 @@ use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::Palette;
 use crate::media::session::{MediaAction, VOLUME_STEP, shown_volume, volume_level, volume_step};
-use crate::primitives::a11y::Accessible;
+use crate::primitives::a11y::{Accessible, number_in};
 use crate::primitives::controls::{IconButton, Slider, focus_ring, keyboard_focus, tooltip};
 use crate::scale::px;
 
@@ -491,11 +491,14 @@ impl RenderOnce for VolumePill {
                         .fill_selector(format!("{selector}-volume-fill")),
                     ),
             );
-        let slider = Slider::revealed_track(id, "Volume", format!("{percent}%"), slider_alpha)
+        let level = |percent: f64| format!("{percent}%");
+        let slider = Slider::revealed_track(id, "Volume", level(percent), slider_alpha)
             .debug_selector(move || format!("{selector}-volume"))
             .a11y_amount(
                 percent,
                 0.0..=100.0,
+                level,
+                |text: &str| number_in(text, "%"),
                 Some(move |percent: f64, window: &mut Window, _: &mut App| {
                     asked.set(percent.round() / 100.0);
                     window.refresh();

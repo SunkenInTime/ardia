@@ -38,6 +38,16 @@ struct DuoSidebarListTests {
     #expect(!DuoSidebarList.incognito(chosen: false, selected: tab("a", isPrivate: true), fallback: true))
   }
 
+  @Test func `the sidebar's reset leaves the mode to the model, which knows when a search is open`() throws {
+    let sidebar = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/ArdiaDuo/Views/DuoSidebar.swift").standardizedFileURL
+    let text = try String(contentsOf: sidebar, encoding: .utf8)
+    let start = try #require(text.range(of: "func resetIncognito() {"))
+    let end = try #require(text.range(of: "\n  }\n", range: start.upperBound..<text.endIndex))
+    let body = text[start.upperBound..<end.lowerBound]
+    #expect(body.contains("model.followMode(of:"))
+    #expect(!body.contains("isIncognito"))
+  }
+
   @Test func `pins load for the selected Space when the omnibox can scope them`() async {
     let scoped = ScopedOmnibox()
     #expect(await DuoSidebarList.idle(from: scoped, space: "work", limit: 12).pins.map(\.id) == ["work", "work", "work"])

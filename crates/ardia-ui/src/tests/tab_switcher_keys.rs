@@ -784,7 +784,7 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
     }
 
     let panel = browser.drawn(cx, "tab-switcher");
-    let (classic_glass_matches, themed_quad_matches, fallback_grain_sprites) =
+    let (classic_glass_matches, themed_quad_matches, fallback_grain_area) =
         cx.in_window(browser.handle.into(), |_, window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
@@ -818,14 +818,16 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
                 .map(|quad| quad.order)
                 .min()
                 .unwrap_or(0);
-            let grain_side = ardia_theme::GrainTexture::Grain.points() * scale;
-            let grain_sprites = scene
+            let half_tile = ardia_theme::GrainTexture::Grain.points() / 2.0;
+            let shortest_grain = [panel.size.width, panel.size.height]
+                .map(|side| half_tile.min(f32::from(side)) * scale - 1.0);
+            let grain_area: f32 = scene
                 .polychrome_sprites
                 .iter()
                 .filter(|sprite| {
                     sprite.order > panel_min_quad_order
-                        && (sprite.bounds.size.width.0 - grain_side).abs() < 1.0
-                        && (sprite.bounds.size.height.0 - grain_side).abs() < 1.0
+                        && sprite.bounds.size.width.0 >= shortest_grain[0]
+                        && sprite.bounds.size.height.0 >= shortest_grain[1]
                         && sprite.bounds.origin.x.0 / scale >= f32::from(panel.origin.x) - 1.0
                         && sprite.bounds.origin.y.0 / scale >= f32::from(panel.origin.y) - 1.0
                         && (sprite.bounds.origin.x.0 + sprite.bounds.size.width.0) / scale
@@ -833,8 +835,11 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
                         && (sprite.bounds.origin.y.0 + sprite.bounds.size.height.0) / scale
                             <= f32::from(panel.origin.y + panel.size.height) + 1.0
                 })
-                .count();
-            (glass_matches, themed_quads, grain_sprites)
+                .map(|sprite| {
+                    sprite.bounds.size.width.0 * sprite.bounds.size.height.0 / (scale * scale)
+                })
+                .sum();
+            (glass_matches, themed_quads, grain_area)
         });
     assert_eq!(
         classic_glass_matches, 0,
@@ -845,7 +850,7 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
         "classic mode should paint themed gradient/color quads matching the profile theme"
     );
     assert!(
-        fallback_grain_sprites > 0,
+        fallback_grain_area >= f32::from(panel.size.width) * f32::from(panel.size.height) * 0.98,
         "classic mode should paint tiled grain over the theme backdrop when visual effects are not composited"
     );
 

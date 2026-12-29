@@ -380,7 +380,7 @@ impl AppCoordinator {
             return;
         }
         let state = self.store().snapshot();
-        let enabled = state.settings.auto_picture_in_picture;
+        let enabled = state.settings.auto_picture_in_picture && !sight::app_hidden();
         let home = state
             .tab(tab.as_str())
             .and_then(|listed| state.window(listed.window_id.as_str()));

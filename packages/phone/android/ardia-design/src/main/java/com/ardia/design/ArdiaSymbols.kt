@@ -400,16 +400,7 @@ object ArdiaSymbols {
     val textformatSizeSmaller by lazy {
         symbol("textformat.size.smaller") { stroke { polyline(7.5f, 18f, 12f, 7f, 16.5f, 18f); line(9.2f, 14f, 14.8f, 14f) } }
     }
-    val eyes by lazy {
-        symbol("eyes") {
-            fill(evenOdd = true) {
-                ellipse(7.6f, 12f, 3.6f, 7f)
-                ellipse(16.4f, 12f, 3.6f, 7f)
-                ellipse(6.9f, 13f, 1.65f, 2.8f)
-                ellipse(15.7f, 13f, 1.65f, 2.8f)
-            }
-        }
-    }
+    val eyes by lazy { symbol("eyes") { fill(evenOdd = true) { svg(IncognitoEyes.OPEN) } } }
     val eyeglasses by lazy {
         symbol("eyeglasses") {
             stroke {

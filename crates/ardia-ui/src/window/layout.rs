@@ -1,12 +1,14 @@
 mod address;
 mod corners;
 mod docked_sidebar;
+mod page_corners;
 mod traffic_lights;
 pub use traffic_lights::STRIP_LANDING_FADE;
 
 pub use address::{AddressChrome, ToolbarPlace};
 pub use corners::window_corner_in;
 pub use docked_sidebar::FloatMorph;
+pub use page_corners::RoundEach;
 
 use crate::content::held_viewport::HeldPageSpans;
 use crate::window::caption_buttons::WindowFrame;

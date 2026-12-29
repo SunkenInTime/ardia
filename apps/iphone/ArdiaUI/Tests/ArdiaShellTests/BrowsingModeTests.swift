@@ -26,6 +26,46 @@ struct BrowsingModeTests {
     model.handOverSearch(to: .browseForMe)
   }
 
+  @Test(arguments: [("private", false), ("regular", true)])
+  func `a search decides whether a private page is on show`(tab: String, incognito: Bool) {
+    let model = model(on: tab)
+    #expect(model.showsPrivatePage == !incognito)
+    model.openSearch(SearchSession(anchor: nil, incognito: incognito))
+    #expect(model.showsPrivatePage == incognito)
+  }
+
+  @Test func `an Incognito search switched to regular stops showing private`() {
+    let model = model(on: "private")
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    model.isIncognito = false
+    #expect(!model.showsPrivatePage)
+  }
+
+  @Test func `a regular search switched to Incognito can show a private pass`() {
+    let model = model(on: "regular")
+    model.openSearch(SearchSession(anchor: nil, incognito: false))
+    model.isIncognito = true
+    #expect(model.showsPrivatePage)
+  }
+
+  @Test(arguments: [false, true])
+  func `Browse for Me over a private tab follows its own mode`(incognito: Bool) {
+    let model = model(on: "private")
+    handOverToBrowseForMe(model, incognito: incognito)
+    #expect(model.showsPrivatePage == incognito)
+  }
+
+  @Test func `the regular side of Tabs over a private tab does not show it`() {
+    let model = model(on: "private")
+    model.send(.openDeck)
+    model.deckShowsIncognito = { false }
+    #expect(!model.showsPrivatePage)
+    model.deckShowsIncognito = { true }
+    #expect(model.showsPrivatePage)
+    model.isIncognito = false
+    #expect(!model.showsPrivatePage)
+  }
+
   @Test(arguments: [("regular", true), ("private", false)])
   func `a page opened from Browse for Me keeps the mode of its search`(tab: String, incognito: Bool) throws {
     let model = model(on: tab)
@@ -95,6 +135,26 @@ struct BrowsingModeTests {
     #expect(model.searchEpoch == epoch)
     #expect(!model.isSearchClosing)
     #expect(model.shell.search?.incognito == false)
+  }
+
+  @Test(arguments: [false, true])
+  func `a plain search link replaces an Incognito search a view opened itself`(askedAgainWhileFolding: Bool) throws {
+    let model = model(on: "regular")
+    let session = SearchSession(anchor: nil, incognito: true)
+    model.send(.openSearch(session))
+    if askedAgainWhileFolding {
+      model.isIncognito = false
+      _ = model.beginSearchClose()
+      model.send(.openSearch(session))
+    }
+    #expect(model.isIncognito)
+    let epoch = model.searchEpoch
+    model.receive(url: try #require(URL(string: "ardiarust://search")))
+    #expect(model.searchEpoch != epoch)
+    #expect(model.shell.search == SearchSession(anchor: nil, incognito: false))
+    #expect(!model.isIncognito)
+    model.send(.closeSearch)
+    #expect(!model.isIncognito)
   }
 
   @Test(arguments: [false, true])
@@ -259,5 +319,25 @@ struct BrowsingModeTests {
     model.openSearch(SearchSession(anchor: nil, incognito: true))
     model.send(.closeSearch)
     #expect(model.isIncognito)
+  }
+
+  @Test func `a plain search link replaces an Incognito search after the page under it closed`() throws {
+    let model = model(on: "regular")
+    model.openPage(try page())
+    let closing = try #require(model.selectedTab)
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    _ = try core.apply(.select(id: "regular"), nowMs: 3)
+    model.closeTab(id: closing.id)
+    let selected = try #require(model.selectedTab)
+    #expect(selected.id == "regular")
+    model.followMode(of: selected)
+    #expect(model.isIncognito)
+    let epoch = model.searchEpoch
+    model.receive(url: try #require(URL(string: "ardiarust://search")))
+    #expect(model.searchEpoch == epoch + 1)
+    #expect(model.shell.search == SearchSession(anchor: nil, incognito: false))
+    #expect(!model.isIncognito)
+    model.send(.closeSearch)
+    #expect(!model.isIncognito)
   }
 }

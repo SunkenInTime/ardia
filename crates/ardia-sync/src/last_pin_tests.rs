@@ -293,8 +293,7 @@ fn an_unpinned_shared_top_app_goes_from_a_profile_the_other_computer_does_not_sh
     }
 }
 
-#[test]
-fn a_pin_stays_when_the_last_one_of_a_profile_without_a_window_changes() {
+fn check_pin_stays_when_last_one_changes(kind: &str) {
     let changes = [
         "nothing",
         "another one is pinned",
@@ -304,68 +303,88 @@ fn a_pin_stays_when_the_last_one_of_a_profile_without_a_window_changes() {
         "renamed",
         "another address",
     ];
-    for kind in KINDS {
-        for change in changes {
-            for arrives in ["whole", "late", "half first"] {
-                let case = format!("{kind}, {change}, {arrives}");
-                let mut all = Macs::new(kind, &PAGES[..1], &[false, true]);
-                let (tab, known) = (all.pinned_tab(0, PAGES[0]), all.files());
-                let mut want = vec![PAGES[0]];
-                match change {
-                    "another one is pinned" => {
-                        all.unpin(0, PAGES[0]);
-                        all.pin(0, PAGES[1], kind);
-                        want = vec![PAGES[1]];
-                    }
-                    "pinned again" => {
-                        all.unpin(0, PAGES[0]);
-                        all.macs[0].cycles(1);
-                        all.act(0, pin_as(tab, kind));
-                    }
-                    "another kind" => {
-                        let other = if kind == "row" { "Top App" } else { "row" };
-                        all.act(0, pin_as(tab, other));
-                    }
-                    "into a new folder" => {
-                        all.pin(0, PAGES[3], "folder");
-                        let s = all.macs[0].store.snapshot();
-                        let new = all.pinned_tab(0, PAGES[3]);
-                        let mut folders = s.groups.values();
-                        let folder = folders.find(|g| g.tab_ids.contains(&new));
-                        let group = folder.expect("the folder").id.clone();
-                        let tabs = vec![tab];
-                        all.act(0, Action::DropIntoGroup { group, tabs });
-                        want.push(PAGES[3]);
-                    }
-                    "renamed" => {
-                        let title = Some("Name".into());
-                        all.act(0, Action::RenameTab { tab, title });
-                    }
-                    "another address" => {
-                        want = vec![PAGES[2]];
-                        let url = Some(PAGES[2].into());
-                        all.act(0, Action::SetPinnedUrl { tab, url });
-                    }
-                    _ => {}
+    for change in changes {
+        for arrives in ["whole", "late", "half first"] {
+            let case = format!("{kind}, {change}, {arrives}");
+            let mut all = Macs::new(kind, &PAGES[..1], &[false, true]);
+            let (tab, known) = (all.pinned_tab(0, PAGES[0]), all.files());
+            let mut want = vec![PAGES[0]];
+            match change {
+                "another one is pinned" => {
+                    all.unpin(0, PAGES[0]);
+                    all.pin(0, PAGES[1], kind);
+                    want = vec![PAGES[1]];
                 }
-                all.macs[0].cycles(1);
-                let sent: Vec<_> = all.files().difference(&known).cloned().collect();
-                for file in sent.iter().filter(|_| arrives != "whole") {
-                    let bytes = std::fs::read(file).unwrap();
-                    if arrives == "late" {
-                        std::fs::remove_file(file).unwrap();
-                    } else {
-                        std::fs::write(file, &bytes[..bytes.len() / 2]).unwrap();
-                    }
-                    all.macs[1].cycles(2);
-                    let held = !all.pins(1).is_empty();
-                    assert!(held || change == "pinned again", "{case}: meanwhile");
-                    std::fs::write(file, bytes).unwrap();
+                "pinned again" => {
+                    all.unpin(0, PAGES[0]);
+                    all.macs[0].cycles(1);
+                    all.act(0, pin_as(tab, kind));
                 }
-                all.settles_on(&want, &case);
+                "another kind" => {
+                    let other = if kind == "row" { "Top App" } else { "row" };
+                    all.act(0, pin_as(tab, other));
+                }
+                "into a new folder" => {
+                    all.pin(0, PAGES[3], "folder");
+                    let s = all.macs[0].store.snapshot();
+                    let new = all.pinned_tab(0, PAGES[3]);
+                    let mut folders = s.groups.values();
+                    let folder = folders.find(|g| g.tab_ids.contains(&new));
+                    let group = folder.expect("the folder").id.clone();
+                    let tabs = vec![tab];
+                    all.act(0, Action::DropIntoGroup { group, tabs });
+                    want.push(PAGES[3]);
+                }
+                "renamed" => {
+                    let title = Some("Name".into());
+                    all.act(0, Action::RenameTab { tab, title });
+                }
+                "another address" => {
+                    want = vec![PAGES[2]];
+                    let url = Some(PAGES[2].into());
+                    all.act(0, Action::SetPinnedUrl { tab, url });
+                }
+                _ => {}
             }
+            all.macs[0].cycles(1);
+            let sent: Vec<_> = all.files().difference(&known).cloned().collect();
+            for file in sent.iter().filter(|_| arrives != "whole") {
+                let bytes = std::fs::read(file).unwrap();
+                if arrives == "late" {
+                    std::fs::remove_file(file).unwrap();
+                } else {
+                    std::fs::write(file, &bytes[..bytes.len() / 2]).unwrap();
+                }
+                all.macs[1].cycles(2);
+                let held = !all.pins(1).is_empty();
+                assert!(held || change == "pinned again", "{case}: meanwhile");
+                std::fs::write(file, bytes).unwrap();
+            }
+            all.settles_on(&want, &case);
         }
     }
+}
+
+macro_rules! last_pin_change_tests {
+    ($($name:ident: $kind:literal,)+) => {
+        $(
+            #[test]
+            fn $name() {
+                check_pin_stays_when_last_one_changes($kind);
+            }
+        )+
+
+        #[test]
+        fn the_last_pin_change_tests_cover_every_kind() {
+            assert_eq!([$($kind),+], KINDS);
+        }
+    };
+}
+
+last_pin_change_tests! {
+    a_pin_stays_when_the_last_top_app_of_a_profile_without_a_window_changes: "Top App",
+    a_pin_stays_when_the_last_row_of_a_profile_without_a_window_changes: "row",
+    a_pin_stays_when_the_last_folder_of_a_profile_without_a_window_changes: "folder",
 }
 
 #[test]

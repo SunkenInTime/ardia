@@ -42,6 +42,7 @@ pub(super) struct TabFace {
     pub(super) title: SharedString,
     pub(super) favicon: Favicon,
     custom_icon: bool,
+    own_letters: Option<String>,
     pub(super) active: bool,
     selected: bool,
     pub(super) sleeping: bool,
@@ -75,6 +76,9 @@ impl TabFace {
             clip(text("title").unwrap_or("").trim(), MAX_FACE_TITLE_BYTES),
         );
         let icon = text("icon");
+        let own_letters = text("tileLetters")
+            .map(|letters| clip(letters, MAX_FACE_TITLE_BYTES))
+            .and_then(ardia_state::tile_letters::clean_tile_letters);
         let shown = text("favicon");
         let favicon = text("id")
             .filter(|_| !pinned.is_empty())
@@ -85,7 +89,8 @@ impl TabFace {
             pinned: SharedString::from(pinned.to_owned()),
             favicon,
             title: SharedString::from(title),
-            custom_icon: icon.is_some_and(|icon| !icon.trim().is_empty()),
+            custom_icon: ardia_state::tile_letters::picked_icon(icon),
+            own_letters,
             active: flag("active").unwrap_or(false),
             selected: flag("selected").unwrap_or(false),
             sleeping: flag("asleep").unwrap_or(false) || flag("discarded").unwrap_or(false),
@@ -102,8 +107,15 @@ impl TabFace {
         }
     }
 
+    fn draws_letters(&self, settings: &Settings) -> bool {
+        settings.minimalism_pinned_icons == MinimalismPinnedIcons::Letters
+            && (self.own_letters.is_some() || !self.custom_icon)
+    }
+
     fn tile_letter(&self) -> String {
-        tile_letters::pinned_site_letter(&self.url, &self.pinned, &self.title)
+        self.own_letters.clone().unwrap_or_else(|| {
+            tile_letters::pinned_site_letter(&self.url, &self.pinned, &self.title)
+        })
     }
 
     fn shown_unread(&self, settings: &Settings) -> Option<&Unread> {
@@ -165,12 +177,12 @@ pub struct PinnedTileWidget;
 
 impl NativeWidget for PinnedTileWidget {
     fn props_type(&self) -> &str {
-        tab_face_props!("selected?: boolean")
+        tab_face_props!("tileLetters?: string | null", "selected?: boolean")
     }
 
     fn doc(&self) -> Option<&str> {
         Some(
-            "Draws a pinned tab tile exactly as the sidebar's pinned grid does, in the window's current theme, from plain tab data. Pass a tab from `ardia/tabs` straight in: a tile whose tab has left its `homeUrl` keeps that site's letter and icon, as the sidebar's tiles do. `width` is in sidebar points and defaults to the grid's minimum tile width.",
+            "Draws a pinned tab tile exactly as the sidebar's pinned grid does, in the window's current theme, from plain tab data. Pass a tab from `ardia/tabs` straight in: a tile whose tab has left its `homeUrl` keeps that site's letter and icon, and a tile with its own `icon` or `tileLetters` shows those, as the sidebar's tiles do. `width` is in sidebar points and defaults to the grid's minimum tile width.",
         )
     }
 
@@ -209,31 +221,30 @@ pub(super) fn tile_element(
         (face.active && !style.quiet).then(|| pinned_grid::selected_face(theme, look, style.mode));
     let bare = !kit.settings.closed_top_app_tiles && face.unloaded;
     let marks = row_look::marks_for(&kit.settings, face.unloaded, face.sleeping, bare);
-    let glyph =
-        if style.quiet && kit.settings.minimalism_pinned_icons != MinimalismPinnedIcons::Logos {
-            pinned_grid::letter_face(
-                look,
-                style.tokens,
-                face.tile_letter(),
-                width,
-                face.active,
-                face.sleeping,
-            )
-        } else {
-            pinned_grid::tile_glyph(
-                look,
-                width,
-                pinned_grid::TileGlyph {
-                    favicon: &face.favicon,
-                    selection,
-                    custom_icon: face.custom_icon,
-                    dimmed: marks.icon_dimmed(),
-                    tab: None,
-                },
-                face_glyph(face, look, look.icon_points(16.), cx),
-                None,
-            )
-        };
+    let glyph = if style.quiet && face.draws_letters(&kit.settings) {
+        pinned_grid::letter_face(
+            look,
+            style.tokens,
+            face.tile_letter(),
+            width,
+            face.active,
+            face.sleeping,
+        )
+    } else {
+        pinned_grid::tile_glyph(
+            look,
+            width,
+            pinned_grid::TileGlyph {
+                favicon: &face.favicon,
+                selection,
+                custom_icon: face.custom_icon,
+                dimmed: marks.icon_dimmed(),
+                tab: None,
+            },
+            face_glyph(face, look, look.icon_points(16.), cx),
+            None,
+        )
+    };
     pinned_grid::tile_face(
         id,
         width,
@@ -598,6 +609,32 @@ mod tests {
         let mut row = away.clone();
         row["pinKind"] = json!("row");
         assert_eq!(TabFace::tile(&row).tile_letter(), "G");
+
+        let letters = Settings::default();
+        let logos = Settings {
+            minimalism_pinned_icons: MinimalismPinnedIcons::Logos,
+            ..Settings::default()
+        };
+        let shown = |icon: serde_json::Value, settings: &Settings| {
+            let mut tile = home.clone();
+            tile["icon"] = icon;
+            TabFace::tile(&tile).draws_letters(settings)
+        };
+        for icon in [json!(null), json!(" "), json!("symbol:ardia:no-icon")] {
+            assert!(shown(icon.clone(), &letters) && !shown(icon, &logos));
+        }
+        for icon in [json!("symbol:star"), json!("⭐")] {
+            assert!(!shown(icon.clone(), &letters) && !shown(icon, &logos));
+        }
+        let mut own = home.clone();
+        own["icon"] = json!("symbol:star");
+        for (sent, letter) in [(" gm ", Some("GM")), (" ", None)] {
+            own["tileLetters"] = json!(sent);
+            let own = TabFace::tile(&own);
+            assert_eq!(own.draws_letters(&letters), letter.is_some());
+            assert!(!own.draws_letters(&logos));
+            assert_eq!(own.tile_letter(), letter.unwrap_or("N"));
+        }
         assert_eq!(TabFace::tile(&row).favicon, TabFace::of(&row).favicon);
         for home in [json!(null), json!(""), json!("about:blank")] {
             let mut unhomed = away.clone();

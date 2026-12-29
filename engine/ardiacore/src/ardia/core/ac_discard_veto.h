@@ -10,6 +10,10 @@ class NavigationHandle;
 class WebContents;
 }
 
+namespace performance_manager {
+class PageNode;
+}
+
 namespace ardiacore {
 
 enum class DiscardVeto {
@@ -18,11 +22,16 @@ enum class DiscardVeto {
   kDownload = 102,
   kCliHold = 103,
   kLiveWebRTC = 104,
+  kLiveConnection = 106,
+  kWebLock = 107,
+  kIndexedDBLock = 108,
 };
 
 inline constexpr int kSleptPastSoftKeeps = 200;
 
-std::vector<DiscardVeto> DiscardVetoesFor(content::WebContents* contents);
+std::vector<DiscardVeto> DiscardVetoesFor(
+    content::WebContents* contents,
+    const performance_manager::PageNode* page);
 
 void NotePostedDocument(content::NavigationHandle* handle);
 

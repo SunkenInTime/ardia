@@ -510,7 +510,7 @@ pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
         .w(px(INDICATOR_ICON_WIDTH.min(room)))
         .child(icon(
             if incognito {
-                Icon::Incognito
+                Icon::Eyeglasses
             } else {
                 Icon::Person
             },

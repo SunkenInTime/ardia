@@ -62,9 +62,9 @@ import Testing
 @Suite struct SettingsRoutesTests {
   @Test func rootRowsFollowOffersInOneList() {
     let all = SettingsRootRow.rows(SettingsOffers(experimental: true)).map(\.page)
-    #expect(all == [.sync, .general, .appearance, .tabs, .search, .privacy, .passwords, .siteSettings, .pictureInPicture])
+    #expect(all == [.sync, .general, .appearance, .tabs, .search, .privacy, .incognito, .passwords, .siteSettings, .pictureInPicture])
     let bare = SettingsRootRow.rows(SettingsOffers(sync: false, pictureInPicture: false)).map(\.page)
-    #expect(bare == [.general, .appearance, .tabs, .search, .privacy, .siteSettings])
+    #expect(bare == [.general, .appearance, .tabs, .search, .privacy, .incognito, .siteSettings])
     #expect(SettingsPage.siteSettings.title == "Site Settings")
     #expect(SettingsPage(name: "notifications") == .notifications)
     #expect(SettingsPage(name: "privacy") == .privacy)
@@ -83,6 +83,8 @@ import Testing
     #expect(results("site searches") == [.siteSearches])
     #expect(results("clear history") == [.clearData, .privacy])
     #expect(results("glass clarity") == [.appearance])
+    #expect(results("rock mode") == [.incognito])
+    #expect(results("incognito").first == .incognito)
     #expect(results("recovery phrase") == [.syncWords])
     #expect(results("sync QR code") == [.syncConnect])
     #expect(results("about licenses") == [.licenses])

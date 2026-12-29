@@ -311,7 +311,8 @@ function main() {
   if (opt.help || !opt.control || !opt.candidate || !positionals.length) {
     const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
     console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
-    process.exit(opt.help ? 0 : 64);
+    process.exitCode = opt.help ? 0 : 64;
+    return;
   }
   const read = (dir, label) => {
     try {
@@ -325,7 +326,8 @@ function main() {
   if (unreadable.length) {
     for (const e of unreadable) console.log(`invalid: ${e}`);
     console.log("gate: INVALID");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   for (const note of missingWindowMarks(raw)) console.log(`note: ${note}`);
   let incomplete;
@@ -337,7 +339,8 @@ function main() {
   if (incomplete.length) {
     for (const p of incomplete) console.log(`invalid: ${p}`);
     console.log("gate: INVALID");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   let summarised;
   try {
@@ -345,7 +348,8 @@ function main() {
   } catch (error) {
     console.log(`invalid: a round's results can't be read as native-bench results (${error.message})`);
     console.log("gate: INVALID");
-    process.exit(2);
+    process.exitCode = 2;
+    return;
   }
   const unmeasured = unmeasuredPower(raw, +opt.runs);
   const gpui = raw.some((r) => isGpui(r.control) || isGpui(r.candidate));
@@ -354,7 +358,7 @@ function main() {
   for (const p of v.problems) console.log(`invalid: ${p}`);
   console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})${notMeasured(v)}`);
   if (opt.json) writeFileSync(opt.json, JSON.stringify(v, null, 1));
-  process.exit(v.problems.length ? 2 : v.fails.length ? 1 : 0);
+  process.exitCode = v.problems.length ? 2 : v.fails.length ? 1 : 0;
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();

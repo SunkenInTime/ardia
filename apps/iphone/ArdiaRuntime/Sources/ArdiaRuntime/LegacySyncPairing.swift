@@ -33,6 +33,14 @@ nonisolated public enum LegacySyncPairing {
 
   struct RetireList: Codable {
     var deviceIds: [String]
+    var recovered: Bool?
+
+    var needsReconnect: Bool { recovered != true && deviceIds.contains(where: isDeviceId) }
+
+    func save(directory: URL) throws {
+      try JSONEncoder().encode(self)
+        .write(to: directory.appending(path: retireFile), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
   }
 
   public static func migrate(
@@ -117,11 +125,22 @@ nonisolated public enum LegacySyncPairing {
     return folder.resolvingSymlinksInPath().standardizedFileURL.absoluteString
   }
 
-  public static func retiring(directory: URL) throws -> [String] {
+  static func retireList(directory: URL) throws -> RetireList {
     guard let data = try readCapped(directory.appending(path: retireFile)),
       let list = try? JSONDecoder().decode(RetireList.self, from: data)
-    else { return [] }
-    return list.deviceIds.filter(isDeviceId).reversed()
+    else { return RetireList(deviceIds: []) }
+    return list
+  }
+
+  static func markRecovered(directory: URL) throws {
+    var list = try retireList(directory: directory)
+    guard list.needsReconnect else { return }
+    list.recovered = true
+    try list.save(directory: directory)
+  }
+
+  public static func retiring(directory: URL) throws -> [String] {
+    try retireList(directory: directory).deviceIds.filter(isDeviceId).reversed()
   }
 
   public static func clearRetiring(directory: URL) {
@@ -138,8 +157,7 @@ nonisolated public enum LegacySyncPairing {
     let all = SyncStopping.unique(deviceIds + known, excluding: nil)
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      try JSONEncoder().encode(RetireList(deviceIds: all.reversed()))
-        .write(to: directory.appending(path: retireFile), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      try RetireList(deviceIds: all.reversed()).save(directory: directory)
     } catch {
       return .later
     }

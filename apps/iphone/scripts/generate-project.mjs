@@ -403,11 +403,6 @@ const identityDrift = Object.entries(IDENTITIES).filter(([name, identity]) => {
   const declared = kind && swiftIdentities.match(new RegExp(`kind: \\.${kind}, bundleRoot: "([^"]+)", appGroup: "([^"]+)", urlScheme: "([^"]+)"`));
   return !declared || declared[1] !== identity.bundleRoot || declared[2] !== identity.appGroup || declared[3] !== identity.urlScheme;
 });
-if (identityDrift.length || Object.keys(swiftKinds).length !== Object.keys(IDENTITIES).length) {
-  console.error(`AppIdentity.swift and IDENTITIES disagree: ${identityDrift.map(([name]) => name).join(", ") || "different kinds"}`);
-  process.exit(1);
-}
-
 const outputs = new Map([
   [join(PROJECT, "project.pbxproj"), pbxproj],
   ...targets.map((target) => [join(PROJECT, "xcshareddata", "xcschemes", `${target.name}.xcscheme`), scheme(target)]),
@@ -422,13 +417,15 @@ const readOrNull = (path) => {
   }
 };
 
-if (process.argv.includes("--check")) {
+if (identityDrift.length || Object.keys(swiftKinds).length !== Object.keys(IDENTITIES).length) {
+  console.error(`AppIdentity.swift and IDENTITIES disagree: ${identityDrift.map(([name]) => name).join(", ") || "different kinds"}`);
+  process.exitCode = 1;
+} else if (process.argv.includes("--check")) {
   const stale = [...outputs].filter(([path, content]) => readOrNull(path) !== content).map(([path]) => path);
   if (stale.length) {
     console.error(`stale generated files, run node apps/iphone/scripts/generate-project.mjs:\n${stale.join("\n")}`);
-    process.exit(1);
-  }
-  console.log(`${PROJECT} matches the generator`);
+    process.exitCode = 1;
+  } else console.log(`${PROJECT} matches the generator`);
 } else {
   mkdirSync(join(PROJECT, "xcshareddata", "xcschemes"), { recursive: true });
   for (const [path, content] of outputs) writeFileSync(path, content);

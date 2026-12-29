@@ -4,7 +4,7 @@ use ardia_state::model::TabPin;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, TabId};
-use gpui::accesskit::{Action as A11yAction, NodeId, Role};
+use gpui::accesskit::{Action as A11yAction, NodeId, Role, Toggled};
 use gpui::{AnyWindowHandle, TestAppContext};
 
 use super::a11y_scenes::assert_disabled_controls_offer_nothing;
@@ -22,6 +22,7 @@ struct Spoken {
     label: String,
     presses: bool,
     selected: Option<bool>,
+    toggled: Option<Toggled>,
     disabled: bool,
     busy: bool,
     bounds: Option<gpui::accesskit::Rect>,
@@ -47,6 +48,7 @@ fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
             label: data.label().unwrap_or_default().to_owned(),
             presses: data.supports_action(A11yAction::Click),
             selected: data.is_selected(),
+            toggled: data.toggled(),
             disabled: data.is_disabled(),
             busy: data.is_busy(),
             bounds: data.bounds(),
@@ -264,6 +266,22 @@ fn a_tab_named_like_a_word_of_the_app_is_spoken_as_it_is_written(cx: &mut TestAp
             assert_eq!(find(&tree, Role::Tab, "Settings").selected, Some(true));
         }
     });
+}
+
+#[gpui::test]
+fn the_tab_cards_buttons_can_be_pressed_and_say_if_they_are_on(cx: &mut TestAppContext) {
+    let (_clock, browser, tab) = super::a11y_scenes::open_hover_card(cx);
+    let window: AnyWindowHandle = browser.handle.into();
+    let tree = spoken(cx, window);
+    let off = Some(Toggled::False);
+    for (label, toggled) in [("Pin", None), ("Bookmark", off), ("Split", None)] {
+        let button = find(&tree, Role::Button, label);
+        assert!(button.presses, "{label}");
+        assert_eq!(button.selected, None, "{label}");
+        assert_eq!(button.toggled, toggled, "{label}");
+    }
+    press(cx, window, find(&tree, Role::Button, "Pin").node);
+    assert!(browser.state().in_pinned_container(tab.as_str()));
 }
 
 #[gpui::test]
@@ -1223,22 +1241,22 @@ fn component_gallery_select_commits_and_cancels_without_reflow(cx: &mut TestAppC
     assert_eq!(browser.bounds(cx, "gallery-menus"), Some(before));
     let menu = spoken(cx, window);
     assert_eq!(
-        find(&menu, Role::MenuItem, "Automatic").selected,
-        Some(true)
+        find(&menu, Role::MenuItemRadio, "Automatic").toggled,
+        Some(Toggled::True)
     );
     browser.keys(cx, "down enter");
     assert!(browser.bounds(cx, "select-panel").is_none());
     trigger(cx);
     assert_eq!(
-        find(&spoken(cx, window), Role::MenuItem, "Always").selected,
-        Some(true)
+        find(&spoken(cx, window), Role::MenuItemRadio, "Always").toggled,
+        Some(Toggled::True)
     );
     browser.keys(cx, "down escape");
     assert!(browser.bounds(cx, "select-panel").is_none());
     trigger(cx);
     assert_eq!(
-        find(&spoken(cx, window), Role::MenuItem, "Always").selected,
-        Some(true)
+        find(&spoken(cx, window), Role::MenuItemRadio, "Always").toggled,
+        Some(Toggled::True)
     );
 }
 
@@ -1252,11 +1270,12 @@ fn component_gallery_multiple_select_keeps_the_menu_open(cx: &mut TestAppContext
     press(cx, window, find(&tree, Role::Button, "Notifications").node);
     for label in ["Mentions", "Replies"] {
         let menu = spoken(cx, window);
-        press(cx, window, find(&menu, Role::MenuItem, label).node);
+        press(cx, window, find(&menu, Role::MenuItemCheckBox, label).node);
     }
     let menu = spoken(cx, window);
     for label in ["Mentions", "Replies"] {
-        assert_eq!(find(&menu, Role::MenuItem, label).selected, Some(true));
+        let choice = find(&menu, Role::MenuItemCheckBox, label);
+        assert_eq!(choice.toggled, Some(Toggled::True));
     }
     browser.keys(cx, "escape");
     assert!(browser.bounds(cx, "select-panel").is_none());

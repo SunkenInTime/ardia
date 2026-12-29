@@ -1,8 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use parking_lot::Mutex;
+
 use super::*;
 use crate::plugins::folders::hooks_folders;
+
+mod every_order;
 
 fn scratch() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -19,11 +23,25 @@ fn theme(root: &Path, hooks: &Path) -> ConfigTheme {
 }
 
 fn added(theme: &ConfigTheme) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let before = theme.watch_paths(&ThemeName::Own);
-    let Watched { paths, names } = theme.to_watch(&ThemeName::Own);
-    assert_eq!(paths[..before.len()], before);
-    let files = paths[before.len()..].iter().map(PathBuf::from).collect();
-    (files, names)
+    let Watched { paths, mut names } = theme.to_watch(&ThemeName::Own);
+    let mut paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
+    let mut take = |from_names: bool, path: PathBuf| {
+        let list = if from_names { &mut names } else { &mut paths };
+        let at = list.iter().position(|one| *one == path);
+        list.remove(at.unwrap_or_else(|| panic!("{} isn't watched", path.display())));
+    };
+    for dir in theme.own_dirs() {
+        if !FolderWatcher::WATCHES_ONE_FOLDER_ALONE {
+            take(false, dir.clone());
+            continue;
+        }
+        if !dir.is_dir() {
+            take(true, dir.clone());
+        }
+        take(true, dir.join(CONFIG_FILE));
+        take(true, dir.join(HOOKS_FILE));
+    }
+    (paths, names)
 }
 
 fn nothing() -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -84,7 +102,7 @@ fn only_the_hooks_file_is_watched_outside_the_apps_own_folders() {
     std::fs::write(&file, "{}").unwrap();
     let with_file = (vec![file.clone()], vec![file]);
     assert_eq!(added(&theme(&root, &hooks)), with_file);
-    for own in ["own/ardia", "own/ardia/config", "own/ardia/deeper"] {
+    for own in ["own/ardia", "own/ardia/config"] {
         assert_eq!(added(&theme(&root, &root.join(own))), nothing(), "{own}");
     }
 }
@@ -149,10 +167,12 @@ fn each_link_on_the_way_to_the_hooks_file_is_watched_by_name() {
     relink("../../store/now/hooks.json");
     ours(&[file], &["store/now"], file);
     link("../../store/now", "own/ardia/themes");
-    for target in ["themes/hooks.json", "hooks.json"] {
-        relink(target);
-        watched("own/ardia", &[], &["store/now"]);
-    }
+    relink("themes/hooks.json");
+    let in_the_config_folder = usize::from(FolderWatcher::WATCHES_ONE_FOLDER_ALONE);
+    let links = ["store/now", "own/ardia/themes"];
+    ours(&[file], &links[..1 + in_the_config_folder], file);
+    relink("hooks.json");
+    watched("own/ardia", &[], &[]);
 }
 
 #[cfg(unix)]
@@ -255,7 +275,7 @@ fn a_change_behind_the_apps_own_linked_hooks_file_is_told_on_every_system() {
 #[cfg(unix)]
 #[test]
 fn every_way_to_save_in_the_other_hooks_folder_is_told() {
-    let setups = [
+    let mut setups = vec![
         "plain",
         "missing",
         "linked folder",
@@ -263,7 +283,13 @@ fn every_way_to_save_in_the_other_hooks_folder_is_told() {
         "own linked file",
         "own linked twice",
         "own broken config",
+        "own config",
+        "own linked config",
+        "own theme",
     ];
+    if FolderWatcher::WATCHES_ONE_FOLDER_ALONE {
+        setups.push("command's linked folder");
+    }
     std::thread::scope(|scope| {
         for setup in setups {
             scope.spawn(move || save_every_way(setup));
@@ -281,10 +307,22 @@ fn save_every_way(setup: &str) {
     let home = root.join("home");
     let hooks = if setup.starts_with("own") {
         root.join("own/ardia")
+    } else if setup == "command's linked folder" {
+        root.join("own/ardia/config")
     } else {
         home.join("ardia")
     };
-    let file = hooks.join(HOOKS_FILE);
+    let file = hooks.join(match setup {
+        "own config" | "own linked config" => CONFIG_FILE,
+        "own theme" => "themes/dusk.json",
+        _ => HOOKS_FILE,
+    });
+    let make_folders = || {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if setup == "own theme" {
+            std::fs::write(hooks.join(CONFIG_FILE), r#"{"theme":"dusk"}"#).unwrap();
+        }
+    };
     std::fs::create_dir_all(root.join("a/ardia")).unwrap();
     std::fs::create_dir_all(root.join("b/ardia")).unwrap();
     let relink = |target: &Path, at: &Path| {
@@ -294,11 +332,11 @@ fn save_every_way(setup: &str) {
     };
     match setup {
         "plain" => std::fs::create_dir_all(&hooks).unwrap(),
-        "linked folder" => {
+        "linked folder" | "command's linked folder" => {
             std::fs::create_dir(&home).unwrap();
             relink(&root.join("a/ardia"), &hooks);
         }
-        "linked file" | "own linked file" => {
+        "linked file" | "own linked file" | "own linked config" => {
             std::fs::create_dir_all(&hooks).unwrap();
             relink(&root.join("a/ardia/hooks.json"), &file);
         }
@@ -307,6 +345,7 @@ fn save_every_way(setup: &str) {
             relink(&root.join("a/now"), &file);
         }
         "own broken config" => std::fs::write(hooks.join("config.json"), "{").unwrap(),
+        "own theme" => make_folders(),
         _ => {}
     }
     let theme = Arc::new(theme(&root, &hooks));
@@ -316,6 +355,9 @@ fn save_every_way(setup: &str) {
         tell.fetch_add(1, Ordering::SeqCst);
     });
     theme.watch();
+    if setup == "own theme" {
+        theme.reconcile();
+    }
     let seen = |what: &str, save: &dyn Fn(&str)| {
         let mut before = told.load(Ordering::SeqCst);
         let quiet = (0..200).any(|_| {
@@ -338,7 +380,7 @@ fn save_every_way(setup: &str) {
         std::fs::rename(&next, &real).unwrap();
     };
     seen("a first save", &|text| {
-        std::fs::create_dir_all(&hooks).unwrap();
+        make_folders();
         in_place(text);
     });
     seen("an edit in place", &in_place);
@@ -346,7 +388,7 @@ fn save_every_way(setup: &str) {
     seen("an edit of the replaced file", &in_place);
     std::fs::write(root.join("b/ardia/hooks.json"), "{}").unwrap();
     match setup {
-        "linked folder" => {
+        "linked folder" | "command's linked folder" => {
             seen("a folder link to another folder", &|_| {
                 relink(&root.join("b/ardia"), &hooks);
             });
@@ -358,7 +400,7 @@ fn save_every_way(setup: &str) {
             });
             seen("an edit of the other file", &in_place);
         }
-        "linked file" | "own linked file" | "own broken config" => {
+        "linked file" | "own linked file" | "own linked config" | "own broken config" => {
             seen("a file link to another file", &|_| {
                 relink(&root.join("b/ardia/hooks.json"), &file);
             });
@@ -371,13 +413,146 @@ fn save_every_way(setup: &str) {
             seen("an edit of that file", &in_place);
         }
         _ => {
+            if setup == "own theme" {
+                let themes = hooks.join("themes");
+                std::fs::write(root.join("b/ardia/dusk.json"), "{}").unwrap();
+                seen("a link in the place of the themes folder", &|_| {
+                    let _ = std::fs::rename(&themes, root.join("themes-before"));
+                    relink(&root.join("b/ardia"), &themes);
+                });
+                seen("an edit behind that link", &in_place);
+                std::fs::remove_file(&themes).unwrap();
+            }
             seen("a folder made again", &|text| {
                 std::fs::remove_dir_all(&hooks).unwrap();
-                std::fs::create_dir(&hooks).unwrap();
+                make_folders();
                 in_place(text);
             });
             seen("an edit in the folder made again", &in_place);
         }
     }
+    theme.stop();
+}
+
+#[test]
+fn the_browsers_own_files_beside_the_config_are_never_watched() {
+    let (_dir, root) = scratch();
+    let config = root.join("own/ardia");
+    for folder in ["Default/WebStorage/1", "Default/IndexedDB", "themes"] {
+        std::fs::create_dir_all(config.join(folder)).unwrap();
+    }
+    for file in ["Local State", "themes/dusk.json"] {
+        std::fs::write(config.join(file), "{}").unwrap();
+    }
+    std::fs::write(config.join(CONFIG_FILE), r#"{"theme":"dusk"}"#).unwrap();
+    let theme = theme(&root, &root.join("home/ardia"));
+    let Watched { paths, .. } = theme.to_watch(&ThemeName::File("dusk".into()));
+    let folders: Vec<_> = paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| !path.is_file())
+        .collect();
+    if FolderWatcher::WATCHES_ONE_FOLDER_ALONE {
+        assert_eq!(folders, Vec::<PathBuf>::new());
+    } else {
+        assert_eq!(folders, [config.clone(), config.join("config")]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_config_or_theme_never_watches_the_folder_it_leads_to() {
+    use std::os::unix::fs::symlink;
+
+    for there in [true, false] {
+        let (_dir, root) = scratch();
+        let apps = root.join("apps");
+        std::fs::create_dir_all(apps.join("other-app/Cache")).unwrap();
+        for (link, target) in [
+            (CONFIG_FILE, "ardia.json"),
+            ("themes", "ardia-themes"),
+            (HOOKS_FILE, "rules.json"),
+        ] {
+            symlink(apps.join(target), root.join("own/ardia").join(link)).unwrap();
+        }
+        if there {
+            std::fs::create_dir(apps.join("ardia-themes")).unwrap();
+            for file in ["ardia.json", "ardia-themes/dusk.json", "rules.json"] {
+                std::fs::write(apps.join(file), "{}").unwrap();
+            }
+        }
+        let theme = theme(&root, &root.join("home/ardia"));
+        let watched = theme.to_watch(&ThemeName::File("dusk".into()));
+        for file in ["ardia.json", "ardia-themes/dusk.json", "rules.json"] {
+            assert!(watched.reports(&apps.join(file)), "{file} {there}");
+        }
+        for path in watched.paths.iter().map(Path::new) {
+            assert!(!path.starts_with(&apps) || path.is_file(), "{path:?}");
+            assert!(!apps.starts_with(path), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn a_save_between_the_read_and_the_new_watch_is_read_before_the_read_ends() {
+    let (_dir, root) = scratch();
+    let config = root.join("own/ardia").join(CONFIG_FILE);
+    let theme = Arc::new(theme(&root, &root.join("home/ardia")));
+    let here = std::thread::current().id();
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let reads = Arc::clone(&read);
+    theme.on_settings(move |doc| {
+        if std::thread::current().id() == here {
+            reads.lock().push(doc["touch"].clone());
+        }
+        Vec::new()
+    });
+    std::fs::write(&config, r#"{"touch":1}"#).unwrap();
+    theme.watch();
+    theme.once_a_watcher_is_used(move |_| {
+        std::fs::write(config, r#"{"touch":2}"#).unwrap();
+    });
+    *theme.watched.lock() = Watched::default();
+    theme.reconcile();
+    assert_eq!(read.lock().last(), Some(&serde_json::json!(2)));
+    theme.stop();
+}
+
+#[test]
+fn every_save_of_the_config_is_read_on_every_system() {
+    let (_dir, root) = scratch();
+    let config = root.join("own/ardia").join(CONFIG_FILE);
+    let theme = Arc::new(theme(&root, &root.join("home/ardia")));
+    let read = Arc::new(Mutex::new(serde_json::Value::Null));
+    let reads = Arc::clone(&read);
+    theme.on_settings(move |doc| {
+        *reads.lock() = doc["touch"].clone();
+        Vec::new()
+    });
+    theme.watch();
+    for (round, replaced) in [false, true, false, true, false].into_iter().enumerate() {
+        crate::folder_watch::write_until_seen(
+            |touch| {
+                let text = format!("{{\"touch\":\"{round} {touch}\"}}");
+                let next = config.with_file_name("next.json");
+                let at = if replaced { &next } else { &config };
+                std::fs::write(at, text).unwrap();
+                if replaced {
+                    std::fs::rename(&next, &config).unwrap();
+                }
+            },
+            || {
+                let read = read.lock();
+                let round = format!("{round} ");
+                read.as_str().is_some_and(|text| text.starts_with(&round))
+            },
+            if replaced {
+                "a replaced config"
+            } else {
+                "an edit"
+            },
+        );
+    }
+    assert!(theme.live_watcher().unwrap().watching());
     theme.stop();
 }

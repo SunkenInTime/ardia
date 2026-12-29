@@ -10,11 +10,13 @@
 #include <utility>
 #include <vector>
 
+#include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "ardia/desktop/ac_desktop_extension_requests.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_extension_windows_policy.h"
 #include "ardia/desktop/ac_desktop_page_keys.h"
@@ -467,13 +469,27 @@ region_shape::Corners PageCorners(HWND parent,
                                   int y,
                                   int width,
                                   int height,
-                                  int radius) {
+                                  const base::DictValue& args,
+                                  double scale) {
   RECT client = {};
   ::GetClientRect(parent, &client);
-  return region_shape::AtLeast(
-      region_shape::WindowCorners(x, y, width, height, client.right,
-                                  client.bottom, WindowCornerRadius(parent)),
-      radius);
+  const auto outer = region_shape::WindowCorners(
+      x, y, width, height, client.right, client.bottom,
+      WindowCornerRadius(parent));
+  const base::ListValue* radii = args.FindList("radii");
+  if (!radii) {
+    return region_shape::AtLeast(
+        outer, Scaled(args.FindDouble("radius").value_or(0), scale));
+  }
+  const double limit = std::max(0, std::min(width, height) / 2) / scale;
+  const auto corner = [&](size_t index, int native) {
+    const double radius = index < radii->size()
+                              ? (*radii)[index].GetIfDouble().value_or(0)
+                              : 0;
+    return std::max(native, Scaled(std::clamp(radius, 0.0, limit), scale));
+  };
+  return {corner(0, outer.top_left), corner(1, outer.top_right),
+          corner(2, outer.bottom_right), corner(3, outer.bottom_left)};
 }
 
 void Shape(HWND window,
@@ -615,6 +631,34 @@ void Host::Start() {
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
       }));
+  ardia::desktop::InstallDesktopExtensionRequests(
+      base::BindRepeating([](base::DictValue event) {
+        Emit("bridge", std::move(event));
+      }),
+      base::BindRepeating(&AskQuestion),
+      [](const BrowserWindowInterface* browser) {
+        for (const auto& entry : Host::Get()->hosted_) {
+          if (entry.first == browser) {
+            return ParentId(entry.second.parent);
+          }
+        }
+        return uint64_t{0};
+      });
+  g_ardia_hidden_from_extensions = [](const BrowserWindowInterface* browser) {
+    return Host::Get()->HidesFromExtensions(browser);
+  };
+  g_ardia_allows_hidden_navigate = [](const BrowserWindowInterface*) {
+    return Host::Get()->core_.creating_tab();
+  };
+  g_ardia_hidden_from_sharing = [](const BrowserWindowInterface* browser) {
+    const Host* host = Host::Get();
+    for (const auto& [hosted_browser, hosted] : host->hosted_) {
+      if (hosted_browser == browser) {
+        return host->internal_parents_.contains(hosted.parent);
+      }
+    }
+    return false;
+  };
   g_ardia_win_prompt_window = &PromptWindow;
   g_ardia_win_open_as_offer = &HostOpensAsOffer;
   g_ardia_win_offer_inserted = &HostNotesOfferInserted;
@@ -671,10 +715,14 @@ void Host::Stop() {
     move_loop_hook_ = nullptr;
   }
   extension_windows_.StopActivations();
+  g_ardia_hidden_from_extensions = nullptr;
+  g_ardia_allows_hidden_navigate = nullptr;
+  g_ardia_hidden_from_sharing = nullptr;
   g_ardia_linux_unhandled_key = nullptr;
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
   ardia::desktop::UninstallDesktopExtensionSidePanel();
+  ardia::desktop::UninstallDesktopExtensionRequests();
   while (!parents_.empty()) {
     UnwatchParent(*parents_.begin());
   }
@@ -683,6 +731,7 @@ void Host::Stop() {
   attached_windows_.clear();
   attach_generation_.clear();
   automation_parents_.clear();
+  internal_parents_.clear();
 }
 
 bool Host::RunExtensionShortcut(const views::FocusManager* focus,
@@ -755,6 +804,7 @@ void Host::DetachWindow(HWND window) {
   attach_generation_.erase(window);
   extension_view_browsers_.erase(window);
   automation_parents_.erase(window);
+  internal_parents_.erase(window);
   CloseExtensionViewsOf(window);
   for (auto& entry : hosted_) {
     Hosted& hosted = entry.second;
@@ -766,6 +816,7 @@ void Host::DetachWindow(HWND window) {
       SetOwner(page, nullptr);
     }
     hosted.parent = nullptr;
+    ardia::desktop::EndExtensionPopupOfMovedTab(entry.first);
   }
   keyboard_wanted_.erase(window);
   front_pages_.erase(window);
@@ -1164,6 +1215,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   }
   const bool appears = hosted.shown != key || hosted.parent != parent;
   hosted.parent = parent;
+  ardia::desktop::EndExtensionPopupOfMovedTab(browser);
   WatchParent(parent);
   SetOwner(window, parent);
   double scale = Text(args, "unit") == "px"
@@ -1182,8 +1234,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   hosted.place = gfx::Rect(x, y, width, height);
   Place(window, hosted);
   Shape(window, x, y, width, height,
-        PageCorners(parent, x, y, width, height,
-                    Scaled(args.FindDouble("radius").value_or(0), scale)),
+        PageCorners(parent, x, y, width, height, args, scale),
         args.FindList("holes"), scale);
   if (!::IsWindowVisible(window)) {
     browser->GetWindow()->ShowInactive();
@@ -1352,8 +1403,11 @@ void Host::DispatchExtensionViewOp(HostedExtensionView& hosted,
     HWND hwnd = ardia::desktop::WantsDesktopPageView(args)
                     ? WindowOfNative(hosted.view->native_window())
                     : nullptr;
-    std::move(reply).Run(ardia::desktop::DesktopNativeViewReply(
-        hwnd && ::IsWindow(hwnd) ? ParentId(hwnd) : 0));
+    const uint64_t handle = hwnd && ::IsWindow(hwnd) ? ParentId(hwnd) : 0;
+    std::move(reply).Run(ardia::desktop::DesktopNativeViewReply(handle));
+    if (handle != 0) {
+      hosted.view->TakenByApp();
+    }
     return;
   }
   if (op == "hasLiveFrame") {
@@ -1389,6 +1443,11 @@ void Host::DispatchWindowOp(const base::DictValue& args,
     if (!window || !::IsWindow(window)) {
       std::move(reply).Run(base::Value(Error("no window")));
       return;
+    }
+    if (args.FindBool("on").value_or(false)) {
+      internal_parents_.insert(window);
+    } else {
+      internal_parents_.erase(window);
     }
     std::move(reply).Run(base::Value(Ok()));
     return;
@@ -1530,7 +1589,7 @@ void Host::OpenExtensionView(const base::DictValue& args,
       key, Text(args, "source"), url,
       kind == "popup" ? ardia::desktop::DesktopExtensionViewKind::kPopup
                       : ardia::desktop::DesktopExtensionViewKind::kSidePanel,
-      parent, std::move(reply), profile);
+      args.FindInt("request").value_or(0), parent, std::move(reply), profile);
 }
 
 void Host::FinishOpenExtensionView(
@@ -1538,6 +1597,7 @@ void Host::FinishOpenExtensionView(
     std::string source,
     GURL url,
     ardia::desktop::DesktopExtensionViewKind kind,
+    int popup_request,
     HWND parent,
     ValueReply reply,
     Profile* profile) {
@@ -1558,17 +1618,16 @@ void Host::FinishOpenExtensionView(
       hosted_, extension_view_browsers_, parent, profile, source,
       BrowserOf(Find(source)),
       kind == ardia::desktop::DesktopExtensionViewKind::kPopup);
-  if (!browser) {
-    std::move(reply).Run(base::Value(base::DictValue().Set("tab", base::Value())));
-    return;
-  }
+  ardia::desktop::DesktopExtensionViewOptions options;
+  options.popup_request = popup_request;
   std::unique_ptr<ardia::desktop::DesktopExtensionView> view =
       ardia::desktop::DesktopExtensionView::Open(
           browser, url, kind,
           base::BindRepeating(&Host::ExtensionViewResized,
                               weak_factory_.GetWeakPtr(), key),
           base::BindOnce(&Host::ExtensionViewClosed, weak_factory_.GetWeakPtr(),
-                         key));
+                         key),
+          std::move(options));
   if (!view) {
     std::move(reply).Run(base::Value(base::DictValue().Set("tab", base::Value())));
     return;
@@ -1793,9 +1852,27 @@ bool Host::Fits(const Hosted& hosted, HWND parent,
   return free && here;
 }
 
+bool Host::IsOwnPageParent(HWND parent) const {
+  return internal_parents_.contains(parent) &&
+         !automation_parents_.contains(parent);
+}
+
+bool Host::HidesFromExtensions(const BrowserWindowInterface* browser) const {
+  for (const auto& [hosted_browser, hosted] : hosted_) {
+    if (hosted_browser == browser) {
+      return IsOwnPageParent(hosted.parent);
+    }
+  }
+  return creating_own_page_;
+}
+
 Browser* Host::NewPage(HWND parent, Profile* profile) {
   profile->GetPrefs()->SetBoolean(prefs::kSplitViewDragAndDropEnabled, false);
-  Browser* browser = core_.CreateHostedBrowser(profile, nullptr);
+  Browser* browser = nullptr;
+  {
+    base::AutoReset<bool> creating(&creating_own_page_, IsOwnPageParent(parent));
+    browser = core_.CreateHostedBrowser(profile, nullptr);
+  }
   if (!browser) {
     return nullptr;
   }

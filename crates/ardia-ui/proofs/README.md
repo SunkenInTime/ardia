@@ -9,6 +9,8 @@ RUSTC_WRAPPER='' cargo kani --manifest-path crates/ardia-ui/proofs/Cargo.toml --
 
 For a failing harness, add `--harness NAME -Z concrete-playback --concrete-playback=print` and omit `--output-format terse`. Preserve the failing input before fixing the transition. The matching Rust tests run in the owning crates with ordinary `cargo test` on their supported platforms.
 
+CI runs the crate in two parts, `desktop-transitions-glass` (the `glass_hole_*` proofs) and `desktop-transitions` (every other one), listed in `scripts/ci/kani-suites.json`.
+
 The small proof crate compiles the production modules by path. It supplies scalar IDs, event types, a duration measured from a fixed origin in place of the platform instant, and a layout callback boundary so Kani can run without AppKit or the full UI dependency graph. Keep these adapters free of transition logic.
 
 | Harness | Scope |
@@ -43,5 +45,9 @@ The small proof crate compiles the production modules by path. It supplies scala
 | thumbnails_stay_inside_the_bounds | Every `f64` requested width and content size, including NaN, infinities and negatives. Each thumbnail side stays between 1 and `MAX_THUMB_SIDE`. |
 | late_answers_from_a_cleared_round_change_nothing | A round cleared mid-flight with or without a fresh round after it. Its late finish, arrivals, failure and second abandon change nothing. |
 | frame_wait_attribution | Every 64-bit frame gap, draw time, previous submission and draw start. The wait before a draw never wraps, never exceeds the gap, and the time between frames never exceeds that wait. |
+| glass_hole_clip_preserves_bounds_and_valid_radii | Every `f32` bounds, mask and radii, including NaN and infinities. A clipped hole is finite and not empty, stays inside both rectangles, and each radius is between 0 and half the shorter side. |
+| glass_hole_horizontal_band_lies_inside_rounded_rect | Whole-number holes up to 32 wide and high, masks up to 48, radii up to 16 and every whole-number probe point around them. A point in the horizontal band is inside the clip, the bounds and the rounded corners. |
+| glass_hole_vertical_band_lies_inside_rounded_rect | The same for the vertical band. Both harnesses destructure the bands exhaustively, so a third band fails to compile until it has its own proof. |
+| glass_hole_subtract_band_preserves_uncovered_points | Every finite piece, band and probe point. Subtracting leaves at most four pieces, all inside the original, and each point outside the band stays in one of them. |
 
 Progress assumes the run loop runs again. Kani checks the sequential decisions, including the eligibility of a fallback. It cannot establish timer delivery, GPU presentation, pixel freshness, callback cadence or thread scheduling. A chrome frame here means the renderer reported a successful draw.

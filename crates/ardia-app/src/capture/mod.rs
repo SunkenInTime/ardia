@@ -10,6 +10,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use ardia_engine::{BrowserEngine, CaptureFrame, CapturedImage, Reply, Responder};
+use ardia_state::commands::Command;
 use ardia_state::windows::ToastKind;
 use ardia_state::{Action, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
@@ -62,7 +63,7 @@ pub fn desktop_copy_reaches_clipboard(hidden: bool, native_wayland_host: bool) -
 }
 
 pub fn captures_page(url: &str) -> bool {
-    !url.is_empty() && !ardia_ui::pages::is_internal(url)
+    ardia_ui::omnibox::page_commands::runs_on(Command::CaptureFullPage, url)
 }
 
 pub fn captures_frames(url: &str) -> bool {

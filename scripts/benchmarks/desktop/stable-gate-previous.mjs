@@ -47,21 +47,27 @@ export function githubPages(repo, token = process.env.GH_TOKEN) {
     const response = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=${PAGE_SIZE}&page=${page}`, {
       headers: { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     });
-    if (!response.ok) throw new Error(`GitHub answered ${response.status} for page ${page} of the releases`);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`GitHub answered ${response.status} for page ${page} of the releases`);
+    }
     return response.json();
   };
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+async function main() {
   const candidate = process.argv[2];
   if (!stableParts(candidate)) {
     console.error("usage: node stable-gate-previous.mjs <candidate stable version>: prints the newest published stable with a DMG below it");
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   try {
     process.stdout.write(await findPreviousStable(candidate, githubPages(process.env.STABLE_GATE_REPO ?? "ardia-browser/ardia")));
   } catch (error) {
     console.error(`stable-gate-previous: ${error.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

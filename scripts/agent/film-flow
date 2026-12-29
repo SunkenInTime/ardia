@@ -4,10 +4,10 @@
 //   scripts/agent/film-flow --list [--json]
 //   scripts/agent/film-flow --scenario <name> --before <app-path>|main [--base <ref>] --after <app-path> --out <mp4-path>
 //                           [--mode dark|light|both] [--dry-run] [--json] [--timeout-seconds N]
-//                           [--scratch-root <dir>] [--visible] [--page <name> [--scroll <points>]]
+//                           [--scratch-root <dir>] [--visible [--retina]] [--page <name> [--scroll <points>]]
 //   scripts/agent/film-flow -h | --help
 //
-// Scenarios: settings-page, omnibox, sidebar, sidebar-peek, sidebar-peek-corners, sidebar-peek-corners-classic, sidebar-outer-edge, ntp-whats-sent, settings-updates, settings-general, settings-profile-theme, group-merge, peek, split-view, profile-switch, swipe-history, page-overlays, update-button, minimalism-top-tabs, media-marquee, settings-strip-modes, settings-filter-lists, page-loading, page-loading-bursts, tab-clone, tab-hover-card-glass, close-last-tab-home, settings-rule-drag, cmd-t-pinned, close-second-window.
+// Scenarios: settings-page, omnibox, sidebar, sidebar-peek, sidebar-peek-corners, sidebar-peek-corners-classic, sidebar-outer-edge, ntp-whats-sent, settings-updates, settings-general, settings-profile-theme, group-merge, peek, split-view, profile-switch, swipe-history, page-overlays, update-button, minimalism-top-tabs, media-marquee, settings-strip-modes, settings-filter-lists, page-loading, page-loading-bursts, tab-clone, tab-hover-card-glass, close-last-tab-home, settings-rule-drag, cmd-t-pinned, close-second-window, little-ardia.
 //
 // settings-page films any page of Settings: --page is the last part of its ardia://settings/ link, such as advanced,
 // shortcuts or passwords, and --scroll moves down on it. A page that one of the two apps doesn't have stops the film.
@@ -20,6 +20,7 @@
 // screencapture records the screen. It takes over the screen, mouse and keyboard, so it runs only on GitHub's own Macs, under
 // scripts/agent/locked pointer, which it takes itself:
 //   scripts/agent/run --ci --runner macos-26 --artifact target/film -- bash -c 'brew install -q ffmpeg && scripts/agent/film-flow --visible …'
+// --retina gives that Mac a virtual 2x screen of 1496x967 points while it films, for what only shows on a Retina screen.
 // On Linux --before and --after take a .tar.xz package or its extracted folder; each side runs on a private Xvfb
 // screen that ffmpeg records. Blank footage, solid black in light mode and a pair where nothing moves all fail.
 // On Windows they take a -setup.exe with its .sha256 beside it, or a copy of the installed folder; it runs only on a GitHub-hosted

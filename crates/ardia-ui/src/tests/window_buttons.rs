@@ -1,3 +1,4 @@
+use ardia_state::docks::DockEdge;
 use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::shortcuts::Platform;
@@ -450,9 +451,23 @@ fn linux_header_menu_keeps_inside_the_sidebar_beside_profile_and_downloads(
 }
 
 #[gpui::test]
+fn browser_keys_and_caption_buttons_use_the_same_platform(cx: &mut TestAppContext) {
+    for platform in Platform::ALL {
+        let browser = Browser::open_on(cx, platform);
+        browser.redraw(cx);
+        assert_eq!(cx.read(crate::platform::current), platform);
+        assert_eq!(crate::window::caption_buttons::platform(), platform);
+        assert_eq!(
+            browser.bounds(cx, "app-menu").is_some(),
+            !platform.is_mac(),
+            "{platform:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn linux_keyboard_opens_the_header_menu_under_its_button(cx: &mut TestAppContext) {
     use crate::msg::{MenuTarget, Msg};
-    let _linux = DrawnAsLinux::on();
     let browser = Browser::open_on(cx, Platform::Linux);
     set(&browser, cx, "addressBar", "toolbar");
     for side in ["right", "left"] {
@@ -2149,114 +2164,132 @@ fn assert_off_panels_and_rails(browser: &Browser, cx: &mut TestAppContext, case:
 const WINDOW_BUTTON_GROUPS: [&str; 3] =
     ["window-controls", "caption-corner", "caption-corner-plate"];
 
-#[gpui::test]
-fn linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail(cx: &mut TestAppContext) {
-    use ardia_state::docks::DockEdge;
+fn assert_linux_window_buttons_off_cover(
+    cx: &mut TestAppContext,
+    cover: &str,
+    side_panel: bool,
+    edges: &[DockEdge],
+) {
     let _linux = DrawnAsLinux::on();
     let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://example.com/");
     with_a_native_page(&browser);
-    let covers: [(&str, bool, &[DockEdge]); 5] = [
-        ("side panel", true, &[]),
-        ("left rail", false, &[DockEdge::Left]),
-        ("right rail", false, &[DockEdge::Right]),
-        ("top rail", false, &[DockEdge::Top]),
-        (
-            "side panel and every rail",
-            true,
-            &[
-                DockEdge::Left,
-                DockEdge::Right,
-                DockEdge::Top,
-                DockEdge::Bottom,
-            ],
-        ),
-    ];
-    for (cover, side_panel, edges) in covers {
-        if side_panel {
-            browser.host.set_side_panel(
-                browser.window.clone(),
-                Some(crate::host_data::SidePanelView {
-                    extension_id: "a".into(),
-                    title: "Alpha".into(),
-                    icon: None,
-                    view: None,
-                    opened: 0,
-                }),
-            );
-        }
-        let rails: Vec<_> = edges
-            .iter()
-            .map(|edge| {
-                super::interactive_motion::open_dock(&browser, *edge, edge.as_str(), 220.0, cx)
-            })
-            .collect();
-        for _ in 0..4 {
-            crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(400));
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(400));
-            browser.redraw(cx);
-        }
-        if side_panel {
-            browser.drawn(cx, "extension-side-panel");
-        }
-        for edge in edges.iter() {
-            assert!(
-                browser
-                    .view(cx, |view| view.layout)
-                    .is_some_and(|layout| layout.card != layout.unreserved_card),
-                "{cover}: the {} rail takes room from the card",
-                edge.as_str()
-            );
-        }
-        for (desktop, layout) in [DESKTOP_LAYOUTS[1], DESKTOP_LAYOUTS[2]] {
-            let _desktop = desktop_layout(layout);
-            for style in ["native", "trafficLights", "hidden"] {
-                set(&browser, cx, "windowButtons", style);
-                for (tabs, address) in [
-                    ("sidebar", "sidebar"),
-                    ("sidebar", "toolbar"),
-                    ("top", "toolbar"),
-                ] {
-                    set(&browser, cx, "tabLayout", tabs);
-                    set(&browser, cx, "addressBar", address);
-                    for side in ["left", "right"] {
-                        set(&browser, cx, "sidebarSide", side);
-                        for width in [1500.0, 820.0] {
-                            cx.simulate_window_resize(
-                                browser.handle.into(),
-                                gpui::size(gpui::px(width), gpui::px(900.0)),
+    if side_panel {
+        browser.host.set_side_panel(
+            browser.window.clone(),
+            Some(crate::host_data::SidePanelView {
+                extension_id: "a".into(),
+                title: "Alpha".into(),
+                icon: None,
+                view: None,
+                opened: 0,
+            }),
+        );
+    }
+    let rails: Vec<_> = edges
+        .iter()
+        .map(|edge| super::interactive_motion::open_dock(&browser, *edge, edge.as_str(), 220.0, cx))
+        .collect();
+    for _ in 0..4 {
+        crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(400));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        browser.redraw(cx);
+    }
+    if side_panel {
+        browser.drawn(cx, "extension-side-panel");
+    }
+    for edge in edges.iter() {
+        assert!(
+            browser
+                .view(cx, |view| view.layout)
+                .is_some_and(|layout| layout.card != layout.unreserved_card),
+            "{cover}: the {} rail takes room from the card",
+            edge.as_str()
+        );
+    }
+    for (desktop, layout) in [DESKTOP_LAYOUTS[1], DESKTOP_LAYOUTS[2]] {
+        let _desktop = desktop_layout(layout);
+        for style in ["native", "trafficLights", "hidden"] {
+            set(&browser, cx, "windowButtons", style);
+            for (tabs, address) in [
+                ("sidebar", "sidebar"),
+                ("sidebar", "toolbar"),
+                ("top", "toolbar"),
+            ] {
+                set(&browser, cx, "tabLayout", tabs);
+                set(&browser, cx, "addressBar", address);
+                for side in ["left", "right"] {
+                    set(&browser, cx, "sidebarSide", side);
+                    for width in [1500.0, 820.0] {
+                        cx.simulate_window_resize(
+                            browser.handle.into(),
+                            gpui::size(gpui::px(width), gpui::px(900.0)),
+                        );
+                        for (hidden, dock) in (0..=10)
+                            .rev()
+                            .map(|step| step as f32 / 10.0)
+                            .map(|dock| (dock < 1.0, dock))
+                            .chain(
+                                (0..=10)
+                                    .map(|step| step as f32 / 10.0)
+                                    .map(|dock| (dock <= 0.0, dock)),
+                            )
+                        {
+                            dock_sidebar_at(&browser, cx, hidden, dock);
+                            let case = format!(
+                                "{cover}, {desktop}, {style}, {tabs} tabs, address in the \
+                                 {address}, sidebar on the {side}, {width} wide, sidebar \
+                                 hidden {hidden} at dock {dock}"
                             );
-                            for (hidden, dock) in (0..=10)
-                                .rev()
-                                .map(|step| step as f32 / 10.0)
-                                .map(|dock| (dock < 1.0, dock))
-                                .chain(
-                                    (0..=10)
-                                        .map(|step| step as f32 / 10.0)
-                                        .map(|dock| (dock <= 0.0, dock)),
-                                )
-                            {
-                                dock_sidebar_at(&browser, cx, hidden, dock);
-                                let case = format!(
-                                    "{cover}, {desktop}, {style}, {tabs} tabs, address in the \
-                                     {address}, sidebar on the {side}, {width} wide, sidebar \
-                                     hidden {hidden} at dock {dock}"
-                                );
-                                assert_off_panels_and_rails(&browser, cx, &case);
-                            }
+                            assert_off_panels_and_rails(&browser, cx, &case);
                         }
                     }
                 }
             }
         }
-        browser.host.set_side_panel(browser.window.clone(), None);
-        for rail in rails {
-            cx.update(|cx| rail.dispose(cx));
-        }
-        browser.redraw(cx);
     }
+    browser.host.set_side_panel(browser.window.clone(), None);
+    for rail in rails {
+        cx.update(|cx| rail.dispose(cx));
+    }
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn linux_window_buttons_never_sit_on_a_side_panel(cx: &mut TestAppContext) {
+    assert_linux_window_buttons_off_cover(cx, "side panel", true, &[]);
+}
+
+#[gpui::test]
+fn linux_window_buttons_never_sit_on_a_left_dock_rail(cx: &mut TestAppContext) {
+    assert_linux_window_buttons_off_cover(cx, "left rail", false, &[DockEdge::Left]);
+}
+
+#[gpui::test]
+fn linux_window_buttons_never_sit_on_a_right_dock_rail(cx: &mut TestAppContext) {
+    assert_linux_window_buttons_off_cover(cx, "right rail", false, &[DockEdge::Right]);
+}
+
+#[gpui::test]
+fn linux_window_buttons_never_sit_on_a_top_dock_rail(cx: &mut TestAppContext) {
+    assert_linux_window_buttons_off_cover(cx, "top rail", false, &[DockEdge::Top]);
+}
+
+#[gpui::test]
+fn linux_window_buttons_never_sit_on_a_side_panel_and_every_dock_rail(cx: &mut TestAppContext) {
+    assert_linux_window_buttons_off_cover(
+        cx,
+        "side panel and every rail",
+        true,
+        &[
+            DockEdge::Left,
+            DockEdge::Right,
+            DockEdge::Top,
+            DockEdge::Bottom,
+        ],
+    );
 }
 
 #[gpui::test]

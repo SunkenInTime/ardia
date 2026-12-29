@@ -161,9 +161,9 @@ struct DeckPlusButton: View {
     let animation = Motion.layout.animation(reduceMotion: reduceMotion)
     if incognito {
       Button("New Tab", systemImage: "plus") { onNewTab(false) }
-      Button("New Incognito Tab", systemImage: "eyes") { onNewTab(true) }
+      Button { onNewTab(true) } label: { Label("New Incognito Tab", symbol: ArdiaSymbol.eyes) }
     } else {
-      Button("New Incognito Tab", systemImage: "eyes") { onNewTab(true) }
+      Button { onNewTab(true) } label: { Label("New Incognito Tab", symbol: ArdiaSymbol.eyes) }
     }
     if deck.snapshot.canReopen {
       Button("Reopen Last Closed Tab", systemImage: "arrow.uturn.backward") { deck.undoClose(refocus: nil) }

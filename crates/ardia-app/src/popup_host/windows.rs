@@ -72,7 +72,8 @@ impl PopupHostBridge for NativePopupHostBridge {
             .get(window)?
             .iter()
             .find(|(id, _)| id == tab)?
-            .1;
+            .1
+            .frame;
         let mut point = POINT::default();
         let scale = crate::host_window::backend::window_scale(hwnd)?;
         if unsafe { GetCursorPos(&mut point) == 0 || ScreenToClient(hwnd, &mut point) == 0 } {

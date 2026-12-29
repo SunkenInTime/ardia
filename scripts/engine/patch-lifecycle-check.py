@@ -116,7 +116,7 @@ def report(root, names, patches):
     for group, name in retiring:
         path, systems = names[name]
         text = (root / path).read_text(encoding="utf-8", errors="replace")
-        files = dict.fromkeys(re.findall(r"^(?:--- a|\+\+\+ b)/(\S+)", text, re.M))
+        files = dict.fromkeys(re.findall(r"^(?:--- a|\+\+\+ b)/([^\t\r\n]+)", text, re.M))
         print(f"| `{name}` | {group} | {', '.join(systems)} | {', '.join(f'`{file}`' for file in files)} |")
 
 

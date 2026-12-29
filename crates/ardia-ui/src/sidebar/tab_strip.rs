@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
-use crate::window::place_at::PlaceAt;
+use crate::window::{outside_drop::OutsideDrop as _, place_at::PlaceAt};
 use ardia_state::actions::{Action, GroupPatch};
 use ardia_state::settings::ContainerIndicator;
 use ardia_state::tabs::Tab;
@@ -2453,7 +2453,8 @@ pub fn dock_letter_size() -> f32 {
 }
 
 fn dock_face_glyph(c: &Chrome, tab: &Tab, active: bool) -> AnyElement {
-    if !crate::sidebar::tile_letters::shows_tile_letters(c.state, tab) {
+    let letters = crate::sidebar::tile_letters::letters_drawn(c.state, tab);
+    let Some(letters) = letters.filter(|_| tab.pin.as_ref().is_some_and(|p| p.is_tile())) else {
         let favicon = c.tile_favicon(tab);
         let lift = row_look::favicon_lift(c.look, &favicon);
         let marks = row_look::row_marks(c.state, tab);
@@ -2468,7 +2469,7 @@ fn dock_face_glyph(c: &Chrome, tab: &Tab, active: bool) -> AnyElement {
             .children(row_look::favicon_chip(&lift, FAVICON))
             .child(render_favicon(&favicon, FAVICON, c.p))
             .into_any_element();
-    }
+    };
     let tokens = crate::sidebar::row_look::tokens_of(c);
     let alpha = if active {
         tokens.quiet_active_text
@@ -2488,7 +2489,7 @@ fn dock_face_glyph(c: &Chrome, tab: &Tab, active: bool) -> AnyElement {
                     this.debug_selector(move || format!("strip-pin-letters-asleep:{asleep_id}"))
                         .opacity(crate::sidebar::pinned_grid::ASLEEP_LETTER)
                 })
-                .child(crate::sidebar::tile_letters::tab_letters_face(tab)),
+                .child(crate::sidebar::tile_letters::letters_face(letters)),
         )
         .into_any_element()
 }
@@ -4093,13 +4094,13 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 w.refresh();
             }
         })
-        .on_drop({
+        .on_dropped_files({
             let window = c.window.id.clone();
             crate::sidebar::drag::files_drop(c, move || {
                 crate::sidebar::strip_drag::external_dropped(&window)
             })
         })
-        .on_drop(crate::sidebar::drag::strip_link_drop(c))
+        .on_dropped_links(crate::sidebar::drag::strip_link_drop(c))
         .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, w, cx| {
             let local_at = crate::scale::logical_point(event.event.position);
             let (local_changed, hold) = crate::sidebar::strip_drag::local_moved(

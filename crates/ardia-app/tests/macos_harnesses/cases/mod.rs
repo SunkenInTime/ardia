@@ -12,6 +12,8 @@ mod native_windows;
 mod password_popover;
 #[path = "../quit_question_attached.rs"]
 mod quit_question_attached;
+#[path = "../translation_errors.rs"]
+mod translation_errors;
 #[path = "../webkit_exit_teardown.rs"]
 mod webkit_exit_teardown;
 #[path = "../webkit_native.rs"]
@@ -31,6 +33,7 @@ pub(super) fn run() {
         Some("native_windows") => native_windows::run(),
         Some("password_popover") => password_popover::run(),
         Some("quit_question_attached") => quit_question_attached::run(),
+        Some("translation_errors") => translation_errors::run(),
         Some("webkit_exit_teardown") => webkit_exit_teardown::run(),
         Some("webkit_native") => webkit_native::run(),
         Some("webkit_tab_stores") => webkit_tab_stores::run(),

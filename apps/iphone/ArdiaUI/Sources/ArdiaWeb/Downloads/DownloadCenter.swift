@@ -30,6 +30,8 @@ public final class DownloadCenter: NSObject {
   public private(set) var unseenFailures = 0
   public private(set) var lastFinishedAt: TimeInterval?
   @ObservationIgnored public var onFailure: ((String, DownloadFailureReason) -> Void)?
+  @ObservationIgnored var onPass: ((URL, Bool) -> Void)?
+  @ObservationIgnored private var passes: Set<UUID> = []
   @ObservationIgnored public var observer: (any DownloadObserving)?
   @ObservationIgnored private var downloads: [ObjectIdentifier: (id: UUID, download: WKDownload, isPrivate: Bool)] = [:]
   @ObservationIgnored private var unconfirmed: [UUID: (item: Item, confirm: Confirmation)] = [:]
@@ -270,15 +272,17 @@ public final class DownloadCenter: NSObject {
     progressWatches[id] = nil
     downloads = downloads.filter { $0.value.id != id }
     unconfirmed[id] = nil
+    let isPass = passes.remove(id) != nil
     guard let index = items.firstIndex(where: { $0.id == id }), items[index].phase == .running else { return }
     items[index].phase = phase
     observer?.downloadChanged(items[index])
     switch phase {
-    case .finished:
+    case .finished(let file):
       partialFiles[id] = nil
       let finished = now()
       items[index].finishedAt = finished
       lastFinishedAt = finished
+      if isPass { onPass?(file, items[index].isPrivate) }
     case .failed(let reason) where reason != .cancelled:
       if let partial = partialFiles.removeValue(forKey: id) { discardPartial(partial, isPrivate: items[index].isPrivate) }
       unseenFailures += 1
@@ -342,6 +346,7 @@ extension DownloadCenter: WKDownloadDelegate {
       items[index].name = url.lastPathComponent
       observer?.downloadChanged(items[index])
       partialFiles[id] = url
+      if WalletPass.matches(name: url.lastPathComponent, mimeType: response.mimeType) { passes.insert(id) }
     }
     return url
   }

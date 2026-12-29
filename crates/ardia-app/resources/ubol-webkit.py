@@ -879,7 +879,20 @@ def main():
             path = os.path.join(rdir, sub, rid + ".json")
             if os.path.exists(path):
                 network.extend(json.load(open(path)))
+        if rid == "easyprivacy":
+            network.append({
+                "action": {"type": "allow"},
+                "condition": {"domainType": "firstParty", "urlFilter": "||bifrost-api.hotstar.com/"},
+                "priority": 30,
+            })
         prefix, block, allow = convert_network(network, stats, strict)
+        if rid == "easyprivacy":
+            for url in ("||x.com/i/api/1.1/graphql/app_context.json", "||x.com/1.1/graphql/app_context.json"):
+                if not any(r["action"]["type"] == "block" and r["condition"] == {"urlFilter": url} for r in network):
+                    continue
+                for pattern in url_filter_patterns(url + "|") + url_filter_patterns(url + "?"):
+                    trigger = {"url-filter": pattern, "load-type": ["first-party"], "resource-type": ["fetch"]}
+                    allow.append((30, {"action": {"type": "ignore-previous-rules"}, "trigger": trigger}))
         converted[rid] = (stats, strict, [ExclusionGroup(priority, group) for priority, group in prefix], block, allow)
     placed, manifest["exclusionSets"] = isolate_groups([g for d in details for g in converted[d["id"]][2]])
     for detail in details:

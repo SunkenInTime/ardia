@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use ardia_engine::{CastRoute, EngineProfileId, EngineTabId, EngineWindowId, Rect};
+use ardia_engine::{CastRoute, EngineProfileId, EngineTabId, EngineWindowId, PageSlot};
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ImportProgress, SyncStatus};
@@ -266,7 +266,7 @@ impl Bridge {
         })
     }
 
-    pub(crate) fn asks_in(&self, frames: &[(TabId, Rect)]) -> bool {
+    pub(crate) fn asks_in(&self, frames: &[(TabId, PageSlot)]) -> bool {
         let asking = self.asking_tab.as_ref();
         frames.iter().any(|(tab, _)| Some(tab) == asking)
     }
@@ -297,6 +297,7 @@ impl Bridge {
 #[derive(Default)]
 pub struct Bridge {
     pub path_pickers: crate::path_picker::PathPickers,
+    pub(crate) open_file_asks: crate::path_picker::OpenFileAsks,
     pub windows: crate::maps::MirroredBiMap<WindowId, EngineWindowId>,
     pub tabs: crate::maps::MirroredBiMap<TabId, EngineTabId>,
     pub tab_bindings: HashMap<TabId, TabBinding>,
@@ -339,12 +340,13 @@ pub struct Bridge {
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) pages_peeking_other_sites: Vec<EngineTabId>,
     pub(crate) open_link_pages: crate::peek_links::open_pages::OpenPages,
+    pub(crate) offered_pages: crate::offered_page::OfferedPages,
     pub(crate) search_settings_sent: Option<Arc<ardia_state::settings::Settings>>,
     pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
-    pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
+    pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, PageSlot)>>,
     pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
     pub(crate) mounted_viewports: HashMap<WindowId, Vec<TabId>>,
     pub resize_acks: crate::resize_acks::ResizeAcks,
@@ -386,6 +388,7 @@ pub struct Bridge {
     pub readers: crate::reader::ReaderBook,
     pub open_when_done: HashSet<String>,
     pub(crate) history_loaded: HashMap<ProfileId, crate::history_sync::HistoryLoadState>,
+    pub(crate) range_clears: crate::history_sync::RangeClears,
     pub downloads_watched: HashSet<String>,
     pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
     pub(crate) downloads_shown: HashSet<(String, bool)>,

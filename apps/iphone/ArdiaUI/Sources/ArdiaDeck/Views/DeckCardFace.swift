@@ -94,9 +94,11 @@ struct PlainCardFace: View {
 struct IncognitoCardFace: View {
   let tab: DeckTab
 
+  @Environment(\.deckFaceIsStill) private var isStill
+
   var body: some View {
     VStack(spacing: Spacing.small) {
-      IncognitoEyes(isOpen: true, size: 44)
+      IncognitoEyes(size: IncognitoEyes.Size.card, entrance: isStill ? .still : .glance)
         .foregroundStyle(.white.opacity(0.85))
       Text(DeckCopy.incognitoTab)
         .textRole(.caption).fontWeight(.semibold)

@@ -21,6 +21,7 @@ type Device = Retained<ProtocolObject<dyn MTLDevice>>;
 type Queue = Retained<ProtocolObject<dyn MTLCommandQueue>>;
 type Pipeline = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
 type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
+pub(super) type Drawn<T> = Result<T, String>;
 
 static DRAWING: Mutex<()> = Mutex::new(());
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -70,12 +71,17 @@ fn pipeline(
     fragment: &str,
     premultiplied: bool,
     format: MTLPixelFormat,
-) -> Option<Pipeline> {
-    let vertex = library.newFunctionWithName(&NSString::from_str("fullscreenVertex"))?;
-    let fragment = library.newFunctionWithName(&NSString::from_str(fragment))?;
+) -> Drawn<Pipeline> {
+    let function = |name: &str| {
+        library
+            .newFunctionWithName(&NSString::from_str(name))
+            .ok_or_else(|| format!("the glow's shaders have no {name}"))
+    };
+    let vertex = function("fullscreenVertex")?;
+    let pixels = function(fragment)?;
     let desc = MTLRenderPipelineDescriptor::new();
     desc.setVertexFunction(Some(&vertex));
-    desc.setFragmentFunction(Some(&fragment));
+    desc.setFragmentFunction(Some(&pixels));
     let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
     attachment.setPixelFormat(format);
     attachment.setBlendingEnabled(true);
@@ -89,19 +95,20 @@ fn pipeline(
     attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     device
         .newRenderPipelineStateWithDescriptor_error(&desc)
-        .ok()
+        .map_err(|problem| format!("{fragment} can't be drawn with: {problem:?}"))
 }
 
 impl Renderer {
-    pub(super) fn new() -> Option<Self> {
+    pub(super) fn new() -> Drawn<Self> {
         finish_the_gpu_frame_before_exit();
-        let device = MTLCreateSystemDefaultDevice()?;
-        let queue = device.newCommandQueue()?;
+        let device = MTLCreateSystemDefaultDevice().ok_or("macOS offers no GPU")?;
+        let queue = device
+            .newCommandQueue()
+            .ok_or("the GPU gives no command queue")?;
         let library = device
             .newLibraryWithSource_options_error(&NSString::from_str(SOURCE), None)
-            .map_err(|problem| log::warn!("power-up shaders didn't compile: {problem:?}"))
-            .ok()?;
-        Some(Renderer {
+            .map_err(|problem| format!("the glow's shaders didn't compile: {problem:?}"))?;
+        Ok(Renderer {
             page: pipeline(&device, &library, "powerUpFragment", true, OLD_DRAWABLE)?,
             halo: pipeline(&device, &library, "haloFragment", true, OLD_DRAWABLE)?,
             blur: pipeline(&device, &library, "blurFragment", true, WORKING)?,
@@ -113,7 +120,7 @@ impl Renderer {
         })
     }
 
-    fn texture(&self, width: usize, height: usize, format: MTLPixelFormat) -> Option<Texture> {
+    fn texture(&self, width: usize, height: usize, format: MTLPixelFormat) -> Drawn<Texture> {
         let desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 format, width, height, false,
@@ -121,7 +128,9 @@ impl Renderer {
         };
         desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
         desc.setStorageMode(MTLStorageMode::Shared);
-        self.device.newTextureWithDescriptor(&desc)
+        self.device
+            .newTextureWithDescriptor(&desc)
+            .ok_or_else(|| format!("the GPU gives no {width}x{height} texture"))
     }
 
     fn pass(
@@ -129,7 +138,7 @@ impl Renderer {
         target: &Texture,
         pipeline: &Pipeline,
         bind: impl FnOnce(&ProtocolObject<dyn MTLRenderCommandEncoder>),
-    ) -> Option<()> {
+    ) -> Drawn<()> {
         let pass = MTLRenderPassDescriptor::renderPassDescriptor();
         let color = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
         color.setTexture(Some(target));
@@ -141,8 +150,13 @@ impl Renderer {
             alpha: 0.0,
         });
         color.setStoreAction(MTLStoreAction::Store);
-        let buffer = self.queue.commandBuffer()?;
-        let encoder = buffer.renderCommandEncoderWithDescriptor(&pass)?;
+        let buffer = self
+            .queue
+            .commandBuffer()
+            .ok_or("the GPU gives no command buffer")?;
+        let encoder = buffer
+            .renderCommandEncoderWithDescriptor(&pass)
+            .ok_or("the GPU gives no encoder")?;
         encoder.setRenderPipelineState(pipeline);
         bind(&encoder);
         unsafe {
@@ -151,11 +165,19 @@ impl Renderer {
         encoder.endEncoding();
         let _drawing = DRAWING.lock();
         if EXITING.load(std::sync::atomic::Ordering::SeqCst) {
-            return None;
+            return Err("Ardia is quitting".into());
         }
         buffer.commit();
         buffer.waitUntilCompleted();
-        (buffer.status() == MTLCommandBufferStatus::Completed).then_some(())
+        match buffer.status() {
+            MTLCommandBufferStatus::Completed => Ok(()),
+            status => Err(format!(
+                "the GPU didn't finish a {}x{} pass: {status:?}, {:?}",
+                target.width(),
+                target.height(),
+                buffer.error()
+            )),
+        }
     }
 }
 
@@ -173,11 +195,11 @@ fn slice<T>(encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>, values: &[T],
     }
 }
 
-fn read(texture: &Texture, width: usize, height: usize) -> Option<Arc<RenderImage>> {
-    image(&read_halves(texture, width, height)?, width, height)
+fn read(texture: &Texture, width: usize, height: usize) -> Drawn<Arc<RenderImage>> {
+    image(&read_halves(texture, width, height), width, height)
 }
 
-fn read_halves(texture: &Texture, width: usize, height: usize) -> Option<Vec<u16>> {
+fn read_halves(texture: &Texture, width: usize, height: usize) -> Vec<u16> {
     let mut pixels = vec![0u16; width * height * 4];
     let region = MTLRegion {
         origin: MTLOrigin { x: 0, y: 0, z: 0 },
@@ -187,16 +209,15 @@ fn read_halves(texture: &Texture, width: usize, height: usize) -> Option<Vec<u16
             depth: 1,
         },
     };
-    let pointer = NonNull::new(pixels.as_mut_ptr().cast::<std::ffi::c_void>())?;
+    let pointer = NonNull::from(pixels.as_mut_slice()).cast::<std::ffi::c_void>();
     unsafe { texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(pointer, width * 8, region, 0) };
-    Some(pixels)
+    pixels
 }
 
-fn image(pixels: &[u16], width: usize, height: usize) -> Option<Arc<RenderImage>> {
+fn image(pixels: &[u16], width: usize, height: usize) -> Drawn<Arc<RenderImage>> {
     RenderImage::from_rgba_half_floats(width as u32, height as u32, pixels)
-        .map_err(|problem| log::warn!("power-up frame didn't convert: {problem:?}"))
-        .ok()
         .map(Arc::new)
+        .map_err(|problem| format!("the glow's frame didn't convert: {problem:?}"))
 }
 
 fn render_page(
@@ -204,7 +225,7 @@ fn render_page(
     request: &PowerUpRequest,
     colors: &[[f32; 4]],
     time: f32,
-) -> Option<Arc<RenderImage>> {
+) -> Drawn<Arc<RenderImage>> {
     let (width, height, pixels) = page_halves(renderer, request, colors, time)?;
     image(&pixels, width, height)
 }
@@ -214,7 +235,7 @@ fn page_halves(
     request: &PowerUpRequest,
     colors: &[[f32; 4]],
     time: f32,
-) -> Option<(usize, usize, Vec<u16>)> {
+) -> Drawn<(usize, usize, Vec<u16>)> {
     let width = ((request.page[0] * PAGE_SCALE).ceil() as usize).max(1);
     let height = ((request.page[1] * PAGE_SCALE).ceil() as usize).max(1);
     let drawn = renderer.texture(width, height, OLD_DRAWABLE)?;
@@ -249,7 +270,7 @@ fn page_halves(
             bytes(e, &sigma, 1);
         })?;
     }
-    Some((width, height, read_halves(&done, width, height)?))
+    Ok((width, height, read_halves(&done, width, height)))
 }
 
 fn render_halo(
@@ -257,7 +278,7 @@ fn render_halo(
     request: &PowerUpRequest,
     colors: &[[f32; 4]; 2],
     time: f32,
-) -> Option<Arc<RenderImage>> {
+) -> Drawn<Arc<RenderImage>> {
     let frame = request.halo_frame();
     let width = ((frame.w * HALO_SCALE).ceil() as usize).max(1);
     let height = ((frame.h * HALO_SCALE).ceil() as usize).max(1);
@@ -290,20 +311,14 @@ fn render_halo(
 }
 
 #[cfg(test)]
-pub(super) fn delivered_page_image(
-    request: &PowerUpRequest,
-    time: f32,
-) -> Option<Arc<RenderImage>> {
+pub(super) fn delivered_page_image(request: &PowerUpRequest, time: f32) -> Drawn<Arc<RenderImage>> {
     let renderer = Renderer::new()?;
     let colors: Vec<[f32; 4]> = request.palette.iter().copied().map(oklab).collect();
     render_page(&renderer, request, &colors, time)
 }
 
 #[cfg(test)]
-pub(super) fn delivered_halo_image(
-    request: &PowerUpRequest,
-    time: f32,
-) -> Option<Arc<RenderImage>> {
+pub(super) fn delivered_halo_image(request: &PowerUpRequest, time: f32) -> Drawn<Arc<RenderImage>> {
     let renderer = Renderer::new()?;
     render_halo(&renderer, request, &halo_colors(&request.palette), time)
 }
@@ -312,7 +327,7 @@ pub(super) fn delivered_halo_image(
 pub(super) fn reference_page(
     request: &PowerUpRequest,
     time: f32,
-) -> Option<(usize, usize, Vec<[f32; 4]>)> {
+) -> Drawn<(usize, usize, Vec<[f32; 4]>)> {
     let (width, height, mut pixels) =
         page_through_core_animation(request, time, OLD_DRAWABLE, PAGE_SCALE)?;
     for px in &mut pixels {
@@ -321,7 +336,7 @@ pub(super) fn reference_page(
             *channel = if alpha > 0.0 { *channel / alpha } else { 0.0 };
         }
     }
-    Some((width, height, pixels))
+    Ok((width, height, pixels))
 }
 
 #[cfg(test)]
@@ -330,7 +345,7 @@ pub(super) fn page_through_core_animation(
     time: f32,
     drawable: MTLPixelFormat,
     density: f32,
-) -> Option<(usize, usize, Vec<[f32; 4]>)> {
+) -> Drawn<(usize, usize, Vec<[f32; 4]>)> {
     let renderer = Renderer::new()?;
     let colors: Vec<[f32; 4]> = request.palette.iter().copied().map(oklab).collect();
     let format = MTLPixelFormat::RGBA32Float;
@@ -386,14 +401,24 @@ pub(super) fn page_through_core_animation(
             depth: 1,
         },
     };
-    let pointer = NonNull::new(pixels.as_mut_ptr().cast::<std::ffi::c_void>())?;
+    let pointer = NonNull::from(pixels.as_mut_slice()).cast::<std::ffi::c_void>();
     unsafe { done.getBytes_bytesPerRow_fromRegion_mipmapLevel(pointer, width * 16, region, 0) };
-    Some((width, height, pixels))
+    Ok((width, height, pixels))
 }
 
 pub fn play(renderer: &Renderer, request: &PowerUpRequest, clip: &Clip) {
     let colors: Vec<[f32; 4]> = request.palette.iter().copied().map(oklab).collect();
     let halo_colors = halo_colors(&request.palette);
+    let mut told = false;
+    let mut drawn = |frame: Drawn<Arc<RenderImage>>| {
+        frame
+            .map_err(|problem| {
+                if !std::mem::replace(&mut told, true) {
+                    log::warn!("the new tab glow misses a frame: {problem}");
+                }
+            })
+            .ok()
+    };
     for index in 0u32.. {
         if !clip.wait_for_room() {
             return;
@@ -406,10 +431,10 @@ pub fn play(renderer: &Renderer, request: &PowerUpRequest, clip: &Clip) {
             return;
         }
         let page = page_live
-            .then(|| render_page(renderer, request, &colors, time))
+            .then(|| drawn(render_page(renderer, request, &colors, time)))
             .flatten();
         let halo = halo_live
-            .then(|| render_halo(renderer, request, &halo_colors, time))
+            .then(|| drawn(render_halo(renderer, request, &halo_colors, time)))
             .flatten();
         clip.push(PowerUpFrame {
             page,

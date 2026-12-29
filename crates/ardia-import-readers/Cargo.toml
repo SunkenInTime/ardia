@@ -33,6 +33,7 @@ zeroize.workspace = true
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+ardia-browsing-core.workspace = true
 hkdf = "0.12"
 hmac = "0.12"
 

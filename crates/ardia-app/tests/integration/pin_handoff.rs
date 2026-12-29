@@ -158,6 +158,60 @@ fn activating_a_pinned_copy_moves_the_live_page_and_freezes_the_other_window() {
 }
 
 #[test]
+fn duplicating_a_frozen_pin_during_its_first_load_uses_the_holders_latest_request() {
+    let _scope = ControlScope::isolated();
+    let next = "https://mail.example.com/inbox";
+    for background in [false, true] {
+        for initial in ["", ardia_state::tabs::BLANK_ADDRESS] {
+            let (state, w1, w2) = shared_pin_state();
+            let it = Pictured::new(state, w1, w2);
+            let holder = TabId::new("pin-a");
+            let frozen = TabId::new("pin-b");
+            it.act(Action::SelectTabAt {
+                window: it.w2.clone(),
+                index: Some(0),
+            });
+            it.assert_pictured(&it.w1, "selecting the pin in the second window");
+            let page = it.app.engine_tab(&holder).unwrap();
+            it.app
+                .store()
+                .dispatch(Action::Navigate {
+                    tab: holder.clone(),
+                    input: next.into(),
+                })
+                .unwrap();
+            it.engine.start_over_unloaded(page, initial);
+            let state = it.app.store().snapshot();
+            assert_eq!(state.tabs[&holder].page.navigation(), Some(next));
+            assert_eq!(state.tabs[&frozen].url, "https://mail.example.com/");
+            assert_eq!(
+                state.tabs[&frozen].page.kind,
+                PageKind::Frozen {
+                    holder: holder.clone()
+                }
+            );
+
+            let copy = it
+                .app
+                .dispatch_action(Action::DuplicateTab {
+                    tab: frozen,
+                    background,
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            pump(&it.app);
+            let copied = it.app.engine_tab(&copy).unwrap();
+            assert_eq!(it.engine.tab_info(copied).unwrap().committed_url, next);
+            let state = it.app.store().snapshot();
+            assert_eq!(state.tabs[&copy].window_id, it.w1);
+            assert_eq!(state.tabs[&copy].url, next);
+            assert_eq!(it.app.engine_tab(&holder), Some(page));
+        }
+    }
+}
+
+#[test]
 fn a_copy_of_a_frozen_pin_clones_the_tab_holding_its_page() {
     let (state, w1, _) = shared_pin_state();
     let store = Arc::new(BrowserStore::in_memory(state, IdGen::with_launch("pin")));

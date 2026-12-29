@@ -13,10 +13,12 @@ const TICK: Duration = Duration::from_micros(8_333);
 const FREEZE_AT_LEAST: Duration = Duration::from_millis(300);
 const TICK_BUDGET: Duration = Duration::from_micros(8_333);
 const STALL_LIMIT: Duration = Duration::from_millis(75);
+const HELD_SHARE_LIMIT: f64 = 0.2;
 const DEADLINE: Duration = Duration::from_secs(20);
 const WARM_UP_TICKS: u64 = 120;
 const TAIL_TICKS: usize = 120;
 const MAX_TICKS: usize = 2_400;
+const FROZEN_TICK_NAVIGATIONS: usize = 64;
 
 fn config() -> HostConfig {
     HostConfig {
@@ -43,6 +45,13 @@ fn signal(pid: u32, signal: libc::c_int) -> bool {
         return false;
     };
     unsafe { libc::kill(pid, signal) == 0 }
+}
+
+fn wait_until_stopped(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WUNTRACED) == pid }
 }
 
 fn gone(pid: i64) -> bool {
@@ -96,7 +105,6 @@ fn sigstop_engine_freeze_immunity() {
             url: long_url.clone(),
         })
         .collect();
-    let mut refused: Option<Command> = None;
     let mut ticks: Vec<Duration> = Vec::with_capacity(4_096);
     let mut tick_starts: Vec<Instant> = Vec::with_capacity(4_096);
     let mut events: Vec<Stamped<EngineEvent>> = Vec::with_capacity(4_096);
@@ -105,33 +113,38 @@ fn sigstop_engine_freeze_immunity() {
     let mut frozen_at = None;
     let mut hang_seen_after = None;
     let mut backpressured = 0usize;
+    let mut accepted = 0usize;
     let mut ready_ticks_after_recovery = 0usize;
     let mut next_tick = Instant::now();
     let begin = Instant::now();
     let mut tab_seq = 0u64;
 
     while begin.elapsed() < DEADLINE {
+        let frozen = phase == Phase::Frozen && hang_seen_after.is_none();
+        let navigates = if frozen { FROZEN_TICK_NAVIGATIONS } else { 1 };
+        let unsent = navigations.len();
+        let burst = navigations.split_off(unsent.saturating_sub(navigates));
+        let mut refused = 0usize;
         let work = Instant::now();
         tab_seq += 1;
-        let navigate = refused.take().or_else(|| navigations.pop());
         let resize = Command::Resize {
             tab: 1,
             width: 1280,
             height: 800,
             scale_bits: 2.0f32.to_bits(),
         };
-        for command in [Some(resize), navigate].into_iter().flatten() {
+        for command in std::iter::once(resize).chain(burst) {
             match client.submit_command(command) {
                 Ok(_) => {}
                 Err(BackpressureError::Full(command)) => {
-                    backpressured += 1;
+                    refused += 1;
                     if matches!(command, Command::Navigate { .. }) {
-                        refused = Some(command);
+                        navigations.push(command);
                     }
                 }
                 Err(BackpressureError::EngineReplaced(command)) => {
                     if matches!(command, Command::Navigate { .. }) {
-                        refused = Some(command);
+                        navigations.push(command);
                     }
                 }
                 Err(BackpressureError::Disconnected(_)) => {
@@ -175,6 +188,10 @@ fn sigstop_engine_freeze_immunity() {
             }
         }
 
+        if frozen {
+            backpressured += refused;
+            accepted += unsent - navigations.len();
+        }
         if phase == Phase::WarmingUp
             && tab_seq > WARM_UP_TICKS
             && surface.is_some_and(|frame| frame.epoch == EngineEpoch(1))
@@ -183,6 +200,7 @@ fn sigstop_engine_freeze_immunity() {
             assert!(pid.is_some(), "no engine pid while epoch 1 is ready");
             if let Some(pid) = pid {
                 assert!(signal(pid, libc::SIGSTOP), "SIGSTOP to engine {pid} failed");
+                assert!(wait_until_stopped(pid), "engine {pid} never stopped");
                 frozen_pid = Some(pid);
                 frozen_at = Some(Instant::now());
                 phase = Phase::Frozen;
@@ -224,16 +242,16 @@ fn sigstop_engine_freeze_immunity() {
     let p99 = sorted[(sorted.len() * 99).div_ceil(100).saturating_sub(1)];
     let worst = sorted.last().copied().unwrap_or_default();
     let dropped = ticks.iter().filter(|tick| **tick >= TICK_BUDGET).count();
-    let frozen_window = frozen_at.map(|at: Instant| (at, at + frozen_for));
-    let ticks_while_frozen = frozen_window.map_or(0, |(from, to)| {
-        tick_starts
-            .iter()
-            .filter(|start| **start >= from && **start <= to)
-            .count()
-    });
-    let ticks_the_freeze_allows = (frozen_for.as_micros() / TICK.as_micros()) as usize;
+    let held: Duration = tick_starts
+        .iter()
+        .zip(&ticks)
+        .filter(|(start, _)| {
+            frozen_at.is_some_and(|at| **start >= at && **start <= at + frozen_for)
+        })
+        .map(|(_, tick)| tick)
+        .sum();
     eprintln!(
-        "ticks={} p99={p99:?} worst={worst:?} dropped={dropped} backpressured={backpressured} frozen_for={frozen_for:?} ticks_while_frozen={ticks_while_frozen}/{ticks_the_freeze_allows}",
+        "ticks={} p99={p99:?} worst={worst:?} dropped={dropped} backpressured={backpressured} accepted={accepted} frozen_for={frozen_for:?} held={held:?}",
         ticks.len()
     );
     assert!(
@@ -241,12 +259,16 @@ fn sigstop_engine_freeze_immunity() {
         "the UI never got Full back while the engine was frozen, so submit_command waited instead of refusing"
     );
     assert!(
+        accepted < FROZEN_TICK_NAVIGATIONS,
+        "a frozen engine accepted {accepted} navigations, but the path to it holds fewer than {FROZEN_TICK_NAVIGATIONS}"
+    );
+    assert!(
         worst < STALL_LIMIT,
         "a UI tick took {worst:?}, a stall on the scale of the {frozen_for:?} engine freeze"
     );
     assert!(
-        ticks_while_frozen * 2 >= ticks_the_freeze_allows,
-        "the UI ran only {ticks_while_frozen} of {ticks_the_freeze_allows} ticks while the engine was frozen"
+        held < frozen_for.mul_f64(HELD_SHARE_LIMIT),
+        "client calls held the UI for {held:?} of the {frozen_for:?} engine freeze"
     );
 
     let mut last_epoch = EngineEpoch::NONE;

@@ -416,6 +416,7 @@ impl AppCoordinator {
             spaces: &arc_homes,
             named: &homes_named,
             fallback: arc_home.unwrap_or_else(|| target.clone()),
+            picked: read::picked_spaces(&plan),
         };
         let mut routed = None;
         let mut archived = None;

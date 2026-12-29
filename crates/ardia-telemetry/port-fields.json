@@ -406,7 +406,7 @@
     "usage_counts.image_decode_over_budget": "Images from websites Ardia refused to decode because their header said they were more than 4096 pixels on a side (site icons, page backdrops, website notification icons, inline icons)",
     "usage_counts.incoming_links_settings": "Links from other apps that opened a Settings pane instead of a tab",
     "usage_counts.kept_frames_held": "Times a Mac window covered or on another Space kept its last page frame for the next time it was shown.",
-    "usage_counts.kept_frames_released_at_limit": "Kept frames released after a Mac window stayed covered for ten minutes.",
+    "usage_counts.kept_frames_released_at_limit": "Kept frames released after a Mac window stayed covered for two minutes.",
     "usage_counts.kept_frames_released_under_pressure": "Kept frames released when macOS reported memory pressure.",
     "usage_counts.last_profile_tab_closes_show_next_profile": "Closes of a profile's last tab that kept the window open and showed the next profile with tabs in it, instead of closing the window and every other profile's tabs with it",
     "usage_counts.launch_actions_awaiting_approval": "Commands from config.json launchActions skipped at launch because they still wait for approval in Settings",

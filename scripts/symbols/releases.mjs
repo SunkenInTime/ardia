@@ -82,6 +82,7 @@ export class SymbolStore {
       try {
         const res = await this.fetch(url, { headers, redirect: "follow", signal: AbortSignal.timeout(300_000) });
         if (res.ok) return res;
+        await res.body?.cancel?.().catch(() => {});
         if (res.status < 500 || attempt >= 3) throw Object.assign(new Error(`GET ${url}: HTTP ${res.status}`), { final: true });
       } catch (error) {
         if (error.final || attempt >= 3) throw error;

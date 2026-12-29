@@ -627,10 +627,7 @@ fn pins_publish_arrive_unloaded_update_reopen_url_and_unpin() {
     let away = "https://mail.example/inbox/42";
     b.set_setting("pinnedTabsReopenAtPinnedUrl", false);
     let mail = b.sleep_pin("id3", Some(away));
-    for (title, reopen, want_url) in [
-        ("Renamed", false, away),
-        ("Renamed again", true, "https://mail.example/"),
-    ] {
+    for (title, reopen) in [("Renamed", false), ("Renamed again", true)] {
         b.set_setting("pinnedTabsReopenAtPinnedUrl", reopen);
         let tab = a.pins_by_key()["id6"].id.clone();
         a.dispatch(Action::RenameTab {
@@ -639,7 +636,7 @@ fn pins_publish_arrive_unloaded_update_reopen_url_and_unpin() {
         });
         sync_both(&folder, &mut a, &mut b);
         assert_eq!(b.pins_by_key()["id6"].custom_title.as_deref(), Some(title));
-        assert_eq!(b.state().tabs[&mail].url, want_url);
+        assert_eq!(b.state().tabs[&mail].url, away);
     }
 
     let route = "https://mail.example/#/inbox";

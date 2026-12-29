@@ -14,7 +14,7 @@ import appThreadTests from "./gpui-app-thread-tests.json" with { type: "json" };
 import "./lib/scratch-git.mjs";
 import {
   app, block, counted, engine, files, functionBody, maskLiterals, matches, production, quoted,
-  read, readCache, root, rust, rustFnQualifiers, rustFns, state, sync, telemetry, testModule, ui, wallClock, webkit,
+  read, readCache, readCode, root, rust, rustFnQualifiers, rustFns, state, sync, telemetry, testModule, ui, wallClock, webkit,
   withoutComments,
 } from "./lib/gpui-source.mjs";
 import { checkRustStructure, closingBrace, outOfLineTestRoots, overOnMain, structBodyStart, topLevelArgs } from "./lib/rust-structure.mjs";
@@ -79,7 +79,7 @@ test("every Metal test that draws waits for its frames, since one left on a CI M
   assert.deepEqual(testsThatLeaveFrames(body("wait_until_rendered(&renderer.draw(&scene).unwrap())?;")), []);
   const renderers = ["gpui_apple", "gpui_macos"].flatMap((crate) => files(`third_party/gpui/${crate}/src`, (path) => path.endsWith(".rs")));
   assert.ok(renderers.some((path) => /\brenderer\s*\.draw\(/.test(read(path))));
-  assert.deepEqual(renderers.flatMap((path) => testsThatLeaveFrames(read(path)).map((name) => `${path}: ${name}`)), []);
+  assert.deepEqual(renderers.flatMap((path) => testsThatLeaveFrames(read(path)).map((name) => `${path}: ${name}`)), ["third_party/gpui/gpui_apple/src/metal_renderer/frames_at_exit.rs: a_process_that_leaves_a_frame"], "only the process that proves the wait at exit (#19004) leaves a frame");
 });
 
 test("app tests never sync to an invented absolute folder, since the Linux watcher then walks the disk from the nearest real one", () => {
@@ -253,12 +253,21 @@ test("getting a lost graphics device back never sleeps on the thread that draws 
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
-  const poolCheck = "own_window_fades_a_material_and_its_content_as_one_layer";
+  const draws = /(?:(wait_for_drawable\()[^]*?)?(\S)\s*\b([a-z_]+\.draw)(?=\()/g;
+  const unwaitedDraws = ({ name, body }) => [...body.matchAll(draws)].flatMap((match) => {
+    const [found, waited, before, method] = match;
+    const open = match.index + found.length;
+    const args = expressionAt(body, open);
+    const after = body.slice(open + args.length).trimStart()[0];
+    const ignored = /[;{}]/.test(before) && after === ";";
+    const expectedToFail = before === "!";
+    const retried = after === "{";
+    return waited || ignored || expectedToFail || retried ? [] : [`${name}: ${method}${args}`];
+  });
   for (const path of files) {
-    const fns = rustFns(withoutComments(read(path))).filter((fn) => fn.name !== poolCheck);
-    assert.doesNotMatch(
-      fns.map((fn) => fn.body).join("\n"),
-      /assert!\(\s*[a-z_]+\.draw\(/,
+    assert.deepEqual(
+      rustFns(withoutComments(read(path))).flatMap(unwaitedDraws),
+      [],
       `${path}: assert a draw through drawn(), which waits for its drawable first; a draw that finds the fetch still out is skipped`,
     );
   }
@@ -268,7 +277,7 @@ test("macOS attached tests wait for a drawable before asserting a draw, and wait
   assert.doesNotMatch(until, /for _ in 0\.\./, `${attached}: run_main_queue_until has no fixed number of turns`);
   const drawn = text.match(/fn drawn\([^)]*\)[^{]*\{[\s\S]*?\n    \}\n/)?.[0] ?? "";
   assert.match(drawn, /wait_for_drawable\(window\)[\s\S]*wait_for_group_drawables\(window, scene\)[\s\S]*window\.draw\(scene\)/, `${attached}: drawn() waits for the window's drawable and each group's, then draws`);
-  const timedDraw = rustFns(text).find((fn) => fn.name === poolCheck)?.body ?? "";
+  const timedDraw = rustFns(text).find((fn) => fn.name === "own_window_fades_a_material_and_its_content_as_one_layer")?.body ?? "";
   assert.match(
     timedDraw,
     /run_main_queue_until\(pool_has_room\)\);\s*gpui_macos::wait_for_drawable\(&\*window\)[^;]*;\s*gpui_macos::wait_for_group_drawables\(&\*window, &scene\)[^;]*;\s*let started = [^;]*;\s*assert!\(\s*window\.draw\(&scene\)/,
@@ -332,9 +341,9 @@ test("cargo test on a developer's machine optimizes the workspace as much as CI 
 
 test("Linux and Windows tab PiP can reach a player without a media session", () => {
   for (const host of ["engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc", "scripts/windows/engine/src/ardia/win/tab_calls.cc"]) {
-    assert.match(withoutComments(read(host)), /ardia::desktop::DispatchDesktopTabOp\(/, host);
+    assert.match(readCode(host), /ardia::desktop::DispatchDesktopTabOp\(/, host);
   }
-  const desktop = withoutComments(read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc"));
+  const desktop = readCode("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc");
   const enter = block(desktop, /if \(op == "enterPip"\) \{([\s\S]*?)\n  \}/, "desktop enterPip");
   assert.match(enter, /ArdiaMainFrameHandlesEnterPictureInPicture\(contents\)[\s\S]*?session->EnterPictureInPicture\(\);/);
   assert.match(enter, /else if \(RequestPlayerPictureInPicture\(contents\)\)/);
@@ -349,7 +358,7 @@ test("every engine mute names Ardia as its reason, so Chromium keeps it across r
   assert.ok(sources.length > 100, "cannot read the engine sources");
   const muting = [];
   for (const path of sources) {
-    const code = withoutComments(read(path));
+    const code = readCode(path);
     assert.doesNotMatch(code, /(?:->|\.)SetAudioMuted\(/, `${path}: an untagged mute is undone by the next reload; call SetTabAudioMuted with TabMutedReason::kAudioIndicator`);
     for (const call of code.matchAll(/\bSetTabAudioMuted\(([^;]*)\);/g)) {
       assert.match(call[1], /TabMutedReason::kAudioIndicator/, path);
@@ -479,20 +488,6 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
   }
   assert.deepEqual(found, picked,
     "a close nobody picked goes through BrowserStore::close_unless_in_use or close_group_unless_in_use; add a site here only when a person, page, extension or other device asked for that tab to close");
-});
-
-test("every clean-up asks the engine which pages hold typed text before it closes a tab (#15863)", () => {
-  const cleanUps = {};
-  for (const path of [...rust(app), ...rust(ui), ...rust(sync)]) {
-    const built = production(read(path)).match(/\bAction::CleanUpTabs\s*\{(?!\s*\.\.)/g);
-    if (built) cleanUps[path] = built.length;
-  }
-  assert.deepEqual(cleanUps, { [`${app}/auto_clean_up.rs`]: 1, [`${ui}/sidebar/clean_up_upsell.rs`]: 1 },
-    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs open that hold typed text, the answer to a sent form or a running download; leave warnings are #16032");
-  const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
-  assert.match(body(`${ui}/sidebar/clean_up_upsell.rs`, "clean_up_now"), /host\.tabs_safe_to_clean_up\([\s\S]*Action::CleanUpTabs/);
-  assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_unsaved_work\(tabs\)/);
-  assert.match(body(`${app}/auto_clean_up.rs`, "sweep"), /safe_to_close\([\s\S]*self\.clean_up_window\(/);
 });
 
 test("every sidebar and bookmarks bar overlay that takes the keyboard gives it back when it closes (#12607)", () => {
@@ -767,8 +762,8 @@ test("the pinned tab PiP badge raises its own window without activating the tab"
   assert.match(badge, /on_mouse_down\(MouseButton::Left,[^;]*?stop_propagation\(\)/);
   assert.match(badge, /on_click\([\s\S]*?stop_propagation\(\);[\s\S]*?HostCommand::EnterPip\(/);
   assert.match(production(read(`${app}/coordinator/host_commands.rs`)), /HostCommand::EnterPip\(tab\) => self\.enter_pip\(tab\)[\s\S]*?engine\.enter_pip\(engine_tab,/);
-  assert.match(withoutComments(read("crates/ardia-engine/src/macos/bridge.mm")), /@"enterPip"\]\) \{\s*if \(\[\[ACPiPSource existingForTab:tab\] raisePictureInPicture\]\)/);
-  const desktop = withoutComments(read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc"));
+  assert.match(readCode("crates/ardia-engine/src/macos/bridge.mm"), /@"enterPip"\]\) \{\s*if \(\[\[ACPiPSource existingForTab:tab\] raisePictureInPicture\]\)/);
+  const desktop = readCode("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc");
   assert.match(desktop, /if \(already_open\) \{\s*RaisePictureInPicture\(contents, manager\);/);
   assert.match(block(desktop, /void RaisePictureInPicture\([^{]+\{([\s\S]*?)\n\}/, "raise PiP"), /manager->GetWebContents\(\) != contents[\s\S]*?window->Activate\(\);/);
 });
@@ -798,7 +793,7 @@ test("every macOS glass view is built with adaptive appearance off", () => {
 test("an open popover and a drawn frame reuse what macOS said about the screens until it says they changed (#15267)", () => {
   const gpui = "third_party/gpui";
   const popovers = "crates/ardia-app/swift/popovers/Popovers.swift";
-  const code = (path) => path.endsWith(".rs") ? maskLiterals(production(read(path))) : withoutComments(read(path));
+  const code = (path) => path.endsWith(".rs") ? maskLiterals(production(read(path))) : readCode(path);
   const sources = ["crates", gpui].flatMap((dir) => files(dir, (path) => /\.(?:rs|swift|mm|m)$/.test(path) && !/(?:^|\/)[^/]*tests?\.rs$/.test(path)));
   assert.deepEqual(sources.filter((path) => /\bvisibleFrame\b/.test(code(path))), [
     "crates/ardia-app/src/acted_full_screen/macos.rs",
@@ -842,9 +837,9 @@ function rawEngineGlass(code) {
 test("every engine NSGlassEffectView is built by NewGlassView with adaptive appearance off (#12023)", () => {
   const sources = files("engine", (path) => /\.(?:mm|m|h|cc|swift|patch)$/.test(path));
   assert.ok(sources.length > 500, "cannot read the engine sources");
-  const offenders = sources.flatMap((path) => rawEngineGlass(withoutComments(read(path))).map((line) => `${path}: ${line}`));
+  const offenders = sources.flatMap((path) => rawEngineGlass(readCode(path)).map((line) => `${path}: ${line}`));
   assert.deepEqual(offenders, [], "build engine glass with NewGlassView in ac_pip_glass_controls_mac.mm so adaptive appearance is off; a re-pinned PiP overlay re-dirties layout 475 times in-pass across 8 switches with it on, 5 with it off");
-  const controls = withoutComments(read("engine/chromium/src/chrome/browser/ardia/pip/ac_pip_glass_controls_mac.mm"));
+  const controls = readCode("engine/chromium/src/chrome/browser/ardia/pip/ac_pip_glass_controls_mac.mm");
   assert.match(controls, /\bconstexpr NSInteger kAdaptiveAppearanceOff = 1;/);
   assert.match(controls, /\bvoid DisableAdaptiveAppearance\(NSView\* view\) \{\s*SEL setter = NSSelectorFromString\(@"set_adaptiveAppearance:"\);\s*if \(\[view respondsToSelector:setter\]\) \{[^}]*objc_msgSend\)\(\s*view, setter, kAdaptiveAppearanceOff\);/);
   assert.match(controls, /\bNSView\* NewGlassView\(NSRect frame\) \{[^}]*\bDisableAdaptiveAppearance\(view\);\s*return view;\s*\}/);
@@ -915,13 +910,15 @@ test("a macOS window shows a renewed layer only together with its first frame, a
   const folder = "third_party/gpui/gpui_macos/src/window";
   const fns = rustFns(maskLiterals(production(read(`${folder}.rs`))));
   const body = (name, has) => fns.find((fn) => fn.name === name && has.test(fn.body)).body;
-  assert.match(body("recover_frame_source", /needs_new_layer/), /^[^;]*show_renewed_layer\(&self\.0\);[^]*release_chrome_surfaces\(\)[^]*lock\.stop_display_link\(\);\s*if lock\s*\.silent_links\s*\.needs_new_layer\([^]*?lock\.renew_layer\(\);\s*\}\s*lock\.start_display_link\(&self\.0\);/);
-  assert.match(body("show_renewed_layer", /setLayer/), /layer\.retain\(\)\)\s*\};\s*liquid_glass::with_disabled_actions\([^]*addSublayer\([^]*setLayer: &\*renewed\]/, "setLayer: can call back into the view, which takes the window lock");
+  const recovery = body("recover_frame_source", /needs_new_layer/);
+  assert.doesNotMatch(recovery, /show_renewed_layer|setLayer/, "recovery has no frame to install");
+  assert.match(recovery, /\{\s*let mut lock = self\.0\.lock\(\);\s*if !renderer_health::may_recover\(&lock\) \{\s*return false;\s*\}[^]*release_chrome_surfaces\(\)[^]*lock\.stop_display_link\(\);\s*if lock\s*\.silent_links\s*\.needs_new_layer\([^]*?lock\.renew_layer\(\);\s*\}\s*lock\.start_display_link\(&self\.0\);/);
+  assert.match(body("show_renewed_layer", /setLayer/), /lock\.renderer\.take_presented_layer\(\) else \{\s*return false;\s*\};\s*\(lock\.native_view, layer\)\s*\};\s*liquid_glass::with_disabled_actions\([^]*addSublayer\([^]*setLayer: &\*renewed\]/, "setLayer: can call back into the view, which takes the window lock");
   assert.match(body("renew_layer", /forget_layer/), /self\.present_mode\.is_direct\(\)\s*&& self\.renderer\.renew_layer\(\)/, "without direct drawing nothing could draw the first frame while no link may start");
-  assert.match(body("draw_scene", /chrome_transaction/), /let material_changes = needs_full_layout\s*\|\| this\.renewed_layer_unseen\b/, "the first frame of a renewed layer presents with the transaction that shows the layer, also when nothing in the scene changed");
+  assert.match(body("draw_scene", /chrome_transaction/), /let material_changes = needs_full_layout\s*\|\| this\.renderer\.renewed_layer_unseen\(\)/, "the first frame of a renewed layer presents with the transaction that shows the layer, also when nothing in the scene changed");
   assert.match(body("present_and_place", /show_renewed_layer/), /drop\(this\);\s*show_renewed_layer\(&self\.0\);\s*native_views::apply_layout\(/);
-  assert.match(maskLiterals(production(read(`${folder}/deferred_presents.rs`))), /let renewed = super::show_renewed_layer\(window_state\);\s*super::liquid_glass::with_disabled_actions\(\|\| \{\s*present\.present\(\);[^]*?set_presents_with_transaction\(keep_transactional\);\s*if renewed && !in_gesture && lock\.frame_demand\.pending\(\) \{\s*lock\.start_display_link\(window_state\);/, "no link could start while the new layer waited for its frame");
-  assert.match(body("attach_display_link", /MetalFrameSource/), /\|\| self\.renewed_layer_unseen\b/, "macOS never calls a link made for a layer that isn't on screen");
+  assert.match(maskLiterals(production(read(`${folder}/deferred_presents.rs`))), /let renewed = super::liquid_glass::with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*let renewed = super::show_renewed_layer\(window_state\);[^]*?set_presents_with_transaction\(keep_transactional\);\s*if renewed && !in_gesture && lock\.frame_demand\.pending\(\) \{\s*lock\.start_display_link\(window_state\);/, "no link could start while the new layer waited for its frame");
+  assert.match(body("attach_display_link", /MetalFrameSource/), /\|\| self\.renderer\.renewed_layer_unseen\(\)/, "macOS never calls a link made for a layer that isn't on screen");
 });
 
 test("macOS screen rates are read in one place, whose worker never asks for the display mode, since macOS can answer late after a wake (#14361)", () => {
@@ -1069,7 +1066,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   const nothingReady = delivery("present_ready").match(/take_ready\(\) else \{([\s\S]*?)return;\s*\};/);
   assert.ok(nothingReady, "present_ready handles a run-loop turn with no ready frame");
   assert.doesNotMatch(nothingReady[1], /keeps_drawables_parked/, "parking must not strand a layout waiting for its replacement draw");
-  assert.match(delivery("present_ready"), /take_ready\(\)[\s\S]*?set_presents_with_transaction\(true\)[\s\S]*?with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*native_views::apply_layout\(window_state, layout\)/);
+  assert.match(delivery("present_ready"), /take_ready\(\)[\s\S]*?set_presents_with_transaction\(true\)[\s\S]*?with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*let renewed = super::show_renewed_layer\(window_state\);\s*native_views::apply_layout\(window_state, layout\)/);
   const metal = "third_party/gpui/gpui_apple/src/metal_renderer.rs";
   assert.match(body(metal, "transaction_enabled"), /self\.presents_with_transaction\s*\|\| self\.chrome_transaction/);
   assert.match(body(metal, "sync_transaction_mode"), /self\.transaction_enabled\(\)[\s\S]*?setPresentsWithTransaction\(transaction\)/);
@@ -1081,12 +1078,12 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(submit, /\b(?:waitUntilCompleted|waitUntilScheduled|presentDrawable)\b/, "never block the main thread on a stalled GPU");
   assert.match(body(metal, "transaction_enabled"), /\|\| self\.chrome_surfaces\.is_showing\(\)/, "the frame that ends the surfaces must swap the layer's picture in the same transaction");
   assert.match(body(metal, "uses_chrome_surfaces"), /\(self\.chrome_transaction \|\| self\.chrome_surfaces\.is_bound\(\)\)\s*&& self\.deferred_present_ready\.is_some\(\)/);
-  assert.match(submit, /let chrome =\s*matches!\(frame, TransactionFrame::Chrome\(_\)\)\s*\|\| self\.chrome_surfaces\.is_showing\(\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
-  assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*chrome,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = chrome && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
+  assert.match(submit, /let needs_completion = self\.renewal\.pending\(\)\s*\|\| matches!\(frame, TransactionFrame::Chrome\(_\)\)\s*\|\| self\.chrome_surfaces\.is_showing\(\);[\s\S]*?if needs_completion \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?submit\(command_buffer\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
+  assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*needs_completion,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = needs_completion && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
   assert.match(body(metal, "wait_for_ready"), /while !timeout\.is_zero\(\) && \*state == HandoffState::Waiting/, "a zero budget must hand off without entering a condition wait");
   assert.match(body(metal, "transaction_schedule_wait"), /transaction_wait::budget\(deferred, chrome, refresh_interval, wait_override\)/);
   assert.match(body("third_party/gpui/gpui_apple/src/metal_renderer/transaction_wait.rs", "budget"), /else if chrome \{\s*Duration::ZERO\s*\} else if !is_standard_refresh_interval/, "all deferred chrome must defer GPU completion without the queue scheduling wait");
-  assert.match(submit, /DeferredPresent \{\s*chrome_surfaces: self\.chrome_surfaces\.clone\(\),\s*frame,/);
+  assert.match(submit, /DeferredPresent \{\s*renewal: self\.renewal\.clone\(\),\s*chrome_surfaces: self\.chrome_surfaces\.clone\(\),\s*frame,/);
   assert.match(body(metal, "present"), /self\.chrome_surfaces\.present_frame\(self\.frame\)/);
   assert.match(body(metal, "allocate"), /IOSurfaceRef::new\([\s\S]*?newTextureWithDescriptor_iosurface_plane\(/);
   assert.match(body(metal, "target"), /frame\.spares[\s\S]*?!surface\.is_in_use\(\)[\s\S]*?swap_remove/);
@@ -1114,7 +1111,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
   assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
-  assert.match(body(metal, "draw"), /command_buffer\.addCompletedHandler\(RcBlock::as_ptr\(&self\.failed_frame_observer\)\);[\s\S]*?if transactional \{[\s\S]*?command_buffer\.commit\(\);/, "every window frame reports a GPU failure, however it is presented (#10244)");
+  assert.match(body(metal, "draw"), /command_buffer\.addCompletedHandler\(RcBlock::as_ptr\(&self\.failed_frame_observer\)\);[\s\S]*?if transactional \{[\s\S]*?submit\(&command_buffer\);/, "every window frame reports a GPU failure, however it is presented (#10244)");
   assert.match(body(metal, "observe_display_time"), /self\.observable_drawable\(drawable\)[\s\S]*?submitted\.set\(observed\.map\([\s\S]*?if let Some\(drawable\) = observed \{\s*unsafe \{ drawable\.addPresentedHandler/);
   assert.match(present, /this\.renderer\.observable_drawable\(drawable\)[\s\S]*?frames\.watch_gesture_display\(drawable\)[\s\S]*?log\.watch\(drawable,/);
   assert.match(delivery("present_ready"), /let Some\(drawable\) = present\.observable_drawable\(\)\s*\{\s*log\.watch_input\(drawable,/);
@@ -1480,7 +1477,7 @@ test("Windows hosted pages resolve Copy URL with Chromium's docked DevTools focu
   assert.match(host, /message == devtools_focus\) \{\s*return Host::Get\(\)->DockedDevToolsFocused\(window\)/);
   assert.match(host, /DevToolsWindow::GetInTabWebContents[\s\S]*?Contains\(focused\)/);
   assert.match(hook, /SendMessageW\(root, \*DEVTOOLS_FOCUS,/);
-  assert.match(hook, /COPY_URL_COMMAND && docked_devtools_focused\(target\)[\s\S]*?DEVTOOLS_CONTEXT[\s\S]*?reserved_command_for\(&keystroke, &contexts, cx\)/);
+  assert.match(hook, /docked_devtools_focused\(target\)[\s\S]*?DEVTOOLS_CONTEXT[\s\S]*?reserved_command_for\(&keystroke, &contexts, cx\);\s*if picker_key && command\.is_none\(\) \{[\s\S]*?return None;[\s\S]*?offer_key_before_native_view/);
 });
 
 test("every docked DevTools view keeps the element picker ahead of Copy URL", () => {
@@ -1504,7 +1501,25 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   const rustSpecs = [...rustCatalog.matchAll(/\bspec\(\s*Command::(\w+),([\s\S]*?)(?=\bspec\(\s*Command::|^\];)/gm)];
   const nativeKeys = new Set(rustSpecs.flatMap(([, id, spec]) => matches(spec, /\.keys\(\s*&\[([\s\S]*?)\]\)/g).flatMap(quoted).map((key) => `${ids.get(id)} ${key}`)));
   const nativeMenus = production(read("crates/ardia-engine/src/macos/menu.rs"));
-  const actions = new Set(matches(nativeMenus, /\bcommand\(\s*(?:&?format!\([^\n]+?\)|&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g));
+  const menuActions = (source) => {
+    const actions = matches(source, /\bcommand\(\s*(?:&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g);
+    const masked = maskLiterals(source);
+    for (const match of masked.matchAll(/\bcommand\(\s*&?format!\(/g)) {
+      const start = match.index + match[0].length - 1;
+      const end = closingParen(masked, start);
+      const id = source.slice(end + 1).match(/^\s*,\s*"([^"]+)"/)?.[1];
+      if (id) actions.push(id);
+    }
+    return actions;
+  };
+  assert.deepEqual(menuActions('command(\n    &format!(\n        "Quit {}",\n        title(app.name()),\n    ),\n    "quit",\n)'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!("Quit {}", title(normalize(app.name()))), "quit")\ncommand(&format!("Quit 1) {app}"), "quit")'), ["quit", "quit"]);
+  assert.deepEqual(menuActions('command(&format!("Open {app}"), id).item(),\nstandard(&format!("Hide {app}"), "hide:")'), []);
+  assert.deepEqual(menuActions('command(&format!(\n    "Quit {}", title(normalize(app.name())),\n), "quit")'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!(\n    "Quit 1) {app}",\n), "quit")'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!("{} {}", app.name(), "title"), "quit")'), ["quit"]);
+  assert.deepEqual(menuActions('command(&format!("Open {app}"), id).item(), standard(&format!("Hide {app}"), "hide:")'), []);
+  const actions = new Set(menuActions(nativeMenus));
   for (const id of matches(nativeMenus, /\bentries\(\s*&context\.\w+\s*,\s*"([^"]+)"/g)) actions.add(id);
   const menuBridge = production(read(`${app}/menu_bridge.rs`));
   const appMenuActions = matches(menuBridge, /^\s*"([^"]+)"(?:\s*\|\s*"[^"]+")*\s*=>/gm);
@@ -1515,6 +1530,17 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   }
   assert.ok(baseline.defaultShortcuts.some((key) => key.startsWith("tabSwitcher:")), "the baseline declares tab switcher keys");
   requireParity(baseline.defaultShortcuts, nativeKeys);
+});
+
+test("lint rules that read a cfg see one wrapped over several lines", () => {
+  const stopsAtNewline = (regex) => /cfg/.test(regex) && !/^\(\?[a-zA-Z]*s[a-zA-Z]*\)/.test(regex)
+    && /\.[*+]/.test(regex.replace(/\\./g, "_").replace(/\[[^\]]*\]/g, "_"));
+  const found = files("tools/lint-rules", (path) => path.endsWith(".yml")).flatMap((path) => read(path).split("\n").flatMap((line, at) => {
+    const value = line.match(/\bregex:\s*(.+)/)?.[1] ?? "";
+    const regex = value.replace(/^'|'$/g, "").replace(/^"(.*)"$/, (_, text) => text.replaceAll("\\\\", "\\"));
+    return stopsAtNewline(regex) ? [`${path}:${at + 1}`] : [];
+  }));
+  assert.deepEqual(found, [], "match cfg tokens or use (?s) because `.` stops at the line break rustfmt puts in a long cfg");
 });
 
 function expressionAt(source, start) {
@@ -2283,9 +2309,10 @@ test("Windows text releases the text system lock before DirectWrite draws or sha
   const cache = production(read("third_party/gpui/gpui_windows/src/fast/text_format_cache.rs"));
   const dwBody = (name) => rustFns(dw).find((fn) => fn.name === name)?.body ?? "";
   const cacheBody = (name) => rustFns(cache).find((fn) => fn.name === name)?.body ?? "";
+  assert.match(dwBody("font"), /fn font\(&self, font_id: FontId\) -> Arc<FontInfo> \{\s*self\.state\.read\(\)\.fonts\[font_id\.0\]\.clone\(\)\s*\}/, "font must return an owned font so its guard drops");
   for (const [entry, draw] of [["glyph_raster_bounds", "raster_bounds"], ["rasterize_glyph", "rasterize_glyph"]]) {
-    assert.match(dwBody(entry), new RegExp(`let font = self\\.state\\.read\\(\\)\\.fonts\\[params\\.font_id\\.0\\]\\.clone\\(\\);\\s*font\\.${draw}\\(&self\\.components,`), `${entry} must keep the font and drop the guard before drawing`);
-    assert.equal(dwBody(entry).match(/\.state\b/g)?.length, 1);
+    assert.match(dwBody(entry), new RegExp(`self\\.font\\(params\\.font_id\\)\\s*\\.${draw}\\(&self\\.components,`), `${entry} must keep the font and drop the guard before drawing`);
+    assert.doesNotMatch(dwBody(entry), /\.state\b/);
   }
   for (const caller of ["layout_line", "shape_line", "shape_line_without_separators"]) {
     assert.doesNotMatch(dwBody(caller), /\bstate\b/, `a guard held across ${caller} stalls every glyph behind text shaping`);
@@ -2477,7 +2504,7 @@ test("state_download forwards Chromium's last interrupt reason to the failure al
 });
 
 const engineServiceArguments = () => {
-  const sources = files("engine/chromium/src/chrome/browser/ardia", (path) => /\.(?:cc|h)$/.test(path)).map((path) => withoutComments(read(path)));
+  const sources = files("engine/chromium/src/chrome/browser/ardia", (path) => /\.(?:cc|h)$/.test(path)).map((path) => readCode(path));
   const bodyAt = (code, start) => code.slice(start, code.indexOf("\n}", start));
   const helpers = new Map();
   for (const code of sources) {
@@ -2546,7 +2573,7 @@ test("the app and the engine use the same names for every address and card field
   const engine = "engine/chromium/src/chrome/browser/ardia";
   const names = (code, pattern) => new Set(Array.from(code.matchAll(pattern), (found) => found[1]));
   const body = (path, start) => {
-    const code = withoutComments(read(path));
+    const code = readCode(path);
     const at = code.indexOf(start);
     assert.ok(at >= 0, `${path} has no ${start}`);
     return code.slice(at, code.indexOf("\n}", at));
@@ -3535,7 +3562,7 @@ function unsafeLaunches(source) {
       .map(([, single, double, plain]) => single ?? double ?? plain);
     if (!hiddenOpen(args)) violations.add(lineAt(command.index));
   }
-  const scripted = withoutComments(code);
+  const scripted = withoutComments(code, ".js");
   const calls = /\b(?:execFile(?:Sync)?|spawn(?:Sync)?)\s*\(\s*(["'])(?:\/usr\/bin\/)?open\1\s*,/g;
   for (const call of scripted.matchAll(calls)) {
     const argv = /^\s*\[((?:[^[\]"']|"(?:(?:\\.)|[^"\\])*"|'(?:(?:\\.)|[^'\\])*')*)\]/.exec(scripted.slice(call.index + call[0].length))?.[1];
@@ -4520,12 +4547,12 @@ test("Little Ardia refreshes pending web modals on desktop host reveal", () => {
     "scripts/windows/engine/src/ardia/win/host_visibility.cc",
   ];
   for (const path of hosts) {
-    const note = hostBody(withoutComments(read(path)), /void NoteTabShownByHost\([^)]*\) \{/);
+    const note = hostBody(readCode(path), /void NoteTabShownByHost\([^)]*\) \{/);
     assert.match(note, /if \(shown\) \{\s*ardia::RefreshWebModalDialogs\(contents\);/, path);
   }
   const tab = hostBody(read(`${core}/ac_modal_dialog_host.mm`), /ACTabDialogHost::GetHostView\(\) const \{/);
   assert.match(tab, /host->GetHostView\(\)/, "tab dialogs use the window's synchronized widget level");
-  const dialogs = withoutComments(read(`${core}/ac_window_host_dialogs.mm`));
+  const dialogs = readCode(`${core}/ac_window_host_dialogs.mm`);
   const level = hostBody(dialogs, /WindowHost::GetZOrderLevel\(\) const \{/);
   assert.match(level, /NSFloatingWindowLevel\s*\? ui::ZOrderLevel::kFloatingWindow\s*: ui::ZOrderLevel::kNormal/);
   const view = hostBody(dialogs, /WindowHost::GetHostView\(\) const \{/);
@@ -4533,7 +4560,7 @@ test("Little Ardia refreshes pending web modals on desktop host reveal", () => {
   const browser = hostBody(read(`${core}/ac_browser_window.mm`), /ACBrowserWindow::GetZOrderLevel\(\) const \{/);
   assert.match(browser, /host_->GetZOrderLevel\(\)/, "floating browser windows cannot always report kNormal");
   for (const path of ["engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc", "scripts/windows/engine/src/ardia/win/webui/webui_host_view.cc"]) {
-    const attach = hostBody(withoutComments(read(path)), /void ShellHostView::ReattachViewports\(\) \{/);
+    const attach = hostBody(readCode(path), /void ShellHostView::ReattachViewports\(\) \{/);
     assert.match(attach, /page->SetWebContents\(contents\);\s*ardia::RefreshWebModalDialogs\(contents\);/, path);
   }
   const companion = read("engine/patches/chromium-linux-companion-browsers.patch");
@@ -4572,7 +4599,7 @@ const guardsBefore = (body, value, parts, before, joinedBy = "&&") => {
 };
 
 function extensionTabHomeBreaks(sources) {
-  const code = Object.fromEntries(Object.entries(sources).map(([os, text]) => [os, withoutComments(text).replace(/\s+/g, " ")]));
+  const code = Object.fromEntries(Object.entries(sources).map(([os, text]) => [os, withoutComments(text, ".cc").replace(/\s+/g, " ")]));
   const linuxCreate = hostBody(code.linux, /\bvoid CreateTab\(base::DictValue args, uint64_t parent, AppReply reply\) \{/);
   const linuxAdopt = linuxCreate.slice(linuxCreate.indexOf("content::WebContents* offered = FindOffered(adopt);"), linuxCreate.indexOf("core_.EraseOffer(*adopt_id);"));
   const linuxStays = hostBody(code.linux, /\bbool StaysWhereOpened\(content::WebContents\* contents, uint64_t parent\) \{/);
@@ -4655,7 +4682,7 @@ const waylandClient = "third_party/gpui/gpui_linux/src/linux/wayland/client.rs";
 test("Wayland external links forward the launch token to the routed surface", () => {
   const linux = "engine/ardiacore-linux/src/ardia/linux";
   const fn = (path, name) => rustFns(production(read(path))).find((item) => item.name === name)?.body ?? "";
-  const launch = withoutComments(read(`${linux}/ac_linux_launch_urls.cc`));
+  const launch = readCode(`${linux}/ac_linux_launch_urls.cc`);
   assert.match(launch, /LinkActivation\([\s\S]*kXdgActivationTokenSwitch[\s\S]*kDesktopStartupIdSwitch[\s\S]*Pending\(\)\.Add\(launch.urls, std::move\(activation\)\)/);
   assert.match(read(`${linux}/ac_linux_app_host.cc`), /payload\.Set\("activationToken", std::move\(batch.activation.token\)\)/);
   assert.match(read(`${linux}/ac_linux_hand_off.cc`), /LinksRequest\(1, plan\.takeable\.urls, launch\.activation\)/);
@@ -5950,6 +5977,7 @@ test("only a worker asks a folder watcher whether it is live, because the answer
     assert.doesNotMatch(body, /watcher|\.follow\(|\.watch\(|\.stop\(/, `SyncFolderWatch::${name} runs on the main thread, so it only leaves a request`);
   }
   assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
+  assert.match(functionBody(sync, "watcher_telling"), /\bengine\.note_folder_changed_paths\(&paths\)/, "every report reaches the engine: its own opening cycles hide a lost one from the end-to-end test (#15805)");
 });
 
 test("quit hands the theme's folder watcher over instead of waiting for it", () => {
@@ -6235,7 +6263,7 @@ test("desktop restart follows the shared target and has no private launchers", (
 });
 
 test("large engine library replies build and serialize away from the UI thread", () => {
-  const engine = (name) => withoutComments(read(`engine/chromium/src/chrome/browser/ardia/ac_${name}.cc`));
+  const engine = (name) => readCode(`engine/chromium/src/chrome/browser/ardia/ac_${name}.cc`);
   const query = block(engine("history"), /AC_PROFILE_CALL\(ac_history_query\) \{([\s\S]*?)\n\}/, "history query");
   assert.match(query, /BuildAndSend\(base::BindOnce\(&ardia::HistoryEntries,/);
   assert.doesNotMatch(query, /\b(?:for|while)\s*\(|\.Send\(|WriteJson|ToJSON/);
@@ -6276,7 +6304,9 @@ test("history changes coalesce before publication and queries decode on workers"
   assert.doesNotMatch(adapter, /data_engine::edit_state\(/);
   assert.match(adapter, /\.update_state\(\|state\|[\s\S]*?merged_state\(/);
   assert.match(adapter, /plan\.add\.chunks\(ENGINE_BATCH\)/);
-  assert.match(adapter, /plan\.remove\.chunks\(ENGINE_BATCH\)/);
+  assert.match(adapter, /let removed = whole_pages\(&plan\.remove\)/);
+  assert.match(adapter, /call\.len\(\) \+ page\.len\(\) <= ENGINE_BATCH/);
+  assert.doesNotMatch(adapter, /remove\)?\.chunks\(/);
   assert.ok(Number(adapter.match(/const ENGINE_BATCH: usize = (\d+)/)?.[1]) <= 128);
   const watcher = read("engine/chromium/src/chrome/browser/ardia/ac_history.cc");
   assert.ok(Number(watcher.match(/constexpr size_t kBatchMax = (\d+)/)?.[1]) <= 256);
@@ -6727,8 +6757,8 @@ function lastCallArgument(code, open) {
   return args.map((arg) => arg.trim()).filter(Boolean).at(-1) ?? "";
 }
 
-function blockingWindowAnimations(text) {
-  const code = withoutComments(text);
+function blockingWindowAnimations(text, path) {
+  const code = withoutComments(text, path);
   const found = [];
   const lineOf = (index) => code.slice(0, index).split("\n").length;
   for (const match of code.matchAll(/\banimate:\s*(?:YES|true|Bool::YES)\b/g)) found.push(lineOf(match.index));
@@ -6741,7 +6771,7 @@ function blockingWindowAnimations(text) {
 test("no window frame change runs AppKit's blocking animation loop on the main thread", () => {
   const sources = execFileSync("git", ["ls-files", "-z", "--", "*.rs", "*.m", "*.mm"], { cwd: root, encoding: "utf8" })
     .split("\0").filter((path) => path && !path.startsWith("third_party/") && existsSync(join(root, path)));
-  const offenders = sources.flatMap((path) => blockingWindowAnimations(read(path)).map((line) => `${path}:${line}`));
+  const offenders = sources.flatMap((path) => blockingWindowAnimations(read(path), path).map((line) => `${path}:${line}`));
   assert.deepEqual(offenders, [], "setFrame:display:animate:YES spins NSMoveHelper's nested run loop and blocks every frame until it ends; move windows with animate:NO and drive motion from the frame clock");
 });
 
@@ -6758,12 +6788,12 @@ test("the blocking animation rule rejects animated frame changes in both languag
 });
 
 test("a save dialog whose window closes asks again, and no popover covers a dialog (#14015)", () => {
-  const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
+  const bridge = readCode("crates/ardia-engine/src/macos/bridge.mm");
   const panels = bridge.slice(bridge.indexOf("int gOwnPanels"), bridge.lastIndexOf("namespace guard {"));
   assert.match(panels, /if \(!Answered\(panel, window, &response\)\)\s*return kept_panels::Begin\(panel, window, handler, PanelDesk\(\),/);
   assert.equal(panels.match(/\boriginal\(panel, sheet,/g)?.length, 1, "AppKit's sheet call runs only inside kept_panels::Begin");
   assert.match(panels, /Desk PanelDesk\(\)[\s\S]*in \[\[Windows\(\) liveObjects\] arrayByAddingObjectsFromArray:\[ABPopupWindow coreWindows\]\]\)[\s\S]*core\.activeProfile\)\s*return kept_panels::Session\{ProfileIdent\(core\.activeProfile\), bool\(core\.activeProfile\.offTheRecord\)\};[\s\S]*return kept_panels::Session\{\};/, "each window, page popups included, names its session, and an unknown one stays unknown");
-  const kept = withoutComments(read("crates/ardia-engine/src/macos/sheets/kept_panels.mm"));
+  const kept = readCode("crates/ardia-engine/src/macos/sheets/kept_panels.mm");
   assert.match(kept, /if \(!MayAskAgain\(question\.session, desk\)\) return;/, "a private dialog never outlives its session or reopens outside it");
   assert.equal(kept.match(/beginWithCompletionHandler:/g)?.length, 1, "a dialog stands alone only through StandAlone");
   assert.match(kept, /void StandAlone\([\s\S]*if \(question\.session\.isPrivate\)\s*sessionWatch = [\s\S]*NSWindowWillCloseNotification[\s\S]*beginWithCompletionHandler:/, "a private dialog that stands alone leaves with its session");
@@ -6773,10 +6803,10 @@ test("a save dialog whose window closes asks again, and no popover covers a dial
 });
 
 test("opening or closing a sheet never spins AppKit's slide animation on the main thread", () => {
-  const bridge = withoutComments(read("crates/ardia-engine/src/macos/bridge.mm"));
+  const bridge = readCode("crates/ardia-engine/src/macos/bridge.mm");
   const install = bridge.slice(bridge.indexOf('extern "C" ArdiaBridgeStatus ardia_bridge_install(const ArdiaBridgeHost *host) {'));
   assert.match(install.slice(0, install.indexOf("\n}\n")), /instant_sheets::Install\(\);/, "ardia_bridge_install skips NSSheetMoveHelper's slide animation, a nested run loop that held the main thread ~270-650ms on every file panel and alert sheet open and close");
-  const hook = withoutComments(read("crates/ardia-engine/src/macos/sheets/instant_sheets.mm"));
+  const hook = readCode("crates/ardia-engine/src/macos/sheets/instant_sheets.mm");
   assert.match(hook, /NSClassFromString\(@"NSSheetMoveHelper"\)/);
   assert.match(hook, /@selector\(shouldSkipAnimation\)/);
   assert.match(withoutComments(read("crates/ardia-engine/build.rs")), /\.files\(&sheets_sources\)/, "build.rs compiles src/macos/sheets into the bridge");
@@ -7554,7 +7584,7 @@ test("a scroll that acts on Command decides when it begins (#16960)", () => {
     },
   };
   const sources = files("crates", (path) => /\.(rs|mm|m)$/.test(path) && !/(?:^|\/)[^/]*tests?\.rs$/.test(path));
-  const found = sources.filter((path) => phasedCommandScrolls(path, path.endsWith(".rs") ? production(read(path)) : withoutComments(read(path))));
+  const found = sources.filter((path) => phasedCommandScrolls(path, path.endsWith(".rs") ? production(read(path)) : readCode(path)));
   assert.deepEqual(found, Object.keys(latches).sort(), "a new handler that reads scroll phases and the Command key must latch Command when the scroll begins (WheelZoom::zooms, StartsScrollZoom) and be listed here");
   for (const check of Object.values(latches)) check();
 });

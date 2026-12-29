@@ -234,16 +234,18 @@ export function describe(finding) {
   return `${finding.path}:${finding.line}: ${finding.kind}: ${finding.text}`;
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+function main() {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
     console.log(USAGE);
-    process.exit(0);
+    return;
   }
   const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
   const findings = lintRepository(root);
   for (const finding of findings) console.log(describe(finding));
   if (findings.length) {
     console.error(`\n${findings.length} finding(s). ${USAGE.split("\n\n").slice(1).join(" ").replace(/\n/g, " ")}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) main();

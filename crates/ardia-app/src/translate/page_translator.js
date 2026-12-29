@@ -15,15 +15,26 @@ if (!window[KEY]) {
   const MAX_SAMPLED = 20000;
   const SAMPLE_PARTS = 5;
   const SAMPLE_PART = 500;
+  const DENSE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+  const DENSE_WEIGHT = 3;
   const ENDS_IN_SPACE = /\s$/;
   const STARTS_WITH_SPACE = /^\s/;
   const SPACE_RUN = /[ \t\n\r\f]+/g;
   const PRESERVED = /^(pre|break-spaces)/;
+  const method = (type, name) => Function.prototype.call.bind(type.prototype[name]);
+  const getter = (type, name) => Function.prototype.call.bind(Object.getOwnPropertyDescriptor(type.prototype, name).get);
+  const closest = method(Element, "closest");
+  const matches = method(Element, "matches");
+  const boxOf = method(Element, "getBoundingClientRect");
+  const isShown = (el) => Element.prototype.checkVisibility?.call(el, { visibilityProperty: true });
+  const tagOf = getter(Element, "tagName");
+  const typeOf = getter(Node, "nodeType");
+  const isConnected = getter(Node, "isConnected");
   const skipCache = new WeakMap();
   const skipped = (el) => {
     if (!el) return true;
     let v = skipCache.get(el);
-    if (v === undefined) skipCache.set(el, (v = !!el.closest(SKIP)));
+    if (v === undefined) skipCache.set(el, (v = !!closest(el, SKIP)));
     return v;
   };
   let spaceCache = new WeakMap();
@@ -36,12 +47,34 @@ if (!window[KEY]) {
   const blockCache = new WeakMap();
   const blockOf = (el) => {
     let b = blockCache.get(el);
-    if (b === undefined) blockCache.set(el, (b = el.closest(BLOCK) || document.documentElement));
+    if (b === undefined) blockCache.set(el, (b = closest(el, BLOCK) || document.documentElement));
     return b;
   };
   const nearScreen = (r, margin) => r.bottom >= -margin && r.top <= innerHeight + margin && r.right >= 0 && r.left <= innerWidth;
   const eligible = (n) => n.nodeType === 3 && n.nodeValue.length <= MAX_TEXT && LETTER.test(n.nodeValue) && !skipped(n.parentElement);
   const root = () => document.body || document.documentElement;
+  const textIn = (from) => {
+    const w = document.createTreeWalker(from, NodeFilter.SHOW_TEXT);
+    let text = "";
+    for (let n = w.nextNode(), i = 0; n && text.length < MAX_SAMPLED && i < 20000; n = w.nextNode(), i++) if (eligible(n)) text += n.nodeValue.trim() + " ";
+    return text;
+  };
+  const spread = (text) => {
+    const count = Math.min(SAMPLE_PARTS, Math.ceil(text.length / SAMPLE_PART));
+    if (count < 2) return text ? [text.toWellFormed()] : [];
+    const size = Math.min(SAMPLE_PART, Math.ceil(text.length / count));
+    const sums = [];
+    let sum = 0;
+    for (const char of text) {
+      sum += DENSE.test(char) ? DENSE_WEIGHT : 1;
+      for (let unit = 0; unit < char.length; unit++) sums.push(sum);
+    }
+    let at = 0;
+    return Array.from({ length: count }, (_, i) => {
+      while (sums[at] < (sum * (i + 0.5)) / count) at++;
+      return text.substr(Math.min(Math.max(0, at - (size >> 1)), text.length - size), size).toWellFormed();
+    });
+  };
   const t = (window[KEY] = {
     active: false,
     token: null,
@@ -68,17 +101,14 @@ if (!window[KEY]) {
       return this.active && this.token === token;
     },
     sample() {
-      const w = document.createTreeWalker(root(), NodeFilter.SHOW_TEXT);
-      let text = "";
-      for (let n = w.nextNode(), i = 0; n && text.length < MAX_SAMPLED && i < 20000; n = w.nextNode(), i++) if (eligible(n)) text += n.nodeValue.trim() + " ";
-      const count = Math.min(SAMPLE_PARTS, Math.ceil(text.length / SAMPLE_PART));
-      const size = Math.min(SAMPLE_PART, Math.ceil(text.length / count));
-      const parts = Array.from({ length: count }, (_, i) => text.substr(count > 1 ? Math.floor((i * (text.length - size)) / (count - 1)) : 0, size).toWellFormed());
-      return { lang: document.documentElement.lang || "", parts, active: this.active, born: performance.timeOrigin };
+      const main = [...document.querySelectorAll("main,[role=main]")].find(isShown);
+      let text = main ? textIn(main) : "";
+      if (text.length < SAMPLE_PART) text = textIn(root());
+      return { lang: document.documentElement.lang || "", parts: spread(text), active: this.active, born: performance.timeOrigin };
     },
     enqueue(block, eager, size, later) {
       if (this.queued.has(block)) return;
-      const r = block.getBoundingClientRect();
+      const r = boxOf(block);
       const shown = r.width || r.height;
       if (shown && nearScreen(r, MARGIN)) {
         this.queued.add(block);
@@ -125,7 +155,7 @@ if (!window[KEY]) {
     refresh() {
       const near = this.front.concat(this.soon).filter((block) => this.queued.has(block));
       const sorted = near.slice(0, MAX_SORTED);
-      const visible = new Set(sorted.filter((block) => block.isConnected && nearScreen(block.getBoundingClientRect(), 0)));
+      const visible = new Set(sorted.filter((block) => isConnected(block) && nearScreen(boxOf(block), 0)));
       this.front = [...visible];
       this.soon = near.filter((block) => !visible.has(block));
     },
@@ -160,9 +190,10 @@ if (!window[KEY]) {
         const b = blockOf(n.parentElement);
         blocks.set(b, (blocks.get(b) || 0) + n.nodeValue.length);
       };
-      if (node.nodeType === 3) {
+      const type = typeOf(node);
+      if (type === 3) {
         if (eligible(node)) add(node);
-      } else if (node.nodeType === 1 && !skipped(node)) {
+      } else if (type === 1 && !skipped(node)) {
         const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
         for (let n = w.nextNode(); n; n = w.nextNode()) if (eligible(n)) add(n);
       }
@@ -171,7 +202,7 @@ if (!window[KEY]) {
       this.admit(later);
     },
     pieces(block, screen) {
-      if (screen && block.tagName === "DETAILS" && !block.open && getComputedStyle(block, "::details-content").contentVisibility === "hidden") {
+      if (screen && tagOf(block) === "DETAILS" && !block.open && getComputedStyle(block, "::details-content").contentVisibility === "hidden") {
         this.deferred.add(block);
         return [];
       }
@@ -180,8 +211,8 @@ if (!window[KEY]) {
       const w = document.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
       let separated = false;
       for (let n = w.nextNode(); n; n = w.nextNode()) {
-        if (n.nodeType === 1) {
-          if (n.tagName === "BR") separated = true;
+        if (typeOf(n) === 1) {
+          if (tagOf(n) === "BR") separated = true;
         } else if (eligible(n) && !this.records.has(n) && blockOf(n.parentElement) === block) {
           if (range) {
             range.selectNodeContents(n);
@@ -251,9 +282,9 @@ if (!window[KEY]) {
         if (!block) break;
         this.queued.delete(block);
         this.unwatch(block);
-        if (!block.isConnected) continue;
+        if (!isConnected(block)) continue;
         const nodes = this.pieces(block, screen);
-        const links = block.matches("nav,[role=navigation]") && nodes.map(({ node }) => node.parentElement.closest("a[href]"));
+        const links = matches(block, "nav,[role=navigation]") && nodes.map(({ node }) => closest(node.parentElement, "a[href]"));
         const labels = links && links.every(Boolean);
         for (let i = 0; i < nodes.length;) {
           if (passages.length >= max) {

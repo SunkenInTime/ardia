@@ -468,3 +468,65 @@ fn chrome_command_reports_false_engine_result_as_not_run() {
     );
     assert!(app.chrome_command(window, 0).is_err());
 }
+
+#[test]
+fn moving_a_private_tab_to_a_new_window_is_refused_before_a_window_opens() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let app = routed_app();
+    let open_page = |window: &WindowId| {
+        let tab = app
+            .dispatch_action(Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::NewTab {
+                    url: Some("https://moved.example/".into()),
+                    ..ardia_state::NewTab::default()
+                },
+            })
+            .expect("a page")
+            .tab
+            .expect("its tab");
+        app.pump();
+        tab
+    };
+    let window_count = || app.store().snapshot().windows.len();
+    let window_of = |tab: &TabId| {
+        app.store()
+            .snapshot()
+            .tab(tab.as_str())
+            .map(|t| t.window_id.clone())
+    };
+
+    for command in ["moveTabToWindow", "moveTabToWindow:new"] {
+        let source = app.focused_window().expect("a normal window");
+        open_page(&source);
+        let tab = open_page(&source);
+        let before = window_count();
+        assert_eq!(app.run_command(command, None), Ok(CommandOutcome::Ran));
+        assert_eq!(window_count(), before + 1, "{command} opens one window");
+        let landed = window_of(&tab).expect("the moved tab");
+        assert_ne!(landed, source, "{command} moves the tab out");
+        assert_eq!(app.focused_window(), Some(landed));
+        app.pump();
+    }
+
+    let private = app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("a private window")
+        .window
+        .expect("its id");
+    app.pump();
+    let tab = open_page(&private);
+    assert_eq!(app.focused_window(), Some(private.clone()));
+    assert_eq!(app.active_tab(), Some(tab.clone()));
+    let before = window_count();
+    for command in ["moveTabToWindow", "moveTabToWindow:new"] {
+        assert!(app.run_command(command, None).is_err(), "{command}");
+        assert_eq!(window_count(), before, "{command} opens no window");
+        assert_eq!(window_of(&tab), Some(private.clone()), "{command}");
+    }
+}

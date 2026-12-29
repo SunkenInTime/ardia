@@ -32,6 +32,7 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
   case miniPlayer = "media.miniPlayer"
   case miniPlayerEverySpace = "media.miniPlayerEverySpace"
   case mediaSkipSeconds = "media.skipSeconds"
+  case incognitoRockMode = "incognito.rockMode"
   case clearDataOnExit = "privacy.clearDataOnExit"
   case blockingAds = "blocking.ads"
   case blockingTrackers = "blocking.trackers"
@@ -65,7 +66,7 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
     case .miniPlayer: .bool(true)
     case .miniPlayerEverySpace: .bool(false)
     case .mediaSkipSeconds: .number(15)
-    case .clearDataOnExit: .bool(false)
+    case .incognitoRockMode, .clearDataOnExit: .bool(false)
     case .blockingAds, .blockingTrackers, .blockingCookieBanners: .bool(true)
     case .pageSummaries: .bool(true)
     case .talkToMe: .bool(false)

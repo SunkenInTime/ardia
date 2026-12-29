@@ -21,6 +21,6 @@ public static class Front {
 $recording = Get-Process -Id $Recorder
 $pids = @()
 while (-not $recording.WaitForExit(100)) {
-  if (-not $pids.Count) { $pids = [int[]]@(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$App\", "OrdinalIgnoreCase") } | ForEach-Object Id) }
+  if (-not $pids.Count) { $pids = [int[]]@(Get-Process | Where-Object { $p = $_.Path; $p -and $p.StartsWith("$App\", "OrdinalIgnoreCase") } | ForEach-Object Id) }
   if ($pids.Count) { [Front]::Raise($pids) }
 }

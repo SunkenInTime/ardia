@@ -14,8 +14,8 @@ const APP_READS = {
   "crates/ardia-engine/src/macos/sheets/kept_panels.mm": 1,
   "third_party/gpui/gpui_macos/src/window.rs": 2,
 };
-const reads = (code) => (withoutComments(code).match(/\bordered(?:Windows|Index)\b/g) ?? []).length;
-const readsBy = (sources) => Object.fromEntries(sources.map(([path, text]) => [path, reads(text)]).filter(([path, count]) => count > 0 && path !== HOME));
+const reads = (code, path) => (withoutComments(code, path).match(/\bordered(?:Windows|Index)\b/g) ?? []).length;
+const readsBy = (sources) => Object.fromEntries(sources.map(([path, text]) => [path, reads(text, path)]).filter(([path, count]) => count > 0 && path !== HOME));
 
 function judgesTooEarly(home) {
   const body = functionBody(home, "once_stacked") ?? "";

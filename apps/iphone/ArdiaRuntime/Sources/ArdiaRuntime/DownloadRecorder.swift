@@ -10,6 +10,7 @@ public final class DownloadRecorder: DownloadObserving {
   private let uptime: () -> TimeInterval
   private let wallClock: () -> Date
   private var lastWrite: [UUID: TimeInterval] = [:]
+  private var startTimes: [UUID: Date] = [:]
   private var settled: Set<UUID> = []
   private var replacing: [UUID: String] = [:]
   private let writes: AsyncStream<(record: DownloadRecord, replaced: String?)>.Continuation
@@ -73,14 +74,16 @@ public final class DownloadRecorder: DownloadObserving {
   ) -> DownloadRecord? {
     guard !isPrivate, !settled.contains(id) else { return nil }
     let now = uptime()
+    let started = startTimes[id] ?? wallClock().addingTimeInterval(startedAt - now)
     if phase == .running {
       if let last = lastWrite[id], now - last < Self.progressInterval { return nil }
       lastWrite[id] = now
+      startTimes[id] = started
     } else {
       lastWrite[id] = nil
+      startTimes[id] = nil
       settled.insert(id)
     }
-    let started = wallClock().addingTimeInterval(startedAt - now)
     let state: DownloadState
     var failure: String?
     var finished: Int64?
@@ -92,7 +95,7 @@ public final class DownloadRecorder: DownloadObserving {
       finished = wallClock().unixMilliseconds
     case .failed(let reason):
       state = reason == .cancelled ? .cancelled : .failed
-      failure = reason == .cancelled ? nil : reason.detail
+      failure = reason == .cancelled ? nil : reason.rawValue
       finished = wallClock().unixMilliseconds
     }
     return DownloadRecord(
