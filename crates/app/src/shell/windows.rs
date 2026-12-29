@@ -16,12 +16,16 @@ pub(super) struct Taskbar {
 fn button(downloads: Option<WindowDownloads>) -> WindowsTaskbarProgress {
     match downloads {
         None => WindowsTaskbarProgress::Hidden,
+        Some(WindowDownloads {
+            part: None,
+            paused: true,
+        }) => WindowsTaskbarProgress::Paused(1.0),
         Some(WindowDownloads { part: None, .. }) => WindowsTaskbarProgress::Unmeasured,
         Some(WindowDownloads {
             part: Some(part),
             paused,
         }) => {
-            let part = (part * 100.0).floor() / 100.0;
+            let part = (part * 100.0 + 1e-6).floor() / 100.0;
             if paused {
                 WindowsTaskbarProgress::Paused(part)
             } else {
@@ -109,6 +113,14 @@ mod tests {
         assert_eq!(
             button(downloads(None, false)),
             WindowsTaskbarProgress::Unmeasured
+        );
+        assert_eq!(
+            button(downloads(None, true)),
+            WindowsTaskbarProgress::Paused(1.0)
+        );
+        assert_eq!(
+            button(downloads(Some(0.29), false)),
+            WindowsTaskbarProgress::Running(0.29)
         );
         assert_eq!(
             button(downloads(Some(0.429), false)),
