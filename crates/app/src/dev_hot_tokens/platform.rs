@@ -39,6 +39,7 @@ struct Tokens {
 
 impl Tokens {
     fn reload(&self) {
+        let mut last = self.last.lock();
         let modified = std::fs::metadata(&self.path)
             .and_then(|meta| meta.modified())
             .ok();
@@ -46,7 +47,6 @@ impl Tokens {
             return;
         };
         let saved = Saved { modified, text };
-        let mut last = self.last.lock();
         if last.as_ref() == Some(&saved) {
             return;
         }
@@ -64,14 +64,15 @@ pub struct Watcher {
 
 impl Watcher {
     pub fn start(path: &Path, on_applied: OnApplied) -> io::Result<Watcher> {
+        let path = std::path::absolute(path)?;
         let tokens = Arc::new(Tokens {
-            path: path.to_path_buf(),
+            path: path.clone(),
             last: Mutex::new(None),
             on_applied,
         });
         let changed = Arc::clone(&tokens);
         let folder = FolderWatcher::new(Box::new(move |_| changed.reload()));
-        folder.watch_paths(vec![path.to_path_buf()]);
+        folder.watch_paths(vec![path]);
         tokens.reload();
         Ok(Watcher { _folder: folder })
     }
