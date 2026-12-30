@@ -32,6 +32,10 @@ use windows::{
             LibraryLoader::*,
             Ole::*,
             Power::*,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
             SystemInformation::*,
             SystemServices::{GUID_POWER_SAVING_STATUS, POWER_REQUEST_CONTEXT_VERSION},
             Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0},
@@ -97,6 +101,7 @@ pub struct WindowsPlatform {
     /// as resizing them has failed, causing us to have lost at least the render target.
     invalidate_devices: Arc<AtomicBool>,
     handle: HWND,
+    session_notifications: Cell<bool>,
     suspend_resume_notification: RefCell<Option<HPOWERNOTIFY>>,
     power_saving_notification: RefCell<Option<HPOWERNOTIFY>>,
     disable_direct_composition: bool,
@@ -163,6 +168,7 @@ struct PlatformCallbacks {
     open_urls: Cell<Option<Box<dyn FnMut(Vec<String>)>>>,
     quit: Cell<Option<Box<dyn FnMut() -> bool>>>,
     session_end: Cell<Option<Box<dyn FnMut(SessionEnd)>>>,
+    screen_lock: Cell<Option<Box<dyn FnMut()>>>,
     reopen: Cell<Option<Box<dyn FnMut()>>>,
     app_menu_action: Cell<Option<Box<dyn FnMut(&dyn Action)>>>,
     will_open_app_menu: Cell<Option<Box<dyn FnMut()>>>,
@@ -347,6 +353,7 @@ impl WindowsPlatform {
             background_executor,
             foreground_executor,
             text_system,
+            session_notifications: Cell::new(false),
             suspend_resume_notification: RefCell::new(None),
             power_saving_notification: RefCell::new(None),
             disable_direct_composition,
@@ -1003,6 +1010,17 @@ impl Platform for WindowsPlatform {
         self.inner.state.callbacks.session_end.set(Some(callback));
     }
 
+    fn on_screen_lock(&self, callback: Box<dyn FnMut()>) {
+        self.inner.state.callbacks.screen_lock.set(Some(callback));
+        if !self.session_notifications.get() {
+            let registered =
+                unsafe { WTSRegisterSessionNotification(self.handle, NOTIFY_FOR_THIS_SESSION) }
+                    .log_err()
+                    .is_some();
+            self.session_notifications.set(registered);
+        }
+    }
+
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
         self.inner.state.callbacks.reopen.set(Some(callback));
     }
@@ -1206,7 +1224,7 @@ impl Platform for WindowsPlatform {
             let Some(window) = window_from_hwnd(handle.as_raw()) else {
                 continue;
             };
-            if window.state.hovered.get() {
+            if window.state.mouse_tracking.get().is_some() {
                 unsafe { SetCursor(None) };
                 break;
             }
@@ -1507,6 +1525,10 @@ impl WindowsPlatformInner {
             }
             WM_TIMER => crate::fast::app_borrow::handle_timer(self, wparam),
             WM_POWERBROADCAST => self.handle_power_broadcast(wparam, lparam),
+            WM_WTSSESSION_CHANGE if wparam.0 == WTS_SESSION_LOCK as usize => {
+                self.with_callback(|callbacks| &callbacks.screen_lock, |callback| callback());
+                Some(0)
+            }
             WM_DISPLAYCHANGE => self.handle_display_change(handle),
             WM_QUERYENDSESSION => self.tell_session_end(SessionEnd::Asked, 1),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
@@ -1869,6 +1891,9 @@ impl Drop for WindowsPlatform {
         self.inner.state.callbacks.power_mode_change.take();
         self.inner.state.effective_power.borrow_mut().take();
         unsafe {
+            if self.session_notifications.get() {
+                WTSUnRegisterSessionNotification(self.handle).log_err();
+            }
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
                 // SAFETY: notification was returned by RegisterSuspendResumeNotification.
                 UnregisterSuspendResumeNotification(notification).log_err();
@@ -2030,6 +2055,7 @@ pub(crate) fn new_open_dialog(options: &PathPromptOptions) -> Result<IFileOpenDi
 pub(crate) fn new_save_dialog(
     directory: &Path,
     suggested_name: Option<&str>,
+    shows_extensions: bool,
 ) -> Result<IFileSaveDialog> {
     let dialog: IFileSaveDialog = unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)? };
     unsafe { dialog.SetOptions(save_dialog_options(dialog.GetOptions()?))? };
@@ -2056,8 +2082,17 @@ pub(crate) fn new_save_dialog(
             dialog
                 .SetFileName(&HSTRING::from(suggested_name))
                 .context("failed to set file name")
-                .log_err()
-        };
+                .log_err();
+        }
+        if let Some(extension) = crate::dialog::default_extension(suggested_name, shows_extensions)
+        {
+            unsafe {
+                dialog
+                    .SetDefaultExtension(&HSTRING::from(extension))
+                    .context("failed to set default extension")
+                    .log_err();
+            }
+        }
     }
 
     unsafe {
@@ -2077,7 +2112,7 @@ pub(crate) fn show_file_dialog(dialog: &IFileDialog, owner: Option<HWND>) -> Res
     }
 }
 
-fn file_system_path(item: &IShellItem) -> Result<PathBuf> {
+pub(crate) fn file_system_path(item: &IShellItem) -> Result<PathBuf> {
     let path = unsafe {
         let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
         let path = name.to_string();
@@ -2116,7 +2151,11 @@ pub(crate) fn file_save_dialog(
     suggested_name: Option<String>,
     owner: Option<HWND>,
 ) -> Result<Option<PathBuf>> {
-    let dialog = new_save_dialog(&directory, suggested_name.as_deref())?;
+    let dialog = new_save_dialog(
+        &directory,
+        suggested_name.as_deref(),
+        crate::dialog::shows_extensions(),
+    )?;
     if !show_file_dialog(&dialog, owner)? {
         return Ok(None);
     }
@@ -2555,6 +2594,40 @@ mod tests {
     fn closing_a_window_that_never_finished_opening_is_not_an_error() {
         let platform = super::WindowsPlatform::new(true).unwrap();
         platform.inner.close_one_window(Default::default());
+    }
+
+    #[test]
+    fn the_platform_distinguishes_screen_lock_from_suspend_and_resume() {
+        use gpui::Platform as _;
+        use std::{cell::RefCell, rc::Rc};
+        use windows::Win32::{
+            Foundation::WPARAM,
+            UI::WindowsAndMessaging::{
+                PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SendMessageW,
+                WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+            },
+        };
+
+        let platform = super::WindowsPlatform::new(true).unwrap();
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let record = |event: &'static str| {
+            let heard = heard.clone();
+            Box::new(move || heard.borrow_mut().push(event))
+        };
+        platform.on_screen_lock(record("replaced"));
+        platform.on_screen_lock(record("lock"));
+        platform.on_system_sleep(record("sleep"));
+        platform.on_system_wake(record("wake"));
+        let send = |message, event: u32| unsafe {
+            SendMessageW(platform.handle, message, Some(WPARAM(event as usize)), None)
+        };
+        send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+        send(WM_POWERBROADCAST, PBT_APMSUSPEND);
+        send(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
+        send(WM_POWERBROADCAST, PBT_APMRESUMESUSPEND);
+        send(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK);
+        send(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK);
+        assert_eq!(*heard.borrow(), ["lock", "sleep", "wake", "lock"]);
     }
 
     #[test]

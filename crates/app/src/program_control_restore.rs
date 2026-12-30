@@ -23,6 +23,7 @@ pub(super) struct Restore {
 
 impl Restore {
     pub(super) fn committed(&mut self, on: bool, first: bool) {
+        self.wanted = false;
         self.off_since_launch |= !on && !first;
         self.asked_this_run &= !on;
     }
@@ -46,6 +47,9 @@ impl ControlWrites {
 impl ProgramControlBook {
     fn want_restore(&mut self, updated: bool) -> bool {
         let restore = &mut self.writes.lock().restore;
+        if restore.wanted {
+            return false;
+        }
         restore.wanted = !restore.asked_this_run
             && restore.asked_after.is_none()
             && (updated || !restore.off_since_launch);
@@ -201,6 +205,30 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_update_survives_every_order_of_restarts_until_control_changes() {
+        for updates in 0u8..32 {
+            for changed in [false, true] {
+                let mut book = ProgramControlBook::default();
+                assert!(book.want(true, None));
+                assert!(book.want(false, None));
+                for step in 0..5 {
+                    book.want_restore(updates & (1 << step) != 0);
+                }
+                if changed {
+                    assert!(book.want(true, None));
+                    assert!(book.want(false, None));
+                }
+                assert_eq!(
+                    book.take_restore(),
+                    updates != 0 && !changed,
+                    "updates={updates:05b}, changed={changed}"
+                );
+                assert!(!book.take_restore());
+            }
+        }
+    }
 
     fn asked_with_a_late_wish_then_taken() -> ProgramControlBook {
         let mut book = ProgramControlBook::default();

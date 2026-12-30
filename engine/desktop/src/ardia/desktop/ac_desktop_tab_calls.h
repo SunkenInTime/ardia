@@ -51,6 +51,9 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
                             const base::DictValue& args,
                             DesktopTabCallReply& reply,
                             const DesktopTabCallHooks& hooks);
+base::DictValue CallDesktopExtensionView(content::WebContents* contents,
+                                         std::string_view method,
+                                         bool may_focus);
 bool DispatchDesktopTabOp(content::WebContents* contents,
                           std::string_view op,
                           const base::DictValue& args,

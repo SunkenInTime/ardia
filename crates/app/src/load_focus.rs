@@ -81,13 +81,14 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use engine::MockBrowserEngine;
     use serde_json::Value;
     use state::{Action, TabId};
 
     use super::*;
+    use crate::held_clock_tests::HeldClock;
+    use crate::telemetry::test_client::count_field as field;
 
     fn app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, TabId) {
         let store = Arc::new(crate::test_fixtures::fresh_store(
@@ -124,21 +125,17 @@ mod tests {
     }
 
     fn settle(app: &AppCoordinator) {
-        std::thread::sleep(LOAD_FOCUS_SETTLE + Duration::from_millis(300));
         for _ in 0..20 {
             app.pump();
             app.poll_parked();
         }
     }
 
-    fn field(counts: &serde_json::Map<String, Value>, name: &str) -> u64 {
-        counts.get(name).and_then(Value::as_u64).unwrap_or(0)
-    }
-
     #[test]
     fn a_bar_load_counts_once_the_page_settles_and_again_when_it_holds_the_keyboard() {
         let _started = crate::telemetry::test_client::start(true);
         let (app, mock, tab) = app();
+        let clock = HeldClock::for_posts();
         let asked = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
         let seen = Arc::clone(&asked);
         mock.set_evaluator(move |_, code| {
@@ -147,9 +144,11 @@ mod tests {
         });
         let _ = telemetry::counts::take(telemetry::consent_now().as_ref());
         ui::UiHost::note_bar_load(app.as_ref(), &tab);
+        clock.advance(LOAD_FOCUS_SETTLE - Duration::from_nanos(1));
         app.pump();
         app.poll_parked();
         assert!(asked.lock().is_empty(), "nothing is read before 2 s");
+        clock.advance(Duration::from_nanos(1));
         settle(&app);
         assert!(
             asked
@@ -169,9 +168,11 @@ mod tests {
     fn a_page_without_the_keyboard_counts_only_the_load() {
         let _started = crate::telemetry::test_client::start(true);
         let (app, mock, tab) = app();
+        let clock = HeldClock::for_posts();
         mock.set_evaluator(|_, _| Ok(Some(Value::Bool(false))));
         let _ = telemetry::counts::take(telemetry::consent_now().as_ref());
         app.note_load_focus(&tab, LoadFrom::LinkTab);
+        clock.advance(LOAD_FOCUS_SETTLE);
         settle(&app);
         let counts = telemetry::counts::take(telemetry::consent_now().as_ref());
         assert_eq!(field(&counts, "link_tab_loads"), 1, "{counts:?}");
@@ -182,9 +183,11 @@ mod tests {
     fn a_page_that_never_answers_counts_nothing() {
         let _started = crate::telemetry::test_client::start(true);
         let (app, mock, tab) = app();
+        let clock = HeldClock::for_posts();
         mock.set_evaluator(|_, _| Ok(None));
         let _ = telemetry::counts::take(telemetry::consent_now().as_ref());
         app.note_load_focus(&tab, LoadFrom::Bar);
+        clock.advance(LOAD_FOCUS_SETTLE);
         settle(&app);
         let counts = telemetry::counts::take(telemetry::consent_now().as_ref());
         assert_eq!(field(&counts, "bar_loads"), 0, "{counts:?}");
@@ -232,6 +235,7 @@ mod tests {
     fn a_link_opened_in_a_tab_in_front_is_checked_and_one_behind_is_not() {
         let _started = crate::telemetry::test_client::start(true);
         let (app, mock, tab) = app();
+        let clock = HeldClock::for_posts();
         app.dispatch_action(Action::UpdateSettings {
             patch: state::settings::SettingsPatch::new().set("newTabLinksOpenIn", "tab"),
             from_sync: false,
@@ -268,6 +272,7 @@ mod tests {
                 .map(|t| t.id.clone()),
             Some(front)
         );
+        clock.advance(LOAD_FOCUS_SETTLE);
         settle(&app);
         let counts = telemetry::counts::take(telemetry::consent_now().as_ref());
         assert_eq!(field(&counts, "link_tab_loads"), 1, "{counts:?}");

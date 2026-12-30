@@ -113,6 +113,47 @@ test("a command that can't start or runs no test proves nothing", () => {
   for (const output of ["running 0 tests\n\nrunning 3 tests\ntest a ... ok\n", "ran 10 tests, running 0 tests later", "running 2 tests\ntest a ... ignored\ntest b ... ok\n"]) assert.ok(!read(output).none, output);
 });
 
+test("the Cargo repeat runner lets each test show its first window", () => {
+  const folder = mkdtempSync(join(scratch, "window-"));
+  const plan = join(folder, "plan.json");
+  const results = join(folder, "runs.jsonl");
+  const command = ["cargo", "test", "--test", "attached_windows"];
+  writeFileSync(plan, JSON.stringify({ command, results, runs: 2, atOnce: 1, busy: 0, budget: 60, limit: 30 }));
+  const args = [script, "--each", plan];
+  if (process.platform === "win32") {
+    args.push("python", "-c", `
+import ctypes as c
+user = c.windll.user32
+user.CreateWindowExW.restype = c.c_void_p
+WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW, SW_SHOWDEFAULT = 0x08000000, 0x00CF0000, 10
+hwnd = c.c_void_p(user.CreateWindowExW(WS_EX_NOACTIVATE, "STATIC", "", WS_OVERLAPPEDWINDOW, -32000, -32000, 1, 1, None, None, None, None))
+if not hwnd:
+    raise c.WinError()
+try:
+    user.ShowWindow(hwnd, SW_SHOWDEFAULT)
+    if not user.IsWindowVisible(hwnd):
+        raise RuntimeError("the first window stayed hidden")
+finally:
+    user.DestroyWindow(hwnd)
+`);
+  } else {
+    const probe = join(folder, "probe.mjs");
+    writeFileSync(probe, `
+import { ChildProcess } from "node:child_process";
+const { spawn } = ChildProcess.prototype;
+ChildProcess.prototype.spawn = function(options) {
+  if (options.windowsHide) throw new Error("the first window would stay hidden on Windows");
+  return spawn.call(this, options);
+};
+`);
+    args.unshift("--import", probe);
+    args.push(process.execPath, "-e", "");
+  }
+  execFileSync(process.execPath, args);
+  const runs = readFileSync(results, "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(runs.map(({ why }) => why), ["", ""]);
+});
+
 test("cargo test builds once for each side, and only its test programs repeat", { skip: process.platform === "win32" && "stands in for cargo with a bash script" }, () => {
   const bin = mkdtempSync(join(scratch, "bin-"));
   const calls = join(bin, "calls");

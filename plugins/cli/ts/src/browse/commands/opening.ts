@@ -22,21 +22,25 @@ export async function openingTab<T>(state: State, opening: Opening, open: (creat
     if (targetId === null) throw error;
     if (opening.activate) goBack.take();
     state.tabOpenFailed(targetId);
-    await shield(async () => {
-      const app = state.appTabs.get(targetId);
-      const closed = await temptabs.closeReserved(state, targetId).then((outcome) => outcome.closed, () => false);
-      if (closed) {
-        state.dropRecorded(app);
-        state.forgetTarget(targetId);
-        opening.closed?.(targetId);
-      } else {
-        temptabs.mustClose(state, targetId, true);
-      }
-    });
+    await closeFailedTab(state, targetId, opening.closed);
     throw error;
   } finally {
     goBack.drop();
   }
+}
+
+export async function closeFailedTab(state: State, targetId: string, onClosed?: (targetId: string) => void): Promise<void> {
+  await shield(async () => {
+    const app = state.appTabs.get(targetId);
+    const closed = await temptabs.closeReserved(state, targetId).then((outcome) => outcome.closed, () => false);
+    if (closed) {
+      state.dropRecorded(app);
+      state.forgetTarget(targetId);
+      onClosed?.(targetId);
+    } else {
+      temptabs.mustClose(state, targetId, true);
+    }
+  });
 }
 
 type WayBack = { take: () => void; drop: () => void };

@@ -175,6 +175,42 @@ async fn custom_site_searches_scope_tab_to_search_and_refuse_bad_input() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovered_site_searches_leave_configured_engine_shortcuts_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let omnibox = core.omnibox();
+    omnibox
+        .configure(SearchConfig {
+            engine_id: "google".into(),
+            custom_engines: vec![CustomEngine {
+                id: "team".into(),
+                name: "Team".into(),
+                keyword: "td".into(),
+                url: "https://team.example/?q=%s".into(),
+            }],
+            website_first: true,
+            switch_to_open_tab: true,
+        })
+        .unwrap();
+    let mixed =
+        r#"[null,{"id":"s1","name":"Docs","keyword":"TD","url":"https://docs.example/?q=%s"}]"#;
+    core.settings()
+        .set(
+            SettingKey::CustomSiteSearches,
+            SettingValue::Text(mixed.into()),
+        )
+        .unwrap();
+    assert_eq!(omnibox.site_searches()[0].keyword, "td");
+    let scope = omnibox.keyword_search_scope("td".into()).unwrap();
+    assert_eq!(scope.engine_id.as_deref(), Some("team"));
+    assert_eq!(
+        omnibox.offered_search_scope("td".into(), String::new()),
+        Some(scope)
+    );
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scoped_search_urls_need_a_template_and_a_valid_expansion() {
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(config(dir.path(), None)).await.unwrap();

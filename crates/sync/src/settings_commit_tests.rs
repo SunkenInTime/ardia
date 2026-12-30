@@ -370,6 +370,7 @@ fn queue_step(on: &Arc<SyncEngine>, steps: &Steps, at: usize, answers: &Answers)
     let Some(&(ends, next)) = steps.get(at) else {
         return;
     };
+    let _quiet = telemetry::test_client::quiet_unless_counting();
     let answered = Arc::clone(answers);
     let ack = choices::ChoiceAck::new(move |landed| answered.lock().push((at, landed)));
     let (me, later, kept) = (Arc::clone(on), Arc::clone(steps), Arc::clone(answers));
@@ -407,6 +408,21 @@ fn expected_answers(steps: &Steps) -> Vec<(usize, bool)> {
         .enumerate()
         .map(|(at, (ends, _))| (at, landed(*ends)))
         .collect()
+}
+
+#[test]
+fn only_the_refused_step_queued_on_the_counting_thread_is_counted() {
+    let _started = telemetry::test_client::start_isolated(true);
+    let (_data, _folder, _fs, on) = set_up(SMALL_CAP);
+    let orders = every_order(2, &[NextComes::WhileSaving, NextComes::WhileShowing]);
+    for steps in orders {
+        let answers = Answers::default();
+        queue_step(&on, &steps, 0, &answers);
+        assert!(on.setting_edits_saved(), "{steps:?}");
+        assert_eq!(*answers.lock(), expected_answers(&steps), "{steps:?}");
+        let refused = matches!(steps[0].0, Ends::Refused | Ends::Crashed);
+        assert_eq!(refused_counted(), u64::from(refused), "{steps:?}");
+    }
 }
 
 #[test]

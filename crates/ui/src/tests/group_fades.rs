@@ -27,7 +27,7 @@ fn faded_group_in(
     near: Option<Bounds<Pixels>>,
 ) -> Option<f32> {
     window.refresh();
-    window.draw(cx).clear(cx);
+    window.draw(cx);
     let scale = window.scale_factor();
     let near = near.map(|bounds| {
         Bounds::from_corners(

@@ -10,7 +10,7 @@ fn field_corners(cx: &mut TestAppContext, browser: &Browser) -> Vec<f32> {
     let field = browser.drawn(cx, "side-address");
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let near = |a: f32, b: gpui::Pixels| (a / scale - f32::from(b)).abs() < 0.75;
         window

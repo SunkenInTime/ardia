@@ -347,6 +347,9 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             let _ = claim_every_list();
             std::process::exit(0);
         }
+        if base.join(HELPERS_WAIT).exists() {
+            let _ = std::fs::write(base.join("helper-started"), "");
+        }
         while base.join(HELPERS_WAIT).exists() {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1052,6 +1055,162 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let _: () = msg_send![&*window, orderBack: std::ptr::null::<AnyObject>()];
             Some(window)
         }
+    }
+
+    fn site_zoom_follows_live_pages(run: &mut Run, base: &str) {
+        let tabs = ["split-left", "split-right", "other-profile"].map(TabId::new);
+        let events = [Seen::default(), Seen::default(), Seen::default()];
+        let open = |index: usize| {
+            let mut request = spec(&tabs[index], format!("{base}/strict"), &events[index]);
+            request.profile = if index == 2 { "zoom-other" } else { "zoom" }.into();
+            request.history = page::OpeningHistory::Fresh;
+            page::open(request).is_some() && wait(10, titled(&events[index], "strict"))
+        };
+        let matches = |index: usize, wanted: f64| {
+            page::web_of(&tabs[index])
+                .is_some_and(|web| (unsafe { web.pageZoom() } - wanted).abs() < 1e-6)
+                && events[index]
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find_map(|(tab, event)| match event {
+                        WebKitEvent::Zoom(z) if tab == &tabs[index] => Some(*z),
+                        _ => None,
+                    })
+                    .is_some_and(|z| (z - wanted).abs() < 1e-6)
+        };
+        let ready = (0..3).all(open);
+        run.check("two live pages and an isolated profile load", ready);
+        page::set_host_zoom("zoom", "other.example", 1.5);
+        run.check(
+            "a write for another host leaves every page alone",
+            (0..3).all(|index| matches(index, 1.0)),
+        );
+        page::set_host_zoom("zoom", "127.0.0.1", 1.25);
+        run.check(
+            "zoom carried from another engine reaches live pages",
+            matches(0, 1.25) && matches(1, 1.25) && matches(2, 1.0),
+        );
+        let mut consistent = ready;
+        for first in 0..2 {
+            for second in 0..2 {
+                for start in [1.0, 1.25, 1.5] {
+                    for end in [1.0, 1.25, 1.5] {
+                        for (index, zoom) in [(first, start), (second, end)] {
+                            page::set_zoom(&tabs[index], zoom);
+                            consistent &= matches(0, zoom) && matches(1, zoom) && matches(2, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+        run.check(
+            "every pair of site zoom writes updates both views and their tabs only",
+            consistent,
+        );
+        page::set_zoom(&tabs[0], 1.5);
+        page::close(&tabs[1]);
+        events[1].lock().unwrap().clear();
+        run.check(
+            "a duplicate inherits the last site zoom",
+            open(1) && matches(1, 1.5),
+        );
+        page::zoom_step(&tabs[1], 0);
+        run.check(
+            "reset reaches the original page",
+            matches(0, 1.0) && matches(1, 1.0),
+        );
+        for tab in &tabs {
+            page::close(tab);
+        }
+    }
+
+    fn site_zoom_and_prompt_cancellation(run: &mut Run, base: &str) {
+        use app::webkit::permissions::{self, Settled};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let peer = TabId::new("prompt-peer");
+        let peer_events = Seen::default();
+        page::open(spec(&peer, format!("{base}/strict"), &peer_events));
+        run.check(
+            "the peer page loads",
+            wait(10, titled(&peer_events, "strict")),
+        );
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let ask = |tab: &TabId| {
+            let replies = answers.clone();
+            let owner = tab.clone();
+            permissions::settle(
+                tab,
+                "native-test",
+                base,
+                vec!["camera".into()],
+                Box::new(move |ok| replies.borrow_mut().push((owner, ok))),
+                &[None],
+            )
+        };
+        let Settled::Asked(other) = ask(&peer) else {
+            panic!("the other tab needs its own permission request");
+        };
+        for dialog in ["alert", "confirm", "prompt"] {
+            for action in ["reload", "navigate", "close"] {
+                let tab = TabId::new(format!("{dialog}-{action}"));
+                let events = Seen::default();
+                page::open(spec(&tab, format!("{base}/strict"), &events));
+                let window = host_in_window(&tab).expect("offscreen dialog host");
+                let ready = wait(10, titled(&events, "strict"));
+                let Settled::Asked(id) = ask(&tab) else {
+                    panic!("the live page needs its own permission request");
+                };
+                let showing = || shown_dialog_view(&tab, page::DIALOG_FIRST_BUTTON).is_some();
+                let shown = ready
+                    && page::run_bookmarklet(&tab, &format!("{dialog}('question')"))
+                    && wait(10, showing);
+                let joined = matches!(ask(&tab), Settled::Joined);
+                page::set_zoom(&peer, 1.25);
+                let zoomed = page::web_of(&tab)
+                    .is_some_and(|web| (unsafe { web.pageZoom() } - 1.25).abs() < 1e-6);
+                let document = page::document_count(&tab);
+                match action {
+                    "reload" => page::reload(&tab, false),
+                    "navigate" => page::load(&tab, &format!("{base}/theme")),
+                    _ => page::close(&tab),
+                }
+                let settled = if action == "close" {
+                    !page::has(&tab)
+                } else {
+                    wait(10, || page::document_count(&tab) > document)
+                        && evaluated_on(&tab, "post('result', 'alive')").as_deref() == Some("alive")
+                };
+                run.check(
+                    &format!(
+                        "{action} releases {dialog} and both permission waiters on its page only"
+                    ),
+                    shown
+                        && joined
+                        && zoomed
+                        && settled
+                        && !showing()
+                        && permissions::resolve(&id, true).is_none()
+                        && *answers.borrow() == [(tab.clone(), false), (tab.clone(), false)]
+                        && shown_dialog_view(&peer, page::DIALOG_FIRST_BUTTON).is_none(),
+                );
+                answers.borrow_mut().clear();
+                page::set_zoom(&peer, 1.0);
+                page::close(&tab);
+                unsafe {
+                    let _: () = msg_send![&*window, close];
+                }
+            }
+        }
+        run.check(
+            "the other page can still answer its request",
+            permissions::resolve(&other, true).is_some()
+                && *answers.borrow() == [(peer.clone(), true)],
+        );
+        page::close(&peer);
     }
 
     fn webkit_switch_frame_follows_native_visibility(run: &mut Run, base: &str) {
@@ -3841,6 +4000,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         a_lost_history_step_is_not_repeated_after_stop(base),
         after_stop_on_a_lost_step_back_and_forward_count_from_the_page_shown(base),
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(base, server),
+        site_zoom_follows_live_pages(base),
+        site_zoom_and_prompt_cancellation(base),
         webkit_switch_frame_follows_native_visibility(base),
         worker_opener_follows_native_visibility(base),
         pages_and_popups_turn_on_webkits_own_protected_video_decoding(base),
@@ -3991,6 +4152,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
             return report(&run, &scratch);
         }
+        let pause = tell_helpers(HELPERS_WAIT, "");
         let rules_waiting = content_rules::state()["ready"].as_bool() != Some(true);
         let early_seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let early_tab = TabId::new("native-early-close");
@@ -4038,6 +4200,13 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             );
         page::load(&typed_closed_tab, &format!("{base}/typed-closed"));
         page::close(&typed_closed_tab);
+        let started = wait(20, || pause.with_file_name("helper-started").exists());
+        let compiling = content_rules::state();
+        let _ = std::fs::remove_file(pause);
+        run.check(
+            "a cold store stays unready while the first helper is compiling",
+            started && compiling["ready"] == false && !compiling["loading"].is_null(),
+        );
         let first_load_decided = wait(5, || content_rules::loads_waiting() == 0);
         if rules_waiting {
             run.check(

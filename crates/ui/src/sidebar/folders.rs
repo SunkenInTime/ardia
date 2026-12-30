@@ -368,6 +368,10 @@ fn member_row(c: &Chrome, tab: &Arc<Tab>) -> AnyElement {
         .gap(px(sidebar::ROW_TITLE_TEXT_GAP))
         .map(|this| TabControl::selected_fill(this, active, &p))
         .when(!active, |this| TabControl::interactive(this, &p))
+        .map(|this| {
+            let partner = crate::sidebar::pinned_split::partners_active(c, &tab.id);
+            TabControl::partner_fill(this, partner, row_look::tokens_of(c).multi_selected)
+        })
         .on_hover(move |hovered, window, cx| {
             row_look::set_hovered(&hover_key, &hover_item, *hovered, redraw, window, cx)
         })

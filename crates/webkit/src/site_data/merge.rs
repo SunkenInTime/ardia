@@ -212,13 +212,12 @@ pub fn merge_into<T: Clone>(
         let restore_dest = s.is_some() && d.is_none() && bf.is_some() && !dest_drops_count(key);
         let overridden = matches!((s, d), (Some(s), Some(_)) if source_overrides(s));
         if !restore_dest && !overridden && sf == bf {
-            if s.is_some() && d.is_some() {
-                merged.divergent.push(key.clone());
-            }
+            merged.divergent.push(key.clone());
             continue;
         }
         if s.is_none() && !source_drops_count(key) {
             merged.held += 1;
+            merged.divergent.push(key.clone());
             continue;
         }
         if restore_dest {
@@ -226,9 +225,7 @@ pub fn merge_into<T: Clone>(
         } else if df != bf && sf != bf {
             merged.conflicts += 1;
             if !source_wins(s, d) {
-                if s.is_some() && d.is_some() {
-                    merged.divergent.push(key.clone());
-                }
+                merged.divergent.push(key.clone());
                 continue;
             }
         }
@@ -288,6 +285,96 @@ pub fn merge_site_storage(
         |_| to == PageEngine::Webkit || webkit_can_drop,
         |_| to == PageEngine::Chromium || webkit_can_drop,
     );
+    if !merged.divergent.is_empty() {
+        for (key, _) in merged.put.drain(..).chain(merged.drop.drain(..)) {
+            if let Some(shared) = filtered_base.remove(&key) {
+                merged.base.insert(key.clone(), shared);
+            } else {
+                merged.base.remove(&key);
+            }
+            merged.divergent.push(key);
+        }
+    }
     merged.skipped_drm = skipped_drm;
     merged
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    fn snapshot(first: &str, second: &str) -> StorageItems {
+        [("token", first), ("refresh", second)]
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    fn fingerprints(items: &StorageItems) -> Base {
+        items
+            .iter()
+            .map(|(key, value)| (key.clone(), storage_fingerprint(value)))
+            .collect()
+    }
+
+    #[test]
+    fn a_rotated_refresh_value_never_gets_another_logins_token() {
+        let shared = fingerprints(&snapshot("first", "first"));
+        let source = snapshot("second", "second");
+        let dest = snapshot("first", "first-rotated");
+        for to in [PageEngine::Chromium, PageEngine::Webkit] {
+            let held = merge_site_storage(&source, &dest, &shared, false, to, true);
+            assert!(held.put.is_empty() && held.drop.is_empty(), "{held:?}");
+            assert_eq!(held.base, shared);
+            assert_eq!(held.conflicts, 1);
+            let retry = merge_site_storage(&source, &dest, &held.base, true, to, true);
+            assert_eq!(storage_map(&retry.put), storage_map(&source));
+            assert_eq!(retry.base, fingerprints(&source));
+        }
+    }
+
+    #[test]
+    fn storage_moves_as_one_snapshot_and_records_only_shared_values() {
+        let states: Vec<_> = ["", "a", "b", "c"]
+            .into_iter()
+            .flat_map(|x| ["", "a", "b", "c"].map(|y| snapshot(x, y)))
+            .collect();
+        for previous in &states {
+            let before = fingerprints(previous);
+            for source in &states {
+                for dest in &states {
+                    for to in [PageEngine::Chromium, PageEngine::Webkit] {
+                        for flags in 0..4 {
+                            let wins = flags & 1 != 0;
+                            let checked = flags & 2 != 0;
+                            let merged =
+                                merge_site_storage(source, dest, &before, wins, to, checked);
+                            let mut after = storage_map(dest);
+                            after.extend(merged.put);
+                            for (key, _) in merged.drop {
+                                after.remove(&key);
+                            }
+                            let source = storage_map(source);
+                            assert!(after == source || after == storage_map(dest));
+                            for key in ["token", "refresh"] {
+                                let shared = if source.get(key) == after.get(key) {
+                                    after.get(key).map(|value| storage_fingerprint(value))
+                                } else {
+                                    before.get(key).cloned()
+                                };
+                                assert_eq!(merged.base.get(key), shared.as_ref());
+                            }
+                            if previous == dest && (to == PageEngine::Webkit || checked) {
+                                assert_eq!(after, source);
+                            }
+                            if to == PageEngine::Chromium && !checked {
+                                assert!(dest.iter().all(|(key, _)| after.contains_key(key)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

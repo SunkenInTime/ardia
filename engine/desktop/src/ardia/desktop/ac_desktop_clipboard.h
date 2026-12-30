@@ -13,6 +13,8 @@ void WriteDesktopClipboardText(const base::DictValue& args,
                                DesktopClipboardReply reply);
 void WriteConcealedDesktopClipboardText(const base::DictValue& args,
                                         DesktopClipboardReply reply);
+void WriteDesktopClipboardImage(const base::DictValue& args,
+                                DesktopClipboardReply reply);
 
 }
 

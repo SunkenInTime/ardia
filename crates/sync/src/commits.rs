@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::Value;
+use state::store::now_ms;
 use state::sync::SyncDoc;
 use state::sync_engine::scope::{LogFile, ScopeState};
 use telemetry::Consent;
@@ -132,10 +133,6 @@ struct Deferred {
     data_dir: std::path::PathBuf,
     fs: Arc<dyn super::store::Durable>,
     live_baseline: SyncDoc,
-}
-
-fn now_ms() -> i64 {
-    state::store::now_ms()
 }
 
 impl Writer {

@@ -286,6 +286,10 @@ pub fn flush_history() {}
 
 pub fn capture_history() {}
 
+pub fn after_form_state(done: impl FnOnce() + 'static) {
+    done();
+}
+
 pub fn copy_history(_: &TabId, _: &TabId, _: &str) {}
 
 pub fn keep_copied_history(_: impl Fn(&TabId) -> bool) {}

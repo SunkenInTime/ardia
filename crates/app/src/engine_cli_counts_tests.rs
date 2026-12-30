@@ -11,6 +11,7 @@ use state::settings::SettingsPatch;
 
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 use crate::ipc::ControlError;
+use crate::telemetry::test_client::count_field as count;
 
 fn coordinator(setup: impl FnOnce(&MockBrowserEngine)) -> Arc<AppCoordinator> {
     let store = Arc::new(crate::test_fixtures::fresh_store(
@@ -32,10 +33,6 @@ fn pump(app: &AppCoordinator) {
             break;
         }
     }
-}
-
-fn count(counts: &Map<String, Value>, field: &str) -> u64 {
-    counts.get(field).and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn taken() -> Map<String, Value> {

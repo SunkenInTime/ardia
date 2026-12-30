@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,6 +9,7 @@ import * as check from "./reauth-check.mjs";
 import { CODE_BOX, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, columnsTyped, droppedError, findField, gapLine, launchPlan, middleOf, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, typingProblem, viewableWindow } from "./reauth-check.mjs";
 import { RUN_MARKER, XVFB_ARGS } from "./smoke.mjs";
 import { FORM_FILLED } from "../../password-edit-check.mjs";
+import { fakeApp, makeTempDir } from "./smoke-fixtures.mjs";
 
 test("parseArgs takes one of --app and --package and an --out", () => {
   assert.match(parseArgs(["--package", "a.AppImage", "--out", "o", "--no-sandbox"]).pkg, /a\.AppImage$/);
@@ -233,6 +234,15 @@ test("a gap shows in the job summary and as a warning, and never hides a failure
   assert.deepEqual([clean.json.gaps, clean.annotations.length], [0, 0]);
 });
 
+test("the Linux reauth check reports each failure to Actions with its own reason", () => {
+  const { annotations, json } = report(["PASS  launch 1", "FAIL  no first frame", "FAIL  open_url failed: 100%\r\nno answer"]);
+  assert.deepEqual(annotations, [
+    "::error title=Linux reauth check::no first frame",
+    "::error title=Linux reauth check::open_url failed: 100%25%0D%0Ano answer",
+  ]);
+  assert.equal(json.ok, false);
+});
+
 test("a gap needs a second dialog the check saw, so a dropped Cancel or right password fails (#13326)", async () => {
   const waited = [];
   const wait = async (probe) => (waited.push(probe), probe());
@@ -323,6 +333,22 @@ test("runCheck refuses a login password it can't type before it launches anythin
   assert.match(readFileSync(join(out, "reauth-check.md"), "utf8"), /FAIL {2}ARDIA_LOGIN_PASSWORD must be/);
   assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, false);
   assert.equal(existsSync(join(out, "01-sync-row.png")), false);
+});
+
+test("runCheck waits for a drawn frame and sends open_url only once even if it times out (#15545)", { skip: process.platform !== "linux" }, async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const chrome = join(runtime, "chrome");
+  const xvfbRun = join(dir, "xvfb-run");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(chrome, fakeApp(0, { timeoutFrame: 1, framesUntilDrawn: 1, timeoutOpenUrl: 1 }));
+  writeFileSync(xvfbRun, `#!/bin/sh\nexec env DISPLAY=:reauth "$${XVFB_ARGS.length + 2}"\n`);
+  for (const path of [chrome, xvfbRun]) chmodSync(path, 0o755);
+  const out = join(dir, "out");
+  await assert.rejects(runCheck({ app: join(dir, "app"), out }, { PATH: `${dir}:${process.env.PATH}` }), /open_url failed: failed - Ardia didn't answer in time/);
+  assert.deepEqual(readFileSync(`${chrome}.trace`, "utf8").trim().split("\n"), ["hello", "status", "debug.windows", "debug.windows", "debug.windows", "open_url"]);
+  assert.match(readFileSync(join(out, "reauth-check.md"), "utf8"), /PASS {2}launch 1: .*\nPASS {2}first frame -> drawn/);
 });
 
 test("runReauthLaunches overlaps launch 2 once launch 1 binds its display, keeps output ordered, and skips launch 2 when launch 1 fails early or login is unset", async () => {

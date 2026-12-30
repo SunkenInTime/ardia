@@ -205,6 +205,8 @@ struct Carbon<'a> {
 impl GlobalShortcut for Carbon<'_> {
     type Handle = usize;
 
+    fn commit(&mut self) {}
+
     fn register(&mut self, role: HotKeyRole, chord: Chord) -> Option<usize> {
         install_handler(self.handler);
         let mut reference = std::ptr::null_mut();

@@ -216,11 +216,13 @@ test("a Windows window the app dropped reports no hover, exit, popup input or hi
 
 test("every app update asks again for a frame a window still owes, so scrolls and pinches wake a window whose request was lost (#12020)", () => {
   const app = "third_party/gpui/gpui/src/app.rs";
-  const flush = rustFns(withoutComments(read(app))).find((fn) => fn.name === "flush_effects")?.body ?? "";
+  const fns = rustFns(withoutComments(read(app)));
+  const body = (name) => fns.find((fn) => fn.name === name)?.body ?? "";
+  assert.match(body("flush_effects"), /\.run_effects\(\);/, `${app}: flush_effects runs run_effects`);
   assert.match(
-    flush,
+    body("run_effects"),
     /if window\.invalidator\.is_dirty\(\)\s*\|\| window\.needs_present\.get\(\)\s*\|\| !window\.next_frame_callbacks\.borrow\(\)\.is_empty\(\)\s*\{\s*window\.platform_window\.schedule_frame\(\);/,
-    `${app}: flush_effects schedules a frame for every window that is dirty, holds an unshown frame or has next-frame callbacks`,
+    `${app}: run_effects schedules a frame for every window that is dirty, holds an unshown frame or has next-frame callbacks`,
   );
 });
 
@@ -1115,7 +1117,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
-  assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
+  assert.match(body(metal, "draw"), /self\.observe_display_time\(drawable\)/);
   assert.match(body(metal, "draw"), /command_buffer\.addCompletedHandler\(RcBlock::as_ptr\(&self\.failed_frame_observer\)\);[\s\S]*?if transactional \{[\s\S]*?submit\(&command_buffer\);/, "every window frame reports a GPU failure, however it is presented (#10244)");
   assert.match(body(metal, "observe_display_time"), /self\.observable_drawable\(drawable\)[\s\S]*?submitted\.set\(observed\.map\([\s\S]*?if let Some\(drawable\) = observed \{\s*unsafe \{ drawable\.addPresentedHandler/);
   assert.match(present, /this\.renderer\.observable_drawable\(drawable\)[\s\S]*?frames\.watch_gesture_display\(drawable\)[\s\S]*?log\.watch\(drawable,/);
@@ -4749,8 +4751,12 @@ function sharedSeatDeviceBreaks(source) {
     "GPUI offers a drag to the platform only while it has a data device to start it on":
       /\bpub fn can_start_external_drag\(&self\) -> bool \{ self\.0\.upgrade\(\)\.is_some_and\(\|client\| \{ let state = client\.borrow\(\); state\.globals\.data_device_manager\.is_some\(\) && state\.data_device\.is_some\(\) \}\) \}/.test(code),
     "a copy on a shared display goes to the host that owns the data device":
-      write.indexOf("if let Some(written) = write_clipboard_through_host(host, &item) { return written; }") >= 0 &&
-      write.indexOf("if let Some(written) = write_clipboard_through_host(host, &item) { return written; }") < write.indexOf(".set_selection("),
+      write.includes("self.write_to_clipboard_with_result(item,") &&
+      write.includes("if let Some(host) = host { return write_clipboard_through_host(host.as_ref(), &item, done); }") &&
+      write.indexOf("return write_clipboard_through_host(") < write.indexOf("self.write_to_data_device(item)") &&
+      write.indexOf("self.write_to_data_device(item)") < write.indexOf(".set_selection("),
+    "the host gets the PNG together with any text before the text-only fallback":
+      /fn write_clipboard_through_host.*?ClipboardEntry::Image.*?ImageFormat::Png.*?return host\.write_clipboard_image\( ?image\.format\.mime_type\(\), &image\.bytes, item\.text\(\), done,? ?\);.*?host\.write_clipboard_text\(text, done\)/.test(code),
   };
   return Object.entries(rules).filter(([, kept]) => !kept).map(([rule]) => rule);
 }
@@ -4760,7 +4766,8 @@ const sharedSeatReverts = [
   ["seat_selection_devices makes no device on a display GPUI shares with Chromium", /if shares_host_display \{\s*return \(None, None\);\s*\}\s*/],
   ["GPUI says it shares the display when it attaches to Chromium's", /seat_selection_devices\(\s*host\.is_some\(\),/, "seat_selection_devices(\n            false,"],
   ["GPUI offers a drag to the platform only while it has a data device to start it on", /&& state\.data_device\.is_some\(\)/, ""],
-  ["a copy on a shared display goes to the host that owns the data device", /if let Some\(written\) = write_clipboard_through_host\(host, &item\) \{\s*return written;\s*\}\s*/],
+  ["a copy on a shared display goes to the host that owns the data device", /if let Some\(host\) = host \{\s*return write_clipboard_through_host\(host.as_ref\(\), &item, done\);\s*\}/],
+  ["the host gets the PNG together with any text before the text-only fallback", /return host\.write_clipboard_image\([^;]+;/],
 ];
 
 test("Wayland tab drags start on the host device while the pointer is grabbed", () => {
@@ -4777,7 +4784,7 @@ test("GPUI on Chromium's shared Wayland display leaves the seat one data device,
 function unheardCopies(source) {
   const code = maskLiterals(production(source));
   const fns = braceSpans(code, /\bfn\s+(\w+)\b/g);
-  return [...code.matchAll(/(?<=[;{}]\s*)\bcx\s*\.write_to_clipboard\(/g)].flatMap(({ index }) => {
+  return [...code.matchAll(/\bcx\s*\.write_to_clipboard\(/g)].flatMap(({ index }) => {
     const name = innermost(fns, index)?.name;
     const claims = /\bdelete_selection\(|\btoast::copied\(|\btoast_copied_url\(|\bcopied_link_message\(|\.copied = Some\(/;
     return name && claims.test(functionBody(code, name) ?? "") ? [name] : [];
@@ -4786,17 +4793,18 @@ function unheardCopies(source) {
 
 test("nothing deletes text or says Copied without asking whether the clipboard took it (#17359)", () => {
   const offenders = [ui, app].flatMap(rust).flatMap((path) => unheardCopies(read(path)).map((name) => `${path}::${name}`));
-  assert.deepEqual(offenders, [], "another app can hold the clipboard: write_to_clipboard says whether the text is there");
+  assert.deepEqual(offenders, [], "use the clipboard completion before deleting text or claiming success (#17391)");
   const input = production(read(`${ui}/primitives/text_input.rs`));
-  assert.match(functionBody(input, "cut"), /^\{\s*if self\.copy_selection\(cx\) \{\s*self\.delete_selection\(cx\);\s*\}\s*\}$/);
-  assert.match(functionBody(input, "copy_selection"), /let copied = cx\.write_to_clipboard\([^]*\bcopied\s*\}/);
+  assert.match(functionBody(input, "cut"), /^\{\s*self\.copy_selection\(true, window, cx\);\s*\}$/);
+  assert.match(functionBody(input, "copy_selection"), /copy_text\(selected,[^]*input\.text_revision != revision[^]*input\.selection != selection[^]*return;[^]*input\.delete_selection\(cx\)/);
+  assert.match(functionBody(input, "copy_text"), /cx\.write_to_clipboard_with_result\([^]*Ok\(Some\(true\)\) => copied\([^]*if let Ok\(true\) = answer\.await/);
   const native = read("third_party/gpui/gpui_windows/src/clipboard.rs").split("mod native_tests {")[1] ?? "";
   const tests = native.match(/#\[test\]/g) ?? [];
   assert.ok(tests.length > 0);
   assert.equal((native.match(/#\[test\]\s*#\[ignore = /g) ?? []).length, tests.length, "a test that writes the real clipboard wipes what the person copied");
   assert.deepEqual(unheardCopies("fn cut(cx: &mut App) { let text = text(); cx.write_to_clipboard(text); self.delete_selection(cx); }"), ["cut"]);
   assert.deepEqual(unheardCopies("fn copy(cx: &mut App) {\n    cx.write_to_clipboard(text);\n    show(toast::copied(message, now));\n}"), ["copy"]);
-  assert.deepEqual(unheardCopies("fn copy(cx: &mut App) { if !cx.write_to_clipboard(text) { return; } show(toast::copied(message, now)); }"), []);
+  assert.deepEqual(unheardCopies("fn copy(cx: &mut App) { if !cx.write_to_clipboard(text) { return; } show(toast::copied(message, now)); }"), ["copy"]);
 });
 
 test("the shared seat device rule rejects every guard it targets when that guard is reverted", () => {
@@ -5549,10 +5557,18 @@ test("a Windows launcher update checks and writes the same file inside one trans
   const publish = rustFns(code).filter(({ name }) => name === "replace_launcher");
   assert.ok(publish.some(({ body }) => /\breplace_checked\s*\(/.test(body)));
   const checked = functionBody(code, "replace_checked");
-  assert.match(checked, /file\.read_exact\b[\s\S]*\brewrite\s*\([^)]*\bis_expected\b/);
-  const rewrite = functionBody(maskLiterals(production(read(`${app}/plugins/os_fs/windows/in_place.rs`))), "rewrite");
-  assert.match(rewrite, /CreateFileTransactedW\b[\s\S]*is_expected\(&mut file\)[\s\S]*file\.write_all\b[\s\S]*functions\.commit\)\s*\(/);
-  for (const body of [checked, rewrite]) assert.doesNotMatch(body, /\b(?:write_atomic(?:_if)?|rename(?:_entry)?|replace)\s*\(/);
+  assert.match(functionBody(code, "file_matches"), /file\.read_exact\b[\s\S]*actual == expected/);
+  assert.match(checked, /file_matches\(file, expected\)[\s\S]*\brewrite\s*\([^)]*\bis_expected\b/);
+  const io = maskLiterals(production(read(`${app}/plugins/os_fs/windows/in_place.rs`)));
+  const rewrite = functionBody(io, "rewrite");
+  const stage = functionBody(io, "stage_rewrite");
+  const commit = functionBody(io, "transaction");
+  assert.match(rewrite, /transaction\(\|tx\|[\s\S]*!stage_rewrite\(tx, folder, name, replacement, is_expected\)\?/);
+  assert.match(stage, /CreateFileTransactedW\b[\s\S]*transaction\.0\.as_raw_handle\(\)[\s\S]*is_expected\(&mut file\)[\s\S]*file\.write_all\b/);
+  assert.match(commit, /!stage\(&transaction\)\?\s*\{\s*return Ok\(false\);[\s\S]*functions\.commit\)\(transaction\.0\.as_raw_handle\(\)/);
+  for (const body of [checked, rewrite, stage, commit]) assert.doesNotMatch(body, /\b(?:write_atomic(?:_if)?|rename(?:_entry)?|replace)\s*\(/);
+  const companion = maskLiterals(production(read(`${app}/plugins/programs/os/companion.rs`)));
+  assert.match(functionBody(companion, "publish"), /transaction\(\|tx\|[\s\S]*!stage_rewrite\(tx, folder, &receipt,[\s\S]*stage_rewrite\(tx, folder, &file, IMAGE,/);
 });
 
 test("Unix pointer creation is exclusive and rollback verifies the displaced link before cleanup", () => {
@@ -6319,7 +6335,13 @@ test("history changes coalesce before publication and queries decode on workers"
   assert.ok(Number(watcher.match(/constexpr size_t kBatchMax = (\d+)/)?.[1]) <= 256);
   assert.match(watcher, /pending_rows_ \+ count > kBatchMax/);
   assert.match(watcher, /batch\.size\(\) < kBatchMax/);
-  assert.match(watcher, /AddRows\(info\.deleted_rows\(\),/);
+  const deletions = block(watcher, /void OnHistoryDeletions\([^{]+\{([\s\S]*?)\n  \}/, "history deletion scope");
+  assert.match(deletions, /info\.restrict_urls\(\)[\s\S]*AddRows\(info\.deleted_rows\(\),/);
+  assert.match(deletions, /if \(info\.IsAllHistory\(\)\) \{\s*Add\([^;]+Set\("all", true\)/);
+  for (const bound of ["since", "before"]) {
+    assert.ok(deletions.includes(`Set("${bound}",`), bound);
+    assert.ok(changes.includes(`get("${bound}")`), bound);
+  }
   assert.match(watcher, /AddRows\(changed,/);
 });
 
@@ -7375,7 +7397,7 @@ test("nothing between the engine and the first window waits for the control pipe
 
 test("the content blocker's state read asks uBlock for its version and never opens a file", () => {
   const blocker = "crates/app/src/content_blocker";
-  for (const [path, name] of [["mod.rs", "read_content_blocker"], ["launch.rs", "read_content_blocker_at_launch"], ["launch.rs", "publish_launch_read_timed_out"]]) {
+  for (const [path, name] of [["refresh.rs", "read_content_blocker"], ["refresh.rs", "finish_read"], ["launch.rs", "read_content_blocker_at_launch"], ["launch.rs", "publish_launch_read_timed_out"]]) {
     assert.doesNotMatch(functionBody(read(`${blocker}/${path}`), name), /\bfs::|File::open|manifest\.json|bundled_version/, `${name} runs on the main thread`);
   }
   assert.match(read(`${blocker}/scripts.rs`), /pub const STATE: &str = [\s\S]*?chrome\.runtime\.getManifest\(\)[\s\S]*?version: versionName \|\| version/);

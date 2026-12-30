@@ -18,6 +18,12 @@ pub struct SharedBookmarks {
     hash: u64,
 }
 
+impl SharedBookmarks {
+    pub fn same_rows(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.rows, &other.rows)
+    }
+}
+
 impl From<MenuBookmarks> for SharedBookmarks {
     fn from(rows: MenuBookmarks) -> Self {
         let mut hasher = DefaultHasher::new();

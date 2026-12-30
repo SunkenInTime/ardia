@@ -1,5 +1,25 @@
 id: clipboard-outside-private-sink
 valid:
+  - |
+    fn apply(effect: ShellEffect, cx: &mut App) {
+        match effect {
+            ShellEffect::CopyImage(copy) => {
+                copy.write(|item, done| cx.write_to_clipboard_with_result(item, done))
+            }
+        }
+    }
+  - |
+    impl App {
+        fn write_to_clipboard_with_result(&self, item: ClipboardItem, done: Box<dyn FnOnce(bool)>) {
+            match &self.private_clipboard {
+                Some(private) => {
+                    private.copy(item);
+                    done(true);
+                }
+                None => self.platform.write_to_clipboard_with_result(item, done),
+            }
+        }
+    }
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),\n        ShellEffect::CopyImage(png) => cx.write_to_clipboard(ClipboardItem::new_image(&png)),\n    }\n}"
   - "impl App {\n    pub fn write_to_clipboard(&self, item: ClipboardItem) {\n        match &self.private_clipboard {\n            Some(private) => private.clipboard.write(item),\n            None => self.platform.write_to_clipboard(item),\n        }\n    }\n}"
   - "fn copy(engine: &ActionContext, text: String) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() && clipboard::copy_concealed(&text))\n}"
@@ -9,6 +29,29 @@ valid:
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::Copy(text) => {\n            cx.write_to_clipboard(ClipboardItem::new_string(text));\n        }\n        ShellEffect::CopyImage(copy) => copy.write(|item| cx.write_to_clipboard(item)),\n    }\n}"
 invalid:
   - "impl App {\n    pub fn write_concealed_to_clipboard(&self, text: String) -> bool {\n        self.platform.write_concealed_to_clipboard(text)\n    }\n}"
+  - |
+    fn apply(effect: ShellEffect, cx: &mut App) {
+        match effect {
+            ShellEffect::CopyImage(copy) => {
+                copy.write(|item, done| cx.write_to_clipboard_with_result(item, done));
+                native::set_clipboard(image);
+            }
+        }
+    }
+  - |
+    fn apply(effect: ShellEffect, cx: &mut App) {
+        match effect {
+            ShellEffect::CopyImage(copy) => {
+                copy.write(|item, done| native::set_clipboard(item, done))
+            }
+        }
+    }
+  - |
+    impl App {
+        fn write_to_clipboard_with_result(&self, item: ClipboardItem, done: Box<dyn FnOnce(bool)>) {
+            self.platform.write_to_clipboard_with_result(item, done);
+        }
+    }
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::CopyImage(copy) => copy.write(|item| native::set_clipboard(item)),\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::CopyImage(copy) => copy.write(|item| cx.write_to_clipboard(item) && native::set_clipboard(item)),\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::CopyImage(copy) => {\n            copy.write(|item| cx.write_to_clipboard(item));\n            native::set_clipboard(image);\n        }\n    }\n}"

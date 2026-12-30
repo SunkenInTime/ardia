@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 
 use state::{Topics, Update, WindowId};
+use ui::primitives::favicon::readers::IconKey;
 
 use super::{AppCoordinator, Job, LocalTask, ShellEffect};
 use crate::links::Batch;
@@ -20,6 +21,7 @@ pub struct PumpReport {
     pub rounds: usize,
     pub refresh: Vec<WindowId>,
     pub repaint: Vec<WindowId>,
+    pub icon_changes: Vec<IconKey>,
 }
 
 fn service_is_metadata(topic: engine::ServiceTopic) -> bool {
@@ -219,6 +221,16 @@ impl AppCoordinator {
 
     pub(crate) fn note_menu_change(&self) {
         self.menu_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn icons_changed(&self, changes: impl IntoIterator<Item = IconKey>) {
+        let mut pending = self.icon_changes.lock();
+        let empty = pending.is_empty();
+        pending.extend(changes);
+        if empty && !pending.is_empty() {
+            drop(pending);
+            self.wake();
+        }
     }
 
     pub(crate) fn touch(&self, window: WindowId) {
@@ -435,6 +447,7 @@ impl AppCoordinator {
             .map(|(window, _)| window.clone())
             .collect();
         report.refresh = touched.into_keys().collect();
+        report.icon_changes = std::mem::take(&mut *self.icon_changes.lock());
         report
     }
 

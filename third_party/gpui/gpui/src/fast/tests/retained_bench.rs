@@ -79,7 +79,7 @@ fn measure(retention: bool, panels: usize, changing: usize, frames: usize) -> Du
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
         window.set_view_retention(retention);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
 
@@ -97,7 +97,7 @@ fn measure(retention: bool, panels: usize, changing: usize, frames: usize) -> Du
             }
         });
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
     }

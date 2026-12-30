@@ -688,10 +688,12 @@ std::optional<Failure> ParseZenSession(std::string_view json, const std::vector<
   return std::nullopt;
 }
 
-std::vector<std::string> ZenSessionFiles(const std::string& profile) {
+FileRead ZenSessionFiles(const std::string& profile, std::vector<std::string>* files) {
   const std::string backups = Join(profile, "zen-sessions-backup");
   std::vector<std::string> dated;
-  for (const std::string& name : ListDirectory(backups)) {
+  std::vector<std::string> names;
+  const FileRead listing = ListDirectory(backups, &names);
+  for (const std::string& name : names) {
     if (name.rfind("zen-sessions-", 0) == 0 && name.size() > 21 && name.compare(name.size() - 8, 8, ".jsonlz4") == 0) {
       dated.push_back(name);
     }
@@ -699,12 +701,14 @@ std::vector<std::string> ZenSessionFiles(const std::string& profile) {
   std::sort(dated.begin(), dated.end(), std::greater<>());
   std::vector<std::string> candidates = {Join(profile, "zen-sessions.jsonlz4"), Join(backups, "clean.jsonlz4")};
   for (const std::string& name : dated) candidates.push_back(Join(backups, name));
-  if (std::string firefox = FirefoxSessionFile(profile); !firefox.empty()) candidates.push_back(std::move(firefox));
-  std::vector<std::string> files;
-  for (std::string& candidate : candidates) {
-    if (IsFile(candidate)) files.push_back(std::move(candidate));
+  if (listing != FileRead::kUnreadable) {
+    if (std::string firefox = FirefoxSessionFile(profile); !firefox.empty()) candidates.push_back(std::move(firefox));
   }
-  return files;
+  files->clear();
+  for (std::string& candidate : candidates) {
+    if (IsFile(candidate)) files->push_back(std::move(candidate));
+  }
+  return listing;
 }
 
 bool ZenSeparateEssentials(std::string_view prefs) {
@@ -754,8 +758,9 @@ std::map<int, std::string> ZenContainerNames(const std::string& profile) {
 
 std::optional<Failure> LoadZenSidebar(const std::string& profile, ScratchDirectory& scratch,
                                       const ImportObserver& observer, ZenSidebar* out) {
-  const std::vector<std::string> files = ZenSessionFiles(profile);
-  if (files.empty()) return Failure{"empty", "No Zen session in this profile"};
+  std::vector<std::string> files;
+  const FileRead listing = ZenSessionFiles(profile, &files);
+  if (files.empty() && listing != FileRead::kUnreadable) return Failure{"empty", "No Zen session in this profile"};
   std::string prefs;
   const bool separate = ReadFileLimited(Join(profile, "prefs.js"), kMaxPrefsBytes, &prefs) != FileRead::kOk ||
                         ZenSeparateEssentials(prefs);
@@ -780,10 +785,11 @@ std::optional<Failure> LoadZenSidebar(const std::string& profile, ScratchDirecto
         return std::nullopt;
       }
     }
-    if (pass > 0) break;
+    if (pass > 0 || files.empty()) break;
     stored = PlacesWorkspaces(profile, scratch, observer);
     if (stored.empty()) break;
   }
+  if (listing == FileRead::kUnreadable) return Failure{"directoryRead", "Couldn't list Zen's session backups"};
   if (!parsed && failure) return failure;
   *out = ZenSidebar();
   out->separate_essentials = separate;

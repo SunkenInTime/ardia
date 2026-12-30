@@ -6,7 +6,7 @@ use crate::closed::{
 };
 use crate::downloads::Download;
 use crate::groups::{self, FolderLook, GroupColor, TabGroup};
-use crate::history::{History, HistoryMap};
+use crate::history::History;
 use crate::ids::{
     BookmarkId, ContainerId, EntryId, GroupId, IdGen, ProfileId, SplitId, TabId, WindowId,
 };
@@ -384,12 +384,6 @@ impl<'a> Tx<'a> {
         resolve_input(input, &self.s.default_search_engine(profile).url)
     }
 
-    fn history_mut(&mut self, profile: &ProfileId) -> (&mut HistoryMap, String) {
-        let key = self.s.engine_profile(profile);
-        self.out.changes.note(Topics::HISTORY, false);
-        (Arc::make_mut(&mut self.s.history), key)
-    }
-
     fn bookmarks_mut(&mut self, profile: &ProfileId) -> &mut BookmarkTree {
         let key = self.s.engine_profile(profile);
         let now = self.now;
@@ -578,19 +572,7 @@ impl<'a> Tx<'a> {
                     w.chrome.sidebar_peeking = peeking
                 })
                 .map(|_| ()),
-            Action::SetTabLayout {
-                window: Some(window),
-                layout,
-            } => self
-                .edit_window(&window, Topics::WINDOWS, |w| w.tab_layout = Some(layout))
-                .map(|_| ()),
-            Action::SetTabLayout {
-                window: None,
-                layout,
-            } => {
-                self.update_settings(&SettingsPatch::new().set("tabLayout", layout), false);
-                Ok(())
-            }
+            Action::SetTabLayout { window, layout } => self.set_tab_layout(window.as_ref(), layout),
             Action::Dock { window, op } => self
                 .edit_window(&window, Topics::WINDOWS, |w| {
                     w.docks.apply(op);
@@ -922,12 +904,19 @@ impl<'a> Tx<'a> {
                 self.update_settings(&patch, from_sync);
                 Ok(())
             }
+            Action::ApplyConfigSettings { mut patch, since } => {
+                self.s.settings_edits.retain_current(&since, &mut patch.0);
+                if !patch.is_empty() {
+                    self.write_settings(&patch, settings_ops::Source::Config);
+                }
+                Ok(())
+            }
             Action::ApplySyncedSettings {
                 patch,
                 choice_revisions,
             } => self.apply_synced_settings(&patch, &choice_revisions),
             Action::InferSettings { patch } => {
-                self.write_settings(&patch, false, true);
+                self.write_settings(&patch, settings_ops::Source::Inferred);
                 Ok(())
             }
             Action::SetShortcut { id, shortcut } => self.set_shortcut(id, shortcut),
@@ -994,6 +983,11 @@ impl<'a> Tx<'a> {
             Action::RemoveHistory { profile, url } => self.remove_history(profile, url),
             Action::RemoveHistoryPages { profile, urls } => self.remove_pages(profile, urls),
             Action::DropHistoryPages { profile, urls } => self.drop_pages(profile, urls),
+            Action::DropHistoryRanges {
+                profile,
+                ranges,
+                wipe_cache,
+            } => self.drop_history_ranges(profile, ranges, wipe_cache),
             Action::ClearHistory {
                 profile,
                 since,
@@ -1079,8 +1073,7 @@ impl BrowserState {
         self
     }
 
-    pub(crate) fn settled_at_load(mut self, now: Millis) -> BrowserState {
-        let empty = BrowserState::default();
+    pub(crate) fn settled_at_load(mut self, now: Millis, leave_tabs_unloaded: bool) -> Self {
         let ids = IdGen::with_launch(format!("{}s", crate::ids::to_base36(now.max(0) as u64)));
         let active_windows: Vec<(WindowId, ProfileId)> = self
             .window_order
@@ -1096,9 +1089,10 @@ impl BrowserState {
             }
         }
         tx.window_restore = Some(WindowRestore::Session);
-        tx.settle_pins_at_load(&empty);
+        tx.settle_pins_at_load(&BrowserState::default());
         match tx.s.settings.on_launch() {
             OnLaunch::KeepTabsUnloaded => tx.show_fresh_tabs_at_load(),
+            OnLaunch::KeepWindowsAndTabs if leave_tabs_unloaded => tx.show_fresh_tabs_at_load(),
             OnLaunch::KeepWindowsAndTabs | OnLaunch::StartFresh => tx.activate_shown_at_load(),
         }
         self.refresh_frozen_count();

@@ -6,19 +6,18 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use state::actions::Action;
-use state::ids::IdGen;
+use state::actions::{Action, NewTab};
 use state::model::TabPin;
-use state::persistence::session::{LoadOptions, SessionData};
 use state::settings::SettingsPatch;
 use state::sync_api::{FolderRecreateResult, PhraseProblem, RemoteTab, SyncState};
 use state::sync_engine::sync_core::{SyncKeys, vault as core_vault};
 use state::windows::WindowKind;
-use state::{BrowserState, BrowserStore, ProfileId, TabId, WindowId};
+use state::{BrowserStore, ProfileId, TabId, WindowId};
 use tempfile::{TempDir, tempdir};
 
 use super::adapters::DeviceDetails;
 use super::keys::{FileKeyStore, KeyStore};
+use super::rebase_tests::{cycles, fresh_state, store_of};
 use super::store::{Durable, RealFs};
 use super::vault::{PlainFolders, Ubiquity, Vault};
 use super::vault_parallel::NextStep;
@@ -41,11 +40,7 @@ pub(super) fn pstr(p: &Path) -> String {
 }
 
 pub(super) fn fresh_store(launch: &str) -> Arc<BrowserStore> {
-    let s = BrowserState::from_session(
-        SessionData::fresh(LoadOptions::default()),
-        1_795_000_000_000,
-    );
-    Arc::new(BrowserStore::in_memory(s, IdGen::with_launch(launch)))
+    store_of(fresh_state(), launch)
 }
 
 pub(super) fn engine_on(
@@ -120,6 +115,28 @@ fn vault_at(folder: &Path, seed: u8) -> (Arc<SyncKeys>, Vault) {
         keys.clone(),
         Vault::new(folder, keys, Arc::new(PlainFolders)),
     )
+}
+
+pub(super) fn edit(m: &Mac, action: Action) {
+    let before = m.store.snapshot();
+    m.store.dispatch(action).unwrap();
+    m.engine.note_pin_choices(&before, &m.store.snapshot());
+}
+
+pub(super) fn open_page(m: &Mac, window: &WindowId, url: &str) -> TabId {
+    let tab = NewTab {
+        url: Some(url.into()),
+        ..NewTab::default()
+    };
+    let window = window.clone();
+    let made = m.store.dispatch(Action::NewTab { window, tab }).unwrap();
+    made.tab.unwrap()
+}
+
+pub(super) fn settle(macs: &[&Mac]) {
+    for _ in 0..6 {
+        cycle(macs);
+    }
 }
 
 fn add_tab(m: &Mac, url: &str) -> TabId {
@@ -237,9 +254,7 @@ impl Mac {
         path
     }
     pub(super) fn cycles(&self, n: usize) {
-        for _ in 0..n {
-            self.engine.run_cycle_now(false, false);
-        }
+        cycles(&self.engine, n);
     }
     fn state(&self) -> SyncState {
         self.engine.published().status.state

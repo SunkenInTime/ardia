@@ -128,6 +128,15 @@ class HandOffTests(unittest.TestCase):
     def test_a_reply_in_fragments_within_the_deadline_opens_the_link(self):
         self.run_case('fragments')
 
+    def test_only_a_first_reply_before_the_deadline_allows_a_second_link(self):
+        self.run_case('second-link-deadline')
+
+    def test_a_write_resuming_at_the_deadline_only_keeps_an_unsent_request_on_a_live_socket(self):
+        self.run_case('resumed-write')
+
+    def test_a_socket_appearing_at_the_grace_deadline_takes_the_request_once(self):
+        self.run_case('grace-boundary')
+
     def test_a_socket_that_appears_while_the_app_starts_is_waited_for(self):
         self.run_case('late')
 

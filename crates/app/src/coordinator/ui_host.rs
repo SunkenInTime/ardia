@@ -1291,6 +1291,10 @@ impl UiHost for AppCoordinator {
         self.tab_switch_ticket_for(window_id, tab_id)
     }
 
+    fn finish_pin_switch(&self, window_id: &WindowId) {
+        AppCoordinator::finish_pin_switch(self, window_id);
+    }
+
     fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, ticket: u64) {
         let window_id = window_id.clone();
         let tab_id = tab_id.clone();

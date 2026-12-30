@@ -181,7 +181,8 @@ impl Rows {
                     (None, Some(was)) => delta.removed.push(&was.url),
                     (Some(row), Some(was))
                         if row.url == was.url
-                            || with_root_slash(&row.url) == with_root_slash(&was.url) =>
+                            || same_entry(&row.url, &was.url)
+                                && with_root_slash(&row.url) == with_root_slash(&was.url) =>
                     {
                         if row != was {
                             delta.changed.push(row);
@@ -505,5 +506,22 @@ mod tests {
         assert_eq!(changed[64].url, "https://example.org/63");
         history.record_visit("https://example.org/64", "", None, 4);
         assert!(history.changed_since(&before).is_none());
+    }
+
+    #[test]
+    fn a_row_replaced_by_another_page_is_no_change_of_the_first() {
+        let list = |url: &str| {
+            let mut history = History::default();
+            history.record_visit(url, "", None, 1);
+            history
+        };
+        let pages = ["https://a.example?x=1", "https://a.example/?x=1"];
+        for (old, new) in [(0, 1), (1, 0)] {
+            let (old, new) = (list(pages[old]), list(pages[new]));
+            assert!(old.get(&new.entries().next().unwrap().url).is_none());
+            assert!(new.changed_since(&old).is_none());
+        }
+        let (bare, slash) = (list("https://a.example"), list("https://a.example/"));
+        assert_eq!(slash.changed_since(&bare).unwrap().changed.len(), 1);
     }
 }

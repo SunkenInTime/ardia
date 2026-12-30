@@ -4,6 +4,7 @@ use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 use serde_json::Value;
+use state::settings::SettingsEdits;
 use theme::theme_file::{self, ThemeRoles};
 use ui::host_data::HostTopics;
 
@@ -111,6 +112,7 @@ pub struct ConfigTheme {
     cli_dir: Option<PathBuf>,
     hooks_dirs: Vec<PathBuf>,
     on_change: Box<dyn Fn() + Send + Sync>,
+    store: Weak<state::BrowserStore>,
     shown: Mutex<Shown>,
     reconciling: Mutex<()>,
     watch: Mutex<Watch>,
@@ -129,9 +131,10 @@ pub struct ConfigTheme {
 
 type FolderHook = Arc<dyn Fn() + Send + Sync>;
 
-type SettingsHook = Arc<dyn Fn(&serde_json::Map<String, Value>) -> Vec<String> + Send + Sync>;
+type SettingsHook =
+    Arc<dyn Fn(&serde_json::Map<String, Value>, SettingsEdits) -> Vec<String> + Send + Sync>;
 
-type WidthHook = Arc<dyn Fn(f32) + Send + Sync>;
+type WidthHook = Arc<dyn Fn(f32, SettingsEdits) + Send + Sync>;
 
 type ProblemsHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
@@ -142,6 +145,7 @@ impl ConfigTheme {
             cli_dir: None,
             hooks_dirs: Vec::new(),
             on_change: Box::new(on_change),
+            store: Weak::new(),
             shown: Mutex::new(Shown::default()),
             reconciling: Mutex::new(()),
             watch: Mutex::new(Watch::default()),
@@ -189,22 +193,26 @@ impl ConfigTheme {
         &self,
         hook: impl Fn(&serde_json::Map<String, Value>) -> Vec<String> + Send + Sync + 'static,
     ) {
-        *self.settings_hook.lock() = Some(Arc::new(hook));
+        *self.settings_hook.lock() = Some(Arc::new(move |doc, _| hook(doc)));
     }
 
-    fn read_settings(&self, doc: &serde_json::Map<String, Value>) -> Vec<String> {
+    fn read_settings(
+        &self,
+        doc: &serde_json::Map<String, Value>,
+        since: SettingsEdits,
+    ) -> Vec<String> {
         let hook = self.settings_hook.lock().clone();
-        hook.map(|hook| hook(doc)).unwrap_or_default()
+        hook.map(|hook| hook(doc, since)).unwrap_or_default()
     }
 
     pub fn on_sidebar_width(&self, hook: impl Fn(f32) + Send + Sync + 'static) {
-        *self.width_hook.lock() = Some(Arc::new(hook));
+        *self.width_hook.lock() = Some(Arc::new(move |width, _| hook(width)));
     }
 
-    fn tell_sidebar_width(&self, width: f32) {
+    fn tell_sidebar_width(&self, width: f32, since: SettingsEdits) {
         let hook = self.width_hook.lock().clone();
         if let Some(hook) = hook {
-            hook(width);
+            hook(width, since);
         }
     }
 
@@ -335,6 +343,11 @@ impl ConfigTheme {
         }
         let mut problems = Vec::new();
         let mut settings = None;
+        let since = self
+            .store
+            .upgrade()
+            .map(|store| store.snapshot().settings_edits.clone())
+            .unwrap_or_default();
         let named = self.named(&mut problems, &mut settings);
         if self.stopped() {
             return false;
@@ -342,7 +355,7 @@ impl ConfigTheme {
         #[cfg(test)]
         self.at_step(watching::Step::ConfigRead);
         if let Some(doc) = &settings {
-            problems.extend(self.read_settings(doc));
+            problems.extend(self.read_settings(doc, since.clone()));
         }
         let ((name, dir), mut last_good) = {
             let mut shown = self.shown.lock();
@@ -400,7 +413,7 @@ impl ConfigTheme {
             (restyled || relooked, next_sidebar_width)
         };
         if let Some(width) = next_sidebar_width {
-            self.tell_sidebar_width(width);
+            self.tell_sidebar_width(width, since);
         }
         if changed {
             log::info!(
@@ -489,7 +502,7 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
         crate::plugins::folders::hooks_folders(&config_dir, coordinator.config.data_dir.as_deref())
             .filter(|_| !coordinator.config.scratch)
             .collect();
-    let theme = ConfigTheme::new(config_dir, move || {
+    let mut theme = ConfigTheme::new(config_dir, move || {
         if let Some(c) = signal.upgrade() {
             c.theme_stale();
             c.signal.emit(HostTopics::PLUGINS);
@@ -498,24 +511,25 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
     .with_command_line_dir(command_line_dir)
     .with_hooks_dirs(hooks_dirs)
     .with_data_dir(coordinator.config.data_dir.clone());
+    theme.store = Arc::downgrade(coordinator.store());
     let theme = Arc::new(theme);
     let sizer: Weak<AppCoordinator> = Arc::downgrade(coordinator);
-    theme.on_sidebar_width(move |width| {
+    *theme.width_hook.lock() = Some(Arc::new(move |width, since| {
         if let Some(c) = sizer.upgrade() {
             c.post(move |c| {
                 let width = f64::from(width.round());
                 if (c.store().snapshot().settings.sidebar_width - width).abs() >= 0.5 {
-                    let _ = c.dispatch_action(state::Action::UpdateSettings {
+                    let _ = c.dispatch_action(state::Action::ApplyConfigSettings {
                         patch: state::settings::SettingsPatch::new().set("sidebarWidth", width),
-                        from_sync: false,
+                        since,
                     });
                 }
             });
         }
-    });
+    }));
     let reader: Weak<AppCoordinator> = Arc::downgrade(coordinator);
     let last_read_settings: Mutex<Option<Option<Value>>> = Mutex::new(None);
-    theme.on_settings(move |doc| {
+    *theme.settings_hook.lock() = Some(Arc::new(move |doc, since| {
         let Some(c) = reader.upgrade() else {
             return Vec::new();
         };
@@ -540,10 +554,10 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
         }
         if file_changed {
             let values = read.values;
-            c.post(move |c| c.apply_config_settings(&values));
+            c.post(move |c| c.apply_config_settings(&values, since));
         }
         read.problems
-    });
+    }));
     let noticer: Weak<AppCoordinator> = Arc::downgrade(coordinator);
     theme.on_folder_changed(move || {
         if let Some(c) = noticer.upgrade() {
@@ -619,9 +633,14 @@ mod tests {
         let file = cli.join("themes/custom.json");
         let border = json!(["#00000000", "#00000000"]);
         let colors = json!({"tabSelectedBorder": border});
-        let doc = json!({"dark": colors, "light": colors});
+        let (width, widths) = std::sync::mpsc::channel();
+        theme.on_sidebar_width(move |value| width.send(value).unwrap());
+        let doc = json!({"dark": colors, "light": colors, "metrics":{"sidebarWidth":240}});
         std::fs::write(&file, doc.to_string()).unwrap();
         assert!(theme.reconcile());
+        assert_eq!(widths.try_recv().unwrap(), 240.0);
+        assert!(!theme.reconcile());
+        assert!(widths.try_recv().is_err());
         for dark in [true, false] {
             let roles = theme_file::base_roles(dark);
             assert!(roles.tab_selected_border.iter().all(|color| color.a == 0.0));
@@ -758,3 +777,6 @@ mod tests {
         assert!(retired.contains("null"));
     }
 }
+
+#[cfg(test)]
+mod reload_tests;

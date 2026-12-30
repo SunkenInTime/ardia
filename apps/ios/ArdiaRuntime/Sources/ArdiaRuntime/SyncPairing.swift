@@ -15,6 +15,7 @@ nonisolated public struct SyncPairing: Codable, Hashable, Sendable {
   public var chainSeen: Bool
   public var ghosts: [String]
   public var expoSeen: String?
+  var needsExpoCleanup: Bool?
 
   public init(
     deviceId: String, deviceName: String, folderBookmark: Data, folderName: String, folderIdentity: String, folderSubfolder: String? = nil,

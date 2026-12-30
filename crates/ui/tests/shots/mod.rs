@@ -373,6 +373,7 @@ pub fn main() {
             "late-engine-reply",
             command_bar::film_a_late_engine_reply_under_a_title_match,
         ),
+        ("find-after-escape", command_bar::film_find_after_escape),
         ("plugin-tab-faces", plugin_tabs::shoot_plugin_tab_faces),
         (
             "plugin-sidebar-footer",

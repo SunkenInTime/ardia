@@ -108,13 +108,12 @@ inline constexpr char kThemeScript[] = R"JS((() => {
   const THEME_IDLE_WAIT_MS = 1000;
   const whenIdle = (fn) =>
     typeof idleCallback === "function" ? apply(idleCallback, window, [fn, { timeout: THEME_IDLE_WAIT_MS }]) : fn();
-  const backgroundOf = (el) => el && parse(getComputedStyle(el).backgroundColor);
-  const pageBackground = () => {
+  const pageBackground = (styleOf) => {
     for (const el of [document.body, document.documentElement]) {
-      const c = backgroundOf(el);
+      const c = parse(styleOf(el).backgroundColor);
       if (c && c.a > 0) return c;
     }
-    const dark = /dark/.test(getComputedStyle(document.documentElement).colorScheme) && matchMedia("(prefers-color-scheme: dark)").matches;
+    const dark = /dark/.test(styleOf(document.documentElement).colorScheme) && matchMedia("(prefers-color-scheme: dark)").matches;
     return dark ? { r: 18, g: 18, b: 18, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
   };
   const blend = (c, under) =>
@@ -143,75 +142,76 @@ inline constexpr char kThemeScript[] = R"JS((() => {
     "object-position",
   ]);
   const bandWidth = () => (document.documentElement && document.documentElement.clientWidth) || innerWidth;
-  const isBand = (el, width) => {
-    const box = el.getBoundingClientRect();
-    return (
-      box.height * (window.devicePixelRatio || 1) >= BAND_MIN_DEVICE_HEIGHT &&
-      box.width >= width / 3 &&
-      (box.left <= BAND_EDGE_SLOP || box.right >= width - BAND_EDGE_SLOP)
-    );
-  };
-  const isPinned = (el) => {
+  const isBand = (box, width) =>
+    box.height * (window.devicePixelRatio || 1) >= BAND_MIN_DEVICE_HEIGHT &&
+    box.width >= width / 3 &&
+    (box.left <= BAND_EDGE_SLOP || box.right >= width - BAND_EDGE_SLOP);
+  const isPinned = (el, styleOf) => {
     for (let node = el; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
-      const position = getComputedStyle(node).position;
+      const position = styleOf(node).position;
       if (position === "fixed" || position === "sticky") return true;
     }
     return false;
   };
-  const hasZeroOpacityAncestor = (el) => {
+  const shownOpacity = (el, opacity, styleOf) => {
     for (let node = el.parentElement; node; node = node.parentElement) {
-      if (+getComputedStyle(node).opacity === 0) return true;
+      opacity *= +styleOf(node).opacity;
+      if (opacity === 0) return 0;
     }
-    return false;
+    return opacity;
   };
   let nonBandScrollers = new WeakMap();
   let bandScrollers = new WeakSet();
   let sampledBandElements = new Set();
-  const boxOf = (el) => {
-    const { left, top, width, height } = el.getBoundingClientRect();
-    return [left, top, width, height].map((n) => Math.round(n)).join(" ");
+  const boxOf = ({ left, top, width, height }) => [left, top, width, height].map((n) => Math.round(n)).join(" ");
+  const oncePerElement = (read) => {
+    const values = new Map();
+    return (el) => {
+      if (!values.has(el)) values.set(el, read(el));
+      return values.get(el);
+    };
   };
-  const bandAt = (x, width, page, pinnedOnly, sampled) => {
+  const rootPicture = (styleOf) => {
+    for (const root of [document.body, document.documentElement]) {
+      const style = styleOf(root);
+      if (parse(style.backgroundColor)?.a > 0) break;
+      if (style.backgroundImage && style.backgroundImage !== "none") {
+        return [style.backgroundImage, style.backgroundPosition, style.backgroundSize, boxOf(root.getBoundingClientRect()), innerHeight].join("|");
+      }
+    }
+    return "";
+  };
+  const bandAt = (x, band) => {
+    const { page, pinnedOnly, sampled, styleOf, layerOf } = band;
     const layers = [];
     let translucentPinned = false;
     let underPicture = "";
     for (const el of document.elementsFromPoint(x, BAND_PROBE_Y)) {
       if (el === document.body || el === document.documentElement) {
-        for (const root of layers.length ? [] : [document.body, document.documentElement]) {
-          const rs = getComputedStyle(root);
-          const rc = parse(rs.backgroundColor);
-          if (rc && rc.a > 0) break;
-          if (rs.backgroundImage && rs.backgroundImage !== "none") {
-            underPicture = [rs.backgroundImage, rs.backgroundPosition, rs.backgroundSize, boxOf(root), innerHeight].join("|");
-            break;
-          }
+        if (!layers.length) {
+          band.rootPicture ??= rootPicture(styleOf);
+          underPicture = band.rootPicture;
         }
         break;
       }
-      if (!isBand(el, width)) continue;
-      const cs = getComputedStyle(el);
-      const opacity = +cs.opacity;
-      if (cs.visibility === "hidden" || cs.visibility === "collapse" || opacity === 0 || hasZeroOpacityAncestor(el)) continue;
-      const replaced = PICTURE_ELEMENTS.has(el.localName);
-      const c = replaced ? null : parse(cs.backgroundColor);
-      const painted = !!c && c.a > 0;
-      const picture = !painted && (replaced || (!!cs.backgroundImage && cs.backgroundImage !== "none"));
-      if (!painted && !picture) continue;
-      if (picture) {
-        if (!layers.length) {
+      const layer = layerOf(el);
+      if (!layer) continue;
+      if (layer.picture) {
+        if (!layers.length && layer.pictureKey === undefined) {
+          const { replaced, cs, box } = layer;
           const source = (replaced && (el.currentSrc || el.src)) || (cs.backgroundImage !== "none" && cs.backgroundImage) || el.localName;
-          underPicture = [source, cs.backgroundPosition, cs.backgroundSize, cs.objectPosition, cs.objectFit, boxOf(el), String(cs.backgroundAttachment).includes("fixed") ? `${innerWidth} ${innerHeight}` : ""].join("|");
+          layer.pictureKey = [source, cs.backgroundPosition, cs.backgroundSize, cs.objectPosition, cs.objectFit, boxOf(box), layer.shown, String(cs.backgroundAttachment).includes("fixed") ? `${innerWidth} ${innerHeight}` : ""].join("|");
         }
+        if (!layers.length) underPicture = layer.pictureKey;
         sampled.add(el);
         break;
       }
-      const a = c.a * (opacity >= 0 && opacity < 1 ? opacity : 1);
-      const pinned = !layers.length && (pinnedOnly || a < 1) && isPinned(el);
+      const pinned = !layers.length && (pinnedOnly || layer.a < 1) && (layer.pinned ??= isPinned(el, styleOf));
       if (pinnedOnly && !layers.length && !pinned) break;
-      if (pinned && a < 1) translucentPinned = true;
+      if (pinned && layer.a < 1) translucentPinned = true;
       sampled.add(el);
-      layers.push({ r: c.r, g: c.g, b: c.b, a });
-      if (a >= 1) break;
+      layers.push(layer);
+      if (layer.a >= 1) break;
     }
     let color = page;
     for (let i = layers.length - 1; i >= 0; i--) color = blend(layers[i], color);
@@ -219,17 +219,33 @@ inline constexpr char kThemeScript[] = R"JS((() => {
   };
   const bandColor = () => {
     const width = bandWidth();
-    const page = pageBackground();
+    const styleOf = oncePerElement((el) => getComputedStyle(el));
+    const page = pageBackground(styleOf);
     const scrolled = window.scrollY > 0;
+    const layerOf = oncePerElement((el) => {
+      const box = el.getBoundingClientRect();
+      if (!isBand(box, width)) return null;
+      const cs = styleOf(el);
+      const opacity = +cs.opacity;
+      if (cs.visibility === "hidden" || cs.visibility === "collapse" || opacity === 0) return null;
+      const shown = shownOpacity(el, opacity, styleOf);
+      if (shown === 0) return null;
+      const replaced = PICTURE_ELEMENTS.has(el.localName);
+      const c = replaced ? null : parse(cs.backgroundColor);
+      if (c && c.a > 0) return { r: c.r, g: c.g, b: c.b, a: c.a * (opacity >= 0 && opacity < 1 ? opacity : 1) };
+      if (!replaced && (!cs.backgroundImage || cs.backgroundImage === "none")) return null;
+      return { picture: true, replaced, cs, box, shown };
+    });
     const xs = [0, width / 4, width / 2, (3 * width) / 4];
     const votes = new Map();
     const sampled = new Set();
+    const band = { page, pinnedOnly: scrolled, sampled, styleOf, layerOf };
     let winner = null;
     let most = 0;
     let translucentPinned = false;
     const pictures = [];
     for (const x of xs) {
-      const sample = bandAt(x, width, page, scrolled, sampled);
+      const sample = bandAt(x, band);
       if (sample.translucentPinned) translucentPinned = true;
       if (sample.picture) pictures.push(sample.picture);
       const key = hex(sample.color);

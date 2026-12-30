@@ -62,6 +62,7 @@ pub struct BrowserState {
     pub closed: Arc<ClosedLists>,
     pub settings: Arc<Settings>,
     pub settings_meta: Arc<SettingsMeta>,
+    pub settings_edits: crate::settings::SettingsEdits,
     pub last_profile_id: Option<ProfileId>,
     pub downloads: Arc<DownloadList>,
     pub history: Arc<HistoryMap>,
@@ -221,7 +222,15 @@ impl BrowserState {
         Self::hydrate(data, now).0
     }
 
-    pub fn hydrate(mut data: SessionData, now: Millis) -> (BrowserState, usize) {
+    pub fn hydrate(data: SessionData, now: Millis) -> (BrowserState, usize) {
+        Self::hydrate_for_launch(data, now, false)
+    }
+
+    pub(crate) fn hydrate_for_launch(
+        mut data: SessionData,
+        now: Millis,
+        leave_tabs_unloaded: bool,
+    ) -> (BrowserState, usize) {
         let mut discarded = relisted::relist(&mut data, now);
         let mut profiles: ProfileMap = data
             .profiles
@@ -415,7 +424,7 @@ impl BrowserState {
             OnLaunch::KeepWindowsAndTabs | OnLaunch::KeepTabsUnloaded => state,
             OnLaunch::StartFresh => state.closed_for_launch(now),
         };
-        let mut state = state.settled_at_load(now);
+        let mut state = state.settled_at_load(now, leave_tabs_unloaded);
         crate::closed::settle_closed_tabs(&mut state, &saved);
         (state, discarded)
     }
@@ -611,15 +620,7 @@ impl BrowserState {
         };
         self.active_tab(found.window_id.as_str())
             .is_some_and(|active| active.id == found.id)
-            && found.url.is_empty()
-            && found.pin.is_none()
-            && found.live.navigation.is_none()
-            && !found.live.loading
-            && !found.live.can_go_back
-            && !found.live.can_go_forward
-            && !found.live.peek
-            && self.split_of(tab).is_none()
-            && self.still_where_it_opened(tab)
+            && self.untouched_blank_tab(found)
     }
 
     pub fn fresh_tab_returns_to(&self, tab: &str, previous: &str) -> bool {
@@ -884,12 +885,7 @@ impl BrowserState {
     }
 
     pub fn last_active_profile(&self) -> ProfileId {
-        if let Some(main) = self
-            .focus_order
-            .iter()
-            .filter_map(|id| self.windows.get(id))
-            .find(|w| w.kind == WindowKind::Main && self.profiles.contains_key(&w.profile_id))
-        {
+        if let Some(main) = self.last_active_main_window() {
             return main.profile_id.clone();
         }
         if let Some(last) = self

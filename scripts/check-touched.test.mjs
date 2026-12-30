@@ -213,6 +213,43 @@ test("an old copy refuses to run by itself, outside CI", () => {
   assert.equal(run(tree).status, 0);
 });
 
+test("an old copy still refuses when SDKROOT or DEVELOPER_DIR names a missing path, without passing them to git", () => {
+  const { old } = fixtureWithNewerChecksOnMain();
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  const guardBin = join(root, "guard-git-bin");
+  const leaked = join(root, "guard-git-leaked");
+  rmSync(leaked, { force: true });
+  mkdirSync(guardBin, { recursive: true });
+  writeFileSync(
+    join(guardBin, "git"),
+    [
+      "#!/bin/sh",
+      'if [ -n "${SDKROOT:-}" ] || [ -n "${DEVELOPER_DIR:-}" ] || [ -n "${TOOLCHAINS:-}" ]; then',
+      `  printf '%s\\n' "$*" >> ${JSON.stringify(leaked)}`,
+      '  echo "git received Apple SDK env" >&2',
+      "  exit 64",
+      "fi",
+      "unset SDKROOT DEVELOPER_DIR TOOLCHAINS",
+      `exec ${JSON.stringify(realGit)} "$@"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(join(guardBin, "git"), 0o755);
+  const refused = spawnSync(join(old, "scripts/check.sh"), ["--print-touched"], {
+    cwd: old,
+    encoding: "utf8",
+    env: quietEnv({
+      PATH: `${guardBin}:${process.env.PATH}`,
+      SDKROOT: "/sdk/MacOSX.sdk",
+      DEVELOPER_DIR: "/no/such/Developer",
+      TOOLCHAINS: "com.example.missing",
+    }),
+  });
+  assert.equal(existsSync(leaked), false, "git must never receive SDKROOT, DEVELOPER_DIR, or TOOLCHAINS");
+  assert.equal(refused.status, 65, refused.stderr);
+  assert.match(refused.stderr, /scripts\/check\.sh: this is an old copy; origin\/main has a newer one/);
+});
+
 test("an old copy is still recognised when a merge took another branch's version of the script", () => {
   const fixture = rustFixture();
   const { base, tree } = fixture;

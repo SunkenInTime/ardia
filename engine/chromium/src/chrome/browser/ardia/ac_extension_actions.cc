@@ -2,11 +2,15 @@
 
 #include "chrome/browser/ardia/ac_engine.h"
 
+#include <algorithm>
+#include <deque>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include "base/base64.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -23,9 +27,53 @@
 #include "extensions/browser/extension_registry_observer.h"
 #include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/extension.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkPixelRef.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
 
 namespace ardia {
 namespace {
+
+class ActionIcons : public ProfileState {
+ public:
+  using ProfileState::ProfileState;
+
+  std::string Encode(const SkBitmap& bitmap) {
+    constexpr int kMaxSide = 128;
+    constexpr size_t kMaxIcons = 32;
+    const bool cacheable = bitmap.pixelRef() && bitmap.isImmutable() &&
+                           bitmap.pixelRef()->height() <= kMaxSide &&
+                           bitmap.rowBytes() <= 4 * kMaxSide;
+    if (cacheable) {
+      for (const auto& [saved, url] : icons_) {
+        if (saved.pixelRef() == bitmap.pixelRef() &&
+            saved.getPixels() == bitmap.getPixels() &&
+            saved.rowBytes() == bitmap.rowBytes() &&
+            saved.info() == bitmap.info()) {
+          return url;
+        }
+      }
+    }
+    auto png = gfx::PNGCodec::EncodeBGRASkBitmap(bitmap, false);
+    if (!png) {
+      return {};
+    }
+    std::string url = "data:image/png;base64," + base::Base64Encode(*png);
+    if (cacheable) {
+      if (icons_.size() == kMaxIcons) {
+        icons_.pop_back();
+      }
+      icons_.emplace_front(bitmap, url);
+    }
+    return url;
+  }
+
+ private:
+  std::deque<std::pair<SkBitmap, std::string>> icons_;
+};
 
 class ActionWatch : public ProfileState,
                     public extensions::ExtensionActionDispatcher::Observer,
@@ -55,10 +103,7 @@ class ActionWatch : public ProfileState,
 
  private:
   void Release() override {
-    if (dispatcher_) {
-      dispatcher_->RemoveObserver(this);
-      dispatcher_ = nullptr;
-    }
+    OnShuttingDown();
     if (side_panels_) {
       side_panels_->RemoveObserver(this);
       side_panels_ = nullptr;
@@ -72,15 +117,35 @@ class ActionWatch : public ProfileState,
 
   void OnExtensionActionUpdated(
       extensions::ExtensionAction* extension_action,
-      content::WebContents* web_contents,
-      content::BrowserContext* browser_context) override {
+      content::WebContents*,
+      content::BrowserContext*) override {
     if (!extension_action) {
       return;
     }
-    Changed(extension_action->extension_id(), "action");
+    pending_actions_.insert(extension_action->extension_id());
+    if (!action_timer_.IsRunning()) {
+      const auto delay = std::max(base::TimeDelta(),
+                                  next_action_ - base::TimeTicks::Now());
+      action_timer_.Start(FROM_HERE, delay,
+                          base::BindOnce(&ActionWatch::EmitActions,
+                                         weak_factory_.GetWeakPtr()));
+    }
+  }
+
+  void EmitActions() {
+    next_action_ = base::TimeTicks::Now() + base::Milliseconds(50);
+    auto weak = weak_factory_.GetWeakPtr();
+    for (const auto& id : std::exchange(pending_actions_, {})) {
+      if (!weak) {
+        return;
+      }
+      Emit(id, "action");
+    }
   }
 
   void OnShuttingDown() override {
+    action_timer_.Stop();
+    pending_actions_.clear();
     if (dispatcher_) {
       dispatcher_->RemoveObserver(this);
       dispatcher_ = nullptr;
@@ -193,6 +258,9 @@ class ActionWatch : public ProfileState,
                 base::DictValue().Set("id", extension_id).Set("kind", kind));
   }
 
+  base::OneShotTimer action_timer_;
+  base::TimeTicks next_action_;
+  std::set<extensions::ExtensionId> pending_actions_;
   base::OneShotTimer registry_timer_;
   std::map<extensions::ExtensionId, std::string> pending_changes_;
   raw_ptr<extensions::ExtensionActionDispatcher> dispatcher_;
@@ -205,6 +273,21 @@ class ActionWatch : public ProfileState,
   base::WeakPtrFactory<ActionWatch> weak_factory_{this};
 };
 
+}
+
+std::string ExtensionActionIcon(content::BrowserContext* context,
+                                extensions::ExtensionAction* action,
+                                int tab_id) {
+  gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
+  if (icon.IsEmpty()) {
+    icon = action->GetDeclarativeIcon(tab_id);
+  }
+  if (icon.IsEmpty()) {
+    return {};
+  }
+  const auto& rep = icon.ToImageSkia()->GetRepresentation(2.0f);
+  return StateFor<ActionIcons>(Profile::FromBrowserContext(context))
+      .Encode(rep.GetBitmap());
 }
 
 void WatchExtensionActions(Profile* profile) {

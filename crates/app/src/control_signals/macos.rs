@@ -14,13 +14,9 @@ unsafe extern "C" {
 const HID_SYSTEM_STATE: i32 = 1;
 const ANY_INPUT: u32 = u32::MAX;
 
-pub fn seconds_since_input() -> f64 {
+pub fn seconds_since_input() -> Option<f64> {
     let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, ANY_INPUT) };
-    if seconds.is_finite() {
-        seconds.max(0.0)
-    } else {
-        0.0
-    }
+    seconds.is_finite().then_some(seconds.max(0.0))
 }
 
 #[link(name = "AppKit", kind = "framework")]
@@ -48,7 +44,7 @@ fn add_observer(center: &AnyObject, name: &str, run: impl Fn() + 'static) {
     ));
 }
 
-pub fn observe() {
+pub fn observe(_: &gpui::App) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| unsafe {
         crate::control_signals::note_app_active(app_active());

@@ -14,7 +14,7 @@ import type { State } from "../src/browse/state/state.ts";
 import { create, mustClose } from "../src/browse/state/temptabs.ts";
 import { FakeBrowser, stateWith } from "./m3/core-helpers.ts";
 import { PROGRAM } from "./m3/daemon-helpers.ts";
-import { type Conn, RawPeer } from "./m3/rawpeer.ts";
+import { type Conn, RawPeer, until } from "./m3/rawpeer.ts";
 import { browserPath, type Place, Rig } from "./old-calls/rig.ts";
 
 setDefaultTimeout(60_000);
@@ -138,6 +138,7 @@ describe("a tab whose page doesn't load is closed again", () => {
 
 test("a tab the browser was never asked for isn't created after an interruption", async () => {
   const peer = await new RawPeer((message, conn) => {
+    if (message["method"] === "Test.after") conn.send({ id: message["id"], result: {} });
     if (message["method"] === "Target.createTarget") conn.send({ id: message["id"], result: { targetId: "LATE" } });
   }).start();
   const browser = new Browser({ ws: peer.url }, () => {});
@@ -148,14 +149,14 @@ test("a tab the browser was never asked for isn't created after an interruption"
     state.browser = browser;
     const stop = new AbortController();
     const running = withSignal(stop.signal, () => newTab(ctxOf(state, "a11y"), null));
-    await Bun.sleep(20);
+    await until(() => peer.methods("Test.never").length === MAX_IN_FLIGHT);
     stop.abort();
     await expect(running).rejects.toBeInstanceOf(Cancelled);
-    const blocked = peer.messages.filter((message) => message["method"] === "Test.never");
+    const blocked = peer.methods("Test.never");
     expect(blocked.length).toBe(MAX_IN_FLIGHT);
     for (const message of blocked) peer.conns[0]?.send({ id: message["id"], result: {} });
     await Promise.all(busy);
-    await browser.send("Test.after", {}, { timeout: 0.2 }).catch(() => undefined);
+    await browser.send("Test.after");
     expect(peer.methods("Test.after").length).toBe(1);
     expect(peer.methods("Target.createTarget")).toEqual([]);
     expect(state.mustClose.size).toBe(0);
@@ -213,6 +214,7 @@ describe("a tab the browser makes after its request ran out of time", () => {
   async function ranOut(): Promise<void> {
     await expect(newTab(ctxOf(state, "window"), null)).rejects.toMatchObject({ code: "outcome_unknown" });
     expect(browser.awaitsLate).toBe(true);
+    await until(() => answer !== null);
   }
 
   test("is closed when the command was interrupted", async () => {
@@ -247,6 +249,7 @@ describe("a tab the browser makes after its request ran out of time", () => {
       state.registry.reserveTemporary = () => "SLOTAB";
       state.registry.dropTemporary = (_, slot) => void given.push(slot);
       await expect(create(state, [])).rejects.toMatchObject({ code: "outcome_unknown" });
+      await until(() => answer !== null);
       expect(given).toEqual([]);
       answer?.(reply);
       await until(() => !browser.awaitsLate);
@@ -263,6 +266,7 @@ describe("a tab the browser makes after its request ran out of time", () => {
 
   test("is closed when it was a temporary tab", async () => {
     await expect(create(state, [])).rejects.toMatchObject({ code: "outcome_unknown" });
+    await until(() => answer !== null);
     answer?.({ result: { targetId: "LATE" } });
     await until(() => closed().length > 0 && state.mustClose.size === 0);
     expect(closed()).toEqual([{ targetId: "LATE" }]);
@@ -285,7 +289,7 @@ describe("a tab the browser makes after its request ran out of time", () => {
   test("nothing waits for it forever", async () => {
     lateAnswers.waitSeconds = 0.05;
     await expect(newTab(ctxOf(state, "window"), null)).rejects.toMatchObject({ code: "outcome_unknown" });
-    await until(() => !browser.awaitsLate);
+    await until(() => !browser.awaitsLate && answer !== null);
     answer?.({ result: { targetId: "LATE" } });
     await browser.send("Test.after");
     expect(state.mustClose.size).toBe(0);

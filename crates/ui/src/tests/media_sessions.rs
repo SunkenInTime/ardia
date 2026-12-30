@@ -113,7 +113,7 @@ const ART_TILE: f32 = 28.0;
 fn painted_at(browser: &Browser, cx: &mut TestAppContext, bounds: Bounds<Pixels>) -> bool {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let at = bounds.center().scale(scale);
         window
@@ -690,7 +690,7 @@ fn art_side_in(
 ) -> Option<f32> {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let area = area.scale(scale);
         window
@@ -836,7 +836,7 @@ fn in_glass_the_chip_is_its_own_round_glass(cx: &mut TestAppContext) {
     let chip = browser.drawn(cx, "sidebar-player-chip-0");
     let rounds = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         window
             .rendered_scene()

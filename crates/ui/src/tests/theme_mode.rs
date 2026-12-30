@@ -242,7 +242,7 @@ fn painted_text_colors(
     let _ = crate::primitives::fade_label::take_painted_labels();
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     crate::primitives::fade_label::take_painted_labels()
         .into_iter()
@@ -486,7 +486,7 @@ fn incognito_light_visual_effect_popovers_use_dark_appearance(cx: &mut TestAppCo
     visual.set_composites_visual_effects(true);
     cx.in_window(handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     handle.with_view(cx, |view, window, cx| {
         view.handle(
@@ -500,7 +500,7 @@ fn incognito_light_visual_effect_popovers_use_dark_appearance(cx: &mut TestAppCo
         cx.run_until_parked();
         cx.in_window(handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     let (dark, surface_dark, regions) = handle
@@ -571,7 +571,7 @@ fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_wi
     cx.run_until_parked();
     cx.in_window(handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     let (dark, surface_dark, text, backdrop_appearance, search_text) =
         handle.read_view(cx, |view, app| {
@@ -681,7 +681,7 @@ fn settings_and_people_inputs_restyle_when_appearance_changes(cx: &mut TestAppCo
     let read_colors = |cx: &mut TestAppContext| {
         cx.in_window(handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         handle.read_view(cx, |view, app| {
             (

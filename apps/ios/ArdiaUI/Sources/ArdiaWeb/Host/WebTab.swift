@@ -65,7 +65,7 @@ public final class WebTab: NSObject {
   private(set) var lastCommittedURL: URL?
   public var pageURL: URL? {
     if historyRepair != nil { return state.url }
-    return stoppedLoad.isDropped ? webView?.backForwardList.currentItem?.url : webView?.url
+    return stoppedLoad.showsCommitted ? webView?.committedURL : webView?.url
   }
   var lastNavigationCommit: Task<Void, Never>?
   private var restoring: Task<Void, Never>?
@@ -285,7 +285,6 @@ public final class WebTab: NSObject {
   private func showDroppedLoad() {
     loadEnded()
     loadingChanged(false)
-    urlChanged(pageURL)
   }
 
   private func loadEnded() {
@@ -299,7 +298,7 @@ public final class WebTab: NSObject {
   private func followWebView(_ webView: WKWebView) {
     loadingChanged(webView.isLoading)
     progressChanged(webView.estimatedProgress)
-    urlChanged(webView.url)
+    urlChanged(pageURL)
   }
 
   private func repairHistory(in webView: WKWebView, next: ((WKWebView) -> Void)? = nil, retries: Bool = true) {
@@ -354,7 +353,7 @@ public final class WebTab: NSObject {
   private func finishHistoryStep(_ navigation: WKNavigation?, in webView: WKWebView) {
     guard let step = historyStep, step.navigation === navigation else { return }
     historyStep = nil
-    guard webView.url == step.item.url, webView.backForwardList.currentItem !== step.item else { return }
+    guard webView.committedURL == step.item.url, webView.backForwardList.currentItem !== step.item else { return }
     afterHistoryRepair { [weak self] in self?.requested($0.go(to: step.item), traversalTarget: step.item.url) }
   }
 
@@ -854,7 +853,7 @@ public final class WebTab: NSObject {
     if loading, !state.isLoading { state.loadGeneration &+= 1 }
     state.isLoading = loading
     if !loading {
-      commitMoveInPlace()
+      urlChanged(pageURL)
       state.isRetrying = false
       endRefreshIfDue()
     }
@@ -871,9 +870,10 @@ public final class WebTab: NSObject {
   }
 
   private func commitMoveInPlace() {
-    guard historyRepair == nil, navigationCounter > 0, let webView, let url = pageURL, url != lastCommittedURL else { return }
+    guard historyRepair == nil, navigationCounter > 0, let webView, let url = stoppedLoad.isDropped ? pageURL : webView.url,
+      url != lastCommittedURL else { return }
     let entries = webView.backForwardList
-    let isCurrentEntry = !isProvisional && url != approvedTraversal && entries.currentItem?.url == url
+    let isCurrentEntry = !isProvisional && url != approvedTraversal && url == webView.committedURL && entries.currentItem?.url == url
     if !webView.isLoading || isCurrentEntry {
       saveMoveInPlace(to: url)
     } else if (entries.backList + entries.forwardList).contains(where: { $0.url == url }) {
@@ -898,7 +898,8 @@ public final class WebTab: NSObject {
     Task { [weak self, weak webView] in
       webView?.callAsyncJavaScript("return location.href", arguments: [:], in: nil, in: .defaultClient) { [weak self, weak webView] result in
         guard let self, let webView, self.webView === webView, self.committedGeneration == generation,
-          let address = try? result.get() as? String, address == url.absoluteString, url != self.lastCommittedURL else { return }
+          let address = try? result.get() as? String, address == url.absoluteString, url == webView.committedURL,
+          url != self.lastCommittedURL else { return }
         self.saveMoveInPlace(to: url)
         self.commitMoveInPlace()
       }
@@ -907,7 +908,7 @@ public final class WebTab: NSObject {
 
   private func securityChanged() {
     guard historyRepair == nil, let webView else { return }
-    updateSecurity(url: stoppedLoad.isDropped ? state.url : webView.url, hasOnlySecureContent: webView.hasOnlySecureContent)
+    updateSecurity(url: stoppedLoad.showsCommitted ? state.url : webView.url, hasOnlySecureContent: webView.hasOnlySecureContent)
   }
 
   func refreshPendingSecurity() {
@@ -1185,13 +1186,13 @@ extension WebTab: WKNavigationDelegate {
     lostStep.ended()
     isProvisional = false
     navigationCounter &+= 1
-    lastCommittedURL = webView.url
-    if stoppedLoad.settled() { followWebView(webView) }
+    lastCommittedURL = webView.committedURL
+    if stoppedLoad.committed() { followWebView(webView) }
     finishHistoryStep(navigation, in: webView)
     state.title = Self.title(of: webView)
     let transition = pendingTransition ?? .other
     pendingTransition = nil
-    recovery.pageCommitted(host: webView.url?.host())
+    recovery.pageCommitted(host: lastCommittedURL?.host())
     state.hasPainted = true
     probeScreen()
     #if DEBUG
@@ -1204,7 +1205,7 @@ extension WebTab: WKNavigationDelegate {
     pageChangedForFeatures()
     elementZapPageChanged()
     expandBar()
-    securityChanged()
+    urlChanged(pageURL)
     endRefreshIfDue()
     session?.pageCommitted(self)
     session?.commitNavigation(self, navigationId: navigationCounter, transition: transition)
@@ -1213,6 +1214,7 @@ extension WebTab: WKNavigationDelegate {
 
   public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard webView === self.webView else { return }
+    if stoppedLoad.finished(stillLoading: webView.isLoading) { loadingChanged(false) }
     recovery.loadFinished(at: ProcessInfo.processInfo.systemUptime)
     saveState()
     findPageApp()
@@ -1231,9 +1233,9 @@ extension WebTab: WKNavigationDelegate {
   private func failed(_ webView: WKWebView, _ error: any Error, provisional: Bool) {
     guard webView === self.webView else { return }
     let error = error as NSError
-    if provisional { stoppedLoad.settled() }
+    if provisional { stoppedLoad.settled() } else if stoppedLoad.finished(stillLoading: webView.isLoading) { loadingChanged(false) }
     loadEnded()
-    let failingURL = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? (provisional ? nil : webView.url)
+    let failingURL = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? (provisional ? nil : pageURL)
     let certificate = Self.leafCertificate(of: Self.trust(in: error.userInfo[NSURLErrorFailingURLPeerTrustErrorKey]))
     guard let failure = PageFailure.from(domain: error.domain, code: error.code, failingURL: failingURL, hasCertificate: certificate != nil) else { return }
     showFailure(failure, certificate: certificate)

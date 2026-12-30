@@ -429,6 +429,7 @@ a Windows build needs.
 | `chromium-windowless-page-screen-rects.patch` | applies (`mac,win`) | Mac and shared | Its `render_widget_host_impl.cc` half builds and stays inert until a host hides a page's widget; the `_mac.mm` half isn't compiled on Windows |
 | `chromium-mac-soft-navigation-time-origin.patch` | left out (`mac`) | Mac only | Its only change widens `soft_navigation_heuristics.cc`'s `#if BUILDFLAG(IS_FUCHSIA)` to the Mac (#4318), so on Windows it would only move the engine key |
 | `chromium-mac-mouse-move-cursor-check.patch` | left out (`mac`) | Mac only | Its only file, `content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm`, is the macOS page view and isn't compiled on Windows |
+| `chromium-mac-page-surface-size.patch` | left out (`mac`) | Mac only | The Cocoa render widget is absent from Windows |
 | `chromium-freeze-spares-live-connections.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-memory-saver-pinned-tabs.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
 | `chromium-embedder-discard-veto.patch` | applies | OS-neutral | `//ardia/win`'s `kept_pages.cc` sets `g_ardia_keeps_page` and `g_ardia_memory_saver_keeps_page` (`AskBeforeDiscards`), so Memory Saver's timer, urgent discards and the app's `sleepIfHidden` spare a page the app keeps (#3860), and Memory Saver's timer asks again within 10 minutes until it is no longer kept (#18177) |
@@ -450,6 +451,7 @@ a Windows build needs.
 | `chromium-pip-user-agent-ignores-page-opt-out.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-widevine-without-cdm.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-angle-metal-shader-cache.patch` | left out (`mac`) | Mac only | Adds ANGLE Metal shader data to the macOS framework bundle |
+| `chromium-angle-metal-bounded-render-pass.patch` | left out (`mac`) | Mac only | Limits the commands ANGLE's Metal backend queues for one render pass; Windows draws WebGL through Direct3D |
 | `chromium-ungoogled-disable-default-extensions.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-ungoogled-disable-missing-key-warning.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-ungoogled-mime-util-ymp.patch` | applies | OS-neutral | Shared; nothing more |
@@ -458,7 +460,7 @@ a Windows build needs.
 | `chromium-extension-renderer-relaunch.patch` | left out (`mac`) | OS-neutral | Its only change is an `#elif BUILDFLAG(IS_MAC)` branch in `RendererStartupHelper::OnRenderProcessLaunched`, so on Windows it would do nothing but move the engine key; Windows keeps Chromium's CHECK there |
 | `chromium-extension-tab-move-closing-window.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-window-asked-bounds.patch` | left out (`mac`) | Mac only | Windows hands `chrome.windows.create` to the app through `chromium-extension-app-windows.patch` |
-| `chromium-extension-app-windows.patch` | applies (`linux,win`) | OS-neutral | Shared with Linux, not the Mac. `host.cc` tells the registry which `Browser` belongs to which app window through `ac_desktop_extension_windows.cc`, so an extension's tab and window moves go to the app (#17918) |
+| `chromium-extension-app-windows.patch` | applies (`linux,win`) | OS-neutral | Shared with Linux, not the Mac. `host.cc` tells the registry which `Browser` belongs to which app window through `ac_desktop_extension_windows.cc`, so an extension's tab and window moves go to the app (#17918). The same registry supplies `chrome.tabGroups` window IDs (#19366) |
 | `chromium-webstore-icon-optional.patch` | applies | OS-neutral | OS-neutral; applies as on the Mac |
 | `chromium-enterprise-context-info.patch` | applies | OS-neutral | Shared; `getContextInfo` answers with the device's context in a build without cloud content analysis, which Windows is too (`enterprise_cloud_content_analysis` defaults to false in its tree), so Endpoint Verification gets an answer there as well. Applies strictly to the Windows tree's copy of the file (checked 2026-11-16) |
 | `chromium-password-store-conditional-writes.patch` | applies | OS-neutral | Shared; `chromium-win-strict-login-list.patch` lands after it in two of the same files, at an offset |

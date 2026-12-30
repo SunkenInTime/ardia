@@ -18,6 +18,7 @@ use state::windows::{BrowserWindow, WindowKind};
 use state::{BrowserState, ProfileId, TabId, WindowId};
 use ui::UtilityWindowKind;
 use ui::host::Opening;
+use ui::primitives::favicon::readers::IconKey;
 
 use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
 use placement::{Placement, Refusal, Refused, Slot};
@@ -1984,7 +1985,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
                 self.sync_profile_scripts(profile);
                 self.push_memory_saver();
                 self.wake_lifecycle();
@@ -2210,7 +2211,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
             }
             Err(problem) => {
                 if let ExpectedProfile::Private {

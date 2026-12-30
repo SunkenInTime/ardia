@@ -31,6 +31,7 @@ mod linux_host {
         cell::{Cell, RefCell},
         ffi::c_void,
         os::fd::RawFd,
+        path::PathBuf,
         ptr::NonNull,
         rc::Rc,
         time::{Duration, Instant},
@@ -5430,13 +5431,26 @@ mod linux_host {
             || device_bounds(window.as_ref()) == place_at,
             "the window to settle where it was placed",
         );
+        let files: Vec<PathBuf> = (0..200)
+            .map(|file| format!("/tmp/photos/holiday/IMG_{file:04}.jpg").into())
+            .collect();
+        let list: String = files
+            .iter()
+            .map(|file| format!("file://{}\r\n", file.display()))
+            .collect();
+        assert!(list.len() > 4096);
+        let dragged = Rc::new(RefCell::new(Vec::new()));
         let asked = Rc::new(RefCell::new(Vec::new()));
         window.on_input(Box::new({
             let asked = asked.clone();
+            let dragged = dragged.clone();
             move |input| {
                 if let PlatformInput::FileDrop(event) = input {
                     asked.borrow_mut().push(match event {
-                        FileDropEvent::Entered { .. } => "entered",
+                        FileDropEvent::Entered { paths, .. } => {
+                            *dragged.borrow_mut() = paths.paths().to_vec();
+                            "entered"
+                        }
                         FileDropEvent::Submit { .. } => "dropped",
                         _ => "moved",
                     });
@@ -5477,7 +5491,7 @@ mod linux_host {
                                 request.requestor,
                                 request.property,
                                 request.target,
-                                b"file:///tmp/dragged.txt\r\n",
+                                list.as_bytes(),
                             )
                             .unwrap();
                         let ready = xproto::SelectionNotifyEvent {
@@ -5504,14 +5518,15 @@ mod linux_host {
             }
             told.borrow().len()
         };
-        let list = atom(engine, b"text/uri-list");
-        send(b"XdndEnter", [source, 5 << 24, list, 0, 0]);
+        let uri_list = atom(engine, b"text/uri-list");
+        send(b"XdndEnter", [source, 5 << 24, uri_list, 0, 0]);
         let position = [source, 0, (240 << 16) | 240, 0, copy];
         send(b"XdndPosition", position);
         host.pump_until(
             || listen() == 2 && asked.borrow().contains(&"entered"),
-            "the answer once the dragged file has arrived",
+            "the answer once the dragged files have arrived",
         );
+        assert_eq!(*dragged.borrow(), files, "no file is lost from a long list");
         send(b"XdndPosition", position);
         host.pump_until(|| listen() == 3, "the answer to the second move");
         send(b"XdndDrop", [source, 0, 0, 0, 0]);

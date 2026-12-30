@@ -11,7 +11,9 @@ import { STUCK } from "../lib/stuck.mjs";
 const YAML = requirePackage("yaml");
 const workflow = YAML.parse(readFileSync(fileURLToPath(new URL("../../.github/workflows/agent-check.yml", import.meta.url)), "utf8"), { merge: true });
 const { steps, "timeout-minutes": job } = workflow.jobs.run;
-const minutes = (step) => step["timeout-minutes"];
+const minutes = (step) => step.wait
+  ? steps.find(({ id, background }) => background && id === step.wait)?.["timeout-minutes"]
+  : step["timeout-minutes"];
 const named = (name) => steps.find((step) => step.name === name) ?? assert.fail(`no step called ${name}`);
 
 test("every step of an agent run has its own time limit, so a hung one ends long before the job does (#17968)", () => {
@@ -20,6 +22,27 @@ test("every step of an agent run has its own time limit, so a hung one ends long
   for (const step of steps.filter((step) => step !== command)) assert.ok(minutes(step) <= 20, `${step.name ?? step.uses ?? step.run}: only the command itself may take long`);
   const later = steps.slice(steps.indexOf(command) + 1).filter((step) => /pack|upload-artifact/.test(`${step.id} ${step.uses}`)).reduce((sum, step) => sum + minutes(step), 0);
   assert.ok(minutes(command) + later <= job, `a command that runs into its ${minutes(command)} minutes still has ${later} to return its files before the job's ${job} end`);
+});
+
+test("Blacksmith Macs install Metal during both Cargo restore paths and require success before Run", () => {
+  const installer = ".agent-check-tools/scripts/ci/metal-toolchain.sh";
+  const start = steps.findIndex((step) => step.run === installer);
+  const checkout = steps.findIndex((step) => step.with?.path === ".agent-check-tools");
+  assert.ok(checkout >= 0 && start > checkout, "start the installer from the workflow checkout");
+  const metal = steps[start];
+  assert.equal(metal.if, "inputs.runner == 'macos'");
+  assert.equal(metal.background, true);
+  assert.equal(minutes(metal), 15);
+  assert.ok(metal.id && !metal["continue-on-error"]);
+  const wait = steps.findIndex((step) => step.wait === metal.id);
+  const restores = steps.filter((step) => step.uses?.startsWith("actions/cache/restore@") && step.with.key.includes("steps.cargo-cache."));
+  assert.equal(restores.length, 2);
+  for (const restore of restores) {
+    assert.ok(start < steps.indexOf(restore) && steps.indexOf(restore) < wait, "overlap the workspace and legacy restores");
+  }
+  assert.ok(wait < steps.indexOf(named("Run")) && !steps[wait]["continue-on-error"]);
+  assert.equal(named("Run").if, undefined, "Run requires the preceding steps to succeed");
+  assert.ok(named("Toolchain").run.includes(`if [ "$RUNNER_OS" = macOS ] && [ "$AGENT_RUNNER" != macos ]; then ${installer}; fi`));
 });
 
 test("whoever started a run still waits when its command is stopped, so the files come back", () => {

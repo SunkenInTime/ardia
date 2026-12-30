@@ -95,6 +95,28 @@ fn store_identifiers_match_the_old_app() {
 }
 
 #[test]
+fn webkit_reports_the_middle_button_as_four_and_the_right_button_as_two() {
+    assert!(is_middle_button(4));
+    assert!(!is_middle_button(0));
+    assert!(!is_middle_button(1));
+    assert!(!is_middle_button(2));
+    assert!(!is_middle_button(8));
+    assert!(!is_middle_button(16));
+    assert_eq!(
+        disposition(false, false, is_middle_button(4), false),
+        Disposition::Background
+    );
+    assert_eq!(
+        disposition(false, true, is_middle_button(4), false),
+        Disposition::Foreground
+    );
+    assert_eq!(
+        disposition(false, false, is_middle_button(2), false),
+        Disposition::Foreground
+    );
+}
+
+#[test]
 fn scopes_are_absolute_and_tidy() {
     let cwd = Path::new("/work/here");
     assert_eq!(normalized_scope(None, cwd), "");

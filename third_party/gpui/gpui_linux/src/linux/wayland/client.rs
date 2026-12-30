@@ -343,6 +343,7 @@ pub struct InProgressOutput {
     scale: Option<i32>,
     position: Option<Point<DevicePixels>>,
     size: Option<Size<DevicePixels>>,
+    transform: Option<wl_output::Transform>,
     subpixel: Option<wl_output::Subpixel>,
     refresh_interval: Option<Duration>,
 }
@@ -350,6 +351,13 @@ pub struct InProgressOutput {
 impl InProgressOutput {
     fn complete(&self) -> Option<Output> {
         if let Some((position, size)) = self.position.zip(self.size) {
+            use wl_output::Transform;
+            let size = match self.transform {
+                Some(
+                    Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270,
+                ) => gpui::size(size.height, size.width),
+                _ => size,
+            };
             let scale = self.scale.unwrap_or(1);
             Some(Output {
                 name: self.name.clone(),
@@ -2284,14 +2292,27 @@ fn seat_selection_devices(
 }
 
 fn write_clipboard_through_host(
-    host: Option<Rc<dyn crate::linux::HostLoop>>,
+    host: &dyn crate::linux::HostLoop,
     item: &gpui::ClipboardItem,
-) -> Option<bool> {
-    let host = host?;
-    Some(
-        item.text()
-            .is_some_and(|text| host.write_clipboard_text(text)),
-    )
+    done: Box<dyn FnOnce(bool)>,
+) -> bool {
+    for entry in item.entries() {
+        if let gpui::ClipboardEntry::Image(image) = entry
+            && image.format == gpui::ImageFormat::Png
+        {
+            return host.write_clipboard_image(
+                image.format.mime_type(),
+                &image.bytes,
+                item.text(),
+                done,
+            );
+        }
+    }
+    let Some(text) = item.text() else {
+        done(false);
+        return false;
+    };
+    host.write_clipboard_text(text, done)
 }
 
 impl WaylandConnection {
@@ -2680,6 +2701,14 @@ impl WaylandConnection {
         flush_host(&host, &connection, &flush_retry);
     }
 
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(state) = self.0.try_borrow() {
+            for window in state.windows.values() {
+                window.trim_memory();
+            }
+        }
+    }
+
     pub(crate) fn has_windows(&self) -> bool {
         !self.0.borrow().windows.is_empty()
     }
@@ -2929,10 +2958,24 @@ impl WaylandConnection {
     }
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) -> bool {
+        self.write_to_clipboard_with_result(item, Box::new(|_| {}))
+    }
+
+    pub(crate) fn write_to_clipboard_with_result(
+        &self,
+        item: gpui::ClipboardItem,
+        done: Box<dyn FnOnce(bool)>,
+    ) -> bool {
         let host = self.0.borrow().host.as_ref().map(|host| host.host.clone());
-        if let Some(written) = write_clipboard_through_host(host, &item) {
-            return written;
+        if let Some(host) = host {
+            return write_clipboard_through_host(host.as_ref(), &item, done);
         }
+        let written = self.write_to_data_device(item);
+        done(written);
+        written
+    }
+
+    fn write_to_data_device(&self, item: gpui::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
         let (Some(data_device_manager), Some(data_device)) = (
             state.globals.data_device_manager.clone(),
@@ -2994,31 +3037,22 @@ impl WaylandConnection {
         "Wayland"
     }
 
-    pub(crate) fn window_identifier(
-        &self,
-    ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
-        async fn inner(surface: Option<wl_surface::WlSurface>) -> Option<WindowIdentifier> {
-            if let Some(surface) = surface {
-                ashpd::WindowIdentifier::from_wayland(&surface).await
-            } else {
-                None
-            }
-        }
-
-        let client_state = self.0.borrow();
-        let active_window = client_state.keyboard_focused_window.as_ref();
-        inner(active_window.map(|aw| aw.surface()))
-    }
-
     pub(crate) fn open_picker(
         &self,
-    ) -> Result<
-        Option<crate::linux::open_pickers::OpenPicker>,
-        crate::linux::open_pickers::PickerIsOpen,
-    > {
+        parent: Option<AnyWindowHandle>,
+    ) -> Result<crate::linux::open_pickers::Picker, crate::linux::open_pickers::PickerIsOpen> {
         let state = self.0.borrow();
-        let window = state.keyboard_focused_window.as_ref();
-        window.map(|window| window.pickers.open()).transpose()
+        let window = match parent {
+            Some(parent) => state
+                .windows
+                .values()
+                .find(|window| window.handle() == parent),
+            None => state.keyboard_focused_window.as_ref(),
+        };
+        let picker = window.map(|window| window.pickers.open()).transpose()?;
+        let surface = window.map(|window| window.surface());
+        let identifier = async move { WindowIdentifier::from_wayland(&surface?).await };
+        Ok((Box::pin(identifier), picker))
     }
 }
 
@@ -3331,7 +3365,14 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
             wl_output::Event::Scale { factor } => {
                 in_progress_output.scale = Some(factor);
             }
-            wl_output::Event::Geometry { x, y, subpixel, .. } => {
+            wl_output::Event::Geometry {
+                x,
+                y,
+                subpixel,
+                transform,
+                ..
+            } => {
+                in_progress_output.transform = transform.into_result().ok();
                 in_progress_output.position = Some(point(DevicePixels(x), DevicePixels(y)));
                 if let WEnum::Value(subpixel) = subpixel {
                     in_progress_output.subpixel = Some(subpixel);
@@ -4176,18 +4217,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.fast_move_press = None;
                 }
                 if state.mouse_focused_window.is_none() {
-                    if button_state == wl_pointer::ButtonState::Pressed
-                        && let Some(page) = state.page_pointer.clone()
+                    if let Some(page) = &mut state.page_pointer
+                        && page
+                            .starts_grab(button, button_state == wl_pointer::ButtonState::Pressed)
                     {
+                        let page = page.clone();
+                        let target = page.target();
                         let caught = page.window_position().and_then(|position| {
                             let window = get_window(&mut state, &page.views.parent_surface())?;
-                            window
-                                .catches_page_click(position)
+                            (target.is_none() || window.catches_page_click(position))
                                 .then_some((window, position))
                         });
                         let modifiers = state.modifiers;
                         drop(state);
-                        page.views.notify_focused(page.id);
+                        if let Some((id, _, _)) = target {
+                            page.views.notify_focused(id);
+                        }
                         if let Some((window, position)) = caught {
                             window.handle_input(PlatformInput::MouseDown(MouseDownEvent {
                                 button,
@@ -5154,6 +5199,7 @@ mod tests {
 
     #[derive(Default)]
     struct ClipboardHost {
+        images: RefCell<Vec<(String, Vec<u8>, Option<String>)>>,
         written: RefCell<Vec<String>>,
     }
 
@@ -5173,7 +5219,22 @@ mod tests {
 
         fn request_quit(&self) {}
 
-        fn write_clipboard_text(&self, text: String) -> bool {
+        fn write_clipboard_image(
+            &self,
+            mime: &str,
+            bytes: &[u8],
+            text: Option<String>,
+            done: Box<dyn FnOnce(bool)>,
+        ) -> bool {
+            self.images
+                .borrow_mut()
+                .push((mime.to_owned(), bytes.to_vec(), text));
+            done(true);
+            true
+        }
+
+        fn write_clipboard_text(&self, text: String, done: Box<dyn FnOnce(bool)>) -> bool {
+            done(true);
             self.written.borrow_mut().push(text);
             true
         }
@@ -5181,18 +5242,27 @@ mod tests {
 
     #[test]
     fn a_shared_host_display_copies_through_the_host_that_owns_the_data_device() {
-        let host = Rc::new(ClipboardHost::default());
-        let text = |text: &str| gpui::ClipboardItem::new_string(text.to_owned());
-        assert_eq!(
-            write_clipboard_through_host(None, &text("kept by GPUI")),
-            None
-        );
-        let through_host =
-            write_clipboard_through_host(Some(host.clone()), &text("https://ardia.dev/"));
-        assert_eq!(through_host, Some(true));
+        let host = ClipboardHost::default();
+        let write = |item: &gpui::ClipboardItem| {
+            write_clipboard_through_host(&host, item, Box::new(|written| assert!(written)))
+        };
+        let text = gpui::ClipboardItem::new_string("https://ardia.dev/".to_owned());
+        assert!(write(&text));
+        let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![0, 255, 1]);
+        let mut item = gpui::ClipboardItem::new_image(&png);
+        assert!(write(&item));
+        item.entries.insert(0, text.entries[0].clone());
+        assert!(write(&item));
         assert_eq!(
             *host.written.borrow(),
             vec!["https://ardia.dev/".to_owned()]
+        );
+        assert_eq!(
+            *host.images.borrow(),
+            vec![
+                ("image/png".to_owned(), png.bytes.clone(), None),
+                ("image/png".to_owned(), png.bytes.clone(), text.text()),
+            ]
         );
     }
 
@@ -5729,6 +5799,31 @@ mod tests {
             ]
         );
         assert!(mapped_wayland_clients("garbage\n\n").is_empty());
+    }
+
+    #[test]
+    fn output_size_follows_rotation_even_when_only_geometry_changes() {
+        use wl_output::Transform;
+        let mode = size(DevicePixels(1920), DevicePixels(1080));
+        let rotated = size(mode.height, mode.width);
+        let mut output = InProgressOutput {
+            position: Some(Point::default()),
+            size: Some(mode),
+            ..Default::default()
+        };
+        for (transform, expected) in [
+            (Transform::Normal, mode),
+            (Transform::_90, rotated),
+            (Transform::_180, mode),
+            (Transform::_270, rotated),
+            (Transform::Flipped, mode),
+            (Transform::Flipped90, rotated),
+            (Transform::Flipped180, mode),
+            (Transform::Flipped270, rotated),
+        ] {
+            output.transform = Some(transform);
+            assert_eq!(output.complete().unwrap().bounds.size, expected);
+        }
     }
 
     #[test]

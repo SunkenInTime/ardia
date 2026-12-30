@@ -2870,9 +2870,13 @@ fn a_repeated_favicon_report_redraws_the_row_whose_missing_page_icon_it_cleared(
     app.favicon_for_tab(tab, Some(icon.into()));
 
     assert!(!missing_page_icon(&app, &profile, page));
-    assert!(
-        app.pump().refresh.contains(&window),
-        "the row redraws, so it asks for the page icon right away"
+    let report = app.pump();
+    assert!(report.repaint.is_empty());
+    assert_eq!(
+        report.icon_changes,
+        vec![ui::primitives::favicon::readers::IconKey::Page(
+            crate::page_icons::page_icon_key(&profile, page)
+        )]
     );
 }
 

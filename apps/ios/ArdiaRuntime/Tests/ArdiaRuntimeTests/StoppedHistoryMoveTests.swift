@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import WebKit
@@ -16,28 +17,89 @@ struct StoppedHistoryMoveTests {
       + list.forwardList.map(\.url.lastPathComponent)).joined(separator: " ")
   }
 
-  static func until(_ what: String, _ view: WKWebView, _ isTrue: () async -> Bool) async throws {
-    let deadline = Date.now.addingTimeInterval(30)
-    while Date.now < deadline {
-      if await isTrue() { return }
-      try await Task.sleep(for: .milliseconds(1))
+  private final class HistoryTrace {
+    let name: String
+    let tab: WebTab
+    let view: WKWebView
+    let start: ContinuousClock.Instant
+    private var observations: [NSKeyValueObservation] = []
+    private var steps: [String] = []
+
+    init(_ name: String, _ tab: WebTab, _ view: WKWebView, start: ContinuousClock.Instant = .now) {
+      self.start = start
+      self.name = name
+      self.tab = tab
+      self.view = view
+      func watch<Value>(_ key: KeyPath<WKWebView, Value>) {
+        observations.append(view.observe(key, options: [.new]) { [weak self] _, _ in
+          MainActor.assumeIsolated { self?.record("WebKit") }
+        })
+      }
+      watch(\.isLoading)
+      watch(\.url)
+      watch(\.estimatedProgress)
+      watch(\.canGoBack)
+      watch(\.canGoForward)
     }
-    Issue.record("timed out waiting for \(what), WebKit shows \(view.url?.absoluteString ?? "nothing") in \(places(view))")
-    throw CancellationError()
+
+    func record(_ action: String, at time: ContinuousClock.Instant = .now) {
+      let elapsed = start.duration(to: time).components
+      let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+      let page = tab.state.url?.lastPathComponent ?? "-"
+      let engine = view.url?.lastPathComponent ?? "-"
+      let state = "tab=\(page) loading=\(tab.state.isLoading) web=\(engine) loading=\(view.isLoading) progress=\(view.estimatedProgress)"
+      steps.append("\(ms)ms \(action) \(state) \(StoppedHistoryMoveTests.places(view))")
+    }
+
+    func report(_ what: String, at time: ContinuousClock.Instant = .now) -> String {
+      record("timeout", at: time)
+      var load = 0.0
+      let average = getloadavg(&load, 1) == 1 ? String(load) : "unavailable"
+      return "\(name) waiting for \(what), 1 min load average \(average), \(steps.joined(separator: " | "))"
+    }
+
+    func until(_ what: String, _ isTrue: () async -> Bool) async throws {
+      let deadline = ContinuousClock.now + .seconds(30)
+      while ContinuousClock.now < deadline {
+        if await isTrue() { return }
+        try await Task.sleep(for: .milliseconds(1))
+      }
+      Issue.record("timed out: \(self.report(what))")
+      throw CancellationError()
+    }
+
+    func visit(_ url: URL, by move: (WebTab) -> Void) async throws {
+      record("visit \(url.lastPathComponent)")
+      move(tab)
+      try await until(url.path) {
+        guard !view.isLoading, view.url == url else { return false }
+        return await PageTitleCommitTests.answers(view, "location.href == '\(url.absoluteString)' && !window.isStale && document.readyState == 'complete'")
+      }
+    }
+
+    func visitUncached(_ url: URL) async throws {
+      try await visit(url) { $0.load(url) }
+      _ = try await view.evaluateJavaScript("window.isStale = true; 1")
+      try await visit(url) { $0.reload() }
+    }
   }
 
-  static func visit(_ url: URL, _ tab: WebTab, _ view: WKWebView, by move: (WebTab) -> Void) async throws {
-    move(tab)
-    try await until(url.path, view) {
-      guard !view.isLoading, view.url == url else { return false }
-      return await PageTitleCommitTests.answers(view, "location.href == '\(url.absoluteString)' && !window.isStale && document.readyState == 'complete'")
+  @Test("The timeout distinguishes a long wait after Stop from the page it stopped")
+  func historyTimeoutReport() async throws {
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, _ in
+      let start = ContinuousClock.now
+      let trace = HistoryTrace("back private=false", tab, view, start: start)
+      trace.record("Back", at: start)
+      trace.record("Stop", at: start + .milliseconds(250))
+      let report = trace.report("history", at: start + .milliseconds(30_250))
+      #expect(report.hasPrefix("back private=false waiting for history, 1 min load average "))
+      #expect(report.components(separatedBy: " | ").count == 3)
+      #expect(report.contains("0ms Back tab="))
+      #expect(report.contains("250ms Stop tab="))
+      #expect(report.contains("30250ms timeout tab="))
+      #expect(report.contains(" web="))
+      #expect(report.contains(" progress="))
     }
-  }
-
-  static func visitUncached(_ url: URL, _ tab: WebTab, _ view: WKWebView) async throws {
-    try await visit(url, tab, view) { $0.load(url) }
-    _ = try await view.evaluateJavaScript("window.isStale = true; 1")
-    try await visit(url, tab, view) { $0.reload() }
   }
 
   @Test("The next Back, Forward, link, address or Desktop Site after it starts from the shown page", arguments: Next.allCases, [false, true])
@@ -45,28 +107,32 @@ struct StoppedHistoryMoveTests {
     let server = try await SiteServer()
     defer { server.stop() }
     try await PageTitleCommitTests.browse(title: "", isPrivate: isPrivate) { _, tab, view, _ in
+      let trace = HistoryTrace("\(next) private=\(isPrivate)", tab, view)
       let shown = try server.address("/shown"), linked = try server.address("/titled")
       let other = try server.address("/untitled", host: "localhost")
-      try await Self.visit(linked, tab, view) { $0.load(linked) }
+      try await trace.visit(linked) { $0.load(linked) }
       if next == .forward {
-        try await Self.visit(shown, tab, view) { $0.load(shown) }
-        try await Self.visitUncached(other, tab, view)
-        try await Self.visit(shown, tab, view) { $0.goBack() }
+        try await trace.visit(shown) { $0.load(shown) }
+        try await trace.visitUncached(other)
+        try await trace.visit(shown) { $0.goBack() }
       } else {
-        try await Self.visitUncached(other, tab, view)
-        try await Self.visit(shown, tab, view) { $0.load(shown) }
+        try await trace.visitUncached(other)
+        try await trace.visit(shown) { $0.load(shown) }
       }
       let before = Self.places(view)
       _ = try await view.evaluateJavaScript("window.isKept = true; window.isStale = \(next == .desktopSiteAtOnce); 1")
 
       server.silentPath = other.path
+      trace.record(next == .forward ? "Forward" : "Back")
       if next == .forward { tab.goForward() } else { tab.goBack() }
-      try await Self.until("the move to reach the other site", view) { server.isAsked }
+      try await trace.until("the move to reach the other site") { server.isAsked }
+      trace.record("Stop")
       tab.stopLoading()
+      trace.record("Stop returned")
       #expect(tab.state.url == shown)
       #expect(!tab.state.isLoading)
       if ![.backAtOnce, .addressAtOnce, .desktopSiteAtOnce].contains(next) {
-        try await Self.until("history to return to the shown page", view) {
+        try await trace.until("history to return to the shown page") {
           #expect(tab.state.url == shown)
           #expect(!tab.state.isLoading)
           return Self.places(view) == before && view.url == shown && !view.isLoading
@@ -74,22 +140,23 @@ struct StoppedHistoryMoveTests {
         #expect(await PageTitleCommitTests.answers(view, "window.isKept"))
       }
 
+      trace.record("next move")
       server.silentPath = nil
       switch next {
       case .back, .backAtOnce:
-        try await Self.visit(other, tab, view) { $0.goBack() }
+        try await trace.visit(other) { $0.goBack() }
         #expect(Self.places(view) == "titled [untitled] shown")
       case .forward:
-        try await Self.visit(other, tab, view) { $0.goForward() }
+        try await trace.visit(other) { $0.goForward() }
         #expect(Self.places(view) == "titled shown [untitled]")
       case .link:
-        try await Self.visit(linked, tab, view) { _ in view.evaluateJavaScript("document.links[0].click()") { _, _ in } }
+        try await trace.visit(linked) { _ in view.evaluateJavaScript("document.links[0].click()") { _, _ in } }
         #expect(Self.places(view) == "titled untitled shown [titled]")
       case .addressAtOnce:
-        try await Self.visit(linked, tab, view) { $0.load(linked) }
+        try await trace.visit(linked) { $0.load(linked) }
         #expect(Self.places(view) == "titled untitled shown [titled]")
       case .desktopSiteAtOnce:
-        try await Self.visit(shown, tab, view) { $0.setDesktopSite(true) }
+        try await trace.visit(shown) { $0.setDesktopSite(true) }
         #expect(tab.desktopSite(for: shown))
         #expect(Self.places(view) == before)
       }
@@ -102,13 +169,17 @@ struct StoppedHistoryMoveTests {
     let server = try await SiteServer()
     defer { server.stop() }
     try await PageTitleCommitTests.browse(title: "") { _, tab, view, _ in
+      let trace = HistoryTrace("same-site Back", tab, view)
       let earlier = try server.address("/untitled"), shown = try server.address("/shown")
-      try await Self.visitUncached(earlier, tab, view)
-      try await Self.visit(shown, tab, view) { $0.load(shown) }
+      try await trace.visitUncached(earlier)
+      try await trace.visit(shown) { $0.load(shown) }
+      trace.record("Back")
       tab.goBack()
-      try await Self.until("the move to start", view) { view.url == earlier }
+      try await trace.until("the move to start") { view.url == earlier }
+      trace.record("Stop")
       tab.stopLoading()
-      try await Self.until("the page and history to agree", view) {
+      trace.record("Stop returned")
+      try await trace.until("the page and history to agree") {
         guard !view.isLoading, tab.state.url == view.url, view.backForwardList.currentItem?.url == view.url else { return false }
         return await PageTitleCommitTests.answers(view, "location.href == '\(view.url?.absoluteString ?? "")'")
       }

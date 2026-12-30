@@ -761,7 +761,7 @@ impl Tx<'_> {
             .iter()
             .filter(|id| self.s.tabs.contains_key(*id))
             .cloned()
-            .partition(|id| record && self.s.in_pinned_container(id.as_str()));
+            .partition(|id| record && self.s.keeps_pin_on_close(&self.s.tabs[id]));
         let left_top_apps = self.pinned_panes(&pinned);
         self.forget_returns_to(&left_top_apps);
         self.close_pinned(&pinned);

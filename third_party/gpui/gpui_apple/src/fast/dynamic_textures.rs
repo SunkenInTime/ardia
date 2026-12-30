@@ -18,7 +18,7 @@ use std::{
     ffi::c_void,
     ptr::NonNull,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -49,37 +49,28 @@ const STAGING_CHUNK: usize = 256 * 1024;
 const MAX_POOLED_CHUNKS: usize = 4;
 const MAX_COMMAND_BUFFERS: usize = 64;
 
-static METAL_TEXTURES: RwLock<Option<Arc<MetalDynamicTextures>>> = RwLock::new(None);
-static METAL_TEXTURES_INITIALIZED: AtomicBool = AtomicBool::new(false);
-static HAS_PENDING_UPLOADS: AtomicBool = AtomicBool::new(false);
-static HAS_DYNAMIC_TEXTURES: AtomicBool = AtomicBool::new(false);
+static METAL_TEXTURES: OnceLock<Arc<MetalDynamicTextures>> = OnceLock::new();
 
 #[inline(always)]
 pub(crate) fn has_textures() -> bool {
-    HAS_DYNAMIC_TEXTURES.load(Ordering::Acquire)
+    METAL_TEXTURES
+        .get()
+        .is_some_and(|textures| textures.has_textures.load(Ordering::Acquire))
 }
 
 #[inline(always)]
 pub(crate) fn has_pending_uploads() -> bool {
-    HAS_PENDING_UPLOADS.load(Ordering::Acquire)
+    METAL_TEXTURES
+        .get()
+        .is_some_and(|textures| textures.has_pending_uploads())
 }
 
 pub(crate) fn init(device: Device, supports_shared_storage: bool) {
-    if METAL_TEXTURES_INITIALIZED.load(Ordering::Acquire) {
-        return;
-    }
-    let mut textures = METAL_TEXTURES.write();
-    if textures.is_none() {
-        *textures = Some(Arc::new(MetalDynamicTextures {
-            device,
-            supports_shared_storage,
-            textures: Mutex::new(HashMap::new()),
-            pending_uploads: Mutex::new(Vec::new()),
-            staging: Mutex::new(Vec::new()),
-        }));
-        set_dynamic_texture_platform(textures.as_ref().unwrap().clone());
-        METAL_TEXTURES_INITIALIZED.store(true, Ordering::Release);
-    }
+    METAL_TEXTURES.get_or_init(|| {
+        let textures = Arc::new(MetalDynamicTextures::new(device, supports_shared_storage));
+        set_dynamic_texture_platform(textures.clone());
+        textures
+    });
 }
 
 pub(crate) fn command_queue(device: &ProtocolObject<dyn MTLDevice>) -> Result<CommandQueue> {
@@ -109,7 +100,7 @@ pub(crate) fn metal_texture_with_size(
     id: gpui::AtlasTextureId,
 ) -> Option<(Texture, Size<DevicePixels>)> {
     let dynamic_id = DynamicTextureId::from_atlas_texture_id(id)?;
-    let textures = METAL_TEXTURES.read().clone()?;
+    let textures = METAL_TEXTURES.get()?;
     if textures.device.registryID() != device.registryID() {
         return None;
     }
@@ -162,18 +153,20 @@ impl Drop for EncodedUploads {
         let newer = std::mem::take(&mut *locked);
         locked.extend(self.pending.drain(..));
         locked.extend(newer);
-        HAS_PENDING_UPLOADS.store(true, Ordering::Release);
+        self.textures
+            .has_pending_uploads
+            .store(true, Ordering::Release);
     }
 }
 
 pub(crate) fn encode_uploads(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
 ) -> Option<EncodedUploads> {
-    if !HAS_PENDING_UPLOADS.load(Ordering::Acquire) {
+    let textures = METAL_TEXTURES.get()?;
+    if !textures.has_pending_uploads() {
         return None;
     }
-    let textures = METAL_TEXTURES.read().clone()?;
-    encode_pending(textures, command_buffer)
+    encode_pending(textures.clone(), command_buffer)
 }
 
 fn encode_pending(
@@ -183,14 +176,14 @@ fn encode_pending(
     {
         let pending = textures.pending_uploads.lock();
         if pending.is_empty() {
-            HAS_PENDING_UPLOADS.store(false, Ordering::Release);
+            textures.has_pending_uploads.store(false, Ordering::Release);
             return None;
         }
     }
     let encoder = command_buffer.blitCommandEncoder()?;
     let pending = {
         let mut locked = textures.pending_uploads.lock();
-        HAS_PENDING_UPLOADS.store(false, Ordering::Release);
+        textures.has_pending_uploads.store(false, Ordering::Release);
         std::mem::take(&mut *locked)
     };
     if pending.is_empty() {
@@ -231,6 +224,8 @@ fn encode_pending(
 struct MetalDynamicTextures {
     device: Device,
     supports_shared_storage: bool,
+    has_textures: AtomicBool,
+    has_pending_uploads: AtomicBool,
     textures: Mutex<HashMap<DynamicTextureId, (Texture, Size<DevicePixels>)>>,
     /// Updates staged by [`update_texture`], copied into their textures by
     /// the frame that samples them (see [`encode_uploads`]). Bounded per
@@ -274,6 +269,22 @@ fn region(origin: (i32, i32), width: i32, height: i32) -> MTLRegion {
 }
 
 impl MetalDynamicTextures {
+    fn new(device: Device, supports_shared_storage: bool) -> Self {
+        Self {
+            device,
+            supports_shared_storage,
+            has_textures: AtomicBool::new(false),
+            has_pending_uploads: AtomicBool::new(false),
+            textures: Mutex::new(HashMap::new()),
+            pending_uploads: Mutex::new(Vec::new()),
+            staging: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn has_pending_uploads(&self) -> bool {
+        self.has_pending_uploads.load(Ordering::Acquire)
+    }
+
     fn staging_buffer(
         &self,
         last: Option<&PendingUpload>,
@@ -360,7 +371,7 @@ impl DynamicTexturePlatform for MetalDynamicTextures {
             );
         }
         self.textures.lock().insert(id, (texture, size));
-        HAS_DYNAMIC_TEXTURES.store(true, Ordering::Release);
+        self.has_textures.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -434,7 +445,7 @@ impl DynamicTexturePlatform for MetalDynamicTextures {
                 bounds.size.height.0,
             ),
         });
-        HAS_PENDING_UPLOADS.store(true, Ordering::Release);
+        self.has_pending_uploads.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -443,7 +454,7 @@ impl DynamicTexturePlatform for MetalDynamicTextures {
         let mut pending = self.pending_uploads.lock();
         pending.retain(|upload| upload.id != id);
         if pending.is_empty() {
-            HAS_PENDING_UPLOADS.store(false, Ordering::Release);
+            self.has_pending_uploads.store(false, Ordering::Release);
         }
     }
 }
@@ -456,8 +467,6 @@ mod tests {
         DynamicTexturePlatform, Size, point,
     };
     use objc2_metal::{MTLBuffer, MTLCreateSystemDefaultDevice};
-    use parking_lot::Mutex;
-    use std::collections::HashMap;
 
     /// A texture id for tests, named through the public mapping: an atlas
     /// texture id inside the reserved range maps back to the texture of the
@@ -477,13 +486,7 @@ mod tests {
     /// pure CPU work, so these tests exercise it without a GPU frame.
     fn managed_backend() -> Option<MetalDynamicTextures> {
         let device = MTLCreateSystemDefaultDevice()?;
-        Some(MetalDynamicTextures {
-            device,
-            supports_shared_storage: false,
-            textures: Mutex::new(HashMap::new()),
-            pending_uploads: Mutex::new(Vec::new()),
-            staging: Mutex::new(Vec::new()),
-        })
+        Some(MetalDynamicTextures::new(device, false))
     }
 
     fn size_of(width: i32, height: i32) -> Size<DevicePixels> {
@@ -635,29 +638,56 @@ mod tests {
 
     #[test]
     fn abandoned_upload_batch_restores_ahead_of_newer_updates() -> anyhow::Result<()> {
+        let Some(device) = MTLCreateSystemDefaultDevice() else {
+            return Ok(());
+        };
+        for newer in [false, true] {
+            for remove_first in [false, true] {
+                check_abandoned_batch(&device, newer, remove_first)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_abandoned_batch(
+        device: &super::Device,
+        newer: bool,
+        remove_first: bool,
+    ) -> anyhow::Result<()> {
         use objc2_metal::MTLCommandQueue as _;
         use std::sync::Arc;
 
-        let Some(backend) = managed_backend() else {
-            return Ok(());
-        };
-        let backend = Arc::new(backend);
+        let backend = Arc::new(MetalDynamicTextures::new(device.clone(), false));
+        let other = MetalDynamicTextures::new(device.clone(), false);
         let id = test_id(3);
-        backend.create_texture(id, size_of(8, 8), &packed_bytes(8, 8, 0))?;
-        backend.update_texture(id, bounds_at((0, 0), 2, 2), &packed_bytes(2, 2, 1))?;
-        let queue = super::command_queue(&backend.device)?;
+        for textures in [&*backend, &other] {
+            textures.create_texture(id, size_of(8, 8), &packed_bytes(8, 8, 0))?;
+            textures.update_texture(id, bounds_at((0, 0), 2, 2), &packed_bytes(2, 2, 1))?;
+        }
+        let queue = super::command_queue(device)?;
         let frame = queue.commandBuffer().expect("command buffer");
         let batch = super::encode_pending(backend.clone(), &frame).expect("encoded uploads");
-        backend.update_texture(id, bounds_at((2, 0), 2, 2), &packed_bytes(2, 2, 2))?;
-        drop(batch);
-        assert!(super::has_pending_uploads());
+        assert!(!backend.has_pending_uploads());
+        assert!(other.has_pending_uploads());
+        if newer {
+            backend.update_texture(id, bounds_at((2, 0), 2, 2), &packed_bytes(2, 2, 2))?;
+        }
+        if remove_first {
+            other.remove_texture(id);
+            drop(batch);
+        } else {
+            drop(batch);
+            other.remove_texture(id);
+        }
+        assert!(backend.has_pending_uploads());
+        assert!(!other.has_pending_uploads());
         let origins: Vec<_> = backend
             .pending_uploads
             .lock()
             .iter()
             .map(|upload| upload.region.origin.x)
             .collect();
-        assert_eq!(origins, vec![0, 2]);
+        assert_eq!(origins, if newer { vec![0, 2] } else { vec![0] });
         assert!(backend.staging.lock().is_empty());
         Ok(())
     }
