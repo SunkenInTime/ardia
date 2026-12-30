@@ -17,12 +17,14 @@ import { diffAgainst, type ShownSnapshot } from "../src/browse/snapshot/since.ts
 import { LEAN_UNSUPPORTED, leanOffNotice, sendLeanMode } from "../src/browse/commands/setup.ts";
 import { cmdTab } from "../src/browse/commands/tabs.ts";
 import { BrowseError, CdpError, Gated, StaleRef } from "../src/browse/daemon-errors.ts";
+import { tabNamed } from "../src/browse/daemon/lanes.ts";
 import { Result } from "../src/browse/daemon/render.ts";
 import { begin } from "../src/browse/metrics.ts";
 import { cmdScript } from "../src/browse/script/script.ts";
 import { COMMAND_FLAGS } from "../src/browse/tables.ts";
 import { COMMANDS } from "../src/browse/help-text.ts";
 import type { Page } from "../src/browse/state/page.ts";
+import { targetScope } from "../src/browse/state/state.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
 import { cleanup, emit, rig } from "./m3/capture-helpers.ts";
 
@@ -907,6 +909,55 @@ describe("edge-case regressions", () => {
     expect(rebound(["select", "--within", "@e1", "@e2", "US"], "e1", "e9")).toEqual(["select", "--within", "@e9", "@e2", "US"]);
     expect(rebound(["find", "role", "button", "click", "--within", "@e1"], "e1", "e9")).toEqual(["find", "role", "button", "click", "--within", "@e9"]);
   });
+
+  test("the scheduler and tab lookup agree when a live target id shadows an existing label", async () => {
+    const { state } = rig();
+    state.labels.set("OTHER", "TARGET");
+    state.targetInfos.set("OTHER", { targetId: "OTHER", type: "page", url: "about:blank" });
+    expect(await state.findTab("OTHER")).toBe("OTHER");
+    expect(tabNamed(state, "OTHER")).toBe("OTHER");
+  });
+
+  test("tab new --label rejects a live target id before creation but still accepts a prefix", async () => {
+    const { ctx, state, browser } = rig((method) => method === "Target.createTarget" ? { targetId: "NEW" } : undefined);
+    state.targetInfos.set("ABCDEF123456", { targetId: "ABCDEF123456", type: "page", url: "about:blank" });
+    await expect(cmdTab(ctx, ["new", "--label", "ABCDEF123456"])).rejects.toThrow("The label ABCDEF123456 is a live tab's target id");
+    expect(browser.methods()).not.toContain("Target.createTarget");
+    expect(state.labels.size).toBe(0);
+    await cmdTab(ctx, ["new", "--label", "ABCDEF"]);
+    expect(await state.findTab("ABCDEF")).toBe("NEW");
+    expect(await state.findTab("ABCDEF123456")).toBe("ABCDEF123456");
+  });
+
+  test("open on a tab handle refuses another live target id as a label until that target closes", async () => {
+    const { ctx, state } = rig();
+    state.targetInfos.set("OTHER", { targetId: "OTHER", type: "page", url: "about:blank" });
+    const label = () => targetScope.run("TARGET", () => cmdOpen(ctx, ["--label", "OTHER"]));
+    await expect(label()).rejects.toThrow("The label OTHER is a live tab's target id");
+    expect(state.labels.has("OTHER")).toBe(false);
+    state.forgetTarget("OTHER");
+    await label();
+    expect(await state.findTab("OTHER")).toBe("TARGET");
+  });
+
+  for (const command of ["tab new", "open"]) {
+    test(`${command} rolls back if a matching target id appears during creation`, async () => {
+      const { ctx, state, browser } = rig((method) => {
+        if (method === "Target.createTarget") {
+          state.targetInfos.set("OTHER", { targetId: "OTHER", type: "page", url: "about:blank" });
+          return { targetId: "NEW" };
+        }
+        return undefined;
+      });
+      state.current = null;
+      const args = ["--label", "OTHER"];
+      await expect(command === "open" ? cmdOpen(ctx, args) : cmdTab(ctx, ["new", ...args])).rejects.toThrow("The label OTHER is a live tab's target id");
+      expect(browser.sent.filter((call) => call.method === "Target.closeTarget").map((call) => call.params["targetId"])).toEqual(["NEW"]);
+      expect(state.labels.has("OTHER")).toBe(false);
+      expect(state.opened.has("NEW")).toBe(false);
+      expect(state.current).toBeNull();
+    });
+  }
 
   test("tab new --label with a label another tab holds leaves no new target, keeps the old label and errors as before", async () => {
     const created: string[] = [];

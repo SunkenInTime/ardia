@@ -182,7 +182,7 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   own policy. Turning it on or off re-sends the config to open pages and updates Chromium's own autoplay policy for them.
 - **Theme swatches.** `ThemeSwatch` (the Mac's `ThemeSwatchView`: the anonymous-ID avatar, the theme editor's
   swatches, preview and colour pad) is drawn by the shell (`shims/shaders.tsx`, `shims/web/gl/themeSwatch.ts`): the
-  same 17 Oklab samples and start and end points as `ArcGradientLayer`, the third colour's overlay, the hue pad, and
+  same 17 Oklab samples and start and end points as `ThemeGradientLayer`, the third colour's overlay, the hue pad, and
   `GrainLayer`'s four tiles from the same generator.
 - **Onboarding meadow.** `Meadow` (the intro's scene) runs ardia.dev's own meadow (`apps/site/src/scripts/meadow`,
   the source the Mac's `ios/Meadow/index.html` is built from) straight in the shell, since the shell CSP allows no
@@ -1882,15 +1882,15 @@ longer reached from the GPUI app.
     (`ac_linux_app_host.cc`) answers `g_ardia_linux_tab_shown` from what it last showed (`ShownByHost`), departs a
     tab it hides or replaces once its page is hidden (`DepartWhenLinuxPageHidden`), and returns it when shown
     again. Closing or detaching a window never departs. With no in-window player in the GPUI app, the video opens in
-    Chromium's real, Dia-styled PiP window.
+    Chromium's separate PiP window.
 - **Automatic PiP plays inside the window.** When a playing tab goes to the background (a tab switch, Ctrl+T, a new
   tab), its video keeps playing in a floating player drawn inside Ardia's window, over the content card. It never
   maps a toplevel: a Wayland compositor focuses every new toplevel and gives clients no portable way to refuse, so
   Chromium's inactive PiP window used to take the keyboard from the new tab's field. X11 plays it the same way.
   - Engine (`ac_linux_pip_player.{h,cc}`, hooks in `chromium-linux-pip-in-window.patch`): every video PiP window on
     Linux is a `Player`, the controller's `VideoOverlayWindow`. Each session start decides where it plays: in the
-    window when the request is automatic (the auto-PiP hook records the intent), otherwise in Chromium's real,
-    Dia-styled window (a page's own PiP button, Ardia's PiP command, site controls). The video is a `PlayerView`
+    window when the request is automatic (the auto-PiP hook records the intent), otherwise in Chromium's separate
+    PiP window (a page's own PiP button, Ardia's PiP command, site controls). The video is a `PlayerView`
     (`LAYER_SURFACE`, 6 pt corners) above the page views and below the shell; it takes no input, and the host keeps
     its rectangle out of the shell's page pass-through.
   - An automatic request with nowhere to play (the window hidden or minimized, its shell not attached, a site set to
@@ -1902,12 +1902,12 @@ longer reached from the GPUI app.
     so on Wayland it takes focus as any new window does there. Not yet run against a real Meet call.
   - A PiP that opens reports `fullScreenSpaces: false` and `leftTab` (its tab wasn't shown), so the shared
     `pip_shown` count, which needs `fullScreenSpaces`, now counts Linux too, with `left_tab`.
-  - Shell (`InWindowPlayer.tsx`, `pipPlayer.ts`, `pipGeometry.ts`): Dia's PiP controls and timings (the hover scrim,
+  - Shell (`InWindowPlayer.tsx`, `pipPlayer.ts`, `pipGeometry.ts`): PiP controls and timings (the hover scrim,
     back to tab, close, play/pause, ±10 s, the progress bar), plus a pop-out button. A click that travels under
     3 px on the video's left or right side skips back or ahead 10 s through the same `seekBy` command, as on the Mac;
     the play button's column (40 px either side of the centre) does nothing, and each click of a double click skips
     again (`usage_counts.pip_click_skips_back` and `pip_click_skips_ahead`). Drags move it inside the
-    content card, a fling throws it to a corner with Dia's spring, the edges resize it at the video's aspect, and
+    content card, a fling throws it to a corner with a spring animation, the edges resize it at the video's aspect, and
     its corner, offset and width are remembered in `pip-player.json`. Its messages carry the player's generation, so
     a late reply can't move or close a newer player.
   - Layering, bottom to top: the page, the player's video, the base shell UI clipped around the player, then the
@@ -2168,8 +2168,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   Extensions menu button on hover (`sidebar/empty_field.rs`). With it in the toolbar, the New Tab toolbar shows both
   at its trailing end beside the pinned extensions (`content/toolbar/new_tab.rs`): the first pinned extension keeps
   its slot, then the menu, then the other pinned ones, then Bookmarks, and in a private window the Incognito cue
-  keeps `FIELD_MIN_WIDTH` before toolbar plugins or a pending update take room. The Mac keeps Dia's rule and shows
-  neither.
+  keeps `FIELD_MIN_WIDTH` before toolbar plugins or a pending update take room. The Mac shows neither.
 - **Search providers.** Chromium allows `chrome_settings_overrides` only on Windows and macOS.
   `chromium-linux-settings-overrides.patch` adds Linux, so an extension's `search_provider` reaches `search.engines`
   and can become the default, as on macOS. The key's `homepage` and `startup_pages` stay off on Linux.

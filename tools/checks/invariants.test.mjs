@@ -1115,7 +1115,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
-  assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
+  assert.match(body(metal, "draw"), /self\.observe_display_time\(drawable\)/);
   assert.match(body(metal, "draw"), /command_buffer\.addCompletedHandler\(RcBlock::as_ptr\(&self\.failed_frame_observer\)\);[\s\S]*?if transactional \{[\s\S]*?submit\(&command_buffer\);/, "every window frame reports a GPU failure, however it is presented (#10244)");
   assert.match(body(metal, "observe_display_time"), /self\.observable_drawable\(drawable\)[\s\S]*?submitted\.set\(observed\.map\([\s\S]*?if let Some\(drawable\) = observed \{\s*unsafe \{ drawable\.addPresentedHandler/);
   assert.match(present, /this\.renderer\.observable_drawable\(drawable\)[\s\S]*?frames\.watch_gesture_display\(drawable\)[\s\S]*?log\.watch\(drawable,/);
@@ -4749,8 +4749,12 @@ function sharedSeatDeviceBreaks(source) {
     "GPUI offers a drag to the platform only while it has a data device to start it on":
       /\bpub fn can_start_external_drag\(&self\) -> bool \{ self\.0\.upgrade\(\)\.is_some_and\(\|client\| \{ let state = client\.borrow\(\); state\.globals\.data_device_manager\.is_some\(\) && state\.data_device\.is_some\(\) \}\) \}/.test(code),
     "a copy on a shared display goes to the host that owns the data device":
-      write.indexOf("if let Some(written) = write_clipboard_through_host(host, &item) { return written; }") >= 0 &&
-      write.indexOf("if let Some(written) = write_clipboard_through_host(host, &item) { return written; }") < write.indexOf(".set_selection("),
+      write.includes("self.write_to_clipboard_with_result(item,") &&
+      write.includes("if let Some(host) = host { return write_clipboard_through_host(host.as_ref(), &item, done); }") &&
+      write.indexOf("return write_clipboard_through_host(") < write.indexOf("self.write_to_data_device(item)") &&
+      write.indexOf("self.write_to_data_device(item)") < write.indexOf(".set_selection("),
+    "the host gets the PNG together with any text before the text-only fallback":
+      /fn write_clipboard_through_host.*?ClipboardEntry::Image.*?ImageFormat::Png.*?return host\.write_clipboard_image\( ?image\.format\.mime_type\(\), &image\.bytes, item\.text\(\), done,? ?\);.*?host\.write_clipboard_text\(text\)/.test(code),
   };
   return Object.entries(rules).filter(([, kept]) => !kept).map(([rule]) => rule);
 }
@@ -4760,7 +4764,8 @@ const sharedSeatReverts = [
   ["seat_selection_devices makes no device on a display GPUI shares with Chromium", /if shares_host_display \{\s*return \(None, None\);\s*\}\s*/],
   ["GPUI says it shares the display when it attaches to Chromium's", /seat_selection_devices\(\s*host\.is_some\(\),/, "seat_selection_devices(\n            false,"],
   ["GPUI offers a drag to the platform only while it has a data device to start it on", /&& state\.data_device\.is_some\(\)/, ""],
-  ["a copy on a shared display goes to the host that owns the data device", /if let Some\(written\) = write_clipboard_through_host\(host, &item\) \{\s*return written;\s*\}\s*/],
+  ["a copy on a shared display goes to the host that owns the data device", /if let Some\(host\) = host \{\s*return write_clipboard_through_host\(host.as_ref\(\), &item, done\);\s*\}/],
+  ["the host gets the PNG together with any text before the text-only fallback", /return host\.write_clipboard_image\([^;]+;/],
 ];
 
 test("Wayland tab drags start on the host device while the pointer is grabbed", () => {

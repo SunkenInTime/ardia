@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Cancelled, shield, sleep, withSignal } from "../../src/browse/cdp/cancel.ts";
 import { checkMessage, FORBIDDEN_METHODS, ForbiddenCommand } from "../../src/browse/cdp/guard.ts";
 import { CdpLink, CommandFailed, CommandTimeout, ConnectionLost, OpenFailed } from "../../src/browse/cdp/link.ts";
-import { BINARY, type Conn, echo, frame, PING, RawPeer, TEXT, until } from "./rawpeer.ts";
+import { BINARY, type Conn, echo, expireAfter, frame, PING, RawPeer, TEXT, until } from "./rawpeer.ts";
 import { jsonStr, truthy } from "../../src/util/plain-values.ts";
 
 setDefaultTimeout(30_000);
@@ -107,7 +107,7 @@ describe("the link", () => {
     const on = await peer(serve);
     const link = await linked(on);
     const waiting = link.execute({ method: "Test.silent" }, 10).catch((error: unknown) => error);
-    await Bun.sleep(50);
+    await until(() => on.methods("Test.silent").length === 1);
     expect(await link.execute({ method: "Test.hangup" }, 10).catch((error: unknown) => error)).toBeInstanceOf(ConnectionLost);
     expect(await waiting).toBeInstanceOf(ConnectionLost);
     await link.whenLost();
@@ -231,23 +231,29 @@ describe("the link", () => {
   });
 
   test("timeouts: late replies are ignored, a zero timeout never sends, a long one doesn't fire early", async () => {
-    const on = await peer((message, conn) => setTimeout(() => echo(message, conn), message["params"]?.delay ?? 0));
+    const on = await peer((message, conn) => {
+      if (message["method"] !== "Test.slow") echo(message, conn);
+    });
     const link = await linked(on);
-    expect(await link.execute({ method: "Test.slow", params: { delay: 300 } }, 0.05).catch((error: unknown) => error)).toBeInstanceOf(CommandTimeout);
+    await expect(expireAfter(50, () => link.execute({ method: "Test.slow" }, 0.05))).rejects.toBeInstanceOf(CommandTimeout);
     expect(await link.execute({ method: "Test.zero" }, 0).catch((error: unknown) => (error as Error).message)).toBe("Test.zero got no answer in 0s");
     expect(await link.execute({ method: "Test.huge" }, 10 ** 9)).toMatchObject({ result: { echo: null } });
-    await Bun.sleep(400);
+    expect(on.methods("Test.slow")).toHaveLength(1);
+    on.conns[0]?.send({ id: on.methods("Test.slow")[0]?.["id"], result: {} });
+    await link.execute({ method: "Test.echo" });
     expect(on.methods("Test.zero")).toEqual([]);
     expect(link.pending.size).toBe(0);
     expect(link.lost).toBe(false);
   });
 
   test("cancellation stops at the next call and leaves nothing pending", async () => {
-    const on = await peer((message, conn) => setTimeout(() => echo(message, conn), 200));
+    const on = await peer((message, conn) => {
+      if (message["method"] !== "Test.wait") echo(message, conn);
+    });
     const link = await linked(on);
     const controller = new AbortController();
     const waiting = link.execute({ method: "Test.wait" }, 10, undefined, controller.signal).catch((error: unknown) => error);
-    await Bun.sleep(20);
+    await until(() => on.methods("Test.wait").length === 1);
     controller.abort();
     expect(await waiting).toBeInstanceOf(Cancelled);
     expect(link.pending.size).toBe(0);
@@ -259,7 +265,8 @@ describe("the link", () => {
     const sleeping = sleep(5, sleeper.signal).catch((error: unknown) => error);
     sleeper.abort();
     expect(await sleeping).toBeInstanceOf(Cancelled);
-    await Bun.sleep(300);
+    on.conns[0]?.send({ id: on.methods("Test.wait")[0]?.["id"], result: {} });
+    await link.execute({ method: "Test.echo" });
     expect(on.methods("Test.never")).toEqual([]);
     expect(on.methods("Test.wait").length).toBe(1);
     expect(link.lost).toBe(false);

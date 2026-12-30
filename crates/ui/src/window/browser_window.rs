@@ -1176,22 +1176,15 @@ impl BrowserWindowView {
             crate::sidebar::hover_card::interrupt(self.window_id.as_str(), window, cx);
             crate::sidebar::strip_hover::interrupt(self.window_id.as_str(), window);
             crate::sidebar::row_look::clear_hovered(self.window_id.as_str());
-            let order = &self.state.profile_order;
-            let from = order.iter().position(|p| *p == self.shown_profile);
-            let to = order.iter().position(|p| *p == browser.profile_id);
-            self.shown_profile = browser.profile_id.clone();
             crate::press_telemetry::profile_switched(&browser, self.state.profiles.len(), window);
             crate::sidebar::drag::note_profile_shown(self.window_id.as_str(), &browser.profile_id);
             let animate = !self.reduce_motion(cx);
-            if let Some(to) = to.filter(|_| browser.kind != state::windows::WindowKind::Incognito) {
-                let sidebar_on_screen = self
-                    .layout
-                    .is_some_and(|layout| layout.sidebar.is_some() || layout.peek.is_some());
-                let slide = animate && sidebar_on_screen && from.is_some();
-                crate::sidebar::pager::with_pager(self.window_id.as_str(), |pager| {
-                    pager.follow(&browser.profile_id, to, now, slide)
-                });
+            if browser.kind != state::windows::WindowKind::Incognito
+                && self.follow_profile(&browser.profile_id, now, animate)
+            {
+                window.begin_material_motion();
             }
+            self.shown_profile = browser.profile_id.clone();
             if animate {
                 window.hold_interactive_motion();
             }
@@ -5228,7 +5221,17 @@ impl BrowserWindowView {
             cx,
             now,
         );
-        let alpha = layout.lights_alpha(strip_cover);
+        let alpha = if crate::window::caption_buttons::platform() == state::platform::Platform::Mac
+            && layout.lights.is_none()
+            && !layout.window_frame.full_screen
+            && !layout.page_full_screen
+            && self.has_sidebar()
+        {
+            0.0
+        } else {
+            layout.lights_alpha(strip_cover)
+        };
+        let alpha = if alpha <= 0.01 { 0.0 } else { alpha };
         let origin = layout
             .shown_lights(strip_cover)
             .filter(|_| alpha > 0.0)
@@ -6201,11 +6204,12 @@ impl BrowserWindowView {
         let maximized =
             crate::window::caption_buttons::maximized_for_buttons(control_platform, window);
         let frame = layout.window_frame.with_full_screen(window.is_fullscreen());
+        let ink_chrome = chrome.ink();
         let peek_controls = layout
             .peek
             .map(|rect| {
                 crate::window::caption_buttons::window_controls(
-                    &chrome,
+                    &ink_chrome,
                     control_platform,
                     maximized,
                     frame,
@@ -6217,7 +6221,7 @@ impl BrowserWindowView {
             .unwrap_or_default();
         let window_controls = if layout.peek.is_none() {
             crate::window::caption_fit::window_controls_beside_card(
-                &chrome,
+                &ink_chrome,
                 control_platform,
                 maximized,
                 frame,
@@ -6237,7 +6241,7 @@ impl BrowserWindowView {
         );
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::strip_peek_window_controls(
-                &chrome,
+                &ink_chrome,
                 theme::layout::lights::TOP_STRIP_CENTER,
                 control_platform,
                 maximized,

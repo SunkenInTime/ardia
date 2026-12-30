@@ -723,6 +723,14 @@ pub trait Platform: 'static {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem) -> bool;
+    fn write_concealed_to_clipboard(&self, _text: String, copied: Box<dyn FnOnce(bool)>) {
+        copied(false)
+    }
+
+    #[allow(missing_docs)]
+    fn write_to_clipboard_with_result(&self, item: ClipboardItem, done: Box<dyn FnOnce(bool)>) {
+        done(self.write_to_clipboard(item));
+    }
 
     /// Reads the clipboard, resolving once its contents are available.
     ///
@@ -1562,7 +1570,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// outside of any window update.
     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(
+        &self,
+        _callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
+    ) {
     }
     fn on_close(&self, callback: Box<dyn FnOnce()>);
 
@@ -1636,6 +1647,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn liquid_glass_available(&self) -> bool {
         false
     }
+    #[doc(hidden)]
+    fn prepare_liquid_glass(&self, _size: Size<Pixels>, _corner_radius: Pixels) {}
     fn composites_liquid_glass(&self) -> bool {
         false
     }
