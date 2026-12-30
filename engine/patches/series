@@ -207,6 +207,7 @@ chromium chromium-hidden-window-navigate.patch
 chromium chromium-web-app-tab-without-click-stays-behind.patch mac
 chromium chromium-hosted-link-preview.patch linux
 chromium chromium-linux-dma-buf-modifier-bits.patch linux
+chromium chromium-linux-hdr-video-reference-luminance.patch linux
 chromium chromium-hosted-location-bar-children-on-demand.patch linux,win
 chromium chromium-idle-timers-off.patch mac,linux
 chromium chromium-isolated-world-trusted-events.patch linux,win

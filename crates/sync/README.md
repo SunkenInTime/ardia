@@ -31,6 +31,8 @@ restart doesn't matter. Sync sends a locally edited address for a loose pin or T
 the page of a pin without an open window, because applying the other record would replace the saved one. If the other
 change is still on its way, the later one wins. If the sync folder can't be read, the page waits until it can.
 
+A cycle skips pins and open tabs if nothing they read has changed (`adapters/pinned/settled.rs`), but never while a page waits for the pull (#19436).
+
 ### A sleeping pin keeps its page
 
 A sleeping pin that shows another page than its own address stays on it when a pin changes elsewhere (#19116). It only takes the

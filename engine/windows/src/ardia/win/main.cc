@@ -31,6 +31,7 @@
 #include "ardia/win/kept_pages.h"
 #include "ardia/win/launch_features.h"
 #include "ardia/win/launch_guard.h"
+#include "ardia/win/link_sender.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/renderer_efficiency.h"
@@ -1077,6 +1078,7 @@ bool Relaunched(const base::CommandLine& command_line,
   payload.Set("urls", std::move(urls));
   payload.Set("private", command_line.HasSwitch("incognito"));
   payload.Set("newWindow", command_line.HasSwitch("new-window"));
+  payload.Set("openedBy", LinkSender(command_line));
   Emit("relaunch", std::move(payload));
   return true;
 }
@@ -1132,6 +1134,7 @@ void BeforeChromeMain() {
          (data_dir.back() == L'\\' || data_dir.back() == L'/')) {
     data_dir.pop_back();
   }
+  NoteLinkSender(command_line);
   GuardBrowserLaunch(
       data_dir.empty() ? ChromiumUserDataDir() : data_dir + L"\\Chromium",
       command_line);

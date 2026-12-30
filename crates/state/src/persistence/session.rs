@@ -23,7 +23,7 @@ mod unchanged;
 pub(crate) mod unlisted;
 
 pub use load_options::LoadOptions;
-use missing::{ControlChoices, LISTS_OF_CLOSED_PAGES};
+use missing::{ControlChoices, leave_out_closed_pages};
 
 pub const SESSION: &str = "session.json";
 const RECOVERY_SESSION: &str = "session-recovery.json";
@@ -635,11 +635,12 @@ pub fn load<T>(
             for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
                 let mut doc = backup.doc;
                 if missing {
-                    doc.retain(|key, _| !LISTS_OF_CLOSED_PAGES.contains(&key.as_str()));
+                    leave_out_closed_pages(&mut doc);
                 }
                 let (mut data, dropped) = session_from_doc(doc, options);
                 if missing {
                     control.keep_denials(&mut data);
+                    data.keep_only_the_window_to_reopen();
                 }
                 let worth_opening = !missing || data.holds_pages();
                 let (value, lost, realigned) = prepared((data, dropped), Ok(None));

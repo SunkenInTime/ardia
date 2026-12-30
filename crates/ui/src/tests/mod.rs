@@ -71,6 +71,7 @@ mod hover_card_fade;
 mod hover_card_reload;
 mod hover_flicker;
 mod import_steps;
+mod incognito_rock_mode;
 pub(crate) mod interactive_motion;
 mod keyboard_owner;
 mod list_perf;

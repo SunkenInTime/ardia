@@ -1,4 +1,5 @@
 use super::*;
+use crate::closed::ClosedWindow;
 
 impl SessionData {
     fn loads_profile(&self, profile: &ProfileId) -> bool {
@@ -6,17 +7,39 @@ impl SessionData {
             || (self.profiles.is_empty() && profile.as_str() == crate::ids::DEFAULT_PROFILE_ID)
     }
 
+    fn loads_tab(&self, listed: &[bool], at: usize, tab: &Tab) -> bool {
+        self.loads_profile(&tab.profile_id) && (listed[at] || can_relist(tab))
+    }
+
+    pub(crate) fn window_to_reopen(&self) -> Option<&ClosedWindow> {
+        let last = self.closed.windows.last().filter(|w| w.last_window)?;
+        let listed = listed_tabs(self);
+        let mut tabs = self.tabs.values().enumerate();
+        let opens_a_window = tabs.any(|(at, tab)| self.loads_tab(&listed, at, tab));
+        (!opens_a_window).then_some(last)
+    }
+
+    pub(crate) fn keep_only_the_window_to_reopen(&mut self) {
+        let window = self.window_to_reopen().cloned();
+        self.closed.windows = window.into_iter().collect();
+    }
+
     pub(crate) fn holds_pages(&self) -> bool {
         let listed = listed_tabs(self);
-        let survives = |at: usize, tab: &Tab| {
-            self.loads_profile(&tab.profile_id) && (listed[at] || can_relist(tab))
-        };
-        if self.tabs.values().enumerate().any(|(at, tab)| {
-            survives(at, tab) && (tab.is_pinned() || !crate::tabs::is_new_tab_url(&tab.url))
-        }) || self
-            .parked_pins
-            .iter()
-            .any(|(profile, pins)| self.loads_profile(profile) && !pins.tabs.is_empty())
+        let survives = |at: usize, tab: &Tab| self.loads_tab(&listed, at, tab);
+        let is_page = |url: &str| !crate::tabs::is_new_tab_url(url);
+        if self
+            .tabs
+            .values()
+            .enumerate()
+            .any(|(at, tab)| survives(at, tab) && (tab.is_pinned() || is_page(&tab.url)))
+            || self
+                .parked_pins
+                .iter()
+                .any(|(profile, pins)| self.loads_profile(profile) && !pins.tabs.is_empty())
+            || self
+                .window_to_reopen()
+                .is_some_and(|w| w.tabs.iter().any(|tab| is_page(&tab.snapshot.url)))
         {
             return true;
         }

@@ -4600,6 +4600,9 @@ void TestDesktopTabObserverMediaSession() {
   assert(sent.size() == 12);
 
   obs->WasDiscarded();
+  assert(obs->media_session_active() && sent.size() == 12);
+  wc->discarded_ = true;
+  obs->WasDiscarded();
   assert(!obs->media_session_active());
   assert(sent.size() == 14);
   assert(sent[12].topic == "bridge" && *sent[12].payload.FindString("json") == "null");
@@ -4828,6 +4831,9 @@ void TestMainFrameStartWhileLoadingUpdatesVisibleUrl() {
   assert(sent[0].payload.FindDict("data")->FindBool("isLoading") == true);
 
   sent.clear();
+  observer->WasDiscarded();
+  assert(sent.empty());
+
   content::NavigationHandle second;
   second.url_ = GURL("https://second.ardia.test/");
   wc->main_frame_.url_ = second.url_;

@@ -58,6 +58,12 @@ impl Guard {
         Start::Mark(attempt)
     }
 
+    pub fn renamed(&mut self, old: &str, key: &str) {
+        if let Some(earlier) = self.earlier.as_mut().filter(|earlier| earlier.key == old) {
+            key.clone_into(&mut earlier.key);
+        }
+    }
+
     pub fn compiling(&self, key: &str) -> bool {
         self.compiling.as_deref() == Some(key)
     }
@@ -100,6 +106,24 @@ mod tests {
             attempts: MOST_UNFINISHED_ATTEMPTS,
         };
         assert_eq!(next_attempt(Some(&other), "k"), Some(first));
+    }
+
+    #[test]
+    fn attempts_under_the_old_name_count_and_end_under_the_new_one() {
+        let earlier = |attempts| {
+            Some(CompileMarker {
+                key: "old".into(),
+                attempts,
+            })
+        };
+        let mut guard = Guard::new(earlier(MOST_UNFINISHED_ATTEMPTS));
+        guard.renamed("another", "new");
+        assert!(!guard.finished("new"));
+        guard.renamed("old", "new");
+        assert_eq!(guard.start("new"), Start::GiveUp);
+        let mut loaded = Guard::new(earlier(1));
+        loaded.renamed("old", "new");
+        assert!(loaded.finished("new"));
     }
 
     #[test]

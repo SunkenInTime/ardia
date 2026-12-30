@@ -122,7 +122,7 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let message = lparam as *mut MSG;
         let seen = unsafe { std::ptr::read_unaligned(message) };
-        if note(&seen, Instant::now()) {
+        if note(&seen, Instant::now()) | crate::platform::mouse_gestures::takes(&seen) {
             let swallowed = MSG {
                 message: WM_NULL,
                 ..seen

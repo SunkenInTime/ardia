@@ -391,7 +391,7 @@ impl BrowserState {
             OnLaunch::StartFresh => state.closed_for_launch(now),
         };
         let mut state = state.settled_at_load(now, leave_tabs_unloaded);
-        crate::closed::settle_closed_tabs(&mut state, &saved);
+        crate::closed::settle_closed_tabs(&mut state, &saved, now);
         (state, discarded)
     }
 

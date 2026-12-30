@@ -196,6 +196,10 @@ if (is_win) {
   ardia_sources += [ "ac_ipc_pipe_win.h" ]
 }
 
+if (!is_mac) {
+  ardia_sources += [ "ac_external_apps_desktop.cc" ]
+}
+
 if (!is_win) {
   ardia_sources += [
     "ac_ipc_channel.h",
@@ -210,7 +214,6 @@ if (!is_win) {
 if (is_linux) {
   ardia_sources += [
     "ac_engine_dispatch.cc",
-    "ac_external_apps_linux.cc",
     "ac_host_visibility_linux.cc",
     "ac_reauth_linux.cc",
     "ac_reauth_linux.h",
@@ -354,6 +357,10 @@ source_set("ardia") {
     "//url",
   ]
 
+  if (!is_mac) {
+    deps += [ "//chrome/browser:shell_integration" ]
+  }
+
   if (!is_win) {
     deps += [
       "//components/password_manager/core/browser/password_store:password_store_interface",
@@ -381,7 +388,6 @@ source_set("ardia") {
     sources += get_target_outputs(":engine_dispatch_registry")
     deps += [
       ":engine_dispatch_registry",
-      "//chrome/browser:shell_integration",
       "//chrome/browser/profiles/keep_alive",
       "//components/dbus",
       "//dbus",

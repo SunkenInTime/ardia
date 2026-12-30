@@ -57,7 +57,7 @@ pub(crate) mod folder_sharing;
 pub mod folder_watch;
 #[path = "../full_screen_menu_bar/platform.rs"]
 pub(crate) mod full_screen_menu_bar;
-#[cfg(test)]
+#[cfg(any(test, windows))]
 #[path = "../mouse_gestures/dispatch.rs"]
 mod gesture_dispatch;
 #[path = "../global_hotkey/shortcut.rs"]
@@ -93,7 +93,8 @@ pub mod menu_catalog;
 pub(crate) mod menu_pick;
 #[path = "../menu_swatch.rs"]
 pub mod menu_swatch;
-#[path = "../mouse_gestures/platform.rs"]
+#[cfg_attr(windows, path = "../mouse_gestures/windows.rs")]
+#[cfg_attr(not(windows), path = "../mouse_gestures/platform.rs")]
 pub(crate) mod mouse_gestures;
 #[path = "../mouse_shortcuts/platform.rs"]
 pub(crate) mod mouse_shortcuts;

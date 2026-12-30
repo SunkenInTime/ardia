@@ -23,6 +23,14 @@ pub(crate) fn world_on(
     presents: bool,
     backend: engine::EngineBackend,
 ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
+    world_in(None, presents, backend)
+}
+
+pub(crate) fn world_in(
+    data_dir: Option<std::path::PathBuf>,
+    presents: bool,
+    backend: engine::EngineBackend,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
     let store = Arc::new(state::BrowserStore::in_memory(
         BrowserState::from_session(
             state::persistence::session::SessionData::fresh(Default::default()),
@@ -36,6 +44,7 @@ pub(crate) fn world_on(
         store,
         engine.clone(),
         crate::coordinator::CoordinatorConfig {
+            data_dir,
             scratch: true,
             ..Default::default()
         },

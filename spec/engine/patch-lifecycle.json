@@ -117,6 +117,7 @@
     "chromium-linux-frameless-utility-windows.patch": {"class": "retire-phase-4", "group": "linux-frame", "why": "Chromium's custom frame for Settings and Import", "gate": "The shell opens these windows"},
     "chromium-linux-geolocation.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Location through GeoClue"},
     "chromium-linux-glass-compositing.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Turns glass off without GPU compositing"},
+    "chromium-linux-hdr-video-reference-luminance.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Chromium 9cbe1b1d796e converts to full range RGB. Keep the null check until Chromium handles invalid PQ and HLG colour spaces too."},
     "chromium-linux-hosted-browser-windows.patch": {"class": "retire-phase-4", "group": "linux-frame", "why": "Hosted X11 child window with no Chrome frame, tab strip or toolbar", "gate": "Give chromium-desktop-hosted-closed-tabs.patch its own flag first; it reads this patch's hook"},
     "chromium-linux-ime-password-copies.patch": {"class": "retire-phase-4", "group": "linux-frame", "why": "Wipes password text in Chromium's GTK and Wayland input method contexts", "gate": "The shell's input method layer wipes password text before this goes"},
     "chromium-linux-launch-config.patch": {"class": "permanent-core", "area": "data-safety", "why": "Reads the hidden instance environment before startup"},

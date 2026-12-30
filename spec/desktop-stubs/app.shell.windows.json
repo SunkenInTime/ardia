@@ -7,7 +7,6 @@
     "Shell::dismiss_quit_question": "desktop-only:the-windows-engine-sends-no-quit-request",
     "Shell::install_controls": "desktop-only:windows-prompts-are-native-dialogs",
     "Shell::new_windows_take_the_keyboard": "desktop-only:windows-opens-a-new-window-without-focus-when-asked",
-    "Shell::observe_browser": "desktop-only:windows-reads-geometry-when-asked",
     "Shell::observe_utility": "desktop-only:macos-key-window",
     "Shell::restore_minimized": "desktop-only:gpui-activation-restores-the-window"
   }

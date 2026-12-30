@@ -56,6 +56,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             if !inserted {
                 bridge.extension_windows.placements.remove(&tab);
+                bridge.popup_offers.remove(&tab);
                 bridge.web_app_links.remove(&tab);
             }
             let adopted = bridge.adopting_offers.remove(&tab);
@@ -135,6 +136,9 @@ impl AppCoordinator {
                 }
                 if new_tab_page {
                     bridge.new_tab_offers.insert(tab);
+                }
+                if let Some(popup) = offer.popup {
+                    bridge.popup_offers.insert(tab, popup);
                 }
                 drop(bridge);
                 let owner = (offer.profile_id).and_then(|profile| self.profile_owner(profile));
@@ -277,7 +281,7 @@ mod tests {
     use super::*;
     use crate::extension_windows::tests::{new_tab, new_window, settle, world_on};
     use crate::host_window::fake::{DesktopProfile, FakeHostWindowBridge};
-    use engine::{EngineTabId, PageMessage, Rect};
+    use engine::{EngineTabId, PageMessage, PopupBounds};
 
     #[derive(Clone, Copy)]
     struct Pages {
@@ -372,7 +376,7 @@ mod tests {
             Case {
                 name: "a popup",
                 offer: |offer, _, _| TabOffer {
-                    popup: Some(Rect::default()),
+                    popup: Some(PopupBounds::default()),
                     ..offer
                 },
                 ..Case::default()

@@ -21,6 +21,7 @@ struct Before {
 
 impl ScopeRuntime {
     pub(super) fn count_record_write(&mut self, key: &str, keys_changed: bool) {
+        self.settled.count_write();
         if keys_changed {
             self.record_keys.forget_of(key);
         }
@@ -58,6 +59,7 @@ impl Before {
                 state.records.insert(key, old);
             }
         }
+        state.runtime.settled.count_write();
         state.runtime.record_keys.forget_all();
         state.skipped_oversized = self.skipped_oversized;
         state.vv = self.vv;

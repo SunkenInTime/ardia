@@ -2,6 +2,7 @@ pub mod extras;
 #[deny(unused_imports)]
 mod mac;
 mod scripts;
+#[cfg(test)]
 mod selection;
 
 pub use mac::{

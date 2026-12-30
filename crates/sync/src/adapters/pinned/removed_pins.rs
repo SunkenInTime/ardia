@@ -11,7 +11,7 @@ use super::open_tabs::{Mode, mode};
 use super::{PIN_HOME, PIN_TAB, pinned_members, synced_home, tab_mut};
 use crate::adapters::CycleContext;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct LeftOver {
     is_known: bool,
     pages: HashMap<String, Option<String>>,
@@ -56,7 +56,7 @@ impl LeftOver {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct AllLeftOver(HashMap<String, LeftOver>);
 
 #[cfg(test)]
@@ -69,7 +69,7 @@ pub(super) fn left_over_from(key: &str, was: &str) -> LeftOver {
 
 #[cfg(test)]
 pub(super) fn noted_pins(memory: &mut crate::adapters::AdapterMemory) -> usize {
-    let all = memory.slot::<AllLeftOver>("left-over-tabs");
+    let all = memory.read::<AllLeftOver>("left-over-tabs");
     all.0.values().map(|left| left.was_pin.len()).sum()
 }
 
@@ -79,8 +79,9 @@ fn with_left_over<T>(
     f: impl FnOnce(&mut LeftOver) -> T,
 ) -> T {
     let mut memory = cx.memory.lock();
-    let all = memory.slot::<AllLeftOver>("left-over-tabs");
-    f(all.0.entry(profile.as_str().to_owned()).or_default())
+    memory.update("left-over-tabs", |all: &mut AllLeftOver| {
+        f(all.0.entry(profile.as_str().to_owned()).or_default())
+    })
 }
 
 pub fn left_over(cx: &CycleContext, profile: &ProfileId) -> LeftOver {

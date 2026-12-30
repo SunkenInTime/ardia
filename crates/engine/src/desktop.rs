@@ -1138,7 +1138,14 @@ impl DesktopShared {
         let event = if private || asked("newWindow") || urls.as_array().is_some_and(Vec::is_empty) {
             json!({ "event": "openWindow", "private": private, "urls": urls })
         } else {
-            json!({ "event": "openUrls", "urls": urls })
+            let opened_by = payload.as_ref().and_then(|payload| payload.get("openedBy"));
+            let named = |field: &str| opened_by.and_then(|app| app.get(field)).cloned();
+            json!({
+                "event": "openUrls",
+                "urls": urls,
+                "bundleId": named("bundleId"),
+                "appName": named("appName"),
+            })
         };
         self.deliver_bridge(&event.to_string());
     }
@@ -1364,7 +1371,9 @@ impl DesktopShared {
             opener,
             window,
             wants_window: flag("window"),
-            popup: rect_of(payload.get("popup")),
+            popup: payload
+                .get("popup")
+                .map(|popup| serde_json::from_value(popup.clone()).unwrap_or_default()),
             click: OfferClick::told(flag("fromClick"), flag("mouseClick")),
             user_gesture: flag("userGesture"),
             target_window,
@@ -1904,6 +1913,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .and_then(Value::as_str)
             .filter(|dir| !dir.is_empty())
             .map(str::to_owned)
+    }
+
+    pub fn host_opened_by(&self) -> Option<crate::events::UrlSender> {
+        crate::bridge_event::url_sender(self.host_info().ok()?.get("openedBy")?)
     }
 
     pub fn host_keeps_crashes_in_profile(&self) -> bool {
@@ -2509,6 +2522,9 @@ fn tab_method(command: &TabCommand) -> Option<(&'static str, Value)> {
 }
 
 pub fn adopted_disposition(offer: &TabOffer) -> &'static str {
+    if offer.popup.is_some() {
+        return "popup";
+    }
     match (offer.foreground, offer.opener.is_some()) {
         (false, _) => "background_tab",
         (true, true) => "foreground_tab",
@@ -5472,6 +5488,38 @@ mod tests {
     }
 
     #[test]
+    fn a_relaunch_names_the_app_its_links_came_from() {
+        let (engine, host, _window, _profile) = desktop();
+        let events = engine.subscribe();
+        let opened_by = |bundle: &str, name: &str| {
+            json!({
+                "urls": ["https://ardia.dev/"],
+                "openedBy": { "bundleId": bundle, "appName": name },
+            })
+        };
+        send(&host, "relaunch", opened_by("slack.exe", "Slack"));
+        send(&host, "relaunch", opened_by("", ""));
+        let senders: Vec<_> = events
+            .drain()
+            .into_iter()
+            .map(|event| match event {
+                EngineEvent::OpenUrls { sender, .. } => sender,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            senders,
+            [
+                Some(crate::events::UrlSender {
+                    bundle_id: Some("slack.exe".to_owned()),
+                    app_name: Some("Slack".to_owned()),
+                }),
+                None,
+            ]
+        );
+    }
+
+    #[test]
     fn a_relaunch_without_links_asks_for_a_window() {
         let (engine, host, _window, _profile) = desktop();
         let events = engine.subscribe();
@@ -5762,7 +5810,15 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(offer.opener, Some(source));
-        assert_eq!(offer.popup, Some(Rect::new(5.0, 6.0, 400.0, 300.0)));
+        assert_eq!(
+            offer.popup,
+            Some(PopupBounds {
+                x: Some(5.0),
+                y: Some(6.0),
+                width: Some(400.0),
+                height: Some(300.0),
+            })
+        );
         assert_eq!(
             engine.open_prompts(),
             vec![EngineEvent::TabOffered {
@@ -5783,9 +5839,9 @@ mod tests {
                 window,
                 tab: adopted,
                 opener: Some(source),
-                disposition: "background_tab".into()
+                disposition: "popup".into()
             }],
-            "adopting a background offer doesn't activate it"
+            "a page's pop-up says so, whatever the engine called it"
         );
         assert!(engine.open_prompts().is_empty());
         assert!(engine.adopt_offer(window, &offer.id).is_err());
@@ -5818,6 +5874,39 @@ mod tests {
         let (verb, args, _) = calls[calls.len() - 1].clone();
         assert_eq!(verb, "tab.discard", "and lets go of the offer");
         assert_eq!(args, json!({ "adopt": "offered:14" }));
+    }
+
+    #[test]
+    fn a_popup_keeps_every_side_its_page_gave_and_stays_a_popup_without_the_rest() {
+        let (engine, host, window, profile) = desktop();
+        let events = engine.subscribe();
+        let source = open(&engine, window, profile, true);
+        let sides = [("x", 5.0), ("y", 6.0), ("width", 400.0), ("height", 300.0)];
+        for given in 0..16 {
+            let given = |side: usize| (given >> side & 1 == 1).then_some(sides[side].1);
+            let popup: serde_json::Map<String, Value> = (0..4)
+                .filter_map(|side| Some((sides[side].0.to_owned(), json!(given(side)?))))
+                .collect();
+            events.drain();
+            send(
+                &host,
+                "tab.opened",
+                json!({
+                    "adopt": "offered:20", "url": "", "foreground": true, "window": true,
+                    "profile": "", "opener": key_of(&engine, source), "popup": popup, "parent": "0"
+                }),
+            );
+            let Some(EngineEvent::TabOffered { offer }) = events.drain().pop() else {
+                panic!("the pop-up was offered");
+            };
+            let kept = offer.popup.expect("it is still a pop-up");
+            assert_eq!(
+                [kept.x, kept.y, kept.width, kept.height],
+                [given(0), given(1), given(2), given(3)]
+            );
+            assert_eq!(adopted_disposition(&offer), "popup");
+            engine.refuse_offer("offered:20").unwrap();
+        }
     }
 
     #[test]

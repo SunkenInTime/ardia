@@ -258,3 +258,35 @@ fn a_full_screen_pane_shows_its_own_prompt_over_the_whole_page(cx: &mut TestAppC
         "the active pane is hidden behind the full-screen tab, so its prompt waits"
     );
 }
+
+#[gpui::test]
+fn a_press_on_a_full_screen_pane_finds_that_pane_and_not_the_active_one(cx: &mut TestAppContext) {
+    let (_clock, browser, first, second) = split_browser(cx, Orientation::Horizontal);
+    let middle_of = |pane: Rect| {
+        gpui::point(
+            crate::scale::px(pane.x + pane.w / 2.0),
+            crate::scale::px(pane.y + pane.h / 2.0),
+        )
+    };
+    let pane_under = |cx: &mut TestAppContext, pane: Rect| {
+        browser.update(cx, |view, window, _| {
+            view.hosted_page_at(middle_of(pane), window)
+        })
+    };
+    let (left, right) = (
+        pane_of(&browser, cx, &first),
+        pane_of(&browser, cx, &second),
+    );
+    assert_eq!(pane_under(cx, left), Some(first.clone()));
+    assert_eq!(pane_under(cx, right), Some(second.clone()));
+
+    let update = PageUpdate {
+        fullscreen: Some(true),
+        ..PageUpdate::default()
+    };
+    browser.update_page(cx, &first, update);
+    browser.redraw(cx);
+    assert_eq!(browser.active(), second, "the hidden pane stays active");
+    let page = browser.view(cx, |view| view.layout.expect("laid out").page());
+    assert_eq!(pane_under(cx, page), Some(first));
+}

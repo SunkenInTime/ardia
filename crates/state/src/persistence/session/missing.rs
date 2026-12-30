@@ -2,17 +2,33 @@ use super::{
     Backup, DAILY_BACKUP, LoadOptions, MIGRATION_BACKUP, SessionData, SessionSource, backups, load,
 };
 use crate::BrowserState;
+use crate::closed::ClosedWindow;
 use crate::model::Millis;
 use crate::persistence::DataDir;
 use crate::settings::SettingsMeta;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 
-pub(super) const LISTS_OF_CLOSED_PAGES: [&str; 5] = [
+const LISTS_OF_CLOSED_PAGES: [&str; 5] = [
     "closedTabs",
     "closedWindows",
     "closedGroups",
     "deletedGroups",
     "cleanedTabs",
 ];
+
+pub(super) fn leave_out_closed_pages(doc: &mut Map<String, Value>) {
+    let windows = doc.shift_remove("closedWindows");
+    doc.retain(|key, _| !LISTS_OF_CLOSED_PAGES.contains(&key.as_str()));
+    let Some(Value::Array(windows)) = windows else {
+        return;
+    };
+    let is_readable =
+        |row: &Value| ClosedWindow::row_is_valid(row) && ClosedWindow::deserialize(row).is_ok();
+    if let Some(last) = windows.into_iter().rfind(is_readable) {
+        doc.insert("closedWindows".to_owned(), vec![last].into());
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ControlChoices {
