@@ -138,6 +138,7 @@ mod tests {
     #[test]
     fn dragged_files_and_text_arrive_as_other_programs_expect_them() {
         std::thread::spawn(|| {
+            crate::fast::winrt_factory::keep_factories_loaded();
             unsafe { OleInitialize(None).unwrap() };
             let folder =
                 std::env::temp_dir().join(format!("gpui-external-drag-{}", std::process::id()));
