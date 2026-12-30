@@ -1,5 +1,6 @@
 #if os(iOS)
 import ArdiaDesign
+import ArdiaShell
 import SwiftUI
 
 struct PageMenuTiles: View {
@@ -8,6 +9,7 @@ struct PageMenuTiles: View {
   @State private var order = PageMenuTile.preferredOrder()
 
   let run: (PageMenuTile) -> Void
+  let runAlternate: (PageMenuAction) -> Void
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @State private var width: CGFloat = 0
 
@@ -21,9 +23,29 @@ struct PageMenuTiles: View {
           if !isPrivate { tile.recordUse() }
           run(tile)
         }
+        .modifier(TileAlternate(alternate: isEnabled ? tile.alternate : nil, run: runAlternate))
       }
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+  }
+}
+
+private struct TileAlternate: ViewModifier {
+  let alternate: PageMenuTileAlternate?
+  let run: (PageMenuAction) -> Void
+
+  func body(content: Content) -> some View {
+    if let alternate {
+      content
+        .contentShape(.contextMenuPreview, .rect(cornerRadius: PageMenuLayout.tileCorner, style: .continuous))
+        .contextMenu {
+          Button(alternate.title, systemImage: alternate.systemImage) { run(alternate.action) }
+        }
+        .accessibilityHint(Text("Touch and hold for more options."))
+        .accessibilityAction(named: Text(alternate.title)) { run(alternate.action) }
+    } else {
+      content
+    }
   }
 }
 

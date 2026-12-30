@@ -29,6 +29,7 @@ pub fn restart_reason_name(reason: Option<RestartReason>) -> &'static str {
         Some(RestartReason::Expired) => "expired",
         Some(RestartReason::Rejected) => "rejected",
         Some(RestartReason::FilesChanged) => "filesChanged",
+        Some(RestartReason::ReportChanged) => "reportChanged",
         None => "none",
     }
 }

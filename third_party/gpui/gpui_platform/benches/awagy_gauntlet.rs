@@ -1283,7 +1283,7 @@ fn bench_scroll(row_count: usize) -> ScrollScenarioResult {
     cx.update_window(window.into(), |_, w, cx| {
         w.dispatch_event(mouse_move_event(499.0, 350.0), cx);
         w.dispatch_event(mouse_move_event(500.0, 350.0), cx);
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         let _ = submit_metal(&renderer, w.rendered_scene(), device_size);
     })
     .expect("scroll pointer center");
@@ -1296,7 +1296,7 @@ fn bench_scroll(row_count: usize) -> ScrollScenarioResult {
         };
         cx.update_window(window.into(), |_, w, cx| {
             w.dispatch_event(scroll_wheel_event(500.0, 350.0, lines), cx);
-            w.draw(cx).clear(cx);
+            w.draw(cx);
             let _ = submit_metal(&renderer, w.rendered_scene(), device_size);
         })
         .expect("scroll warmup");
@@ -1322,7 +1322,7 @@ fn bench_scroll(row_count: usize) -> ScrollScenarioResult {
         let mut metal_us = 0.0;
         cx.update_window(window.into(), |_, w, cx| {
             w.dispatch_event(scroll_wheel_event(500.0, 350.0, lines), cx);
-            w.draw(cx).clear(cx);
+            w.draw(cx);
             cpu_us = t0.elapsed().as_secs_f64() * 1e6;
             a1 = snap();
             metal_us = submit_metal(&renderer, w.rendered_scene(), device_size);
@@ -1440,7 +1440,7 @@ impl DashboardHarness {
 
         for _ in 0..4 {
             cx.update_window(window.into(), |_, w, cx| {
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let _ = submit_metal(&renderer, w.rendered_scene(), device_size);
             })
             .expect("dashboard image load draw");
@@ -1449,7 +1449,7 @@ impl DashboardHarness {
 
         let poly_count = cx
             .update_window(window.into(), |_, w, cx| {
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let _ = submit_metal(&renderer, w.rendered_scene(), device_size);
                 w.rendered_scene().polychrome_sprites.len()
             })
@@ -1487,7 +1487,7 @@ impl DashboardHarness {
                 w.dispatch_event(mouse_move_event(200.0, 90.0), cx);
                 w.dispatch_event(mouse_down_event(200.0, 90.0), cx);
                 w.dispatch_event(mouse_up_event(200.0, 90.0), cx);
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 let _ = submit_metal(renderer, w.rendered_scene(), device_size);
             })
             .expect("focus text input");
@@ -1522,7 +1522,7 @@ impl DashboardHarness {
                 .update_window(self.window.into(), |_, w, cx| {
                     let handled = w.dispatch_keystroke(ks, cx);
                     assert!(handled, "typing keystroke was not handled at frame {frame}");
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     cpu_us = t0.elapsed().as_secs_f64() * 1e6;
                     a1 = snap();
                     metal_us = submit_metal(renderer, w.rendered_scene(), device_size);
@@ -1576,7 +1576,7 @@ impl DashboardHarness {
                     w.dispatch_event(mouse_move_event(496.0, 90.0), cx);
                     w.dispatch_event(mouse_down_event(496.0, 90.0), cx);
                     w.dispatch_event(mouse_up_event(496.0, 90.0), cx);
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     cpu_us = t0.elapsed().as_secs_f64() * 1e6;
                     a1 = snap();
                     metal_us = submit_metal(renderer, w.rendered_scene(), device_size);
@@ -1615,7 +1615,7 @@ impl DashboardHarness {
                     w.dispatch_event(mouse_move_event(704.0, 90.0), cx);
                     w.dispatch_event(mouse_down_event(704.0, 90.0), cx);
                     w.dispatch_event(mouse_up_event(704.0, 90.0), cx);
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     cpu_us = t0.elapsed().as_secs_f64() * 1e6;
                     a1 = snap();
                     metal_us = submit_metal(renderer, w.rendered_scene(), device_size);
@@ -1653,7 +1653,7 @@ impl DashboardHarness {
                 .update_window(self.window.into(), |_, w, cx| {
                     w.dispatch_event(mouse_move_event(500.0, 400.0), cx);
                     w.dispatch_event(scroll_wheel_event(500.0, 400.0, lines), cx);
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     cpu_us = t0.elapsed().as_secs_f64() * 1e6;
                     a1 = snap();
                     metal_us = submit_metal(renderer, w.rendered_scene(), device_size);

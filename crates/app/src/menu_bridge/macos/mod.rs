@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use engine::EngineResult;
 use engine::macos::menu::{
     ItemEnabled, MenuBar, MenuBookmark, MenuBookmarks, MenuContext, MenuEntry, ProfileEntry,
-    SharedBookmarks, dia_menu_bar,
+    SharedBookmarks, app_menu_bar,
 };
 use state::bookmarks::BookmarkTree;
 use state::{BrowserState, TabId};
@@ -203,6 +203,7 @@ pub fn menu_context(
         } else {
             SharedBookmarks::default()
         },
+        held_bookmarks: None,
         bookmarks_hidden: !state.settings.show_bookmarks,
         show_onboarding: cfg!(debug_assertions),
         video_tour: state::commands::offers_video_tour(),
@@ -236,8 +237,20 @@ pub struct Greying {
 
 impl Greying {
     pub fn installed(&mut self, bar: &MenuBar) {
-        self.places = bar.command_places();
-        self.sent = vec![None; self.places.len()];
+        let places = bar.command_places();
+        self.sent = places
+            .iter()
+            .map(|place| {
+                place.held?;
+                let before = self.places.iter().position(|old| old == place)?;
+                self.sent[before]
+            })
+            .collect();
+        self.places = places;
+    }
+
+    pub fn forget(&mut self) {
+        self.sent.fill(None);
     }
 
     pub fn compare(&mut self, available: &dyn Fn(&str, Option<&str>) -> bool) {
@@ -446,7 +459,7 @@ pub fn retitle(bar: &mut MenuBar, titles: &[(&str, &str)]) {
 }
 
 pub fn menu_bar(context: &MenuContext) -> MenuBar {
-    dia_menu_bar(context)
+    app_menu_bar(context)
 }
 
 #[test]

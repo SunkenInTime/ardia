@@ -290,7 +290,7 @@ mod tests {
                 visual.update(|window, cx| {
                     window.set_background_appearance(gpui::WindowBackgroundAppearance::LiquidGlass);
                     window.refresh();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     let scene = window.rendered_scene();
                     assert!(scene.liquid_glass_regions.is_empty());
                     assert!(scene.visual_effect_regions.is_empty());

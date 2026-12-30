@@ -350,7 +350,7 @@ pub const HIGH_CONTRAST_INK: HighContrastInk = HighContrastInk {
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DiaTokens {
+pub struct ChromeTokens {
     pub tab_selected_shadow: RgbaColor,
     pub window_content_rebrand_tint: RgbaColor,
     pub window_background_base_tint: RgbaColor,
@@ -363,7 +363,7 @@ pub struct DiaTokens {
     pub tab_group_sidebar_stroke: RgbaColor,
 }
 
-pub const DIA_DARK: DiaTokens = DiaTokens {
+pub const CHROME_DARK: ChromeTokens = ChromeTokens {
     tab_selected_shadow: white(0.15),
     window_content_rebrand_tint: rgba(18, 18, 18, 0.5),
     window_background_base_tint: black(0.4),
@@ -376,7 +376,7 @@ pub const DIA_DARK: DiaTokens = DiaTokens {
     tab_group_sidebar_stroke: white(0.1),
 };
 
-pub const DIA_LIGHT: DiaTokens = DiaTokens {
+pub const CHROME_LIGHT: ChromeTokens = ChromeTokens {
     tab_selected_shadow: black(0.12),
     window_content_rebrand_tint: white(0.7),
     window_background_base_tint: white(0.8),
@@ -389,8 +389,8 @@ pub const DIA_LIGHT: DiaTokens = DiaTokens {
     tab_group_sidebar_stroke: black(0.1),
 };
 
-pub const fn dia(dark: bool) -> &'static DiaTokens {
-    if dark { &DIA_DARK } else { &DIA_LIGHT }
+pub const fn chrome(dark: bool) -> &'static ChromeTokens {
+    if dark { &CHROME_DARK } else { &CHROME_LIGHT }
 }
 
 pub const ONBOARDING_CARD_DARK: RgbaColor = hex(0x161616);
@@ -770,8 +770,8 @@ pub const CARET_LIGHT: RgbaColor = hex(0x787D86);
 pub const QUIET_GLYPH_LIGHT: RgbaColor = hexa(0x0000007A);
 pub const POPOVER_MENU_MATERIAL_LIGHT: RgbaColor = rgba(246, 246, 246, 0.72);
 pub const POPOVER_MENU_MATERIAL_DARK: RgbaColor = rgba(40, 40, 42, 0.72);
-pub const ARC_SELECTED_FILL_DARK: RgbaColor = white(0.24);
-pub const ARC_SELECTED_FILL_LIGHT: RgbaColor = white(0.8);
+pub const SELECTED_FILL_DARK: RgbaColor = white(0.24);
+pub const SELECTED_FILL_LIGHT: RgbaColor = white(0.8);
 
 mod glyphs;
 mod groups;
@@ -1011,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn plum_carries_the_measured_dia_tint_and_power_up() {
+    fn plum_carries_the_measured_tint_and_power_up() {
         let plum = ProfileColor::Plum.spec();
         assert_eq!(plum.tint.unwrap().to_hex(), "#B25B6B");
         assert_eq!(plum.power_up_color().to_hex(), "#B5556B");
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tinted_site_takes_ink_of_its_own_hue_as_dia_draws_it() {
+    fn a_tinted_site_takes_ink_of_its_own_hue() {
         let lavender = site_toolbar_roles(RgbaColor::hex(0xDDDDFA));
         assert_eq!(over(lavender.text, 0xDDDDFA), "#4A4A81");
         assert_eq!(over(lavender.secondary, 0xDDDDFA), "#5F5F92");
@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn mid_tones_take_light_ink_up_to_dia_s_luminance_line() {
+    fn mid_tones_take_light_ink_up_to_the_luminance_threshold() {
         assert!(site_toolbar_is_dark(RgbaColor::hex(0xFF9800)));
         assert!(site_toolbar_is_dark(RgbaColor::hex(0x808080)));
         assert!(site_toolbar_is_dark(RgbaColor::hex(0xC4C4C4)));

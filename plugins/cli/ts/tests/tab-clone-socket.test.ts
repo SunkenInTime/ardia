@@ -25,7 +25,7 @@ afterAll(() => {
 
 type Call = { method: string; params: Record<string, unknown> | undefined };
 
-async function controlServer(handler: (method: string, params: Record<string, unknown> | undefined) => unknown): Promise<{ dir: string; calls: Call[] }> {
+async function controlServer(handler: (method: string, params: Record<string, unknown> | undefined) => unknown): Promise<{ dir: string; calls: Call[]; firstDisconnect: Promise<void> }> {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-clone-ctrl-")));
   dirs.push(dir);
   const calls: Call[] = [];
@@ -46,9 +46,10 @@ async function controlServer(handler: (method: string, params: Record<string, un
       }
     });
   });
+  const firstDisconnect = new Promise<void>((resolve) => server.once("connection", (socket) => socket.once("close", () => resolve())));
   await new Promise<void>((resolve) => server.listen(path.join(dir, "ArdiaControl.sock"), resolve));
   servers.push(server);
-  return { dir, calls };
+  return { dir, calls, firstDisconnect };
 }
 
 function stateWith(browser: FakeBrowser, dataDir: string): State {
@@ -206,13 +207,13 @@ for (const [when, closed] of [["while the copy loads", true], ["before Ardia ans
 
 test("a clone interrupted before it is sent is never made", async () => {
   const stop = new AbortController();
-  const { dir, calls } = await controlServer((method) => {
+  const { dir, calls, firstDisconnect } = await controlServer((method) => {
     if (method === "hello") stop.abort();
     return method === "tabs.clone" ? CLONED : {};
   });
   const state = stateWith(browserWith([SOURCE]), dir);
   await expect(withSignal(stop.signal, () => run(state, ["clone"]))).rejects.toBeInstanceOf(Cancelled);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await firstDisconnect;
   expect(calls.map((call) => call.method)).toEqual(["hello"]);
 });
 
@@ -282,7 +283,15 @@ test("the two look-ups behind a tab list share one limit", async () => {
   expect(performance.now() - began).toBeLessThan(4400);
 }, 15_000);
 
-type Loading = { ready?: (asked: number) => string; text?: number; attach?: (attached: number) => number; title?: string; asking?: (asked: number, state: State) => void; listing?: (listed: number, state: State) => Error | undefined; content?: () => Promise<Record<string, unknown>> };
+type Loading = {
+  ready?: (asked: number) => string;
+  text?: number;
+  attach?: (attached: number) => number;
+  copyInfo?: (listed: number) => { url: string; title: string };
+  asking?: (asked: number, state: State) => void;
+  listing?: (listed: number, state: State) => Error | undefined;
+  content?: () => Promise<Record<string, unknown>>;
+};
 
 async function cloneLoading(url: (asked: number) => string, options: Loading = {}) {
   let asked = 0;
@@ -299,8 +308,13 @@ async function cloneLoading(url: (asked: number) => string, options: Loading = {
       listed += 1;
       const failed = options.listing?.(listed, state);
       if (failed !== undefined) return failed;
+      return {
+        targetInfos: [
+          { targetId: SOURCE, type: "page", url: CLONED.url, title: CLONED.title },
+          { targetId: COPY, type: "page", url: CLONED.url, title: "", ...options.copyInfo?.(listed) },
+        ],
+      };
     }
-    if (method === "Target.getTargets") return { targetInfos: [SOURCE, COPY].map((targetId) => ({ targetId, type: "page", url: "https://mail.test/", title: options.title ?? "" })) };
     if (method === "Page.getFrameTree") {
       asked += 1;
       options.asking?.(asked, state);
@@ -369,11 +383,11 @@ test("a copy whose first page goes on to another one is handed over with the sec
 });
 
 test("the answer names the address the copy ended on, and says when it isn't the one it was cloned with", async () => {
-  const moved = await cloneLoading(() => "https://mail.test/login?next=%2F", { title: "Sign in" });
+  const moved = await cloneLoading(() => "https://mail.test/login?next=%2F", { copyInfo: () => ({ url: "https://mail.test/login?next=%2F", title: "Sign in" }) });
   expect(moved.data).toMatchObject({ url: "https://mail.test/login?next=%2F", title: "Sign in", requestedUrl: "https://mail.test/", redirected: true });
   expect(moved.said).toContain("\n  https://mail.test/login?next=%2F");
   expect(moved.notice).toBe("→ Redirected from https://mail.test/ to https://mail.test/login?next=%2F");
-  const stayed = await cloneLoading(() => "https://mail.test/", { title: "Inbox" });
+  const stayed = await cloneLoading(() => CLONED.url, { copyInfo: () => ({ url: CLONED.url, title: "Inbox" }) });
   expect(stayed.data).toMatchObject({ url: "https://mail.test/", title: "Mail" });
   expect([stayed.data?.["redirected"], stayed.data?.["requestedUrl"], stayed.notice]).toEqual([undefined, undefined, null]);
 });
@@ -395,14 +409,54 @@ test("a loaded copy is handed over although its new title can't be read, within 
 });
 
 test("a page that moves on while its title is read doesn't mix two addresses in the answer", async () => {
-  const done = await cloneLoading(() => "https://mail.test/login", {
+  const url = "https://mail.test/login";
+  const done = await cloneLoading(() => url, {
     listing: (listed, state) => {
-      if (listed === 2) (state.pages.get(COPY) as { url: string }).url = "https://mail.test/";
+      if (listed === 2) (state.pages.get(COPY) as { url: string }).url = CLONED.url;
       return undefined;
     },
+    copyInfo: () => ({ url: CLONED.url, title: "Mail" }),
   });
-  expect(done.data).toMatchObject({ url: "https://mail.test/login", redirected: true });
-  expect(done.notice).toContain("to https://mail.test/login");
+  expect(done.data).toMatchObject({ url, title: "", redirected: true });
+  expect(done.notice).toContain(`to ${url}`);
+});
+
+test("a later listing for another address leaves the clone title empty", async () => {
+  const url = "https://mail.test/login?next=%2F#form";
+  for (const later of ["https://mail.test/inbox", "https://mail.test/login?next=%2Finbox#form", "https://mail.test/login?next=%2F#help"]) {
+    const done = await cloneLoading(() => url, {
+      copyInfo: (listed) => (listed === 1 ? { url, title: "Sign in" } : { url: later, title: "Inbox" }),
+    });
+    expect(done.data).toMatchObject({ url, title: "", redirected: true });
+  }
+});
+
+test("a title that can't be read isn't replaced by the one the first page had", async () => {
+  const done = await cloneLoading(() => "https://mail.test/login", {
+    copyInfo: () => ({ url: "https://mail.test/", title: "Redirecting" }),
+    listing: (listed) => (listed === 2 ? new CdpTimeout("Target.getTargets", 1) : undefined),
+  });
+  expect(done.data).toMatchObject({ url: "https://mail.test/login", title: "", redirected: true });
+});
+
+test("a listing without an address keeps the last matching address and title together", async () => {
+  const url = "https://mail.test/login";
+  for (const title of ["Sign in", ""]) {
+    const done = await cloneLoading(() => url, {
+      copyInfo: (listed) => (listed === 1 ? { url, title } : { url: "", title: "Inbox" }),
+    });
+    expect(done.data).toMatchObject({ url, title, redirected: true });
+    expect(done.state.targetInfos.get(COPY)).toMatchObject({ url, title });
+  }
+});
+
+test("a failed title lookup can still use a title listed for the exact address", async () => {
+  const url = "https://mail.test/login?next=%2F#form";
+  const done = await cloneLoading(() => url, {
+    copyInfo: () => ({ url, title: "Sign in" }),
+    listing: (listed) => (listed === 2 ? new CdpTimeout("Target.getTargets", 1) : undefined),
+  });
+  expect(done.data).toMatchObject({ url, title: "Sign in", redirected: true });
 });
 
 test("a list of pages that fails once doesn't end a clone, and each one gets only the time left", async () => {

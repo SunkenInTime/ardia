@@ -4,7 +4,7 @@ import { checkEnvelope, ForbiddenCommand } from "../../src/browse/cdp/guard.ts";
 import { CdpLink, CommandTimeout, ConnectionLost as LinkLost, linkLog, safeEndpoint } from "../../src/browse/cdp/link.ts";
 import { Cancelled } from "../../src/browse/cdp/cancel.ts";
 import { CdpTimeout, ConnectionLost } from "../../src/browse/daemon-errors.ts";
-import { type Conn, echo, RawPeer, until } from "./rawpeer.ts";
+import { type Conn, echo, expireAfter, RawPeer, until } from "./rawpeer.ts";
 
 setDefaultTimeout(30_000);
 const SECRET = "S3CRET-6f1c";
@@ -82,9 +82,10 @@ describe("review round 3", () => {
     const on = await peer(silentAttaches);
     const opened = await link(on);
     const ident = opened.reserveAttach(MAX_LATE_ATTACHES) as number;
-    expect(await caught(opened.execute({ method: "Target.attachToTarget", params: { targetId: "A" } }, 0.05, ident))).toBeInstanceOf(CommandTimeout);
+    expect(await expireAfter(50, () => caught(opened.execute({ method: "Target.attachToTarget", params: { targetId: "A" } }, 0.05, ident)))).toBeInstanceOf(CommandTimeout);
     expect(opened.attaching.has(ident)).toBe(true);
     expect(await caught(opened.execute({ method: "Target.attachToTarget", params: { targetId: "B" } }, 5, ident))).toBeInstanceOf(ForbiddenCommand);
+    await opened.execute({ method: "Test.echo" });
     expect(on.methods("Target.attachToTarget").map((message) => message["params"].targetId)).toEqual(["A"]);
     on.conns[0]?.send({ id: ident, result: { sessionId: "S" } });
     await until(() => !opened.attaching.has(ident));
@@ -114,7 +115,7 @@ describe("review round 3", () => {
     const aborted = new AbortController();
     aborted.abort();
     expect(await caught(browser.send("Target.attachToTarget", { targetId: "T" }, { signal: aborted.signal }))).toBeInstanceOf(Cancelled);
-    await Bun.sleep(100);
+    await browser.send("Test.echo");
     expect(on.messages.filter((message) => String(message["method"]).startsWith("Target.attachTo"))).toEqual([]);
     expect(browser.link?.attaching.size).toBe(0);
   });

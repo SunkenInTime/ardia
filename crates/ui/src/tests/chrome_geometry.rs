@@ -8,7 +8,7 @@ use crate::window::layout::{
 use crate::window::motion::{Curve, PEEK_MOVE, dock_move};
 
 const LAYOUTS: [EffectiveLayout; 3] = [
-    EffectiveLayout::ArcSidebar,
+    EffectiveLayout::FieldSidebar,
     EffectiveLayout::Sidebar,
     EffectiveLayout::TopStrip,
 ];

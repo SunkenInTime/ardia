@@ -65,7 +65,7 @@ pub use gpui_linux::{
     not(target_env = "ohos"),
     feature = "wayland"
 ))]
-pub use gpui_linux::{WaylandShellSurfaces, wayland_shell_surfaces};
+pub use gpui_linux::{WaylandShellSurfaces, wayland_pointer_target, wayland_shell_surfaces};
 
 #[cfg(all(
     any(target_os = "linux", target_os = "freebsd"),

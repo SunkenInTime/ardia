@@ -29,7 +29,8 @@ pub struct ConnectSheet {
 pub const NO_BROWSER_WINDOW: &str = "Open a browser window first";
 pub const GITHUB_HELP: &str = "Paste a personal access token (classic: \"repo\" and \"read:org\" scopes; fine-grained: read access to pull requests, checks and metadata).";
 pub const GITHUB_OAUTH_HELP: &str = "Or sign in with your own GitHub OAuth app (Settings \u{203a} Developer settings \u{203a} OAuth Apps, with Device Flow enabled).";
-pub const DEVICE_HELP: &str = "Enter this code on GitHub (it's on your clipboard), then approve Ardia. This sheet closes when you're signed in.";
+pub const DEVICE_HELP: &str =
+    "Enter this code on GitHub, then approve Ardia. This sheet closes when you're signed in.";
 pub const BITBUCKET_HELP: &str = "Create an API token (bitbucket.org \u{203a} Personal settings \u{203a} API tokens, with read access to pull requests and repositories), then enter your Atlassian account email with it. Bitbucket can't search review requests across repositories, so the folder lists your own pull requests.";
 pub const NOTION_HELP: &str = "Create an internal integration at notion.so/my-integrations (read content; read user information for editor names), copy its secret, and share the pages or teamspaces you want with it (\u{2022}\u{2022}\u{2022} \u{203a} Connections).";
 pub const CONFLUENCE_HELP: &str = "Create an API token at id.atlassian.com \u{203a} Security \u{203a} API tokens, then enter your Confluence Cloud site and account email.";

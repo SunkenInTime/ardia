@@ -100,12 +100,12 @@ fn test_paint_image_skips_missing_atlas_tile(cx: &mut TestAppContext) {
     });
 
     cx.update_window(view_window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.rendered_frame.scene.polychrome_sprites.is_empty());
 
         allow_tile.store(true, Ordering::SeqCst);
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(window.rendered_frame.scene.polychrome_sprites.len(), 1);
     })
     .unwrap();
@@ -152,7 +152,7 @@ fn test_fully_clipped_images_skip_atlas_and_paint_recording(cx: &mut TestAppCont
         }))
     });
 
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx));
 }
 
 #[crate::test]
@@ -203,5 +203,5 @@ fn test_rotated_partially_visible_image_is_not_culled(cx: &mut TestAppContext) {
         }))
     });
 
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| window.draw(cx));
 }

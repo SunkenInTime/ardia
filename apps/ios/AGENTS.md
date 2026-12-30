@@ -5,7 +5,7 @@ applies (no comments in code, no attribution, issues first).
 
 ## What this is
 
-This SwiftUI app is the one `ios-release.yml` ships, in place of the older Expo app. The native Android app in
+This SwiftUI app is the one `release-mobile.yml` ships, in place of the older Expo app. The native Android app in
 `apps/android` shares its Rust core. Use UIKit for features such as WKWebView hosting that need it.
 
 Logic shared with the Mac lives in Rust and reaches Swift through UniFFI. UniFFI is pinned to `=0.33.0` and uses proc
@@ -79,8 +79,10 @@ Rust and packaging
   profile `mobile`) and generates the Swift. It hashes its inputs and skips the build when nothing changed.
   `--force` rebuilds, `--device-only` skips the simulator slice, and `--check` builds nothing and fails when the
   framework is stale.
-- `.github/workflows/_mobile.yml`: fmt, clippy, tests and cargo-deny (a checksum-pinned binary) on Linux, then
-  the xcframework build and the `ArdiaMobileCore` simulator tests on macOS.
+- `.github/workflows/ci.yml`: fmt, clippy and tests on Linux in `checks`, and a checksum-pinned cargo-deny in `deny`
+  when a manifest, the workspace lockfile, the Rust toolchain, Cargo configuration or the check itself changes.
+  `.github/workflows/maintenance.yml` also checks workspace advisories daily.
+- `.github/workflows/_mobile.yml`: the xcframework build and the `ArdiaMobileCore` simulator tests on macOS.
 
 ## Build and test
 
@@ -94,7 +96,7 @@ cd apps/ios/ArdiaUI && swift test
 cd apps/ios/ArdiaRuntime && xcodebuild test -scheme ArdiaRuntime -destination 'platform=iOS Simulator,name=<iPhone>'
 cd mobile/core && xcodebuild test -scheme ArdiaMobileCore -destination 'platform=iOS Simulator,name=<iPhone>'
 cargo test -p mobile -p mobile-store -p mobile-sync -p omnibox -p sync-merge -p content-rules
-node apps/browser/src/conventions.test.mjs
+node tools/checks/conventions/conventions.test.mjs
 ```
 
 - The `Ardia` target's first build phase, "Check Mobile Core", runs `build-core.sh --check`. A missing or stale
@@ -139,8 +141,20 @@ Storage
   it is, and the next launch adds the old device ids. Connecting sync again before that passes them to the new pairing, and
   deletes `retire.json` only if it could be read. The ids in a `retire.json` that was kept wait for the next connect,
   because the Rust core takes old device ids only when a new pairing first starts.
+  If no pairing can be loaded at connect time, sync fills any remaining retirement slots after stopped devices
+  with ids from the Keychain. It reads them before saving the new key, ahead of Expo key cleanup (#15794).
+- A launch deletes Expo's sync keys only once `sync.json` is gone or was dealt with. Until then the phrase isn't moved
+  behind Face ID. Connecting deletes matching Expo keys after the new pairing is saved and sealed. Turning sync off
+  records the cleanup with the pending stop. If Expo holds the only key, Ardia saves and checks native sync material
+  before deleting matching keys. A failed cleanup retries before Expo import, retirement or a new connection (#16081).
+  Finishing an older turn-off at launch still deletes that device's Expo key without checking (#16080).
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
+  A changed Expo `sync.json` saves the previous device and its ghosts here before replacing it. An update of the same
+  device keeps the ghosts in the pairing itself. A stop saves them with the pending stop, ahead of any older stop
+  (#15930). A loss saves them before dropping the pairing. If a required write fails, the pairing stays on disk
+  and sync waits to retry without starting a session or moving the Expo key. Settings keeps Stop Syncing available
+  for that saved pairing without offering to reconnect its folder.
 - Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
   Only `retire.json` is oldest first on disk, as released builds write it.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
@@ -188,7 +202,12 @@ App identity
   `sync.expo-handled`, so the same file is never carried over twice. If the key or folder is gone, the old device id
   goes on a retire list and Settings asks the user to connect again. A working pairing marks the loss recovered in
   `retire.json` so a later stop stays off. The ids stay there until the next connect, even if the pairing is replaced
-  (#15838). A new loss resets the flag. `LegacySyncPairingTests` proves `sync.json` keeps its bytes, inode and mtime through every outcome.
+  (#15838). A new loss resets the flag. Connecting before the file was dealt with, or while
+  `sync.expo-handled` can't be read, gives its device ids to the new pairing to retire and marks it handled. If
+  `sync.json` can't be read then, the next launch that can read it adds any missing ids to the pairing for the
+  next connect. If the file is the one the pairing has seen but isn't marked handled, each launch and turning sync off
+  save its ids in the pairing first and then mark it. `LegacySyncPairingTests` proves `sync.json`
+  keeps its bytes, inode and mtime through every outcome.
 - Saved passwords use their own Keychain accounts (`native-state`, `native-key`). The Expo `state` item is read only
   until the native app first writes its own, and nothing writes or deletes the Expo accounts.
 - Reinstalling the Expo build has to bring the user's data back, except the sync pairing (see above). Keep that true.
@@ -204,6 +223,10 @@ Sync
 - A session keeps the folder it opened. When a cycle can't list it, `SyncCoordinator.reopenFolder` resolves the saved
   bookmark again and starts a new session only if that folder has the sync data. It never uses `change_folder`, which
   is for a different folder and resets what the phone knows about it (#15347).
+- A chosen folder without sync data is searched for a sync folder inside it (`SyncCoordinator.find`). One from another
+  recovery phrase is reported on purpose, not skipped for an empty folder, which would connect to nothing (#18843).
+  If `Ardia Sync` is unreadable, stop the search even when `Netnyahoo Sync` matches. A readable, empty
+  `Ardia Sync` still allows the matching older folder (#19413).
 - `movePairing` puts back the `chainSeen` from before the folder check on purpose: a sync that ends during the check
   saw the old folder, not the new one (#15734).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark
@@ -230,14 +253,32 @@ UI
 - After a Stop during a redirect to another site, WebKit can drop the load without a callback and keep `isLoading` and
   `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
   dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.
-  Otherwise it saves the dropped load, and the tab reopens on it with that page one Back away (#15725).
+  If the page moved since then, the tab marks the new save and refuses the dropped request on restore. Once WebKit
+  finishes cancelling it, reading and reapplying `interactionState` opens the current item with both lists intact.
+  Going straight to the already-current item did not reopen the page (#15725, #16237, #16075).
+- After Back to a page that now needs its own process (COOP), WebKit commits it but keeps `isLoading` and the old `url`,
+  and its history entry stays old too. `StoppedLoad` ends that load when the page finishes, and `pageURL` reads WebKit's
+  `_committedURL` (SPI) from the commit on (#15758). The history entry can still point at the old page, so only a
+  stopped redirect gets the current-item marker on save (#16075).
 - After Stop ends a Back or Forward to another site, WebKit's history stays on the page never reached. `WebTab` asks for
   that page again and refuses it, which puts history back without a reload; until then it shows the page's own address
   and holds the next Back, Forward, Reload or typed address (#15800).
+- WebKit can lose a Back or Forward that asks the server and is now redirected to another site: the address returns to
+  the history page's and the load never ends. `HistoryStep` spots that and `WebTab` opens the redirect itself, once. A
+  healthy load can show the same sign, so it counts only when the page on screen is from the history page's site, the
+  redirect isn't, and the page answers a script before WebKit asks for another request. The policy callback in `WebTab`
+  isn't `async` for that reason: an async one ran after the answer. The redirect opens with `WKWebView.load`, which drops
+  Forward. `location.replace` from the page on screen would keep it, but shows that page the redirect's address, lets it
+  cancel the load and can open another app. After Stop the redirect is still reopened, and stopped as it starts, because
+  `stopLoading()` leaves WebKit loading on the history page. `HistoryStep` keeps that Stop: a link that starts first would
+  use up the one in `LoadStart`. A redirect that isn't a GET is never asked for again, so its load only ends in Ardia (#15546).
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
-  or Duo toolbar exactly once, and `contentInset.bottom` stays `0` so keyboard insets are never clipped or offset.
+  or Duo toolbar exactly once. `obscuredContentInsets` doesn't extend how far a page scrolls, so
+  `contentInset.bottom` adds the open bar's room (`endRoom`) less what UIKit already adds for the home indicator or
+  the keyboard. `endRoom` stays the same when the bar folds: the bar opens at the end of a page, and an end that
+  moved with it could fold it again.
   The exception is a page moving to or from Tabs, or during a bar swipe (`heldInsets`): its safe area shrinks as its
   top moves down the screen, and following it scrolls the page, so the insets stay fixed on `.never` until the page is
   at rest (#13310, #14014). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
@@ -245,13 +286,20 @@ UI
   doesn't. So `goBack()` and `goForward()` in `WebTab` stop that page first, and only then: stopping a page that has
   shown would cut off what it still loads. `hasAllowedPage` is there because `isLoading` is false while a link to another
   site waits to start. A stop during a redirect to another site goes through `StoppedLoad` too, or a step within the
-  page would show that site's address and load for good. Two gaps are left: WebKit can ignore the stop in the few
-  milliseconds around its policy answer or a redirect (#16221), and a swipe goes straight to WebKit, so it still loses
-  the history (#16068, #15927).
+  page would show that site's address and load for good. WebKit asks the navigation delegate `shouldGoTo` before it
+  moves the history cursor, including for a completed swipe within a page. It asks for a page's own `history.back()`
+  too, which must not stop what the person just opened, so `PastHistorySwipe` watches WebKit's edge recognizers and
+  `lastSwipe` marks the step that follows within a second. A cancelled swipe sets it too. Only stop a previously
+  allowed or provisional page there, outside history repair. The step itself can already look like a new load (#15927,
+  #16075). WebKit can still ignore a stop in the few milliseconds around its policy answer or a redirect (#16068,
+  #16221).
 - Stack puts the tab you used last on top, and bar swipes follow the same order, ignoring tab groups (`stack_order` in
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
+- With no tabs left, Start is the home screen: closing the last tab, by any route, leaves Tabs for it, and a relaunch
+  doesn't reopen an empty Tabs. Start opens search by itself only when Ardia starts with no tabs, so closing the last
+  one shows the icon and not the keyboard (#3235).
 - The front card of a stack sits right of the centre on purpose, to leave room for the pile on its left. A card on its
   own is centred over the bar. Place the current deck's cards with `DeckModel.placed(_:)`, which glides between the two.
   A preview of another space goes by its own card count, and a card or page on its way out keeps the value it left with.
@@ -398,8 +446,8 @@ always the replacement identity.
   `crates/app/resources/ubol-webkit.sh` (the Mac app's converter) and copies the `.rules` files of the lists it
   enables by default plus `annoyances-cookies`. A Release build fails without them, a Debug build warns, and without
   the folder Block Ads falls back to the few dozen hosts in `BuiltInBlockRules.swift`.
-- `ios-release.yml` archives only this app: its `app` input takes `native` and nothing else. `release.yml` passes only
-  `mode`.
+- The `release` job in `release-mobile.yml` archives this app on GitHub's `xcode-27` runner. Keep its
+  `DEVELOPER_DIR` identical to the `ios` job in `_mobile.yml` when updating Xcode (#19426).
 - Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read
   them: `scripts/asc.mjs` (App Store Connect: next build, wait, public link, testers, certificates, preflight, listing,
   App Review) and its test, `scripts/check-privacy-keys`, `Config/release-version`, `Config/first-iphone-only-build`,
@@ -467,7 +515,7 @@ These are read only when `ArdiaTestBuild` is YES (the Debug configuration). Rele
 - A signed in-place upgrade over Expo and rollback to Expo have not been tested end to end on a real device.
 - Expo's `com.ardia.browser.ios.share-outbox` processing task and `processing` background mode are not carried
   over. What iOS does with a request Expo had already scheduled is untested.
-- `mobile-core.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
+- `_mobile.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
   One simulator runs all of `ArdiaRuntime`: each new simulator keeps 12 cores busy for over a minute while it sets
   itself up, so splitting the suites over three was slower and made tests time out. Six suites that load pages run at
   once (`PageTurns`), so give a page suite over about 30 s a second suite. Suites that clear website data run alone,

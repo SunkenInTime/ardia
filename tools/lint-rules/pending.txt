@@ -10,7 +10,6 @@ process-wide-mutable-static crates/app/src/config_theme.rs the theme loaded from
 process-wide-mutable-static crates/app/src/content_blocker/menu_pick.rs the last right press for Hide Element; input state, candidate for control_scope::PerScope like peek_links::MOUSE
 process-wide-mutable-static crates/app/src/context_menu_share.rs one share-file sweep at a time across the process
 process-wide-mutable-static crates/app/src/control_signals.rs the control socket's idle watcher; per-coordinator, candidate for Bridge
-process-wide-mutable-static crates/app/src/control_targets.rs target generations handed to socket clients; control state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/telemetry/src/counted.rs shared timer wheel for counted delayed work across the process; process-wide by nature
 process-wide-mutable-static crates/app/src/download_hooks.rs download hooks loaded from config; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/app/src/drag_sessions/macos.rs ObjC table of the drag source classes whose end is hooked, one per process
@@ -30,7 +29,6 @@ process-wide-mutable-static crates/app/src/native_messaging_probe.rs native-mess
 process-wide-mutable-static crates/app/src/os_secrets/secret_service.rs the Secret Service session and the lost sessions it replaced; one D-Bus client per process keeps gnome-keyring from aborting on session churn, and a lost session stays open so its Close never reaches a restarted keyring
 process-wide-mutable-static crates/app/src/page_swipe/mod.rs page swipes in flight; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/app/src/plugins/official.rs verified official-plugin stamps by path, a disk-verification cache for the process
-process-wide-mutable-static crates/app/src/pointer_hold.rs pointer holds by window; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/app/src/power_up/mod.rs the power-up animation player and its rendering worker, one renderer per process
 process-wide-mutable-static crates/app/src/screen_capture/mod.rs screen-capture sources cached from the system
 process-wide-mutable-static crates/app/src/scripting/mac.rs the Apple Event command queue, one handler per process

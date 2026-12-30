@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { jobs, readYaml, workflows } from "./workflows.mjs";
 
-test("Blacksmith labels are explicit, current and reserved for their declared jobs", () => {
+test("extra actionlint runner labels are explicit, current and reserved for their declared jobs", () => {
   assert.equal(workflows["engine-android"].jobs.chromium["runs-on"], "blacksmith-32vcpu-ubuntu-2404");
   const allowed = readYaml("../actionlint.yaml")["self-hosted-runner"].labels;
   const found = new Set();
@@ -11,7 +11,7 @@ test("Blacksmith labels are explicit, current and reserved for their declared jo
     const runner = job["runs-on"];
     assert.equal(typeof runner, "string");
     assert.doesNotMatch(runner, /self-hosted|vars\.|secrets\./i);
-    for (const label of runner.match(/blacksmith-[\w-]+(?:;scheduling=flex)?/g) ?? []) {
+    for (const label of runner.match(/blacksmith-[\w-]+(?:;scheduling=flex)?|xcode-\d+/g) ?? []) {
       assert.ok(allowed.includes(label), name + "/" + id + " " + label);
       found.add(label);
       if (label === "blacksmith-32vcpu-ubuntu-2404") assert.equal(name + "/" + id, "engine-android/chromium");
@@ -44,8 +44,11 @@ test("CI only starts paid jobs and reusable workflows after a trusted free vouch
 });
 
 test("signing, Apple notarization, and publication are restricted to pinned GitHub runners", () => {
+  const archive = workflows["release-mobile"].jobs.release;
+  assert.equal(archive["runs-on"], "xcode-27");
   for (const { name, id, job } of jobs) {
     if (!/^(?:_os-|release)/.test(name) || job.uses || !JSON.stringify(job).includes("secrets.")) continue;
+    if (job === archive) continue;
     if (name === "_os-windows" && id === "signpath") {
       assert.equal(job["runs-on"], "${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-latest' }}");
       continue;
@@ -53,7 +56,12 @@ test("signing, Apple notarization, and publication are restricted to pinned GitH
     assert.match(job["runs-on"], /^(macos-26|ubuntu-24\.04(?:-arm)?|windows-2025)$|^\$\{\{ matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' \|\| 'ubuntu-24.04' \}\}$/, name + "/" + id);
   }
   assert.equal(workflows["_os-macos"].jobs.sign["runs-on"], "macos-26");
-  assert.equal(workflows["release-mobile"].jobs.release["runs-on"], "macos-26");
+});
+
+test("the iPhone archive uses the Xcode version pinned in iPhone CI", () => {
+  const developerDir = workflows._mobile.jobs.ios.env.DEVELOPER_DIR;
+  assert.match(developerDir, /^\/Applications\/Xcode_27\.\d+(?:\.\d+)?\.app\/Contents\/Developer$/);
+  assert.equal(workflows["release-mobile"].jobs.release.env.DEVELOPER_DIR, developerDir);
 });
 
 test("non-urgent runs request flex scheduling only on a schedule", () => {

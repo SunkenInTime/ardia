@@ -46,7 +46,6 @@ pub fn register_wake(coordinator: &Arc<AppCoordinator>) {
             hooks.push(target);
         }
     });
-    start();
 }
 
 fn live_in(hooks: &mut Vec<Weak<AppCoordinator>>) -> Vec<Arc<AppCoordinator>> {
@@ -170,6 +169,16 @@ pub fn next_check(idle_seconds: f64, known: &BTreeMap<i64, bool>) -> Duration {
     Duration::from_secs_f64(delay.clamp(0.25, 60.0))
 }
 
+fn sample_idle(
+    seconds: Option<f64>,
+    known: &mut BTreeMap<i64, bool>,
+) -> (Vec<(i64, bool)>, Duration) {
+    let fired = seconds
+        .map(|value| changes(value, known))
+        .unwrap_or_default();
+    (fired, next_check(seconds.unwrap_or_default(), known))
+}
+
 pub fn watch_user_idle(thresholds: BTreeSet<i64>) {
     let start = with_idle(|watch| {
         watch
@@ -201,8 +210,7 @@ pub fn watch_user_idle(thresholds: BTreeSet<i64>) {
                         watch.running = false;
                         return;
                     }
-                    let fired = changes(idle_seconds, &mut watch.idle);
-                    (fired, next_check(idle_seconds, &watch.idle))
+                    sample_idle(idle_seconds, &mut watch.idle)
                 };
                 for (threshold, idle) in fired {
                     let name = if idle { "user.idle" } else { "user.active" };
@@ -222,13 +230,34 @@ pub fn watch_user_idle(thresholds: BTreeSet<i64>) {
     }
 }
 
-pub fn start() {
-    platform::observe();
+pub fn install(cx: &gpui::App) {
+    platform::observe(cx);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unavailable_input_sample_never_changes_idle_state() {
+        for first in [false, true] {
+            for second in [false, true] {
+                let mut known = BTreeMap::from([(60, first), (300, second)]);
+                let before = known.clone();
+                let (events, wait) = sample_idle(None, &mut known);
+                assert!(events.is_empty());
+                assert_eq!(known, before);
+                assert_eq!(
+                    wait,
+                    Duration::from_secs(if first || second { 2 } else { 60 })
+                );
+                assert_eq!(
+                    sample_idle(Some(0.0), &mut known).0.len(),
+                    usize::from(first) + usize::from(second)
+                );
+            }
+        }
+    }
 
     #[test]
     fn idle_thresholds_flip_once_each_way() {

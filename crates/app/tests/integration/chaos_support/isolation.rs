@@ -276,6 +276,7 @@ fn overlapping_drops_follow_window_focus_and_keep_the_source() {
                 y: 0.0,
                 w: 250.0,
                 h: 250.0,
+                scale: 1.0,
             },
         );
     }

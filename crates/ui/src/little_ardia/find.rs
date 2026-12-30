@@ -143,29 +143,32 @@ impl LittleArdiaWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let read = self.host.selection_for_find(tab.clone());
-        cx.spawn_in(window, async move |view, cx| {
-            let Some(query) = read
-                .await
-                .ok()
-                .flatten()
-                .and_then(|text| crate::content::find_bar::selection_query(&text))
-            else {
-                return;
-            };
-            let _ = view.update_in(cx, |view, window, cx| {
-                if view.active_find().is_some_and(|(active, _)| active == tab) {
+        self.find.memory.read_selection(
+            tab,
+            self.host.as_ref(),
+            window,
+            cx,
+            |view, tab, query, window, cx| {
+                if view.install_on_screen.is_none()
+                    && view.active_find().is_some_and(|(active, _)| active == tab)
+                {
                     view.find(FindMsg::OpenWith(query), window, cx);
                 }
-            });
-        })
-        .detach();
+            },
+        );
+    }
+
+    pub(super) fn cancel_find_selection(&mut self) {
+        if let Some(tab) = self.state.active_tab(self.window_id.as_str()) {
+            self.find.memory.cancel_selection(&tab.id);
+        }
     }
 
     pub(crate) fn find(&mut self, find: FindMsg, window: &mut Window, cx: &mut Context<Self>) {
         let Some((tab, state)) = self.active_find() else {
             return;
         };
+        self.find.memory.cancel_selection(&tab);
         match find {
             FindMsg::Open | FindMsg::OpenReplace | FindMsg::OpenWith(_) => {
                 if !state.open {
@@ -272,6 +275,7 @@ impl LittleArdiaWindowView {
                 let Some((tab, state)) = self.active_find() else {
                     return;
                 };
+                self.find.memory.cancel_selection(&tab);
                 let query = input.read(cx).text().to_owned();
                 if query.is_empty() {
                     self.host.send(HostCommand::StopFinding(tab.clone()));

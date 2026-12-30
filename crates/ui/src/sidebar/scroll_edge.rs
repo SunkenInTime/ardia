@@ -39,7 +39,7 @@ pub fn list_edge_lift(layout: &ChromeLayout, full_toolbar_row: f32) -> f32 {
     toolbar_edge_lift(
         layout.header,
         layout.card.y,
-        layout.toolbar.max(full_toolbar_row),
+        layout.sidebar_alignment_height(full_toolbar_row),
     )
 }
 

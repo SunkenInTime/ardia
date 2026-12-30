@@ -166,7 +166,7 @@ attempts whose `Bookmarks` file failed, so their ratio to the sum of `_rust` and
 ### Results
 
 - `ardia_import_chromium_bookmarks` reads a Chromium profile's `Bookmarks` and `AccountBookmarks` (Chrome, Edge, Brave,
-  Arc, Dia, Vivaldi, Opera, Helium) and writes the `bookmarks` field of the existing `ImportResult`: a folder titled
+  Vivaldi, Opera, Helium) and writes the `bookmarks` field of the existing `ImportResult`: a folder titled
   `Bookmarks` whose children are the non-empty `bookmark_bar`, `other` and `synced` roots with `role` `toolbar`, `other`
   and `mobile`. Opera keeps more folders under `custom_root`: its non-empty `speedDial`, `unsorted`, `userRoot`,
   `pinboard` and `unsyncedPinboard` follow, with those keys as `role`. Its `trash` is left out. Nodes carry `type`,

@@ -57,6 +57,19 @@ pub(super) fn attach(table: &ArdiaEngineApi) -> anyhow::Result<(gpui::Applicatio
     Ok((app, host))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn ArdiaAppWaylandPointerTarget(surface: u64, x: &mut f32, y: &mut f32) -> u64 {
+    let (px, py) = (*x, *y);
+    let Ok(Some((target, local_x, local_y))) =
+        std::panic::catch_unwind(|| gpui_platform::wayland_pointer_target(surface, px, py))
+    else {
+        return 0;
+    };
+    *x = local_x;
+    *y = local_y;
+    target
+}
+
 pub(super) fn stop(host: &Host) {
     host.stop();
 }

@@ -437,9 +437,12 @@ std::string WaitProblem(Ready ready, std::string_view waiting) {
   return std::string("it couldn't wait for the control socket (") + strerror(errno) + ")";
 }
 
-bool SendAll(int fd, std::string_view data, Pacer& pacer, int64_t deadline, std::string* problem) {
+enum class WriteResult { kSent, kTimedOutBeforeWrite, kPartialTimeout, kFailed };
+
+WriteResult SendAll(int fd, std::string_view data, Pacer& pacer, int64_t deadline, std::string* problem) {
   size_t sent = 0;
   while (sent < data.size()) {
+    if (pacer.Now() >= deadline) break;
     const ssize_t count = send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (count > 0) {
       sent += static_cast<size_t>(count);
@@ -448,16 +451,17 @@ bool SendAll(int fd, std::string_view data, Pacer& pacer, int64_t deadline, std:
     if (count < 0 && errno == EINTR) continue;
     if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
       const Ready ready = WaitFor(pacer, fd, POLLOUT, deadline);
-      if (ready != Ready::kYes) {
-        *problem = WaitProblem(ready, "it didn't take the links");
-        return false;
-      }
-      continue;
+      if (ready == Ready::kYes) continue;
+      if (ready == Ready::kTimedOut) break;
+      *problem = WaitProblem(ready, "it didn't take the links");
+      return WriteResult::kFailed;
     }
     *problem = "it hung up before it answered";
-    return false;
+    return WriteResult::kFailed;
   }
-  return true;
+  if (sent == data.size()) return WriteResult::kSent;
+  *problem = WaitProblem(Ready::kTimedOut, "it didn't take the links");
+  return sent == 0 ? WriteResult::kTimedOutBeforeWrite : WriteResult::kPartialTimeout;
 }
 
 std::optional<std::string> ReadLine(int fd, std::string& buffer, Pacer& pacer, int64_t deadline, std::string* problem) {
@@ -539,7 +543,9 @@ Asked Ask(int connection,
           Pacer& pacer,
           int64_t deadline) {
   Asked asked;
-  if (!request.empty() && !SendAll(connection, request, pacer, deadline, &asked.problem)) return asked;
+  if (!request.empty() && SendAll(connection, request, pacer, deadline, &asked.problem) != WriteResult::kSent) {
+    return asked;
+  }
   const std::optional<std::string> line = ReadLine(connection, buffer, pacer, deadline, &asked.problem);
   if (!line) return asked;
   const std::optional<Json> reply = JsonReader(*line).Document();
@@ -657,9 +663,18 @@ std::optional<std::string> FirstRequest(const Launch& launch) {
 
 bool AskFirst(Graced& graced, Descriptor socket, const std::string& request, Pacer& pacer, int64_t end) {
   std::string why;
-  if (!SendAll(socket.get(), request, pacer, end, &why)) {
-    graced.unanswered = pacer.Now() < end ? why : "it didn't take the links within " + Seconds(kGraceMilliseconds);
-    return false;
+  switch (SendAll(socket.get(), request, pacer, end, &why)) {
+    case WriteResult::kTimedOutBeforeWrite:
+      graced.live = std::move(socket);
+      return false;
+    case WriteResult::kPartialTimeout:
+      graced.unanswered = "it didn't take the links within " + Seconds(kGraceMilliseconds);
+      return false;
+    case WriteResult::kFailed:
+      graced.unanswered = why;
+      return false;
+    case WriteResult::kSent:
+      break;
   }
   const std::optional<std::string> line = ReadLine(socket.get(), graced.buffer, pacer, end, &why);
   if (!line && pacer.Now() < end) {
@@ -1093,8 +1108,10 @@ std::vector<std::string> LaunchArgs(std::vector<std::string> args, const std::ve
     if (TrimmedAsChromiumReadsIt(argv[i]) == "--") break;
     if (argv[i] != "--data-dir" || i + 1 >= argv.size()) continue;
     const std::string& value = argv[i + 1];
-    if (value.empty() || value == "--" || value.starts_with("--")) continue;
-    const auto found = std::ranges::find(args, TrimmedAsChromiumReadsIt(value));
+    const std::string_view trimmed = TrimmedAsChromiumReadsIt(value);
+    if (trimmed == "--") break;
+    if (value.empty() || value.starts_with("--")) continue;
+    const auto found = std::ranges::find(args, trimmed);
     if (found != args.end()) args.erase(found);
     ++i;
   }

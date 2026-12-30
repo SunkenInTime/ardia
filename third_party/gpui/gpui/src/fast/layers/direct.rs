@@ -1012,7 +1012,7 @@ mod tests {
             });
             cx.update_window(window.into(), |_, window, cx| {
                 window.set_scroll_layers(layers);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
             window
@@ -1040,7 +1040,7 @@ mod tests {
                             if step == 12 {
                                 cx.notify(view.entity_id());
                             }
-                            window.draw(cx).clear(cx);
+                            window.draw(cx);
                             let mut scene = &window.rendered_frame.scene;
                             while let Some(clip) = scene
                                 .layers
@@ -1158,7 +1158,7 @@ mod tests {
             handle: crate::UniformListScrollHandle::new(),
         });
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         let mut direct = 0usize;
@@ -1177,7 +1177,7 @@ mod tests {
                     }),
                     cx,
                 );
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
             if builds.get() == before {

@@ -160,7 +160,7 @@ fn attach_and_focus_page(browser: &Browser, cx: &mut TestAppContext, tab: &TabId
 }
 
 #[gpui::test]
-fn opening_downloads_in_arc_sidebar_keeps_page_focus_and_passes_clicks_through(
+fn opening_downloads_in_field_sidebar_keeps_page_focus_and_passes_clicks_through(
     cx: &mut TestAppContext,
 ) {
     let browser = Browser::open(cx);
@@ -174,7 +174,7 @@ fn opening_downloads_in_arc_sidebar_keeps_page_focus_and_passes_clicks_through(
     let panel = browser.drawn(cx, "downloads-popover");
     assert!(
         f32::from(panel.origin.y) > 300.0,
-        "in ArcSidebar the Downloads panel opens in the bottom-left corner"
+        "in FieldSidebar the Downloads panel opens in the bottom-left corner"
     );
     assert!(
         page_holds_focus(&browser, cx, &tab),
@@ -319,7 +319,7 @@ fn downloads_surfaces(cx: &mut TestAppContext, glass: bool) -> Vec<Surface> {
     crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(150));
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene().flatten_groups();
         let frame = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
@@ -495,7 +495,7 @@ type ArrowTriangle = ([f32; 4], [[f32; 2]; 3]);
 fn arrow_triangle(browser: &Browser, cx: &mut TestAppContext) -> Option<ArrowTriangle> {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene().flatten_groups();
         let frame = |bounds: gpui::Bounds<gpui::ScaledPixels>| {

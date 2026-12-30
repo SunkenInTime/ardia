@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::Value;
+use state::store::now_ms;
 use state::sync::SyncDoc;
 use state::sync_engine::scope::{LogFile, ScopeState};
 use telemetry::Consent;
@@ -132,10 +133,6 @@ struct Deferred {
     data_dir: std::path::PathBuf,
     fs: Arc<dyn super::store::Durable>,
     live_baseline: SyncDoc,
-}
-
-fn now_ms() -> i64 {
-    state::store::now_ms()
 }
 
 impl Writer {
@@ -620,6 +617,14 @@ impl Writer {
         &mut self,
         made: Result<HeadId, CommitError>,
     ) -> Result<HeadId, CommitError> {
+        self.regenerated_with(made, None)
+    }
+
+    pub(super) fn regenerated_with(
+        &mut self,
+        made: Result<HeadId, CommitError>,
+        deletion: Option<&super::outside::PreparedDelete>,
+    ) -> Result<HeadId, CommitError> {
         let moved = match &made {
             Ok(id) => Some(*id),
             Err(CommitError::Unsynced(_)) => self.head().map(|head| head.id),
@@ -631,7 +636,11 @@ impl Writer {
             self.doc_saved_at = now_ms();
             if let Some(store) = &self.store {
                 let mut store = store.lock();
-                store.run_effects(self.outside.as_ref(), false);
+                let outside: &dyn super::store::Outside = match deletion {
+                    Some(request) => request,
+                    None => self.outside.as_ref(),
+                };
+                store.run_effects(outside, false);
                 self.based_on = Based::of(store.head());
             }
         }

@@ -191,9 +191,13 @@ mod tests {
             self.app.pump();
         }
 
-        fn stop(&self) {
+        fn request_stop(&self) {
             self.app.send(HostCommand::StopLoading(self.tab.clone()));
             self.mock.set_awaiting_first_document(self.page, false);
+        }
+
+        fn stop(&self) {
+            self.request_stop();
             self.report(self.blank.url);
         }
 
@@ -245,6 +249,66 @@ mod tests {
 
                 loading.reload();
                 assert!(loading.loads().is_empty(), "a loaded page reloads itself");
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_load_abort_keeps_the_retry_address_until_a_redirect_takes_over() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let target = "https://destination.example/";
+        for blank in FIRST_BLANKS {
+            for abort_at in 0..=2 {
+                let loading = Loading::first_page(blank);
+                let tab = loading.page;
+                loading.request_stop();
+                let abort = || {
+                    loading.mock.emit(EngineEvent::LoadFailed {
+                        tab,
+                        url: SITE.into(),
+                        code: -3,
+                        description: "ERR_ABORTED".into(),
+                    });
+                };
+                let show = |url: &str, title: &str| {
+                    loading.mock.emit(EngineEvent::UrlChanged {
+                        tab,
+                        url: url.into(),
+                    });
+                    loading.mock.emit(EngineEvent::ShownTitleChanged {
+                        tab,
+                        url: url.into(),
+                        title: title.into(),
+                    });
+                    loading.app.pump();
+                };
+                if abort_at == 0 {
+                    abort();
+                }
+                show(blank.url, "about:blank");
+                let state = loading.app.store().snapshot();
+                let page = &state.tabs[&loading.tab];
+                assert_eq!(page.url, SITE, "{blank:?} {abort_at}");
+                assert_ne!(page.title, "about:blank");
+                assert!(!page.live.loading);
+                let retry = || loading.app.stopped_load_to_retry(&loading.tab, tab);
+                assert_eq!(retry().as_deref(), Some(SITE));
+
+                if abort_at == 1 {
+                    abort();
+                }
+                loading.mock.set_committed_page(tab, target).unwrap();
+                show(target, "Destination");
+                if abort_at == 2 {
+                    abort();
+                    loading.app.pump();
+                }
+                let state = loading.app.store().snapshot();
+                let page = &state.tabs[&loading.tab];
+                assert_eq!(page.url, target, "{blank:?} {abort_at}");
+                assert_eq!(page.title, "Destination");
+                assert!(!page.live.loading);
+                assert_eq!(retry(), None);
             }
         }
     }

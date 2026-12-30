@@ -246,7 +246,7 @@ fn browser_command(text: &str, path: &OsStr, local: bool) -> Option<PathBuf> {
     let exe = parse_exec(raw, web_arguments)?;
     if raw.contains('\\')
         || raw.split_ascii_whitespace().next()? != exe
-        || (exe != "ardia" && !Path::new(&exe).is_absolute())
+        || !Path::new(&exe).is_absolute()
     {
         return None;
     }
@@ -463,7 +463,11 @@ mod tests {
         let exe = base.join("ardia");
         executable(&exe, "");
         fs::create_dir(base.join("applications")).unwrap();
-        fs::write(base.join("applications/ardia.desktop"), entry("ardia")).unwrap();
+        fs::write(
+            base.join("applications/ardia.desktop"),
+            entry(exe.to_str().unwrap()),
+        )
+        .unwrap();
         let eligible = |dirs: &[PathBuf]| {
             matches_installation(None, dirs.iter().cloned(), base.as_os_str(), &exe, &exe)
         };
@@ -566,6 +570,61 @@ mod tests {
     }
 
     #[test]
+    fn only_an_absolute_launcher_opens_links_in_this_copy_across_caller_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let a = base.join("a");
+        let b = base.join("b");
+        for dir in [&a, &b] {
+            fs::create_dir(dir).unwrap();
+            executable(
+                &dir.join("ardia"),
+                "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$1\"\n",
+            );
+        }
+        let exe = a.join("ardia");
+        let applications = base.join("applications");
+        fs::create_dir(&applications).unwrap();
+        let url = "https://example.test/link";
+        let a_first = std::env::join_paths([&a, &b]).unwrap();
+        let b_first = std::env::join_paths([&b, &a]).unwrap();
+        let open = |command: &str, path: &OsStr| {
+            let mut caller = std::process::Command::new(command);
+            caller
+                .env("PATH", path)
+                .arg(url)
+                .stdout(std::process::Stdio::piped());
+            let output = crate::spawn::spawn(&mut caller)
+                .unwrap()
+                .wait_with_output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        for (command, second, eligible) in [
+            ("ardia", b.join("ardia"), false),
+            (exe.to_str().unwrap(), exe.clone(), true),
+        ] {
+            fs::write(applications.join("ardia.desktop"), entry(command)).unwrap();
+            assert_eq!(
+                open(command, &a_first),
+                format!("{}\n{url}\n", exe.display())
+            );
+            assert_eq!(
+                open(command, &b_first),
+                format!("{}\n{url}\n", second.display())
+            );
+            for path in [&a_first, &b_first] {
+                assert_eq!(
+                    matches_installation(Some(&base), std::iter::empty(), path, &exe, &exe),
+                    eligible,
+                    "{command} with {path:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_desktop_and_xdg_settings_must_resolve_the_same_first_word() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
@@ -575,10 +634,8 @@ mod tests {
         executable(&dir.join("ardia"), "");
         let path = std::env::join_paths([&other, dir]).unwrap();
         let first = other.join("ardia");
-        assert_eq!(
-            browser_command(&entry("ardia"), &path, true),
-            Some(first.clone())
-        );
+        let valid = entry(first.to_str().unwrap());
+        assert_eq!(browser_command(&valid, &path, true), Some(first.clone()));
         for name in [
             "\u{a0}ardia",
             r#""ardia""#,
@@ -588,10 +645,10 @@ mod tests {
             assert_eq!(browser_command(&entry(name), &path, true), None);
         }
         for key in [" Exec=", "Exec =", "Exec[de]=/bin/sh %U\nExec="] {
-            let text = entry("ardia").replace("Exec=", key);
+            let text = valid.replace("Exec=", key);
             assert_eq!(browser_command(&text, &path, true), None, "{key:?}");
         }
-        let action = entry("ardia") + "[Desktop Action New]\nExec=/other/ardia\n";
+        let action = valid.clone() + "[Desktop Action New]\nExec=/other/ardia\n";
         assert_eq!(
             browser_command(
                 &action.replace("[Desktop Action", " [Desktop Action"),
@@ -601,11 +658,7 @@ mod tests {
             None
         );
         assert_eq!(
-            browser_command(
-                &entry("ardia").replace("%U", r"--disable-gpu\s%U"),
-                &path,
-                false
-            ),
+            browser_command(&valid.replace("%U", r"--disable-gpu\s%U"), &path, false),
             None
         );
         assert_eq!(browser_command(&action, &path, false), Some(first));
@@ -616,7 +669,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let browser = root.path().join("ardia");
         executable(&browser, "");
-        let mut text = entry("ardia");
+        let mut text = entry(browser.to_str().unwrap());
         for extra in [
             "text/html",
             "x-scheme-handler/about",
@@ -652,8 +705,10 @@ mod tests {
     fn xdg_open_must_find_the_main_group_and_read_its_exec_line() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().as_os_str();
-        executable(&root.path().join("ardia"), "");
-        let valid = entry("ardia").replace("Exec=ardia %U\n", "") + "Exec=ardia %U\n";
+        let browser = root.path().join("ardia");
+        executable(&browser, "");
+        let exec = format!("Exec={} %U\n", browser.display());
+        let valid = entry(browser.to_str().unwrap()).replace(&exec, "") + &exec;
         for local in [false, true] {
             assert!(browser_command(&valid, path, local).is_some());
             for invalid in [
@@ -689,11 +744,11 @@ mod tests {
                 &running,
             )
         };
-        let valid = entry("ardia");
+        let valid = entry(running.to_str().unwrap());
         let action = valid.clone() + "[Desktop Action New]\nExec=/other/ardia\n";
         fs::write(file(&system), &action).unwrap();
         assert!(matches(&[&system]));
-        assert!(!matches(&[&home, &system]));
+        assert!(matches(&[&home, &system]));
         let complete = action.replace(
             "MimeType=",
             "MimeType=text/html;x-scheme-handler/about;x-scheme-handler/unknown;",
@@ -712,13 +767,11 @@ mod tests {
             fs::write(file(&home), &unsafe_entry).unwrap();
             assert!(!matches(&[&system]), "{unsafe_entry}");
         }
-        let absolute = entry(&linux_escape_exec(running.to_str().unwrap()).unwrap());
-        for good in [&absolute, &valid] {
-            let flags = "--ozone-platform=wayland --disable-gpu --enable-wayland-ime --wayland-text-input-version=3 --password-store=gnome-libsecret %u";
-            fs::write(file(&home), good.replace("%U", flags)).unwrap();
-            assert!(matches(&[&system]));
-        }
+        let flags = "--ozone-platform=wayland --disable-gpu --enable-wayland-ime --wayland-text-input-version=3 --password-store=gnome-libsecret %u";
+        fs::write(file(&home), valid.replace("%U", flags)).unwrap();
+        assert!(matches(&[&system]));
         for bad in [
+            entry("ardia"),
             entry(home.join("ardia").to_str().unwrap()),
             entry("/missing/ardia"),
             format!("{valid}Hidden=true"),
@@ -728,12 +781,12 @@ mod tests {
             valid.replace("https;", "ftp;"),
             valid.replace("http;", "ftp;"),
             valid.replace("Application", "Link"),
-            absolute.replace("%U", "%U %u"),
-            absolute.replace("%U", "--data-dir=/other %u"),
-            absolute.replace("%U", "--version %u"),
-            absolute.replace("%U", "--ozone-platform=%u %U"),
-            absolute.replace("%U", "%F"),
-            absolute.replace("%U", ""),
+            valid.replace("%U", "%U %u"),
+            valid.replace("%U", "--data-dir=/other %u"),
+            valid.replace("%U", "--version %u"),
+            valid.replace("%U", "--ozone-platform=%u %U"),
+            valid.replace("%U", "%F"),
+            valid.replace("%U", ""),
             format!("{valid}#{}", "a".repeat(65536)),
         ] {
             fs::write(file(&home), &bad).unwrap();
@@ -767,7 +820,7 @@ mod tests {
             let exe = later.join("ardia");
             fs::create_dir_all(later.join("applications")).unwrap();
             executable(&exe, "");
-            let valid = entry("ardia");
+            let valid = entry(exe.to_str().unwrap());
             fs::write(later.join("applications/ardia.desktop"), &valid).unwrap();
             let eligible = || {
                 matches_installation(

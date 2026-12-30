@@ -23,7 +23,7 @@ private final class LosesKeptPage: NSObject, WKNavigationDelegate {
       await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
       hasLost = true
     }
-    return await tab.webView(webView, decidePolicyFor: navigationAction, preferences: preferences)
+    return await tab.decide(navigationAction, preferences: preferences, in: webView)
   }
 
   nonisolated override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || tab.responds(to: selector) }

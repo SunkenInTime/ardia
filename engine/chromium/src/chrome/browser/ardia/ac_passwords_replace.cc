@@ -8,7 +8,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/scoped_refptr.h"
@@ -24,7 +23,6 @@
 #include "chrome/browser/password_manager/factories/account_password_store_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "components/keyed_service/core/service_access_type.h"
-#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_built_in_backend.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
@@ -532,7 +530,7 @@ void Replace::Finish(std::string_view error) {
 }
 
 AC_PROFILE_CALL(ac_passwords_replace, ardia::Sensitive{ardia::kMaxReplaceArgsBytes}) {
-  if (base::FeatureList::IsEnabled(password_manager::features::kSkipUndecryptablePasswords)) {
+  if (ardia::PasswordReadsCanBePartial()) {
     return call.TakeReply().Error("partial password reads");
   }
   std::optional<ardia::Secret> password = call.SecretAt("password");
@@ -568,7 +566,7 @@ AC_PROFILE_CALL(ac_passwords_replace, ardia::Sensitive{ardia::kMaxReplaceArgsByt
 }
 
 AC_PROFILE_CALL(ac_passwords_remove_synced, ardia::Sensitive{ardia::kMaxReplaceArgsBytes}) {
-  if (base::FeatureList::IsEnabled(password_manager::features::kSkipUndecryptablePasswords)) {
+  if (ardia::PasswordReadsCanBePartial()) {
     return call.TakeReply().Error("partial password reads");
   }
   std::optional<ardia::Secret> expected = call.SecretAt("expected");

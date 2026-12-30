@@ -26,7 +26,7 @@ const help = `Core Browser Vitals · desktop
   --rounds N            Rotated rounds (default 3)
   --settle S            Seconds after opening 20 pages (default 20)
   --idle S              One quiet sample per round (default 30)
-  --power               macOS billed power in mW
+  --power               macOS processor power in mW
   --ratchet             Gate two browsers on paired metrics (requires --suite and 120 Hz)
   --include-web         Run Speedometer 3.1 with --suite <local checkout>
   --out DIR             vitals.json and vitals.md (default target/vitals)

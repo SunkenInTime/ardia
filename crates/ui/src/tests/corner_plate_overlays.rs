@@ -477,7 +477,7 @@ fn bare_layout_on(width: f32, trailing: bool) -> crate::window::layout::ChromeLa
     crate::window::layout::chrome_layout(crate::window::layout::LayoutInput {
         width,
         height: 800.0,
-        layout: state::model::EffectiveLayout::ArcSidebar,
+        layout: state::model::EffectiveLayout::FieldSidebar,
         inset: 9.0,
         sidebar_width: 236.0,
         trailing,

@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod membership;
+
 string_enum!(GroupColor {
     Grey = "grey",
     Blue = "blue",
@@ -641,9 +643,13 @@ pub fn hold_in_ancestors(groups: &mut Groups, group: &GroupId, tabs: &[TabId]) {
         let Some(holder) = groups.get_mut(&id) else {
             continue;
         };
+        let held = (tabs.len() > 8).then(|| holder.tab_ids.iter().collect::<HashSet<_>>());
         let missing: Vec<TabId> = tabs
             .iter()
-            .filter(|t| !holder.tab_ids.contains(t))
+            .filter(|t| match &held {
+                Some(held) => !held.contains(*t),
+                None => !holder.tab_ids.contains(t),
+            })
             .cloned()
             .collect();
         if !missing.is_empty() {
@@ -725,21 +731,7 @@ pub fn nest_groups(groups: &Groups) -> Groups {
         .collect();
     drop(depth_of);
     nested.sort_by_key(|(_, d)| std::cmp::Reverse(*d));
-    for (id, _) in &nested {
-        let child = Arc::clone(&next[id]);
-        let Some(parent) = child.parent_id.as_ref().and_then(|p| next.get_mut(p)) else {
-            continue;
-        };
-        let missing: Vec<TabId> = child
-            .tab_ids
-            .iter()
-            .filter(|t| !parent.tab_ids.contains(t))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            Arc::make_mut(parent).tab_ids.extend(missing);
-        }
-    }
+    membership::include_children(&mut next, &nested);
     for (id, _) in nested.iter().rev() {
         let pinned = next[id]
             .parent_id

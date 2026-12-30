@@ -67,7 +67,7 @@ fn colour_spaces(browser: &Browser, cx: &mut TestAppContext) -> Spaces {
     });
     let panel = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let near =
             |a: gpui::ScaledPixels, b: gpui::Pixels| (a.0 / scale - f32::from(b)).abs() <= 1.0;
@@ -166,7 +166,7 @@ fn the_hover_sidebar_sits_in_the_page_frame_with_circular_corners_at_every_frame
         }
         let region = cx.in_window(browser.handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             window
                 .rendered_scene()
@@ -231,7 +231,7 @@ fn floated(cx: &mut TestAppContext, patch: state::settings::SettingsPatch, side:
     });
     let (material, corners) = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         window
             .rendered_scene()

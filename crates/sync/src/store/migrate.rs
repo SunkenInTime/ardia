@@ -1692,7 +1692,7 @@ pub fn stop_unmigrated(
     data_dir: &Path,
     fs: &dyn Durable,
     doc: SyncDoc,
-    delete_chain: Option<String>,
+    delete_chain: Option<(&str, &str)>,
 ) -> Result<HeadId, CommitError> {
     let consent = counts::consent_in_scope();
     let consent = consent.as_ref();
@@ -1728,12 +1728,17 @@ pub fn stop_unmigrated(
         return Err(CommitError::Stale);
     }
     let mut effects = Vec::new();
+    if delete_chain.is_some()
+        && delete_chain != legacy.device_id.as_deref().zip(legacy.folder.as_deref())
+    {
+        return Err(CommitError::WrongSetup);
+    }
     let stopped = legacy.device_id.clone();
     if let Some(device) = &stopped {
         hold_key(fs, data_dir, device).map_err(|problem| io_failed(problem.to_string()))?;
-        if let Some(folder) = delete_chain {
+        if let Some((_, folder)) = delete_chain {
             effects.push(Effect::DeleteChain {
-                folder,
+                folder: folder.to_owned(),
                 device: device.clone(),
             });
         }
@@ -2045,7 +2050,10 @@ mod tests {
         folder: Option<&str>,
     ) -> (StoreHandle, Result<HeadId, CommitError>) {
         let h = shared(dir, Arc::new(RealFs)).unwrap();
-        let res = stop_unmigrated(&h, dir, fs, turned_off(dir), folder.map(str::to_owned));
+        let off = turned_off(dir);
+        let device = off.device_id.clone();
+        let target = folder.map(|folder| (device.as_deref().unwrap(), folder));
+        let res = stop_unmigrated(&h, dir, fs, off, target);
         (h, res)
     }
 
@@ -2731,7 +2739,7 @@ mod tests {
         for name in legacy_names(&d) {
             fs::remove_file(d.join(name)).unwrap();
         }
-        let h = stop_dir(&d, Some("/tmp/w82-chain"));
+        let h = stop_dir(&d, turned_off(&d).folder.as_deref());
         let s = h.lock();
         let fx: Vec<&Effect> = s.head().effects.iter().map(|l| &l.effect).collect();
         let ok = matches!(
@@ -3407,7 +3415,7 @@ mod tests {
         let _started = telemetry::test_client::start(true);
 
         let d = stalled_terabyte();
-        let h = stop_dir(&d, Some("/tmp/w120d-chain"));
+        let h = stop_dir(&d, turned_off(&d).folder.as_deref());
         {
             let s = h.lock();
             assert!(!s.head().enabled() && forgets(&s).is_empty() && has_delete_chain(&s, "DEV"));
@@ -3497,15 +3505,15 @@ mod tests {
         for name in legacy_names(&d) {
             fs::remove_file(d.join(name)).unwrap();
         }
-        let chain = "/tmp/w120e-unreachable-chain";
-        let h = stop_dir(&d, Some(chain));
+        let chain = turned_off(&d).folder.unwrap();
+        let h = stop_dir(&d, Some(&chain));
         assert!(legacy_names(&d).is_empty() && forgets(&h.lock()) == ["DEV"]);
         assert!(!has_forget(&run_chains(&mut h.lock(), false, false)));
         h.lock().flush_acks().unwrap();
         drop(h);
         let mut s = reopen(&d);
         let del = Effect::DeleteChain {
-            folder: chain.into(),
+            folder: chain,
             device: "DEV".into(),
         };
         let fkey = Effect::ForgetKey {

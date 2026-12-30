@@ -470,6 +470,10 @@ impl Bin {
             return false;
         }
         if os::read_launcher(&claimed, &self.store).as_deref() == Some(expected) {
+            if !os::sync_companion(&self.path, name, None) {
+                let _ = moved_without_replacing(&claimed, &entry);
+                return false;
+            }
             return std::fs::remove_file(&claimed).is_ok();
         }
         if !moved_without_replacing(&claimed, &entry) {
@@ -601,55 +605,28 @@ fn link_one(
     let Ok(bin) = bin else {
         return Ok(LinkedOne::Kept);
     };
-    launcher::commit(bin, program, plugin, places, &seen)
+    let done = launcher::commit(bin, program, plugin, places, &seen)?;
+    if let Err(problem) = os::publish(bin, program, places) {
+        let earlier = match &seen {
+            Seen::Present(old) => Some((old.as_slice(), places.store.as_path())),
+            Seen::HandOff(old, store) => Some((old.as_slice(), store.as_path())),
+            Seen::Absent => None,
+        };
+        if !put_back_launcher(bin, &program.name, &done, earlier) {
+            return Err(refusal(
+                format!("{problem}, and the previous launcher couldn't be restored"),
+                Cause::Io,
+            ));
+        }
+        return Err(refusal(problem, Cause::Io));
+    }
+    Ok(done)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LinkedOne {
     Kept,
     Written(Vec<u8>),
-}
-
-fn commit_link(
-    bin: &Bin,
-    name: &str,
-    shown_in: &Path,
-    target: &[u8],
-    seen: &Seen,
-) -> Result<LinkedOne, Refusal> {
-    let shown = shown_in.join(name).display().to_string();
-    let failed = refusal(format!("{shown} couldn't be linked"), Cause::Io);
-    let changed = refusal(
-        format!("{shown} changed while it was being linked; remove it to use this one"),
-        Cause::Taken,
-    );
-    let now = bin.target_bytes(name);
-    let written = || LinkedOne::Written(target.to_vec());
-    match seen {
-        Seen::Absent => {
-            if bin.create(name, target) {
-                Ok(written())
-            } else if bin.exists(name) == Some(true) {
-                Err(changed)
-            } else {
-                Err(failed)
-            }
-        }
-        Seen::Present(_) if now.as_deref() == Some(target) => Ok(LinkedOne::Kept),
-        Seen::Present(existing) if now.as_ref() != Some(existing) => Err(changed),
-        Seen::Present(existing) => match bin.swap(name, existing, target) {
-            Swapped::Done => Ok(written()),
-            Swapped::Changed => Err(changed),
-            Swapped::Failed => Err(failed),
-        },
-        Seen::HandOff(old, earlier) => {
-            match bin.swap_from(name, old, earlier, target, &bin.store, || {}) {
-                Swapped::Done => Ok(written()),
-                Swapped::Changed => Err(changed),
-                Swapped::Failed => Err(failed),
-            }
-        }
-    }
 }
 
 fn put_back_launcher(
@@ -664,6 +641,7 @@ fn put_back_launcher(
     match before {
         Some((before, before_store)) => {
             bin.swap_from(name, written, &bin.store, before, before_store, || {}) == Swapped::Done
+                && os::sync_companion(&bin.path, name, Some(before))
         }
         None => bin.remove_holding(name, written),
     }
@@ -675,6 +653,7 @@ fn moved_without_replacing(from: &Path, to: &Path) -> bool {
 
 fn unlink_others(plugin: &str, keeping: &BTreeSet<String>, places: &Places, bin: &Bin) {
     remove_still_held(bin, &owned_launchers(plugin, keeping, places, bin));
+    os::cleanup(places, bin);
 }
 
 pub(crate) fn owned_launchers(
@@ -1259,6 +1238,9 @@ pub fn install_adopting(
                 restored = false;
             }
         }
+        if let Ok(bin) = &bin {
+            os::cleanup(places, bin);
+        }
         if !restored {
             let first = refused
                 .values()
@@ -1371,6 +1353,7 @@ pub fn withdraw_all_but(
             })
             .collect();
         remove_still_held(&bin, &stale);
+        os::cleanup(places, &bin);
     }
     let plugins: Vec<String> = std::fs::read_dir(&places.store)
         .map(|dir| {

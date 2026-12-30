@@ -423,11 +423,11 @@ impl InputStyle {
 impl Default for InputStyle {
     fn default() -> Self {
         use crate::primitives::theme_bridge::hsla as ink;
-        use theme::tokens::{CARET_DARK, DIA_DARK, system::INPUT_SELECTION_HSLA};
+        use theme::tokens::{CARET_DARK, CHROME_DARK, system::INPUT_SELECTION_HSLA};
         let (h, s, l, a) = INPUT_SELECTION_HSLA;
         InputStyle {
-            text: ink(DIA_DARK.command_bar_primary_text),
-            placeholder: ink(DIA_DARK.command_bar_placeholder),
+            text: ink(CHROME_DARK.command_bar_primary_text),
+            placeholder: ink(CHROME_DARK.command_bar_placeholder),
             caret: ink(CARET_DARK),
             selection: hsla(h, s, l, a),
             font_size: crate::primitives::tokens::type_size::body(),
@@ -804,6 +804,10 @@ pub fn secure_text_offset(text: &str, shown: usize) -> usize {
 
 impl EventEmitter<InputEvent> for TextInput {}
 
+pub(crate) struct SelectionCopied;
+
+impl EventEmitter<SelectionCopied> for TextInput {}
+
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -909,6 +913,33 @@ fn engine_answer_or(
 
 fn copied_text(cx: &App) -> Option<String> {
     cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+pub(crate) fn copy_text<T: 'static>(
+    text: String,
+    view: &mut T,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    copied: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    let (send, mut answer) = futures::channel::oneshot::channel();
+    cx.write_to_clipboard_with_result(
+        ClipboardItem::new_string(text),
+        Box::new(move |ok| {
+            let _ = send.send(ok);
+        }),
+    );
+    match answer.try_recv() {
+        Ok(Some(true)) => copied(view, window, cx),
+        Ok(None) => cx
+            .spawn_in(window, async move |view, cx| {
+                if let Ok(true) = answer.await {
+                    let _ = view.update_in(cx, copied);
+                }
+            })
+            .detach(),
+        _ => {}
+    }
 }
 
 pub fn with_clipboard_text(
@@ -1077,7 +1108,7 @@ impl TextInput {
         select_home(SelectHome) => this.select_to(this.line_start(), cx);
         select_end(SelectEnd) => this.select_to(this.line_end(), cx);
         select_all(SelectAll) => this.select_all_text(cx);
-        copy(Copy) => this.copy_selection(cx);
+        copy(Copy, window) => this.copy_selection(false, window, cx);
         paste(Paste, window) => this.paste_clipboard(window, cx);
         submit(Submit) => this.press_return(SubmitKind::Plain, cx);
         submit_alternate(SubmitAlternate) => this.press_return(SubmitKind::Alternate, cx);
@@ -2200,21 +2231,33 @@ impl TextInput {
         self.move_to(to, cx);
     }
 
-    pub fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+    fn copy_selection(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.options.secure {
-            return false;
+            return;
         }
-        match self.outgoing_selection() {
-            Some(selected) => {
-                let word = (self.granularity == Step::Word).then(|| selected.clone());
-                let copied = cx.write_to_clipboard(ClipboardItem::new_string(selected));
-                if copied {
-                    SmartPasteMemory::remember(word, cx);
-                }
-                copied
+        let Some(selected) = self.outgoing_selection() else {
+            return;
+        };
+        let revision = self.text_revision;
+        let selection = self.selection.clone();
+        let granularity = self.granularity;
+        let word = (granularity == Step::Word).then(|| selected.clone());
+        copy_text(selected, self, window, cx, move |input, window, cx| {
+            SmartPasteMemory::remember(word, cx);
+            if input.text_revision != revision
+                || input.selection != selection
+                || input.granularity != granularity
+                || input.options.secure
+                || !input.focus.is_focused(window)
+            {
+                return;
             }
-            None => false,
-        }
+            if cut {
+                input.delete_selection(cx);
+            } else {
+                cx.emit(SelectionCopied);
+            }
+        });
     }
 
     pub fn delete_selection(&mut self, cx: &mut Context<Self>) {
@@ -2253,10 +2296,8 @@ impl TextInput {
         cx.notify();
     }
 
-    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if self.copy_selection(cx) {
-            self.delete_selection(cx);
-        }
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(true, window, cx);
     }
 
     fn pasted_text(&self, text: &str) -> String {
@@ -5295,6 +5336,70 @@ mod tests {
         send.send(Some("late".to_owned())).ok();
         cx.run_until_parked();
         assert_eq!(text_of(&input, cx), "find me");
+    }
+
+    #[gpui::test]
+    fn cut_waits_for_clipboard_success_and_only_deletes_the_original_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = field_on(cx, false, state::platform::Platform::Linux);
+        for ok in [false, true] {
+            for edited in [false, true] {
+                for moved in [false, true] {
+                    input.update(cx, |i, cx| i.reset_text("hello", cx));
+                    let answer = cx.defer_next_clipboard_write();
+                    cx.simulate_keystrokes("ctrl-a ctrl-x");
+                    assert_eq!(text_of(&input, cx), "hello");
+                    input.read_with(cx, |i, _| assert_eq!(i.selection, 0..5));
+                    if edited {
+                        input.update(cx, |i, cx| {
+                            i.reset_text("other", cx);
+                            i.select_all_text(cx);
+                        });
+                    }
+                    if moved {
+                        input.update(cx, |i, cx| i.select_range(1..4, cx));
+                    }
+                    answer(ok);
+                    cx.run_until_parked();
+                    let deleted = ok && !edited && !moved;
+                    let expected = if edited {
+                        "other"
+                    } else if deleted {
+                        ""
+                    } else {
+                        "hello"
+                    };
+                    assert_eq!(text_of(&input, cx), expected);
+                    let selection = if moved {
+                        1..4
+                    } else if deleted {
+                        0..0
+                    } else {
+                        0..5
+                    };
+                    input.read_with(cx, |i, _| assert_eq!(i.selection, selection));
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_late_cut_cannot_edit_a_blurred_or_secured_field(cx: &mut TestAppContext) {
+        for secure in [false, true] {
+            let (input, cx) = mac_field(cx, false);
+            cx.simulate_input("hello");
+            let answer = cx.defer_next_clipboard_write();
+            cx.simulate_keystrokes("cmd-a cmd-x");
+            if secure {
+                input.update(cx, |i, cx| i.set_secure(true, cx));
+            } else {
+                cx.update(|window, cx| window.blur(cx));
+            }
+            answer(true);
+            cx.run_until_parked();
+            assert_eq!(text_of(&input, cx), "hello");
+        }
     }
 
     #[gpui::test]

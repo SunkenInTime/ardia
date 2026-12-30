@@ -59,7 +59,7 @@ fn swipe_over(
 
 #[gpui::test]
 fn a_tab_swipe_on_the_address_field_goes_through_the_new_tab_bar(cx: &mut TestAppContext) {
-    for (placement, selector) in [("toolbar", "toolbar"), ("sidebar", "arc-address")] {
+    for (placement, selector) in [("toolbar", "toolbar"), ("sidebar", "side-address")] {
         let browser = Browser::open(cx);
         browser.new_tab(cx, "https://first.test/");
         let previous = browser.new_tab(cx, "https://previous.test/");
