@@ -397,7 +397,9 @@ pub fn address_field_buttons_held(c: &Chrome) -> bool {
         _ => false,
     };
     let sidebar_overlay = sidebar && c.host.extension_popup(&c.window.id).is_some();
-    popover_held || menu_held || sidebar_overlay
+    let sidebar_drag =
+        sidebar && crate::content::toolbar_extensions::drag_of(&c.window.id).is_some();
+    popover_held || menu_held || sidebar_overlay || sidebar_drag
 }
 
 pub fn address_field_held(c: &Chrome) -> bool {

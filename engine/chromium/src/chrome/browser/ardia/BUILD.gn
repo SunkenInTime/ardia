@@ -111,6 +111,7 @@ ardia_sources = [
   "ac_engine.cc",
   "ac_engine.h",
   "ac_extension_actions.cc",
+  "ac_extension_grants.cc",
   "ac_extension_sites.cc",
   "ac_extension_sites_internal.h",
   "ac_extension_summary.cc",
@@ -197,7 +198,6 @@ if (is_win) {
 
 if (!is_win) {
   ardia_sources += [
-    "ac_extension_grants.cc",
     "ac_ipc_channel.h",
     "ac_local_storage.cc",
     "ac_native_hosts.h",
@@ -329,6 +329,7 @@ source_set("ardia") {
     "//content/public/common",
     "//crypto",
     "//extensions/browser",
+    "//extensions/browser/api/permissions",
     "//extensions/browser/api/storage",
     "//extensions/common",
     "//extensions/common/api",
@@ -358,7 +359,6 @@ source_set("ardia") {
       "//components/password_manager/core/browser/password_store:password_store_interface",
       "//components/services/storage/public/mojom",
       "//extensions/browser/api/alarms",
-      "//extensions/browser/api/permissions",
     ]
   }
 

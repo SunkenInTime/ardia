@@ -4,7 +4,6 @@ use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
@@ -95,9 +94,19 @@ impl Gate {
     }
 }
 
+pub(super) fn background<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Receiver<T> {
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(work());
+    });
+    result
+}
+
 pub(super) struct HeldFile {
     gate: Arc<Gate>,
-    threads: Vec<JoinHandle<()>>,
+    threads: Vec<(&'static str, Mutex<Receiver<()>>)>,
 }
 
 impl HeldFile {
@@ -113,19 +122,26 @@ impl HeldFile {
             reads: Mutex::default(),
             changed: Condvar::new(),
         });
+        assert!(
+            gate.bytes.len() <= 512,
+            "a held reply must fit in one write to an empty pipe"
+        );
         gate.hold_next(0);
         symlink(&gate.link, dir.join(name)).expect("the file points at its gate");
-        let opener = std::thread::spawn({
+        let opener = background({
             let gate = Arc::clone(&gate);
             move || gate.admit_readers()
         });
-        let stuck = std::thread::spawn({
+        let stuck = background({
             let gate = Arc::clone(&gate);
             move || gate.give_up_after(limit)
         });
         Self {
             gate,
-            threads: vec![opener, stuck],
+            threads: vec![
+                ("FIFO opener", Mutex::new(opener)),
+                ("held file watchdog", Mutex::new(stuck)),
+            ],
         }
     }
 
@@ -167,13 +183,26 @@ impl HeldFile {
             .open(self.gate.fifo(last));
         let replaced =
             (0..=last).all(|turn| self.gate.put_plain_file(&self.gate.fifo(turn)).is_ok());
-        read_end.is_ok() && replaced && threads.into_iter().all(|thread| thread.join().is_ok())
+        for (step, done) in threads {
+            if let Err(error) = done.into_inner().recv_timeout(GIVE_UP) {
+                assert!(
+                    std::thread::panicking(),
+                    "{step} did not finish during cleanup: {error}"
+                );
+                return false;
+            }
+        }
+        read_end.is_ok() && replaced
     }
 }
 
 impl Drop for HeldFile {
     fn drop(&mut self) {
-        self.close();
+        let closed = self.close();
+        assert!(
+            closed || std::thread::panicking(),
+            "failed to close the held file"
+        );
     }
 }
 
@@ -181,11 +210,7 @@ const TEXT: &[u8] =
     br#"{"v":1,"enabled":false,"deviceId":"a device id longer than one small read"}"#;
 
 fn read_in_background(path: PathBuf) -> Receiver<Vec<u8>> {
-    let (tell, read) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tell.send(std::fs::read(path).expect("the held file"));
-    });
-    read
+    background(move || std::fs::read(path).expect("the held file"))
 }
 
 fn assert_whole(read: &Receiver<Vec<u8>>) {

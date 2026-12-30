@@ -226,7 +226,6 @@ fn a_question_nobody_waits_for_any_more_is_withdrawn() {
     block_on(app.confirm_unwanted(id));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_bookmark_export_to_a_slow_drive_never_holds_the_main_thread() {
     use crate::path_picker::slow_file_tests::SlowFile;
@@ -251,14 +250,13 @@ fn a_bookmark_export_to_a_slow_drive_never_holds_the_main_thread() {
         };
         app.poll_parked();
         let (id, _) = asked_paths(&app).remove(0);
-        let mut file = SlowFile::empty();
+        let file = SlowFile::new();
+        let release = file.hold();
         let path = file.path();
         app.answer_path_picker(id, Ok(Some(path.clone())));
         app.poll_parked();
-        assert!(
-            file.answer().contains(PAGE),
-            "from settings: {from_settings}"
-        );
+        assert!(file.scheduled(), "the bookmark write was never scheduled");
+        release.send(()).expect("release bookmark export");
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             app.poll_parked();
@@ -280,5 +278,9 @@ fn a_bookmark_export_to_a_slow_drive_never_holds_the_main_thread() {
             assert!(std::time::Instant::now() < end, "the export never ended");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        assert!(
+            file.contents().contains(PAGE),
+            "from settings: {from_settings}"
+        );
     }
 }
