@@ -53,7 +53,6 @@ crates/app/src/coordinator/launch.rs::start_plugins from main join launch waits 
 crates/app/src/coordinator/quit/saving.rs::before_the_session_ends from crates/app/src/coordinator/quit.rs::save_before_the_session_ends recv_timeout when Windows asks whether the session may end, waits for the save for at most 2 s in all, because Windows takes the answer from this call (#14172)
 crates/app/src/coordinator/quit/saving.rs::state_files_saved from finish_after flush_folder at quit in the app that runs without an engine host, when Windows ends the session, or when the thread that should wait could not be started; at most 2 s, less what was already waited (#13501)
 crates/app/src/coordinator/quit/saving.rs::state_files_saved from start flush_folder at quit, asks for the save with a limit of zero, so it never waits
-crates/app/src/dev_hot_tokens/macos.rs::open_for_events from start open the watched theme file, only in development builds
 crates/app/src/download_watch.rs::keep_downloads_in from list_engine_downloads create_dir_all only scratch profiles get their own downloads folder
 crates/app/src/extension_package.rs::listed_messages from localized_listing_in open_chosen every translated extension's manifest and messages, on each refresh of the extension settings (#13501)
 crates/app/src/extension_package.rs::load_object from listed_messages read_path_bounded every translated extension's manifest and messages, on each refresh of the extension settings (#13501)
