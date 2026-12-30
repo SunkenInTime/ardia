@@ -492,7 +492,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `discard` | `unload` | `{outcome}` | `TabAction::Discard`, `UnloadKeepingHistory` | Win |
 | `sleepIfHidden` | `seconds` | `{keptBy}` | `sleep_if_hidden` | Win |
 | `resolveUnresponsive` | `terminate` | `{ok}` | `ResolveUnresponsive` | Win, Linux |
-| `print`, `runPageCommand`, `mediaCommand`, `clearSiteData`, `pageCookies`, `externalAppAlive`, `externalAppForget` | per method | per method | page menu, media keys, site settings, external apps | Win |
+| `print`, `runPageCommand`, `mediaCommand`, `clearSiteData`, `pageCookies` | per method | per method | page menu, media keys, site settings | Win |
 | `insertText`, `clickForTest`, `touchForTest`, `reattachLinksForTest`, `mediaSessionActionForTest`, `testClient`, `discardEligibilityForTest`, `moveWindowForTest` | | | tests only | Win |
 
 ### New verbs (v2): the Mac's scoped `op` calls

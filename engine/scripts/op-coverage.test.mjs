@@ -54,8 +54,6 @@ const OUT_OF_SCOPE_TAB_HANDLERS = {
     "clearSiteData",
     "clickForTest",
     "discardEligibilityForTest",
-    "externalAppAlive",
-    "externalAppForget",
     "insertText",
     "mediaSessionActionForTest",
     "pageCookies",
