@@ -11,6 +11,7 @@ struct Held {
     now: Duration,
     waiting: Vec<(Duration, Job)>,
     refuses_next: bool,
+    hold_posts: bool,
 }
 
 thread_local! {
@@ -22,6 +23,14 @@ pub(crate) struct HeldClock;
 impl HeldClock {
     pub(crate) fn start() -> Self {
         HELD.set(Some(Held::default()));
+        Self
+    }
+
+    pub(crate) fn for_posts() -> Self {
+        HELD.set(Some(Held {
+            hold_posts: true,
+            ..Held::default()
+        }));
         Self
     }
 
@@ -56,6 +65,14 @@ fn next_due(held: &mut Held, until: Duration) -> Option<Job> {
     held.now = due;
     let first = held.waiting.iter().position(|(at, _)| *at == due)?;
     Some(held.waiting.remove(first).1)
+}
+
+pub(crate) fn schedule(wait: Duration, job: impl FnOnce() + Send + 'static) -> bool {
+    if HELD.with_borrow(|held| held.as_ref().is_some_and(|clock| clock.hold_posts)) {
+        hold_unless_refused(wait, job)
+    } else {
+        telemetry::counted::schedule(wait, job)
+    }
 }
 
 pub(crate) fn holds() -> bool {

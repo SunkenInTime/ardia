@@ -24,6 +24,10 @@ impl MediaState {
     pub(crate) fn tabs_with_pip(&self) -> impl Iterator<Item = &TabId> {
         self.book.pip_open.iter().chain(&self.pip_asked_to_close)
     }
+
+    pub(crate) fn pip_keeps_page_awake(&self, tab: &TabId) -> bool {
+        self.book.pip_open.contains(tab) || self.pip_asked_to_close.contains(tab)
+    }
 }
 
 impl AppCoordinator {

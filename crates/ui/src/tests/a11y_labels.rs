@@ -20,6 +20,7 @@ struct Spoken {
     node: NodeId,
     role: Role,
     label: String,
+    value: Option<String>,
     presses: bool,
     selected: Option<bool>,
     toggled: Option<Toggled>,
@@ -46,6 +47,7 @@ fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
             node: *node,
             role: data.role(),
             label: data.label().unwrap_or_default().to_owned(),
+            value: data.value().map(str::to_owned),
             presses: data.supports_action(A11yAction::Click),
             selected: data.is_selected(),
             toggled: data.toggled(),
@@ -417,6 +419,30 @@ fn general_settings_toggles_carry_their_row_titles(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closed_performance_popups_supply_the_displayed_choice(cx: &mut TestAppContext) {
+    for (interval, title) in [("1h", "1 hour"), ("never", "Never")] {
+        let handle = settings(cx, |host| {
+            host.dispatch(Action::UpdateSettings {
+                patch: crate::settings::panes::memory_saver_patch("balanced")
+                    .unwrap()
+                    .set("sleepUnusedTabsAfter", interval),
+                from_sync: false,
+            });
+        });
+        handle.with_view(cx, |view, _, cx| view.reveal("advanced.memorySaver", cx));
+        let tree = spoken(cx, handle.into());
+        for (label, choice) in [
+            ("Memory Saver", "Balanced (recommended)"),
+            ("Sleep tabs unused for", title),
+        ] {
+            let popup = find(&tree, Role::Button, label);
+            assert_eq!(popup.value.as_deref(), Some(choice), "{label}");
+            assert!(popup.presses);
+        }
+    }
+}
+
+#[gpui::test]
 fn appearance_settings_speak_like_the_old_app(cx: &mut TestAppContext) {
     let handle = settings(cx, |host| {
         host.dispatch(Action::UpdateSettings {
@@ -737,6 +763,33 @@ fn settings_opened(calls: &[crate::mock::HostCall]) -> usize {
             )
         })
         .count()
+}
+
+#[gpui::test]
+fn page_menu_print_follows_the_shown_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let check = |cx: &mut TestAppContext, enabled: bool| {
+        open_menu(&browser, cx, crate::msg::MenuTarget::App);
+        let tree = spoken(cx, browser.handle.into());
+        let print = find(&tree, Role::MenuItem, "Print…");
+        assert_eq!((print.disabled, print.presses), (!enabled, enabled));
+        assert!(!find(&tree, Role::MenuItem, "Settings…").disabled);
+        browser.keys(cx, "escape");
+    };
+    check(cx, true);
+    for url in ["", "ardia://newtab", "ardia://history"] {
+        browser.new_tab(cx, url);
+        check(cx, false);
+    }
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://example.org/".into(),
+            source: Some(browser.active()),
+        },
+    );
+    check(cx, true);
 }
 
 #[gpui::test]

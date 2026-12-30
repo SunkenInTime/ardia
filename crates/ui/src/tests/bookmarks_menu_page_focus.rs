@@ -8,10 +8,10 @@ use super::support::{
 use crate::UiHost;
 use crate::pages::bookmarks::edits;
 
-const BOOKMARK: &str = "bookmarks-bar-item:Alpha";
+pub(super) const BOOKMARK: &str = "bookmarks-bar-item:Alpha";
 const FOLDER: &str = "bookmarks-bar-item:Work";
 const EMPTY_BAR: &str = "bookmarks-bar";
-const MENU: &str = "bookmarks-bar-menu";
+pub(super) const MENU: &str = "bookmarks-bar-menu";
 const FOLDER_LIST: &str = "bookmark-folder-menu:0";
 
 #[derive(Clone, Copy, Debug)]
@@ -22,7 +22,7 @@ enum Activation {
 
 const ORDERS: [Activation; 2] = [Activation::BeforeThePress, Activation::AfterThePress];
 
-fn viewless_page_under_a_bar(cx: &mut TestAppContext) -> (Browser, TabId, TabId) {
+pub(super) fn viewless_page_under_a_bar(cx: &mut TestAppContext) -> (Browser, TabId, TabId) {
     let browser = Browser::open_with(cx, |host| host.enable_viewless_page_slots());
     let store = browser.host.store();
     let owner = profile(&browser);
@@ -54,7 +54,12 @@ fn the_pages_own_window_takes_the_keyboard(browser: &Browser, cx: &mut TestAppCo
     browser.redraw(cx);
 }
 
-fn press(browser: &Browser, cx: &mut TestAppContext, item: &'static str, button: MouseButton) {
+pub(super) fn press(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    item: &'static str,
+    button: MouseButton,
+) {
     let at = browser.drawn(cx, item).center();
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_down(at, button, Modifiers::none());

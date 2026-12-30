@@ -40,7 +40,7 @@ fn with_window<R>(
 }
 
 fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    with_window(cx, window, |window, cx| window.draw(cx).clear(cx));
+    with_window(cx, window, |window, cx| window.draw(cx));
 }
 
 /// Moves the pointer to `position`, drawing no frame of its own.

@@ -214,7 +214,13 @@ pub(crate) fn gpui_window_handle(window: &gpui::Window) -> ::platform::HostWindo
     ::platform::HostWindowHandle::from_raw(window.window_handle().window_id().as_u64() as usize)
 }
 
-pub(crate) fn observe_screen_lock(_locked: impl Fn() + 'static) {}
+#[cfg(windows)]
+pub(crate) fn observe_screen_lock(cx: &gpui::App, locked: impl Fn() + 'static) {
+    cx.on_screen_lock(locked);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn observe_screen_lock(_: &gpui::App, _locked: impl Fn() + 'static) {}
 
 #[cfg(unix)]
 pub(crate) fn set_address_length(_: &mut libc::sockaddr_un, _: libc::socklen_t) {}

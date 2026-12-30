@@ -66,8 +66,10 @@ export function repair(store: Store): string | null {
   const status = store.status() ?? new Map<string, Value>();
   const reported = status.get("generation");
   const profiles = status.get("profiles");
-  const stillLoaded = profiles instanceof Map && [...profiles.values()].some((result) => result instanceof Map && truthy(result.get("ok")));
-  if (isGeneration(reported) && reported >= current && stillLoaded) {
+  const stillInstalled = profiles instanceof Map && [...profiles.values()].some(
+    (result) => result instanceof Map && (truthy(result.get("ok")) || truthy(result.get("disabled"))),
+  );
+  if (isGeneration(reported) && reported >= current && stillInstalled) {
     const [, generation] = store.apply();
     return `the last uninstall stopped before telling Ardia; published generation ${generation}`;
   }

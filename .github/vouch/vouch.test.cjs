@@ -30,6 +30,7 @@ const WRITE_METHODS = new Set([
   "issues.removeLabel",
   "issues.createLabel",
   "issues.createComment",
+  "issues.updateComment",
   "issues.update",
   "issues.addAssignees",
   "issues.removeAssignees",
@@ -97,6 +98,7 @@ function graphComment(item) {
   return {
     id: item.node_id,
     databaseId: item.id,
+    fullDatabaseId: String(item.id),
     isMinimized: Boolean(item.minimized),
     createdAt: item.created_at || null,
     authorAssociation: item.author_association || "NONE",
@@ -126,6 +128,7 @@ function issueNode(number, issues, pulls, comments = {}) {
 function graphNode(item, issues, mergeableOf, pulls = []) {
   const rules = item.rules || {};
   return {
+    id: `P_${item.number}`,
     number: item.number,
     state: item.state.toUpperCase(),
     isDraft: Boolean(rules.draft),
@@ -244,6 +247,12 @@ function fakeGithub({
         comments[issue_number] = [...(comments[issue_number] || []), created];
         return { data: created };
       }),
+      updateComment: record("issues.updateComment", ({ comment_id, body }) => {
+        const found = Object.values(comments).flat().find((item) => String(item.id) === String(comment_id));
+        if (!found) throw notFound();
+        found.body = body;
+        return { data: found };
+      }),
       update: record("issues.update", () => ({ data: {} })),
       get: record("issues.get", ({ issue_number }) => {
         const found = issues.find((issue) => issue.number === issue_number);
@@ -312,9 +321,18 @@ function fakeGithub({
       };
       return { repository: { defaultBranchRef, pullRequest } };
     }
+    const pageOfComments = (number) => {
+      const start = Number(variables.after || 0);
+      const all = comments[number] || [];
+      const end = start + Number(query.match(/comments\(first: (\d+)/)[1]);
+      return { nodes: all.slice(start, end).map(graphComment), pageInfo: { hasNextPage: end < all.length, endCursor: String(end) } };
+    };
+    if (operation === "VouchRuleNotes") {
+      return { nodes: variables.ids.map((id) => ({ id, comments: pageOfComments(Number(id.split("_")[1])) })) };
+    }
     if (operation === "VouchRulePull") {
       const item = pullByNumber(variables.number);
-      return { repository: { defaultBranchRef, pullRequest: item ? graphNode(item, issues, mergeableOf, pulls) : null } };
+      return { repository: { defaultBranchRef, pullRequest: item ? { ...graphNode(item, issues, mergeableOf, pulls), comments: pageOfComments(item.number) } : null } };
     }
     if (operation === "VouchMergeable") {
       const item = pullByNumber(variables.number);
@@ -1865,7 +1883,7 @@ function stranglerFixture({ commented = false } = {}) {
   const pulls = [1, 2, 3, 4].map((index) =>
     fresh(70 + index, "stranger", { created_at: `2026-11-15T0${index}:00:00Z`, labels: index === 4 ? [] : [READY] }),
   );
-  const comments = commented ? { 74: [{ body: "@stranger, more than 3 open, see acme/ardia on main." }] } : {};
+  const comments = commented ? { 74: [comment(42, "github-actions[bot]", "@stranger, more than 3 open, see acme/ardia on main.")] } : {};
   return { pulls, github: fakeGithub({ pulls, issues: [BUG], comments }) };
 }
 
@@ -1873,18 +1891,19 @@ test("the over-limit note is posted once, with the limit filled in", async () =>
   const { pulls, github } = stranglerFixture();
   await event(github, "opened", pulls[3]);
   const notes = github.named("issues.createComment").map((call) => [call.params.issue_number, call.params.body]);
-  assert.deepEqual(notes, [
-    [74, "Hi @stranger, see acme/ardia on main."],
-    [74, "@stranger, more than 3 open, see acme/ardia on main."],
-  ]);
+  assert.equal(notes.length, 2);
+  assert.deepEqual(notes[0], [74, "Hi @stranger, see acme/ardia on main."]);
+  assert.equal(notes[1][0], 74);
+  assert.match(notes[1][1], /- @stranger, more than 3 open, see acme\/ardia on main\./);
   assert.ok(ruleWrites(github).some((write) => write[0] === "add" && write[1] === 74 && write.includes(OVER_LIMIT)));
   const again = stranglerFixture({ commented: true });
   await event(again.github, "reopened", again.pulls[3]);
   assert.deepEqual(again.github.named("issues.createComment"), []);
+  assert.deepEqual(again.github.named("issues.updateComment").map(({ params }) => [params.comment_id, params.body]), [["42", notes[1][1]]]);
   const labelled = stranglerFixture();
   labelled.pulls[3].labels = [{ name: OVER_LIMIT }, { name: INCOMPLETE }, { name: vouch.UNVOUCHED }];
   await event(labelled.github, "synchronize", labelled.pulls[3]);
-  assert.deepEqual(labelled.github.named("issues.createComment"), []);
+  assert.deepEqual(labelled.github.named("issues.createComment").map(({ params }) => params.body), [notes[1][1]]);
   assert.deepEqual(ruleWrites(labelled.github), [["status", "sha74", "success"]]);
 });
 
@@ -2232,12 +2251,13 @@ function queryCost(query, ids = 0) {
 }
 
 test("a sweep page of 25 pull requests costs one GraphQL point, and 100 linked issues or threads at most four", () => {
-  const { RULE_PULL_QUERY, RULE_PULLS_QUERY, RULE_DETAILS_QUERY } = vouch.QUERIES;
+  const { RULE_PULL_QUERY, RULE_PULLS_QUERY, RULE_DETAILS_QUERY, RULE_NOTES_QUERY } = vouch.QUERIES;
   const nested = RULE_PULLS_QUERY.replace("nodes { id }", "nodes { ...ClaimIssue }").replace("nodes { id isResolved }", "nodes { isResolved comments(first: 1) { nodes { id } } }");
   assert.equal(queryCost(`${nested}${RULE_DETAILS_QUERY.slice(RULE_DETAILS_QUERY.indexOf("\nfragment"))}`), 41, "what GitHub charged on 2026-12-26 for the nested page");
   assert.equal(queryCost(RULE_PULLS_QUERY), 1);
   assert.ok(queryCost(RULE_DETAILS_QUERY, 100) <= 4);
   assert.ok(queryCost(RULE_PULL_QUERY) <= 2);
+  assert.equal(queryCost(RULE_NOTES_QUERY, 100), 1);
 });
 
 test("the sweep reads linked issues and unresolved threads once, for ruled pull requests only, and labels from them", async () => {
@@ -2255,6 +2275,7 @@ test("the sweep reads linked issues and unresolved threads once, for ruled pull 
   await invoke("run", { github, eventName: "schedule" });
   const asked = github.named("graphql.VouchRuleDetails").map((call) => [...call.params.ids].sort());
   assert.deepEqual(asked, [["I_100", "I_101", "T_601_0", "T_603_0"]]);
+  assert.deepEqual(github.named("graphql.VouchRuleNotes").map(({ params }) => params.ids.sort()), [["P_601", "P_602", "P_603", "P_604"]]);
   const added = Object.fromEntries(ruleWrites(github).filter(([kind]) => kind === "add").map(([, number, ...labels]) => [number, labels]));
   assert.deepEqual(added, { 601: [INCOMPLETE], 602: [READY], 603: [READY], 604: [ALREADY_CLAIMED, INCOMPLETE] });
 });
@@ -2264,6 +2285,7 @@ test("the sweep asks for at most 100 issues or threads at a time, and for none w
   const github = fakeGithub({ pulls });
   await invoke("run", { github, eventName: "workflow_dispatch", payload: { inputs: { dry_run: "true" } } });
   assert.deepEqual(github.named("graphql.VouchRuleDetails").map((call) => call.params.ids.length), [100, 30]);
+  assert.deepEqual(github.named("graphql.VouchRuleNotes").map((call) => call.params.ids.length), [100, 30]);
   const bare = fakeGithub({ pulls: [fresh(900, "stranger", { linked: [] })] });
   await invoke("run", { github: bare, eventName: "schedule" });
   assert.deepEqual(bare.named("graphql.VouchRuleDetails"), []);
@@ -2745,4 +2767,108 @@ test("a dry-run sweep releases nothing but reports the claims it would release",
   assert.deepEqual(github.writes(), []);
   assert.deepEqual(result.claims.released, [{ number: 150, logins: ["quiet"] }]);
   assert.match(core.summaries[0], /Would release after 5 quiet days \(1\)/);
+});
+
+test("Vouch explains every blocker and only those blockers across all 128 readiness combinations", async () => {
+  const earlier = [1, 2, 3].map((number) => pr(number, "stranger", { created_at: OLD }));
+  const reasons = [/draft/i, /screenshot or video.*PR body/, /1 unresolved bot review thread\b/, /conflict/i, /3 open/, /#120/, /`Linux`/];
+  for (let mask = 0; mask < 2 ** reasons.length; mask++) {
+    const blocked = (index) => Boolean(mask & (1 << index));
+    const pull = fresh(400, "stranger", {
+      created_at: CLAIMED,
+      draft: blocked(0),
+      body: blocked(1) ? "Closes #120" : SHOT,
+      threads: [{ by: "review[bot]", resolved: !blocked(2) }, { by: "alice" }, { by: "review[bot]", resolved: true }],
+      mergeable: blocked(3) ? "CONFLICTING" : "MERGEABLE",
+      linked: [120],
+      checks: [
+        { __typename: "CheckRun", name: "Linux", status: "COMPLETED", conclusion: blocked(6) ? "CANCELLED" : "SUCCESS" },
+        { __typename: "StatusContext", context: "lint", state: blocked(6) ? "FAILURE" : "SUCCESS" },
+        { __typename: "CheckRun", name: "running", status: "IN_PROGRESS" },
+        { __typename: "CheckRun", name: "Land gate", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { app: { slug: "github-actions" } } },
+      ],
+    });
+    const issues = [claimIssue(120, { assignees: blocked(5) ? ["alice"] : [] })];
+    const github = fakeGithub({ pulls: blocked(4) ? [...earlier, pull] : [pull], issues });
+    await event(github, "edited", pull);
+    const notes = github.named("issues.createComment").filter(({ params }) => params.issue_number === 400);
+    assert.equal(notes.length, mask ? 1 : 0, String(mask));
+    assert.ok(ruleWrites(github)[0].includes(mask ? INCOMPLETE : READY), String(mask));
+    if (!mask) continue;
+    const { body } = notes[0].params;
+    reasons.forEach((reason, index) => assert.equal(reason.test(body), blocked(index), `${mask} ${reason} in ${body}`));
+    assert.equal(body.includes("`lint`"), blocked(6));
+    assert.match(body, /\/recheck/);
+    assert.doesNotMatch(body, /running|Land gate/);
+  }
+});
+
+test("Vouch refreshes one bot note on edits, pushes, rechecks and sweeps even when the labels stay put", async () => {
+  const pull = fresh(401, "alice", { labels: [INCOMPLETE, vouch.TRUSTED], body: "Test output" });
+  const comments = { 401: [] };
+  const github = fakeGithub({ pulls: [pull], comments, issues: [BUG] });
+  await event(github, "edited", pull);
+  assert.equal(comments[401].length, 1);
+  const [note] = comments[401];
+  assert.match(note.body, /screenshot or video/);
+  await event(github, "edited", pull);
+  assert.equal(github.writes().length, 1);
+  pull.rules.body = SHOT;
+  pull.head.sha = "next";
+  pull.rules.threads = [{ by: "review[bot]" }, { by: "review[bot]" }];
+  await event(github, "synchronize", pull);
+  assert.match(note.body, /2 unresolved bot review threads/);
+  assert.doesNotMatch(note.body, /screenshot/);
+  pull.rules.threads = [];
+  pull.rules.checks = [{ __typename: "StatusContext", context: "lint", state: "ERROR" }];
+  await invoke("run", { github, eventName: "schedule" });
+  assert.match(note.body, /`lint`/);
+  assert.doesNotMatch(note.body, /review threads/);
+  pull.rules.checks = [];
+  await command(github, { ...pull, pull_request: {} }, "/recheck");
+  assert.match(note.body, /`ready`/);
+  assert.doesNotMatch(note.body, /lint|incomplete/);
+  assert.equal(github.named("issues.createComment").length, 1);
+  assert.equal(github.named("issues.updateComment").length, 3);
+  assert.deepEqual(ruleWrites(github), [["add", 401, READY], ["remove", 401, INCOMPLETE]]);
+});
+
+test("Vouch finds its own note beyond the first page and ignores copies from other authors", async () => {
+  const pull = fresh(402, "alice", { labels: [INCOMPLETE, vouch.TRUSTED], body: "" });
+  const comments = { 402: [] };
+  const github = fakeGithub({ pulls: [pull], comments, issues: [BUG] });
+  await event(github, "edited", pull);
+  assert.equal(comments[402].length, 1);
+  const [note] = comments[402];
+  const copy = note.body;
+  comments[402].unshift(...Array.from({ length: 105 }, (_, i) => comment(i, i ? "alice" : "some[bot]", copy)));
+  pull.rules.draft = true;
+  await invoke("run", { github, eventName: "workflow_dispatch", payload: { inputs: { dry_run: "true" } } });
+  assert.equal(github.writes().length, 1);
+  await invoke("run", { github, eventName: "schedule" });
+  assert.match(note.body, /draft/i);
+  assert.equal(github.named("issues.createComment").length, 1);
+  assert.ok(comments[402].slice(0, -1).every((item) => item.body === copy));
+});
+
+test("Vouch keeps check names on one line and ignores duplicates and changes in check order", async () => {
+  const status = (context) => ({ __typename: "StatusContext", context, state: "FAILURE" });
+  const pull = fresh(403, "alice", {
+    labels: [INCOMPLETE, vouch.TRUSTED],
+    checks: [
+      status("lint"),
+      status("Test `Mac`\n- @someone"),
+      { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE" },
+    ],
+  });
+  const comments = {};
+  const github = fakeGithub({ pulls: [pull], comments, issues: [BUG] });
+  await event(github, "edited", pull);
+  assert.equal(comments[403]?.length, 1);
+  const [note] = comments[403];
+  assert.match(note.body, /`Test Mac - @someone`/);
+  assert.equal(note.body.match(/`lint`/g).length, 1);
+  pull.rules.checks.push(pull.rules.checks.shift());
+  await event(github, "edited", pull);
+  assert.equal(github.writes().length, 1);
 });

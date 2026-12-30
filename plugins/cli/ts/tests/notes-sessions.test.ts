@@ -104,6 +104,33 @@ describe("quarantined notes", () => {
     expect(() => parseArgs(["approve"])).toThrow();
   });
 
+  test("approval only commits the text still on disk after the prompt", () => {
+    const site = "docs.example:8443";
+    const url = "https://DOCS.example:8443/guide?q=1#section";
+    for (const action of ["set", "append", "rm", "unchanged"]) {
+      for (const accept of [false, true]) {
+        const root = dataRoot();
+        runRequest(root, parseArgs(["set", url, "first"]), null);
+        const state = path.join(root, "Notes", `.${site}.state.json`);
+        const savedState = () => fs.existsSync(state) ? fs.readFileSync(state, "utf8") : null;
+        let during: string | null = null;
+        const result = runRequest(root, parseArgs(["approve", site]), null, (shownSite, text) => {
+          expect([shownSite, text]).toEqual([site, "first\n"]);
+          if (action !== "unchanged") runRequest(root, { action, site: null, text: "next" }, url);
+          during = savedState();
+          return accept;
+        });
+        const approved = accept && action === "unchanged";
+        expect(result.data).toEqual({ site, approved });
+        if (!approved) expect(savedState()).toBe(during);
+        const notes = action === "set" ? "next\n" : action === "append" ? "first\nnext\n" : "first\n";
+        expect(runRequest(root, parseArgs(["get", site]), null).data).toEqual(
+          action === "rm" ? { site, notes: null } : { site, notes, status: approved ? "active" : "quarantined" },
+        );
+      }
+    }
+  });
+
   test("notes from before quarantine stay trusted", () => {
     const root = dataRoot();
     fs.mkdirSync(path.join(root, "Notes"), { mode: 0o700 });

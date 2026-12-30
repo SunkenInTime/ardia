@@ -1,5 +1,5 @@
 ---
-import { browsers, cpu, leastDrain, memory, power, screen, times } from "../../data/speed";
+import { browsers, cpu, memory, power, screen, times } from "../../data/speed";
 import BrowserName from "./BrowserName.astro";
 import Die from "./Die.astro";
 import Display from "./Display.astro";
@@ -16,7 +16,7 @@ const own = {
 
 <section id="speed" aria-labelledby="speed-title" data-shot="bench" data-speed>
   <div class="wrap">
-  <h2 class="poster" id="speed-title">Ardia’s up. Dia’s still stretching.</h2>
+  <h2 class="poster" id="speed-title">How fast does Ardia start?</h2>
   <p class="lede">From a cold start to the first window on screen.</p>
   <div class="grid">
     <article class="race">
@@ -32,7 +32,7 @@ const own = {
     </article>
     {memory.holds && (
       <article class="memory">
-        <h3>Dia takes {times(memory.readings.dia.ratio)} the memory.</h3>
+        <h3>Helium uses {times(memory.readings.helium.ratio)} as much memory.</h3>
         <p>Twenty tabs. Each chip is 64 MB.</p>
         <ul role="list">
           {browsers.map(({ id }) => <li><BrowserName browser={id} mark /><Stick browser={id} /><b>{own.memory(memory.readings[id].value)}</b></li>)}
@@ -49,7 +49,7 @@ const own = {
       </article>
     )}
     <article class="power">
-      <h3>The same video costs Dia at least {leastDrain}× the power.</h3>
+      <h3>How much power does video playback use?</h3>
       <p>Eleven tabs open, one playing. Every spark is the same little bit of battery.</p>
       <ul role="list">
         {browsers.map(({ id, name }) => <li><Drain browser={id} /><p><span class="visually-hidden">{name}</span><b>{Math.round(power.readings[id].value)}<small> mW</small></b></p></li>)}
@@ -110,7 +110,7 @@ const own = {
   }
   .lanes {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 24px;
   }
   .lane {
@@ -171,7 +171,7 @@ const own = {
   }
   .cpu ul {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 24px;
     margin-top: 18px;
   }
@@ -204,7 +204,7 @@ const own = {
   }
   .power ul {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px 32px;
     margin-top: 18px;
   }

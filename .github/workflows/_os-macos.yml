@@ -276,8 +276,9 @@ jobs:
         run: node scripts/ci/select-root-tests.mjs --run-mac
       - if: inputs.mode == 'ci'
         uses: ./.github/actions/rust-env
+        id: rust
         with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-appkit
           lock_hash: ${{ hashFiles('Cargo.lock') }}
           metal: 'true'
           target: ${{ matrix.cpu == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
@@ -289,6 +290,13 @@ jobs:
         run: |
           scripts/ci/desktop.sh keyboard
           cargo test --locked -p engine --test appkit_main_thread
+      - uses: ./.github/actions/rust-cache-save
+        if: inputs.mode == 'ci' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
       - if: inputs.mode == 'release'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:

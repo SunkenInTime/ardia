@@ -256,6 +256,21 @@ nonisolated final class FakeWeb: @unchecked Sendable {
     #expect(content == nil || !content!.text.contains("display: block"))
   }
 
+  @Test func tunnelReplyRequiresBytesOnCloseOrReset() throws {
+    let reset = NWError.posix(.ECONNRESET)
+    for error: NWError? in [nil, reset] {
+      var reply = RawRoundTripReply(states: ["preparing", "ready"])
+      guard case .failure(let failure) = reply.result(error) else {
+        Issue.record("An empty tunnel reply succeeded")
+        continue
+      }
+      let reason = error == nil ? "connection closed without a reply" : "receive failed: \(reset)"
+      #expect(String(describing: failure) == "\(reason); connection states: preparing -> ready; 0 bytes received")
+      reply.buffer = Data("reply".utf8)
+      #expect(try reply.result(error).get() == "reply")
+    }
+  }
+
   @Test func authenticatedConnectTunnelForwardsToCheckedRouteAndRejectsUnauthenticated() async throws {
     let web = try await FakeWeb()
     web.page("public.example/tunnel", "Belem tower")
@@ -265,13 +280,16 @@ nonisolated final class FakeWeb: @unchecked Sendable {
     let missingAuthReply = try await Self.rawRoundTrip(to: endpoint, send: "CONNECT public.example:443 HTTP/1.1\r\nHost: public.example:443\r\n\r\n")
     #expect(missingAuthReply.hasPrefix("HTTP/1.1 407"))
     #expect(missingAuthReply.contains("Proxy-Authenticate: Basic"))
+    #expect(missingAuthReply.hasSuffix("\r\n\r\n"))
     let wrongAuthReply = try await Self.rawRoundTrip(to: endpoint, send: "CONNECT public.example:443 HTTP/1.1\r\nHost: public.example:443\r\nProxy-Authorization: Basic d3Jvbmc6d3Jvbmc=\r\n\r\n")
     #expect(wrongAuthReply.hasPrefix("HTTP/1.1 403"))
+    #expect(wrongAuthReply.hasSuffix("\r\n\r\n"))
     #expect(web.requested.isEmpty)
     let authPayload = "CONNECT public.example:443 HTTP/1.1\r\nHost: public.example:443\r\nProxy-Authorization: \(proxy.authorizationHeader)\r\n\r\nGET /tunnel HTTP/1.1\r\nHost: public.example\r\nConnection: close\r\n\r\n"
     let tunnelReply = try await Self.rawRoundTrip(to: endpoint, send: authPayload)
     #expect(tunnelReply.contains("HTTP/1.1 200 Connection Established"))
     #expect(tunnelReply.contains("Belem tower"))
+    #expect(tunnelReply.hasSuffix("</html>"))
   }
 
   @Test func urlSessionConnectProxyReachesCheckedRouteWithoutFailover() async throws {
@@ -328,17 +346,19 @@ nonisolated final class FakeWeb: @unchecked Sendable {
     let parameters = NWParameters.tcp
     parameters.preferNoProxies = true
     let connection = NWConnection(to: endpoint, using: parameters)
+    let limit = 30
     return try await withCheckedThrowingContinuation { continuation in
       let reader = RawRoundTripReader(connection: connection, continuation: continuation)
-      queue.asyncAfter(deadline: .now() + 10) { reader.finish(.failure(URLError(.timedOut))) }
+      queue.asyncAfter(deadline: .now() + .seconds(limit)) { reader.fail("no end of stream within \(limit) s") }
       connection.stateUpdateHandler = { state in
+        reader.record("\(state)")
         switch state {
         case .ready:
           connection.send(content: Data(text.utf8), completion: .contentProcessed { error in
-            if let error { return reader.finish(.failure(error)) }
+            if let error { return reader.fail("send failed: \(error)") }
             reader.readMore()
           })
-        case .waiting(let error), .failed(let error): reader.finish(.failure(error))
+        case .waiting(let error), .failed(let error): reader.fail("connection failed: \(error)")
         default: break
         }
       }
@@ -347,34 +367,57 @@ nonisolated final class FakeWeb: @unchecked Sendable {
   }
 }
 
+nonisolated private struct RawRoundTripFailure: Error, CustomStringConvertible {
+  let description: String
+}
+
+nonisolated private struct RawRoundTripReply {
+  var states: [String] = []
+  var buffer = Data()
+
+  func failure(_ reason: String) -> Result<String, any Error> {
+    let seen = states.isEmpty ? "none" : states.joined(separator: " -> ")
+    return .failure(RawRoundTripFailure(description: "\(reason); connection states: \(seen); \(buffer.count) bytes received"))
+  }
+
+  func result(_ error: NWError?) -> Result<String, any Error> {
+    if !buffer.isEmpty { return .success(String(decoding: buffer, as: UTF8.self)) }
+    if let error { return failure("receive failed: \(error)") }
+    return failure("connection closed without a reply")
+  }
+}
+
 nonisolated private final class RawRoundTripReader: @unchecked Sendable {
   private let connection: NWConnection
   private let lock = NSLock()
   private var continuation: CheckedContinuation<String, any Error>?
-  private var buffer = Data()
+  private var reply = RawRoundTripReply()
 
   init(connection: NWConnection, continuation: CheckedContinuation<String, any Error>) {
     self.connection = connection
     self.continuation = continuation
   }
 
+  func record(_ state: String) {
+    lock.withLock { reply.states.append(state) }
+  }
+
+  func fail(_ reason: String) {
+    finish(lock.withLock { reply.failure(reason) })
+  }
+
   func readMore() {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [self] data, _, complete, error in
-      if let data { lock.withLock { buffer.append(data) } }
+      if let data { lock.withLock { reply.buffer.append(data) } }
       if complete || error != nil {
-        finishWithBuffer()
+        finish(lock.withLock { reply.result(error) })
       } else {
         readMore()
       }
     }
   }
 
-  func finishWithBuffer() {
-    let reply = String(decoding: lock.withLock { buffer }, as: UTF8.self)
-    finish(.success(reply))
-  }
-
-  func finish(_ result: Result<String, any Error>) {
+  private func finish(_ result: Result<String, any Error>) {
     let continuation: CheckedContinuation<String, any Error>? = lock.withLock {
       defer { self.continuation = nil }
       return self.continuation

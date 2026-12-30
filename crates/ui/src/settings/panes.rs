@@ -9,6 +9,7 @@ use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, pr
 use serde_json::Value;
 use state::commands::Command;
 use state::model::TabLayout;
+use state::omnibox::bar_keywords::FilterWords;
 use state::platform::{Platform, PlatformProfile};
 use state::settings::{DEFAULT_PAGE_ZOOM_STOPS, OnLaunch, Settings, SettingsPatch};
 use state::{Action, ProfileId};
@@ -1949,15 +1950,20 @@ pub enum ShortcutHit {
     Keyword,
 }
 
-pub fn shortcut_hit(words: &[&str], named: &str, keywords: &str) -> Option<ShortcutHit> {
-    if words.iter().all(|word| named.contains(word)) {
-        return Some(ShortcutHit::Named);
-    }
-    (!keywords.is_empty()
-        && words
-            .iter()
-            .all(|word| named.contains(word) || keywords.contains(word)))
-    .then_some(ShortcutHit::Keyword)
+pub fn shortcut_hit(
+    words: &mut FilterWords<'_>,
+    named: &str,
+    keywords: &str,
+) -> Option<ShortcutHit> {
+    let mut hit = ShortcutHit::Named;
+    let matched = words.all(|word| {
+        if named.contains(word) {
+            return true;
+        }
+        hit = ShortcutHit::Keyword;
+        keywords.contains(word)
+    });
+    matched.then_some(hit)
 }
 
 pub(crate) enum ShortcutPiece {
@@ -2015,7 +2021,7 @@ fn shortcut_sections(
     layer: &state::shortcuts::ShiftLayer,
 ) -> ShortcutSections {
     let filter_query = query.trim().to_lowercase();
-    let words: Vec<&str> = filter_query.split_whitespace().collect();
+    let mut words = FilterWords::new(&filter_query);
     let combo = state::shortcuts::Shortcut::current_search(query);
     let combo_keys = combo.map(|combo| (combo, combo.current_format()));
     let mut found_by_keyword = false;
@@ -2036,8 +2042,8 @@ fn shortcut_sections(
                         .iter()
                         .any(|bound| layer.same_press(*bound, *combo))
             }
-            None if words.is_empty() => true,
-            None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
+            None if filter_query.is_empty() => true,
+            None => match shortcut_hit(&mut words, &found.named_lower, &found.keywords_lower) {
                 Some(ShortcutHit::Keyword) => {
                     found_by_keyword = true;
                     true

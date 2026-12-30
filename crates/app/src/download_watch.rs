@@ -570,7 +570,7 @@ fn changed_during_list(
     [row_before, row_after]: [Option<&Download>; 2],
     id: &str,
 ) -> bool {
-    row_before != row_after
+    row_before.map(std::ptr::from_ref) != row_after.map(std::ptr::from_ref)
         || before.was_removed(id) != after.was_removed(id)
         || before.has_ended(id) != after.has_ended(id)
 }
@@ -911,6 +911,7 @@ mod tests {
     fn a_delayed_download_snapshot_cannot_undo_new_progress_or_completion() {
         let mut before = DownloadList::default();
         before.upsert(row("one", "", json!({})));
+        before.upsert(row("untouched", "", json!({})));
         let mut after = before.clone();
         after.upsert(row("one", "", json!({"received":1})));
         after.end("two".into());
@@ -921,6 +922,7 @@ mod tests {
         assert!(changed("one"));
         assert!(changed("two"));
         assert!(!changed("three"));
+        assert!(!changed("untouched"));
     }
 
     #[test]
@@ -1201,6 +1203,66 @@ mod tests {
 
     fn fresh_id() -> String {
         uuid::Uuid::new_v4().to_string()
+    }
+
+    #[test]
+    fn every_relist_keeps_the_last_live_download_transition() {
+        let scene = Listing::new();
+        for paused in [false, true] {
+            for end in ["cancelled", "failed", "finished"] {
+                check_relist(&scene, paused, end);
+            }
+        }
+    }
+
+    fn check_relist(scene: &Listing, paused: bool, end: &str) {
+        let id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+        let mut active = listed_row(id, 0.0, "downloading");
+        active["paused"] = json!(paused);
+        active["received"] = json!(2.0);
+        let mut toggled = active.clone();
+        toggled["paused"] = json!(!paused);
+        let reports = [active.clone(), toggled, active, listed_row(id, 0.0, end)];
+        let rows = reports.each_ref().map(|report| {
+            let item = serde_json::from_value(report.clone()).unwrap();
+            state_download(Some(scene.dir.clone()), &item)
+        });
+        scene.save_as_listed(&reports[..1]);
+        assert!(!scene.list().get(id).unwrap().is_active());
+        scene.ask(&reports[..1], true);
+        let recovered = scene.app.store().snapshot();
+        assert_eq!(recovered.downloads.get(id), Some(&rows[0]));
+        let mut transitions: Vec<_> = rows[1..]
+            .iter()
+            .map(|row| Action::UpsertDownload {
+                download: Box::new(row.clone()),
+            })
+            .collect();
+        transitions.push(Action::ClearDownloads { window: None });
+
+        for request in 0..reports.len() {
+            for (captured, report) in reports.iter().enumerate().skip(request) {
+                for reply in captured..=transitions.len() {
+                    let store = scene.app.store().clone();
+                    store.replace((*recovered).clone());
+                    for action in &transitions[..request] {
+                        store.dispatch(action.clone()).unwrap();
+                    }
+                    let pending = transitions[request..reply].to_vec();
+                    *scene.while_listing.lock() = Some(Box::new(move || {
+                        for action in pending {
+                            store.dispatch(action).unwrap();
+                        }
+                    }));
+                    scene.ask(std::slice::from_ref(report), false);
+                    assert_eq!(
+                        scene.list().get(id),
+                        rows.get(reply),
+                        "paused={paused} end={end} request={request} captured={captured} reply={reply}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

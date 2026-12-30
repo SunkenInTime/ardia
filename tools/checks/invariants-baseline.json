@@ -266,8 +266,6 @@
     "crates/ui/src/media/volume.rs kept_pills",
     "crates/ui/src/ntp/personalize.rs open_on_launch",
     "crates/ui/src/omnibox/hero.rs hero_shown",
-    "crates/ui/src/pages/history_model.rs entries_newest_first",
-    "crates/ui/src/pages/history_model.rs layout_history",
     "crates/ui/src/pages/mod.rs preview_section",
     "crates/ui/src/pages/reader.rs button_shown",
     "crates/ui/src/plugins/disclosure.rs is_on",

@@ -55,6 +55,13 @@ test("only Rust lanes format, and every lane uses the scoped lint runners", () =
   assert.doesNotMatch(JSON.stringify(steps), /ast-grep scan|cargo fmt --all/);
 });
 
+test("Windows engine checks run the shared launch and tab activation tests even when Linux is skipped", () => {
+  const windows = readYaml("../actions/checks/action.yml").runs.steps.find((step) => step.name === "Windows engine input checks");
+  assert.equal(windows.if, "inputs.windows == 'true'");
+  const modules = windows.run.match(/^launch \S+ bash -c 'cd engine\/linux\/tests && python3 -m unittest ([^']+)'$/m)[1].split(/\s+/);
+  for (const name of ["test_launch_switches", "test_extension_tab_activation"]) assert.ok(modules.includes(name), name);
+});
+
 test("shared checks have the history needed to verify Windows engine pins", () => {
   for (const job of [ci.jobs.checks, release.jobs["generalized-tests"]]) {
     const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
@@ -171,6 +178,25 @@ test("a single workspace lock determines the Cargo cache on each runner", () => 
   assert.equal(rust.env.ARDIA_REQUIRE_IMPORT_CROSSCHECK, "rust");
 });
 
+test("macOS CI warms a separate Cargo cache on main after both AppKit checks pass", () => {
+  const { build, test: { steps } } = workflows["_os-macos"].jobs;
+  const rustEnv = (step) => step.uses === "./.github/actions/rust-env";
+  const restore = steps.find(rustEnv);
+  const keyboard = steps.find((step) => step.env?.ARDIA_REQUIRE_KEYBOARD === "1");
+  const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
+  assert.ok(save, "the AppKit job restores a cache it never saves");
+  assert.ok(steps.indexOf(restore) < steps.indexOf(keyboard) && steps.indexOf(keyboard) < steps.indexOf(save));
+  assert.equal(restore.if, "inputs.mode == 'ci'");
+  assert.equal(keyboard.if, restore.if);
+  assert.match(keyboard.run, /scripts\/ci\/desktop\.sh keyboard\s+cargo test --locked -p engine --test appkit_main_thread/);
+  assert.notEqual(restore.with.cache_prefix, build.steps.find(rustEnv).with.cache_prefix);
+  assert.equal(save.if, "inputs.mode == 'ci' && github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.ok(restore.id);
+  for (const key of ["key_prefix", "lock", "save", "main_scope"]) {
+    assert.equal(save.with[key], "${{ steps." + restore.id + ".outputs." + key + " }}");
+  }
+});
+
 test("desktop CI lints first-party crates without vendored GPUI and runs the full workspace test suite", () => {
   const clippyScope = "--locked --workspace --exclude 'gpui*'";
   for (const [name, steps] of [
@@ -239,6 +265,37 @@ test("CLI packaging validates three platforms and never publishes a dry run", ()
   assert.deepEqual(cli.jobs.publish.needs, ["validate", "build", "package-macos"]);
   assert.match(cli.jobs.publish.steps.at(-1).if, /!inputs.dry_run/);
   assert.equal(workflows.maintenance.jobs["update-cua-driver"].if, "github.event.schedule == '0 13 * * *'");
+});
+
+test("cargo-deny checks every crate for advisories on dependency changes and once a day", () => {
+  const uses = "./.github/actions/cargo-deny";
+  const { steps } = readYaml("../actions/cargo-deny/action.yml").runs;
+  const [install, advisories, ...rest] = steps;
+  assert.match(install.env.DENY_SHA256, /^[a-f0-9]{64}$/);
+  assert.match(install.run, /--retry 5 --retry-all-errors --max-time 60/);
+  assert.match(install.run, /sha256sum --check --strict/);
+  assert.equal(advisories.if, undefined);
+  assert.match(advisories.run, /^cargo deny --locked --workspace --all-features --config \.config\/deny\.toml check advisories$/);
+  for (const step of rest) assert.equal(step.if, "inputs.advisories-only != 'true'");
+  for (const check of ["sources", "bans licenses"]) assert.ok(rest.some(({ run }) => run.includes("check " + check)), check);
+  for (const step of steps) {
+    assert.equal(step["continue-on-error"], undefined);
+    assert.doesNotMatch(step.run, /\|\| true/);
+  }
+  assert.ok(existsSync(path(".config/deny.toml")));
+
+  const { deny } = ci.jobs;
+  assert.equal(deny.if, "needs.gate.outputs.run == 'true' && needs.gate.outputs.deny == 'true'");
+  assert.equal(ci.jobs.gate.outputs.deny, "${{ steps.plan.outputs.deny }}");
+  assert.deepEqual(deny.steps.at(-1), { uses });
+
+  const daily = workflows.maintenance.jobs.advisories;
+  for (const job of [deny, daily]) assert.equal(job["continue-on-error"], undefined);
+  assert.deepEqual(daily.steps.at(-1), { uses, with: { "advisories-only": "true" } });
+  const crons = workflows.maintenance.on.schedule.map(({ cron }) => cron).filter((cron) => daily.if.includes(cron));
+  assert.equal(crons.length, 1);
+  assert.match(crons[0], /^\d+ \d+ \* \* \*$/);
+  assert.ok(workflows.maintenance.on.workflow_dispatch.inputs.task.options.includes("advisories"));
 });
 
 test("release ubo-seed publishes a directory only after a successful nonempty engine fetch", (t) => {

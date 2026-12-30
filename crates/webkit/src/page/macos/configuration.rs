@@ -15,8 +15,19 @@ pub(super) fn stored_zoom(profile: &str, host: &str) -> f64 {
     stored_override(profile, host).unwrap_or_else(default_zoom)
 }
 
+impl Page {
+    pub(super) fn committed_zoom_host(&self) -> Option<String> {
+        self.delegate
+            .ivars()
+            .committed_origin
+            .borrow()
+            .as_deref()
+            .map(host_of)
+    }
+}
+
 pub(super) fn store_zoom(profile: &str, host: &str, zoom: f64) {
-    if host.is_empty() {
+    if host.is_empty() || !zoom.is_finite() || zoom <= 0.0 {
         return;
     }
     ZOOMS.with(|z| {
@@ -26,6 +37,17 @@ pub(super) fn store_zoom(profile: &str, host: &str, zoom: f64) {
             z.remove(&key);
         } else {
             z.insert(key, zoom);
+        }
+    });
+    PAGES.with_borrow(|pages| {
+        for page in pages.values() {
+            if page.delegate.ivars().profile.borrow().as_str() == profile
+                && page.committed_zoom_host().as_deref() == Some(host)
+                && (unsafe { page.web.pageZoom() } - zoom).abs() > 0.001
+            {
+                unsafe { page.web.setPageZoom(zoom) };
+                page.delegate.emit(WebKitEvent::Zoom(zoom));
+            }
         }
     });
 }

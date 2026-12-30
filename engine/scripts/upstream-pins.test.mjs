@@ -28,6 +28,7 @@ import {
   stateOf,
   stateToken,
   syncIssue,
+  windowsIniAt,
 } from "./upstream-pins.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./upstream-pins.mjs", import.meta.url));
@@ -406,6 +407,75 @@ test("the published engine's pins come from the local commit first, the API only
   const upstream = await fetchUpstream({ client: makeClient({ token: "t", fetchImpl: impl }), fetchImpl: impl, prebuiltSource: SOURCE, repo: "o/r", readAtCommit });
   assert.deepEqual(upstream.prebuilt, { heliumChromium: "0.22.1", heliumWindows: "0.22.1.1" });
   assert.ok(!calls.some((call) => call.url.includes("/repos/o/r/contents")));
+});
+
+const LEGACY_INI = "scripts/windows/engine/helium-pins.ini";
+const PINS_ROUTE = /\/repos\/o\/r\/contents\/engine\/windows\/helium-pins\.ini\?ref=38e436c/;
+const LEGACY_ROUTE = /\/repos\/o\/r\/contents\/scripts\/windows\/engine\/helium-pins\.ini\?ref=38e436c/;
+const contentsCalls = (calls) => calls.map((call) => call.url).filter((url) => url.includes("/repos/o/r/contents/"));
+
+test("a source commit from before the restructure is read locally at the old pin path", async () => {
+  const legacy = windowsIni("0.22.1", "0.22.1.1");
+  const paths = [];
+  const readAtCommit = (commit, path) => {
+    assert.equal(commit, SOURCE);
+    paths.push(path);
+    if (path !== LEGACY_INI) throw new Error(`path '${path}' does not exist in '${commit}'`);
+    return legacy;
+  };
+  assert.equal(windowsIniAt(SOURCE, readAtCommit), legacy);
+  assert.deepEqual(paths, ["engine/windows/helium-pins.ini", LEGACY_INI]);
+  const { impl, calls } = fakeFetch([...RELEASES, [/chromium_version\.txt/, 200, "158.0.8127.36"]]);
+  const upstream = await fetchUpstream({ client: makeClient({ token: "t", fetchImpl: impl }), fetchImpl: impl, prebuiltSource: SOURCE, repo: "o/r", readAtCommit });
+  assert.deepEqual(upstream.prebuilt, { heliumChromium: "0.22.1", heliumWindows: "0.22.1.1" });
+  assert.deepEqual(upstream.errors, []);
+  assert.deepEqual(contentsCalls(calls), []);
+});
+
+test("a source commit from before the restructure is read from the API at the old pin path after a 404", async () => {
+  const { impl, calls } = fakeFetch([
+    ...RELEASES,
+    [/chromium_version\.txt/, 200, "158.0.8127.36"],
+    [PINS_ROUTE, 404, { message: "Not Found" }],
+    [LEGACY_ROUTE, 200, windowsIni("0.22.1", "0.22.1.1")],
+  ]);
+  const readAtCommit = () => {
+    throw new Error("the commit is not in this clone");
+  };
+  const upstream = await fetchUpstream({ client: makeClient({ token: "t", fetchImpl: impl }), fetchImpl: impl, prebuiltSource: SOURCE, repo: "o/r", readAtCommit });
+  assert.deepEqual(upstream.prebuilt, { heliumChromium: "0.22.1", heliumWindows: "0.22.1.1" });
+  assert.deepEqual(upstream.errors, []);
+  const read = contentsCalls(calls);
+  assert.equal(read.length, 2);
+  assert.match(read[0], PINS_ROUTE);
+  assert.match(read[1], LEGACY_ROUTE);
+});
+
+test("only a missing pin file falls back: neither path, another error, an empty file and a rate limit are still reported", async () => {
+  const run = async (...routes) => {
+    const { impl, calls } = fakeFetch([...RELEASES, [/chromium_version\.txt/, 200, "158.0.8127.36"], ...routes]);
+    const upstream = await fetchUpstream({ client: makeClient({ token: "t", fetchImpl: impl }), fetchImpl: impl, prebuiltSource: SOURCE, repo: "o/r" });
+    return { upstream, calls };
+  };
+  const legacy = [LEGACY_ROUTE, 200, windowsIni("0.22.1", "0.22.1.1")];
+  const neither = await run();
+  assert.equal(neither.upstream.prebuilt, null);
+  assert.deepEqual(neither.upstream.errors, [
+    `engine/windows/helium-pins.ini at prebuilt.json's source ${SOURCE}: HTTP 404 for engine/windows/helium-pins.ini and ${LEGACY_INI}`,
+  ]);
+  const broken = await run([PINS_ROUTE, 500, {}], legacy);
+  assert.equal(broken.upstream.prebuilt, null);
+  assert.equal(broken.upstream.errors.length, 1);
+  assert.match(broken.upstream.errors[0], /HTTP 500$/);
+  assert.equal(contentsCalls(broken.calls).length, 1);
+  const empty = await run([PINS_ROUTE, 200, ""], legacy);
+  assert.equal(empty.upstream.prebuilt, null);
+  assert.equal(empty.upstream.errors.length, 1);
+  assert.match(empty.upstream.errors[0], /helium-chromium tag null is not a dotted numeric version$/);
+  assert.equal(contentsCalls(empty.calls).length, 1);
+  assert.match(contentsCalls(empty.calls)[0], PINS_ROUTE);
+  await assert.rejects(run([PINS_ROUTE, 429, {}], legacy), RateLimited);
+  await assert.rejects(run([PINS_ROUTE, 404, {}], [LEGACY_ROUTE, 429, {}]), RateLimited);
 });
 
 test("a published engine whose pin file lacks its helium-chromium tag is incomplete data", async () => {

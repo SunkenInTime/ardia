@@ -2,8 +2,8 @@ import { sessionOwner } from "../cdp/raw.ts";
 import { LISTENING_CDP } from "../commands/cdp-args.ts";
 import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
-import { parse } from "../commands/parse.ts";
-import { type State, targetByPrefix } from "../state/state.ts";
+import { readsWithoutClearing } from "../commands/parse.ts";
+import { localTabTarget, type State, targetByPrefix } from "../state/state.ts";
 import type { Keys } from "./scheduler.ts";
 
 export const SESSION_LANE = "session";
@@ -12,16 +12,12 @@ export const EXCLUSIVE: ReadonlySet<string> = new Set([
   "close", "batch", "script", "flow", "auth", "open", "tab", "window", "state", "cookies", "set", "clipboard", "stream", "record", "trace", "profiler",
   "network", "plugin", "diff", "addinitscript", "removeinitscript", "frame", "highlight", "react", "vitals", "a11y", "upload", "download",
 ]);
-const CLEAR_FLAGS = { "--clear": "bool" } as const;
 
 export type TabLane = { kind: "tab"; primary: boolean; keys: Keys; bound: () => string | null };
 export type Lane = { kind: "read" } | { kind: "exclusive" } | TabLane;
 
 export function tabNamed(state: State, ref: string): string | null {
-  const labelled = state.labels.get(ref);
-  if (labelled !== undefined) return labelled;
-  for (const [targetId, tab] of state.tabIds) if (tab === ref && state.targetInfos.has(targetId)) return targetId;
-  return state.targetInfos.has(ref) ? ref : targetByPrefix(state.targetInfos.keys(), ref);
+  return localTabTarget(state, ref) ?? targetByPrefix(state.targetInfos.keys(), ref);
 }
 
 function currentReadable(state: State): boolean {
@@ -70,11 +66,6 @@ function listenable(state: State, key: string | null): boolean {
   }
   const resolved = state.current;
   return resolved !== null && state.targetInfos.has(resolved);
-}
-
-function readsWithoutClearing(words: readonly string[]): boolean {
-  const parsed = parsedOrNull(() => parse(words, CLEAR_FLAGS));
-  return parsed !== null && parsed[0]["clear"] !== true;
 }
 
 export function laneOf(name: string, words: readonly string[], state: State): Lane {

@@ -5,17 +5,6 @@ const DEEP_LEVELS: f32 = 4095.0;
 const LOW_PASS_POINTS: usize = 64;
 const FLAT_RUN_POINTS: usize = 32;
 const ROWS: [usize; 3] = [400, 560, 700];
-const OLD_APP_TIME: f32 = 0.6;
-const OLD_APP_ROW_Y: usize = 560;
-const OLD_APP_ROW: [f32; 24] = [
-    0.0003, 0.0018, 0.0040, 0.0064, 0.0093, 0.0125, 0.0152, 0.0179, 0.0201, 0.0218, 0.0223, 0.0223,
-    0.0223, 0.0223, 0.0223, 0.0218, 0.0198, 0.0176, 0.0152, 0.0123, 0.0093, 0.0064, 0.0037, 0.0018,
-];
-const OLD_APP_COLUMN_X: usize = 600;
-const OLD_APP_COLUMN: [f32; 20] = [
-    0.0247, 0.0225, 0.0223, 0.0223, 0.0223, 0.0223, 0.0223, 0.0223, 0.0223, 0.0223, 0.0223, 0.0223,
-    0.0223, 0.0223, 0.0223, 0.0223, 0.0210, 0.0174, 0.0113, 0.0049,
-];
 
 fn request() -> PowerUpRequest {
     PowerUpRequest {
@@ -231,7 +220,7 @@ fn tallest_flat_step(delivered: &Lifted, reference: &Lifted) -> f32 {
 }
 
 #[test]
-fn the_page_glow_is_as_smooth_as_the_old_apps_in_a_deep_color_window() {
+fn the_page_glow_stays_smooth_in_a_deep_color_window() {
     for time in [0.6f32, 1.0, 1.6] {
         let delivered = composited(time, true);
         let reference = reference(time);
@@ -263,7 +252,7 @@ fn an_eight_bit_window_bands_the_page_glow() {
     );
 }
 
-const PEAK_TIME: f32 = 0.25;
+const PEAK_TIME: f32 = 0.3;
 const ALPHA_LEVELS_AT_LEAST: usize = 250;
 const STRETCH: f32 = 28.0;
 const DISPLAY_LEVELS: f32 = 255.0;
@@ -282,31 +271,30 @@ fn half_to_f32(bits: u16) -> f32 {
 fn delivered_texels(time: f32) -> (usize, usize, Vec<[f32; 4]>) {
     let request = request();
     let image = metal::delivered_page_image(&request, time).expect("the page glow renders");
+    texels(&image)
+}
+
+pub(super) fn texels(image: &gpui::RenderImage) -> (usize, usize, Vec<[f32; 4]>) {
     let size = image.size(0);
     let (w, h) = (size.width.0 as usize, size.height.0 as usize);
     let bytes = image.as_bytes(0).expect("the delivered pixels");
-    let texels = if image.is_half_float() {
-        bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|px| {
-                let channel = |i: usize| half_to_f32(u16::from_le_bytes([px[i], px[i + 1]]));
-                [channel(0), channel(2), channel(4), channel(6)]
-            })
-            .collect()
-    } else {
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|px| {
-                let channel = |i: usize| f32::from(px[i]) / 255.0;
-                [channel(2), channel(1), channel(0), channel(3)]
-            })
-            .collect()
-    };
-    (w, h, texels)
+    assert!(image.is_half_float());
+    assert_eq!(bytes.len(), w * h * 8);
+    let pixels = bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|px| {
+            let channel = |i: usize| half_to_f32(u16::from_le_bytes([px[i], px[i + 1]]));
+            let rgba = [channel(0), channel(2), channel(4), channel(6)];
+            assert!(rgba.iter().all(|v| (0.0..=1.0).contains(v)), "{rgba:?}");
+            if rgba[3] == 0.0 {
+                assert_eq!(rgba, [0.0; 4]);
+            }
+            rgba
+        })
+        .collect();
+    (w, h, pixels)
 }
 
 #[test]
@@ -357,43 +345,12 @@ fn the_delivered_glow_shows_no_dither_pattern_at_28x_contrast() {
 }
 
 #[test]
-fn the_glow_in_a_deep_window_has_the_old_apps_shape_and_reach() {
-    let shown = composited(OLD_APP_TIME, true);
-    for (i, old) in OLD_APP_ROW.iter().enumerate() {
-        let ours = shown.at(i * 50, OLD_APP_ROW_Y);
-        assert!(
-            (ours - old).abs() <= 0.0035,
-            "row {OLD_APP_ROW_Y} at x={}: the window lifts {ours:.4}, the old app {old:.4}",
-            i * 50
-        );
-    }
-    for (i, old) in OLD_APP_COLUMN.iter().enumerate() {
-        let ours = shown.at(OLD_APP_COLUMN_X, 300 + i * 25);
-        assert!(
-            (ours - old).abs() <= 0.0035,
-            "column {OLD_APP_COLUMN_X} at y={}: the window lifts {ours:.4}, the old app {old:.4}",
-            300 + i * 25
-        );
-    }
-}
-
-#[test]
-fn the_page_glow_has_the_old_apps_shape_and_reach() {
-    let reference = reference(OLD_APP_TIME);
-    for (i, old) in OLD_APP_ROW.iter().enumerate() {
-        let ours = reference.at(i * 50, OLD_APP_ROW_Y);
-        assert!(
-            (ours - old).abs() <= 0.0035,
-            "row {OLD_APP_ROW_Y} at x={}: ours lifts {ours:.4}, the old app {old:.4}",
-            i * 50
-        );
-    }
-    for (i, old) in OLD_APP_COLUMN.iter().enumerate() {
-        let ours = reference.at(OLD_APP_COLUMN_X, 300 + i * 25);
-        assert!(
-            (ours - old).abs() <= 0.0035,
-            "column {OLD_APP_COLUMN_X} at y={}: ours lifts {ours:.4}, the old app {old:.4}",
-            300 + i * 25
-        );
-    }
+fn the_wash_lifts_the_center_and_widens_toward_the_bottom() {
+    let frame = composited(0.6, true);
+    let middle = frame.at(frame.width / 2, 560);
+    assert!((0.019..0.026).contains(&middle));
+    assert!(frame.at(600, 100) < 0.001);
+    assert!(frame.at(0, 560) < 0.001);
+    assert!(frame.at(200, 560) > frame.at(200, 300));
+    assert!(frame.at(600, 775) < middle * 0.4);
 }

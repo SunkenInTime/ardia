@@ -48,13 +48,23 @@ impl ObjectFit {
     ) -> Bounds<Pixels> {
         self.fit(
             bounds,
-            image_size.map(|dimension| Pixels::from(u32::from(dimension))),
+            image_size.map(|dimension| Pixels::from(dimension.0.max(0) as f32)),
         )
     }
 
     pub(crate) fn fit(&self, bounds: Bounds<Pixels>, image_size: Size<Pixels>) -> Bounds<Pixels> {
         let image_ratio = image_size.width / image_size.height;
         let bounds_ratio = bounds.size.width / bounds.size.height;
+        let is_degenerate =
+            |width: Pixels, ratio: f32| width <= Pixels::ZERO || !ratio.is_finite() || ratio <= 0.0;
+        if is_degenerate(image_size.width, image_ratio)
+            || is_degenerate(bounds.size.width, bounds_ratio)
+        {
+            return Bounds {
+                origin: bounds.origin,
+                size: Size::default(),
+            };
+        }
 
         match self {
             ObjectFit::Fill => bounds,
@@ -3960,5 +3970,70 @@ mod tests {
             Some(FontWeight::SEMIBOLD),
             style.text_style().unwrap().font_weight
         );
+    }
+
+    const OBJECT_FITS: [ObjectFit; 5] = [
+        ObjectFit::Fill,
+        ObjectFit::Contain,
+        ObjectFit::Cover,
+        ObjectFit::ScaleDown,
+        ObjectFit::None,
+    ];
+
+    #[test]
+    fn object_fit_degenerate_dimensions_yield_empty_bounds_at_the_origin() {
+        let origin = point(px(10.), px(20.));
+        let valid = size(px(100.), px(100.));
+        let empty = Bounds::new(origin, size(px(0.), px(0.)));
+        let degenerate = [0., -10., f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let sizes = degenerate
+            .iter()
+            .flat_map(|&a| {
+                degenerate
+                    .iter()
+                    .map(move |&b| (a, b))
+                    .chain([(a, 100.), (100., a)])
+            })
+            .map(|(width, height)| size(px(width), px(height)));
+        for bad in sizes {
+            for fit in OBJECT_FITS {
+                assert_eq!(fit.fit(Bounds::new(origin, valid), bad), empty, "{bad:?}");
+                assert_eq!(fit.fit(Bounds::new(origin, bad), valid), empty, "{bad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn object_fit_negative_device_pixels_yield_empty_bounds() {
+        let bounds = Bounds::new(point(px(10.), px(20.)), size(px(100.), px(100.)));
+        for (width, height) in [(-10, 100), (100, -10), (-10, -10)] {
+            for fit in OBJECT_FITS {
+                assert_eq!(
+                    fit.get_bounds(bounds, size(DevicePixels(width), DevicePixels(height))),
+                    Bounds::new(bounds.origin, size(px(0.), px(0.)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn object_fit_valid_dimensions_are_unchanged() {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+        for (fit, (width, height), origin, expected) in [
+            (ObjectFit::Fill, (200, 100), (0., 0.), (100., 100.)),
+            (ObjectFit::Contain, (200, 100), (0., 25.), (100., 50.)),
+            (ObjectFit::Cover, (200, 100), (-50., 0.), (200., 100.)),
+            (ObjectFit::None, (200, 100), (0., 0.), (200., 100.)),
+            (ObjectFit::ScaleDown, (50, 50), (25., 25.), (50., 50.)),
+            (ObjectFit::ScaleDown, (200, 100), (0., 25.), (100., 50.)),
+        ] {
+            assert_eq!(
+                fit.get_bounds(bounds, size(DevicePixels(width), DevicePixels(height))),
+                Bounds::new(
+                    point(px(origin.0), px(origin.1)),
+                    size(px(expected.0), px(expected.1))
+                )
+            );
+        }
     }
 }

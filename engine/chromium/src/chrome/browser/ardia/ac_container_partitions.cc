@@ -274,14 +274,18 @@ scoped_refptr<content::SiteInstance> ContainerSiteInstance(
 std::unique_ptr<content::WebContents> NewContainerContents(
     Profile* profile,
     std::string_view container,
-    const GURL& url) {
+    const GURL& url,
+    bool initially_hidden) {
   scoped_refptr<content::SiteInstance> site_instance =
       ContainerSiteInstance(profile, container, url);
   if (!site_instance) {
     return nullptr;
   }
-  std::unique_ptr<content::WebContents> contents = content::WebContents::Create(
-      content::WebContents::CreateParams(profile, site_instance.get()));
+  content::WebContents::CreateParams create_params(profile,
+                                                   site_instance.get());
+  create_params.initially_hidden = initially_hidden;
+  std::unique_ptr<content::WebContents> contents =
+      content::WebContents::Create(create_params);
   if (IsBareAboutBlank(url)) {
     return contents;
   }

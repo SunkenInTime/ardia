@@ -1,7 +1,14 @@
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static REORDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Tx<'_> {
     pub(super) fn reorder_window(&mut self, window: &WindowId) {
+        #[cfg(test)]
+        REORDERS.set(REORDERS.get() + 1);
         let Some(w) = self.s.windows.get(window) else {
             return;
         };

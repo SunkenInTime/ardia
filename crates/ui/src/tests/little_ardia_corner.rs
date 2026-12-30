@@ -68,18 +68,29 @@ fn little_ardia_trailing_controls_stay_clear_of_the_window_resize_corner(cx: &mu
 }
 
 #[gpui::test]
-fn a_square_little_ardia_window_keeps_its_card_inset_trailing_edge(cx: &mut TestAppContext) {
-    let handle = little_with_profiles(cx, Some(WindowCorner::same(0.0)), 2);
-    let mut visual = VisualTestContext::from_window(handle.into(), cx);
-    visual.run_until_parked();
-    let width = visual.update(|window, _| window.viewport_size().width);
-    let profile = visual
-        .debug_bounds("little-profile")
-        .expect("profile button");
-    assert_eq!(
-        width - profile.right(),
-        px(crate::little_ardia::small_chrome::SMALL_INSET)
-    );
+fn a_square_little_ardia_window_insets_the_profile_before_any_trailing_captions(
+    cx: &mut TestAppContext,
+) {
+    use super::corner_plate_overlays::{Drawn, desktops};
+    use crate::little_ardia::small_chrome::{SMALL_FIELD_GAP, SMALL_INSET};
+    for (name, platform, layout) in desktops() {
+        let _drawn = Drawn::on(platform, layout);
+        let handle = little_with_profiles(cx, Some(WindowCorner::same(0.0)), 2);
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let width = visual.update(|window, _| window.viewport_size().width);
+        let profile = visual
+            .debug_bounds("little-profile")
+            .expect("profile button");
+        let trailing = ["caption-minimize", "caption-maximize", "caption-close"]
+            .into_iter()
+            .filter_map(|id| visual.debug_bounds(id))
+            .map(|bounds| bounds.left())
+            .filter(|left| *left > width / 2.)
+            .min();
+        let end = trailing.map_or(width - px(SMALL_INSET), |left| left - px(SMALL_FIELD_GAP));
+        assert_eq!(profile.right(), end, "{name}");
+    }
 }
 
 #[gpui::test]

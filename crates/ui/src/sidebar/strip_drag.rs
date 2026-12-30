@@ -17,22 +17,8 @@ pub const STRIP_LIFT_SLOP: f32 = 16.0;
 pub const HOLD_BAND: f32 = 0.25;
 pub const HELD_BAND: f32 = 0.10;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ScreenRect {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-}
-
-impl ScreenRect {
-    pub fn contains(&self, point: (f32, f32)) -> bool {
-        point.0 >= self.x
-            && point.0 < self.x + self.w
-            && point.1 >= self.y
-            && point.1 < self.y + self.h
-    }
-}
+mod screen_rect;
+pub use screen_rect::ScreenRect;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlotKind {
@@ -163,6 +149,14 @@ pub struct CrossDrag {
     snapshots: HashMap<WindowId, Box<dyn FnOnce() -> StripSnapshot>>,
     pub locals: HashMap<WindowId, LocalDrag>,
     pub landed: HashMap<WindowId, LandedMotion>,
+}
+
+impl CrossDrag {
+    pub(super) fn set_point(&mut self, point: (f32, f32)) {
+        if self.point.replace(point) != Some(point) {
+            self.inserts.clear();
+        }
+    }
 }
 
 thread_local! {
@@ -847,7 +841,7 @@ pub fn moved(window: &WindowId, tab: &TabId, point: (f32, f32)) -> bool {
         let was_over = c.point.and_then(|p| over(c, p, &c.window_order)).cloned();
         c.tab = Some(tab.clone());
         c.from = Some(window.clone());
-        c.point = Some(point);
+        c.set_point(point);
         let now_over = over(c, point, &c.window_order).cloned();
         let entered = now_over.as_ref().filter(|w| *w != window);
         if entered.is_some() && entered != was_over.as_ref().filter(|w| *w != window) {
@@ -888,7 +882,7 @@ pub fn incoming(window: &WindowId, focus_order: &[WindowId]) -> Option<(f32, f32
             return None;
         }
         let rect = c.windows.get(window)?;
-        Some((point.0 - rect.x, point.1 - rect.y))
+        Some(rect.local(point))
     })
 }
 
@@ -993,7 +987,7 @@ pub fn release(window: &WindowId, focus_order: &[WindowId]) -> Option<Release> {
                 let source = c.windows.get(window)?;
                 Some(Release::Outside {
                     tab,
-                    at: (point.0 - source.x, point.1 - source.y),
+                    at: source.local(point),
                 })
             }
         }
@@ -1027,6 +1021,7 @@ mod tests {
             y,
             w: 500.0,
             h: 400.0,
+            scale: 1.0,
         }
     }
 

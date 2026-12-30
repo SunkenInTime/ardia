@@ -883,7 +883,7 @@ fn divider_toolbar_align(c: &Chrome) -> f32 {
         return 0.0;
     }
     let full_toolbar_row = theme::layout::toolbar::row(c.state.settings.compact_toolbar).height;
-    let toolbar_y = c.layout.card.y + c.layout.toolbar.max(full_toolbar_row);
+    let toolbar_y = c.layout.card.y + c.layout.sidebar_alignment_height(full_toolbar_row);
     let divider_y = c.layout.first_row_top + c.look.text_size.clear_divider_height() * 0.5;
     (divider_y - toolbar_y).max(0.0)
 }

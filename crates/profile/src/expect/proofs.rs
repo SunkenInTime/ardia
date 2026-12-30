@@ -2,7 +2,9 @@ use super::kinds::{Category, Kind};
 use super::registry::{Began, Registry, SLOTS, Surface, Token};
 
 const STEPS: usize = 4;
-const _: () = assert!(SLOTS > STEPS);
+const _: () = {
+    assert!(SLOTS > STEPS);
+};
 
 fn any_token(minted: &[Option<Token>; STEPS]) -> Option<Token> {
     let index: usize = kani::any();
@@ -12,14 +14,14 @@ fn any_token(minted: &[Option<Token>; STEPS]) -> Option<Token> {
 
 #[kani::proof]
 #[kani::unwind(7)]
+#[kani::solver(minisat)]
 fn every_expectation_ends_at_most_once_without_leaks() {
     let mut registry = Registry::new();
     let mut minted: [Option<Token>; STEPS] = [None; STEPS];
+    let mut before = [false; STEPS];
     let mut ends = [0u8; STEPS];
     let mut now: u64 = 1;
     for step in 0..STEPS {
-        let before: [bool; STEPS] =
-            core::array::from_fn(|i| minted[i].is_some_and(|token| registry.is_live(token)));
         let op: u8 = kani::any();
         kani::assume(op < 6);
         match op {
@@ -68,13 +70,13 @@ fn every_expectation_ends_at_most_once_without_leaks() {
                 ends[i] += 1;
             }
             assert!(ends[i] <= 1);
+            before[i] = live;
         }
         let tally = registry.tally();
-        assert!(registry.live() <= SLOTS);
-        assert!(tally.started == registry.live() as u64 + tally.ended());
+        let live = registry.live();
+        assert!(live <= SLOTS);
+        assert!(tally.started == live as u64 + tally.ended());
     }
-    let before: [bool; STEPS] =
-        core::array::from_fn(|i| minted[i].is_some_and(|token| registry.is_live(token)));
     registry.consent_changed();
     assert!(registry.live() == 0);
     for i in 0..STEPS {

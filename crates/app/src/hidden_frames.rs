@@ -158,7 +158,7 @@ mod tests {
         });
         let window: AnyWindowHandle = cx.add_window(|_, _| Blank).into();
         cx.run_until_parked();
-        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window, |_, window, cx| window.draw(cx))
             .unwrap();
         cx.executor().advance_clock(HIDDEN_FRAME_PACE);
         cx.run_until_parked();
