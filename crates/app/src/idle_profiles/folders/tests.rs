@@ -202,7 +202,7 @@ fn installed_extensions_show_their_names_and_new_tab_pages() {
         let page = work.wait_for("the New Tab pages", |work| {
             let bridge = work.world.app.bridge.lock();
             let list = bridge.new_tab_pages.listed(&work.profile)?;
-            Some(list[0].new_tab_page.clone())
+            Some(list.first()?.new_tab_page.clone())
         });
         assert_eq!(page.as_deref(), Some("dial.html"), "{backend:?}");
     }
