@@ -98,6 +98,9 @@ impl Tx<'_> {
         index: usize,
     ) -> Result<(), ActionError> {
         let carried = self.groups_held_by(tabs);
+        if self.move_regular_batch(tabs, window, index, &carried)? {
+            return Ok(());
+        }
         let before = self.landing_before(tabs, window, index);
         let emptied = self.moves_whole_window(tabs);
         let mut pins = Vec::new();
@@ -116,6 +119,86 @@ impl Tx<'_> {
         self.land_carried_groups(window, &carried);
         self.close_emptied(emptied);
         Ok(())
+    }
+
+    pub(super) fn move_regular_batch(
+        &mut self,
+        tabs: &[TabId],
+        window: &WindowId,
+        index: usize,
+        carried: &[Arc<TabGroup>],
+    ) -> Result<bool, ActionError> {
+        if tabs.len() < 2 || !is_regular(self.s.windows.get(window)) {
+            return Ok(false);
+        }
+        let first = self.require_listed_tab(&tabs[0])?;
+        let from = &first.window_id;
+        if from == window || !is_regular(self.s.windows.get(from)) {
+            return Ok(false);
+        }
+        let groups = groups::group_index_arc(&self.s.groups);
+        let mut gone = HashSet::with_capacity(tabs.len());
+        for id in tabs {
+            let t = self.require_listed_tab(id)?;
+            if t.window_id != *from
+                || t.profile_id.is_incognito()
+                || t.pin.is_some()
+                || groups.pinned.contains(id)
+                || !gone.insert(id.clone())
+                || self.s.split_of(id.as_str()).is_some_and(|split| {
+                    !split.origins.is_empty() || crate::tab_share::shares_tabs(self.s)
+                })
+            {
+                return Ok(false);
+            }
+        }
+        self.settle_peeks(&gone);
+        self.detach_closed_from_splits(&gone);
+        self.set_groups(groups::leave_groups(&self.s.groups, &gone));
+        let source = self.require_window(from)?;
+        let mut active = source.active_tab_ids.clone();
+        active.retain(|profile, id| {
+            if !gone.contains(id) {
+                return true;
+            }
+            if let Some(next) = self.successor(&source, profile, id, &gone) {
+                *id = next;
+                return true;
+            }
+            false
+        });
+        drop(source);
+        if let Some(w) = self.window_mut(from) {
+            w.tab_ids.retain(|t| !gone.contains(t));
+            w.active_tab_ids = active;
+        }
+        if let Some(w) = self.window_mut(window) {
+            let at = index.min(w.tab_ids.len());
+            w.tab_ids.splice(at..at, tabs.iter().cloned());
+        }
+        for id in tabs {
+            if let Some(t) = self.tab_mut(id) {
+                t.move_to_window(window);
+                t.opener_id = None;
+            }
+        }
+        if self.s.windows[from].tab_ids.is_empty() {
+            self.close_window(from, false);
+        } else {
+            self.reorder_window(from);
+        }
+        for id in tabs {
+            let profile = self.s.tabs[id].profile_id.clone();
+            if !self.arrives_behind(&profile, id, window) {
+                self.activate(id);
+            }
+        }
+        if carried.is_empty() {
+            self.reorder_window(window);
+        } else {
+            self.land_carried_groups(window, carried);
+        }
+        Ok(true)
     }
 
     fn landed_as(&self, group: &TabGroup, window: &WindowId, id: &TabId) -> TabId {
@@ -164,13 +247,14 @@ impl Tx<'_> {
                 .unwrap_or_default();
             members.iter().map(|m| held_by(m, &arrived)).collect()
         };
+        let positions: HashMap<_, _> = carried
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (&g.id, i))
+            .collect();
         let parents: Vec<Option<usize>> = carried
             .iter()
-            .map(|g| {
-                g.parent_id
-                    .as_ref()
-                    .and_then(|p| carried.iter().position(|c| c.id == *p))
-            })
+            .map(|g| g.parent_id.as_ref().and_then(|p| positions.get(p).copied()))
             .collect();
         let mut blocks: Vec<Vec<TabId>> = Vec::new();
         let mut landed: Vec<TabGroup> = Vec::new();
@@ -191,17 +275,35 @@ impl Tx<'_> {
         if landed.is_empty() {
             return;
         }
+        changes::extend_unique(&mut self.out.changes.groups, landed.iter().map(|g| &g.id));
+        self.s.lookups.reset_groups();
         let all = Arc::make_mut(&mut self.s.groups);
         for moved in landed {
-            push_unique(&mut self.out.changes.groups, &moved.id);
             all.insert(moved.id.clone(), Arc::new(moved));
         }
         self.out.changes.note(Topics::GROUPS, false);
         if let Some(w) = self.window_mut(window) {
-            for block in &blocks {
-                w.tab_ids = groups::place_block(&w.tab_ids, block);
+            let mut by_tab = HashMap::new();
+            for (i, block) in blocks.iter().enumerate() {
+                by_tab.extend(block.iter().map(|id| (id, i)));
             }
+            let mut emitted = vec![false; blocks.len()];
+            let mut order = Vec::with_capacity(w.tab_ids.len());
+            for id in &w.tab_ids {
+                match by_tab.get(id) {
+                    Some(&i) if !emitted[i] => {
+                        order.extend_from_slice(&blocks[i]);
+                        emitted[i] = true;
+                    }
+                    Some(_) => {}
+                    None => order.push(id.clone()),
+                }
+            }
+            w.tab_ids = order;
         }
         self.reorder_window(window);
     }
 }
+
+#[cfg(test)]
+mod tests;

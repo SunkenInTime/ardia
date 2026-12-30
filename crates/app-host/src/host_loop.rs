@@ -29,10 +29,7 @@ mod clipboard;
 #[path = "clipboard_image.rs"]
 mod clipboard_image;
 
-use clipboard::{
-    Copied, clipboard_write_args, clipboard_written, concealed_clipboard_write_args,
-    concealed_copy_answered,
-};
+use clipboard::{Copied, clipboard_write_args, concealed_clipboard_write_args};
 
 type Task = Box<dyn FnOnce()>;
 type Ready = Box<dyn FnMut()>;
@@ -381,7 +378,7 @@ impl TableLoop {
         native_notices::stop_listening();
         NOTICE_TABLE.take();
         REGISTRY.with_borrow_mut(|registry| registry.tab_drag.take());
-        drop(REGISTRY.with_borrow_mut(|registry| std::mem::take(&mut registry.copies)));
+        clipboard::cancel_pending();
         clipboard_image::cancel_pending();
         let (watches, tasks) = REGISTRY.with_borrow_mut(|registry| {
             (
@@ -606,32 +603,12 @@ impl HostLoop for TableLoop {
         clipboard_image::write(self, mime, bytes, text, done)
     }
 
-    fn write_clipboard_text(&self, text: String) -> bool {
-        self.wayland_display.is_some()
-            && self.call_host(
-                "engine.op",
-                &clipboard_write_args(&text),
-                0,
-                clipboard_written,
-            )
+    fn write_clipboard_text(&self, text: String, copied: Copied) -> bool {
+        clipboard::write(self, &clipboard_write_args(&text), copied)
     }
 
     fn write_concealed_clipboard_text(&self, text: String, copied: Copied) {
-        if self.wayland_display.is_none() || self.host_call.is_none() || self.stopped.get() {
-            return copied(false);
-        }
-        let id = REGISTRY.with_borrow_mut(|registry| {
-            let id = registry.mint();
-            registry.copies.insert(id, copied);
-            id
-        });
-        self.call_host_for(
-            id,
-            "engine.op",
-            &concealed_clipboard_write_args(&text),
-            0,
-            concealed_copy_answered,
-        );
+        clipboard::write(self, &concealed_clipboard_write_args(&text), copied);
     }
 
     fn window_closing(&self, window: u64) {
@@ -649,7 +626,6 @@ impl HostLoop for TableLoop {
 mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-    use super::clipboard::clipboard_write_refusal;
     use super::clipboard_image::MAX_CLIPBOARD_BYTES;
     use super::*;
 
@@ -683,12 +659,6 @@ mod tests {
             json!({ "op": "writeClipboardText", "text": "a\u{0}b \"quoted\"\nline" })
         );
         assert!(!clipboard_write_args("a\u{0}b").contains('\u{0}'));
-        assert_eq!(clipboard_write_refusal(r#"{"ok":true}"#), None);
-        assert_eq!(
-            clipboard_write_refusal(r#"{"error":"unsupported"}"#).as_deref(),
-            Some("\"unsupported\"")
-        );
-        assert_eq!(clipboard_write_refusal("garbage"), None);
     }
 
     #[test]
@@ -825,6 +795,46 @@ mod tests {
         let args = unsafe { CStr::from_ptr(args) }.to_str().unwrap();
         CLIPBOARD_OPS.with_borrow_mut(|ops| ops.push(serde_json::from_str(args).unwrap()));
         CLIPBOARD_REPLIES.with_borrow_mut(|replies| replies.push((reply, context)));
+    }
+
+    #[test]
+    fn clipboard_text_is_only_copied_when_the_engine_confirms_the_write() {
+        let table = fake_table_calling(clipboard_call);
+        for (reply, expected) in [
+            (c"{\"ok\":true}", true),
+            (c"{\"error\":\"no clipboard\"}", false),
+            (c"{\"ok\":true,\"error\":\"refused\"}", false),
+            (c"garbage", false),
+        ] {
+            let answer = Rc::new(Cell::new(None));
+            let done = answer.clone();
+            let record = Box::new(move |ok| done.set(Some(ok)));
+            assert!(table.write_clipboard_text("cut".into(), record));
+            assert_eq!(answer.get(), None);
+            assert_eq!(
+                CLIPBOARD_OPS.take(),
+                [json!({"op":"writeClipboardText", "text":"cut"})]
+            );
+            let (callback, context) = CLIPBOARD_REPLIES.take().pop().unwrap();
+            unsafe { callback(context, reply.as_ptr()) };
+            assert_eq!(answer.get(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn cancelled_clipboard_text_ignores_a_late_success() {
+        let table = fake_table_calling(clipboard_call);
+        let results = Rc::new(RefCell::new(Vec::new()));
+        let record = results.clone();
+        assert!(table.write_clipboard_text(
+            "cut".into(),
+            Box::new(move |ok| record.borrow_mut().push(ok))
+        ));
+        let (callback, context) = CLIPBOARD_REPLIES.take().pop().unwrap();
+        CLIPBOARD_OPS.take();
+        clipboard::cancel_pending();
+        unsafe { callback(context, c"{\"ok\":true}".as_ptr()) };
+        assert_eq!(*results.borrow(), [false]);
     }
 
     fn conceal(table: &TableLoop) -> Rc<Cell<Option<bool>>> {

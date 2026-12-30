@@ -3,7 +3,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::super::{CURRENT, launcher_owner, resolved};
-use super::cmd;
+pub use super::{account::sync_path, companion::sync_companion};
+use super::{cmd, companion, launcher_io};
 use crate::fs_modes::{NO_FOLLOW, OpenFlags};
 pub use crate::platform::plugin_fs::link_count;
 use crate::platform::plugin_fs::rewrite;
@@ -94,7 +95,11 @@ pub fn launcher_text(target: &[u8], store: &Path, bin: &Path) -> Option<String> 
 }
 
 pub fn read_launcher(entry: &Path, store: &Path) -> Option<Vec<u8>> {
-    let bytes = cmd::read_bytes(
+    launcher_target(entry, store, &read_launcher_bytes(entry).ok()?)
+}
+
+pub(super) fn read_launcher_bytes(entry: &Path) -> io::Result<Vec<u8>> {
+    launcher_io::read_bytes(
         || {
             let file = OpenOptions::new()
                 .read(true)
@@ -108,8 +113,10 @@ pub fn read_launcher(entry: &Path, store: &Path) -> Option<Vec<u8>> {
         },
         std::thread::sleep,
     )
-    .ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
+}
+
+pub(super) fn launcher_target(entry: &Path, store: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
     let base = normalized(store);
     let target = format!("{}/{}", base.trim_end_matches('/'), cmd::marker_of(text)?).into_bytes();
     (launcher_text(&target, store, entry.parent()?)? == text).then_some(target)
@@ -169,16 +176,18 @@ fn replace_checked(
     replacement: &[u8],
     before_commit: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<bool> {
-    let _exclusive = cmd::LAUNCHER_IO.write();
-    let is_expected = |file: &mut File| {
-        if file.metadata()?.len() != expected.len() as u64 {
-            return Ok(false);
-        }
-        let mut actual = vec![0; expected.len()];
-        file.read_exact(&mut actual)?;
-        Ok(actual == expected)
-    };
+    let _exclusive = launcher_io::LAUNCHER_IO.write();
+    let is_expected = |file: &mut File| file_matches(file, expected);
     rewrite(folder, name, replacement, is_expected, before_commit)
+}
+
+pub(super) fn file_matches(file: &mut File, expected: &[u8]) -> io::Result<bool> {
+    if file.metadata()?.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    let mut actual = vec![0; expected.len()];
+    file.read_exact(&mut actual)?;
+    Ok(actual == expected)
 }
 
 pub fn launcher_runs(_entry: &Path, target: &[u8], store: &Path) -> bool {
@@ -222,6 +231,8 @@ pub fn bin_shadow(bin: &Path, name: &str) -> Option<PathBuf> {
     let listed = std::env::var("PATHEXT").unwrap_or_default();
     cmd::shadowing_extensions(&listed)
         .into_iter()
+        .filter(|extension| extension != ".exe")
+        .chain((!companion::owned(bin, name)).then(|| ".exe".to_owned()))
         .map(|extension| bin.join(format!("{name}{extension}")))
         .find(|path| std::fs::symlink_metadata(path).is_ok())
 }
@@ -262,7 +273,7 @@ mod tests {
         let entry = root.join(name);
         std::fs::write(&entry, b"previous launcher").unwrap();
         let changed = replace_checked(&folder, name, b"previous launcher", b"next", || {
-            assert!(cmd::LAUNCHER_IO.is_locked_exclusive());
+            assert!(launcher_io::LAUNCHER_IO.is_locked_exclusive());
             assert_eq!(std::fs::read(&entry).unwrap(), b"previous launcher");
             assert!(folder.replace(name, b"another installer").is_err());
             Ok(())

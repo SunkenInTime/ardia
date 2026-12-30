@@ -574,6 +574,9 @@ impl AppCoordinator {
                 let waits = little_ardia_ask_waits(&coordinator.bridge.lock(), &state, &window);
                 if waits == Some(false) {
                     coordinator.close_little_ardia_on_escape(window);
+                } else {
+                    let tab = state.active_tab(window.as_str()).map(|tab| &tab.id);
+                    crate::bridge_busy::little_ardia_escape_skipped(&window, tab);
                 }
             });
             return true;
@@ -1019,6 +1022,7 @@ mod tests {
             bridge.popups.insert(
                 window.clone(),
                 crate::extensions::PopupEntry {
+                    profile: state::ProfileId::default_profile(),
                     extension_id: "sample".into(),
                     anchor: None,
                     name: "Sample".into(),

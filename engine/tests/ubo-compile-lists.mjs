@@ -77,6 +77,20 @@ async function checkEasyPrivacyFixes(compiled) {
   for (const url of ["https://logs.hotstar.com/event", "https://www.hotstar.com/v1/track", "https://www.hotstar.com/v1/identify"]) {
     assert.equal(blocked(url, "xmlhttprequest", watching), true, url);
   }
+  const frame = "https://geo.ddc.venmo.com/interstitial/";
+  const challenge = "https://ct.ddc.venmo.com.fpc.datadome.co/";
+  assert.equal(blocked(challenge, "script", frame), false, challenge);
+  assert.equal(blocked(challenge, "script", "https://example.org/"), true);
+  assert.equal(blocked(challenge, "script", "https://venmo.com/"), true);
+  assert.equal(blocked(challenge, "ping", frame), true);
+  assert.equal(blocked("https://js.datadome.co/tags.js", "script", frame), true);
+  const assets = "https://static.ddc.venmo.com.fpc.datadome.co/";
+  for (const type of ["stylesheet", "image", "font"]) {
+    assert.equal(blocked(assets, type, frame), false, type);
+    assert.equal(blocked(assets, type, "https://example.org/"), true, type);
+  }
+  assert.equal(blocked(assets, "script", frame), true);
+  assert.equal(blocked(assets, "xmlhttprequest", frame), true);
 }
 
 let easyPrivacy;

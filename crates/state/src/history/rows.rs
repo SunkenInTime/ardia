@@ -16,6 +16,7 @@ type Block = Arc<BlockRows>;
 #[derive(Clone, Debug, Default)]
 struct BlockRows {
     rows: Vec<Option<HistoryEntry>>,
+    may_have_aliases: bool,
     oldest: OnceLock<Option<(Millis, Reverse<u8>)>>,
 }
 
@@ -66,7 +67,7 @@ impl From<HistoryEntry> for SharedEntry {
         SharedEntry {
             block: Arc::new(BlockRows {
                 rows: vec![Some(entry)],
-                oldest: OnceLock::new(),
+                ..BlockRows::default()
             }),
             at: 0,
         }
@@ -160,6 +161,13 @@ impl Rows {
         self.blocks.iter().flat_map(|b| b.iter().flatten())
     }
 
+    pub fn possible_aliases(&self) -> impl Iterator<Item = &str> {
+        self.blocks
+            .iter()
+            .filter(|block| block.may_have_aliases)
+            .flat_map(|block| block.iter().flatten().map(|entry| entry.url.as_str()))
+    }
+
     pub fn changed_since<'a>(&'a self, old: &'a Rows) -> Option<HistoryDelta<'a>> {
         let appended = self.slots.checked_sub(old.slots)?;
         if appended > 64 || self.len < old.len {
@@ -181,7 +189,8 @@ impl Rows {
                     (None, Some(was)) => delta.removed.push(&was.url),
                     (Some(row), Some(was))
                         if row.url == was.url
-                            || with_root_slash(&row.url) == with_root_slash(&was.url) =>
+                            || same_entry(&row.url, &was.url)
+                                && with_root_slash(&row.url) == with_root_slash(&was.url) =>
                     {
                         if row != was {
                             delta.changed.push(row);
@@ -229,8 +238,12 @@ impl Rows {
         edit: impl FnOnce(&HistoryEntry) -> bool,
     ) -> Option<&mut HistoryEntry> {
         let at = self.position(url)?;
-        if !edit(self.blocks[at / BLOCK][at % BLOCK].as_ref()?) {
+        let entry = self.entry_at(at)?;
+        if !edit(entry) {
             return None;
+        }
+        if entry.url != url {
+            Arc::make_mut(&mut self.blocks[at / BLOCK]).may_have_aliases = true;
         }
         self.slot_mut(at).as_mut()
     }
@@ -256,6 +269,12 @@ impl Rows {
             self.block_mut(at / BLOCK).push(None);
             self.slots += 1;
             self.len += 1;
+        }
+        let block = Arc::make_mut(&mut self.blocks[at / BLOCK]);
+        if !block.may_have_aliases
+            && url::Url::parse(&entry.url).is_ok_and(|url| !same_entry(url.as_str(), &entry.url))
+        {
+            block.may_have_aliases = true;
         }
         self.slot_mut(at).insert(entry)
     }
@@ -505,5 +524,22 @@ mod tests {
         assert_eq!(changed[64].url, "https://example.org/63");
         history.record_visit("https://example.org/64", "", None, 4);
         assert!(history.changed_since(&before).is_none());
+    }
+
+    #[test]
+    fn a_row_replaced_by_another_page_is_no_change_of_the_first() {
+        let list = |url: &str| {
+            let mut history = History::default();
+            history.record_visit(url, "", None, 1);
+            history
+        };
+        let pages = ["https://a.example?x=1", "https://a.example/?x=1"];
+        for (old, new) in [(0, 1), (1, 0)] {
+            let (old, new) = (list(pages[old]), list(pages[new]));
+            assert!(old.get(&new.entries().next().unwrap().url).is_none());
+            assert!(new.changed_since(&old).is_none());
+        }
+        let (bare, slash) = (list("https://a.example"), list("https://a.example/"));
+        assert_eq!(slash.changed_since(&bare).unwrap().changed.len(), 1);
     }
 }

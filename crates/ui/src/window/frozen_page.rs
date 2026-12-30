@@ -127,7 +127,7 @@ mod tests {
             let window: AnyWindowHandle = self.window.into();
             let drawn = self.cx.update_window(window, |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let sprites = window.rendered_scene().polychrome_sprites.iter();
                 let tiles = sprites.map(|s| (s.tile.texture_id, s.tile.tile_id));
                 tiles.map(|tile| format!("{tile:?}")).collect()

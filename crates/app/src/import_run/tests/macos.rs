@@ -32,7 +32,13 @@ fn the_safari_export_brings_bookmarks_history_and_passwords() {
         read[0]
             .passwords
             .as_ref()
-            .is_some_and(|p| p.as_ref().is_ok_and(|p| !p.is_empty()))
+            .is_some_and(|p| p.as_ref().is_ok_and(|p| p.len() == 2))
+    );
+    let app = coordinator(|_| {});
+    apply(&app, plan, read);
+    assert_eq!(
+        app.import_progress().unwrap().notes,
+        ["Ardia skipped 1 login missing a website or password."]
     );
 }
 
@@ -114,6 +120,26 @@ fn read_safari_export(
     let read = read_plan(&plan, None, &AtomicBool::new(false));
     locked.iter().for_each(|name| mode(name, 0o755));
     read
+}
+
+#[test]
+fn a_safari_export_counts_skipped_logins_across_files_only_when_importing_passwords() {
+    let files = [
+        ("Passwords.csv", "URL,Password\nhttps://a.example/,\n,\n"),
+        ("Work/Passwords.csv", "URL,Password\n,pw\n"),
+        ("Bookmarks.html", BOOKMARKS_PAGE),
+        ("History.json", "{"),
+    ];
+    let read = read_safari_export(&files, &[], &["passwords", "history"]).unwrap();
+    assert_eq!(
+        read[0].notes,
+        [
+            "Some of the Safari export wasn't imported. Couldn't read History.json.",
+            "Ardia skipped 2 logins missing a website or password.",
+        ]
+    );
+    let read = read_safari_export(&files[..3], &[], &["bookmarks"]).unwrap();
+    assert!(read[0].notes.is_empty());
 }
 
 #[test]

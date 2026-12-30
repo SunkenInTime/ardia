@@ -15,7 +15,7 @@
     "productionLines": 773
   },
   "crates/app/src/content_blocker/mod.rs": {
-    "productionLines": 1835
+    "productionLines": 1771
   },
   "crates/app/src/control_apply.rs": {
     "productionLines": 2440

@@ -80,7 +80,10 @@ impl KeyHandler {
     }
 
     fn asked(&self, level: f64) {
-        self.held(|held| held.asked(level));
+        self.held(|held| {
+            let frame = self.host.media_session(&self.tab).map(|s| s.now.frame);
+            held.asked(level, frame);
+        });
     }
 
     fn held(&self, change: impl FnOnce(&mut Held)) {

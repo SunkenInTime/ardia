@@ -16,6 +16,7 @@
 namespace base {
 struct TimeDelta {
   double seconds = 0;
+  bool is_negative() const { return seconds < 0; }
   float InSecondsF() const { return static_cast<float>(seconds); }
   bool operator>(const TimeDelta& other) const { return seconds > other.seconds; }
 };
@@ -336,6 +337,83 @@ int main() {
     for (int step = 0; step < 3; ++step) pointer.Fingers(-20);
     pointer.Lift();
     Expect(Total(second, EventType::kScrollFlingStart) < 0, "the second page's own scroll flings it");
+  }
+  {
+    Pointer pointer;
+    ui::WaylandWindow page;
+    pointer.Over(&page);
+    for (int step = 0; step < 3; ++step) pointer.Fingers(-20);
+    pointer.source.now.seconds += 0.5;
+    pointer.Frame();
+    pointer.Lift();
+    const float velocity = Total(page, EventType::kScrollFlingStart);
+    Expect(velocity == 0, "lifting after a pause restarted the scroll at " + std::to_string(velocity));
+  }
+  for (int samples = 0; samples <= ui::kPointerScrollDataSetMaxSize; ++samples) {
+    for (bool wheel : {false, true}) {
+      for (bool pause : {false, true}) {
+        for (bool extra_frame : {false, true}) {
+          Pointer pointer;
+          ui::WaylandWindow page;
+          pointer.Over(&page);
+          pointer.source.now.seconds += 120;
+          for (int i = 0; i < samples; ++i) {
+            if (wheel) pointer.Wheel(-1);
+            else pointer.Fingers(-20);
+          }
+          if (pause) pointer.source.now.seconds += 0.5;
+          if (extra_frame) pointer.Frame();
+          pointer.Lift();
+          const float velocity = Total(page, EventType::kScrollFlingStart);
+          const bool flick = samples >= 2 && !wheel && !pause;
+          Expect(flick ? std::abs(velocity + 2000) < 1 : velocity == 0,
+                 "a fling needs recent finger movement, got " + std::to_string(velocity));
+          pointer.Lift();
+          Expect(Total(page, EventType::kScrollFlingStart) == velocity, "a second stop replayed old motion");
+          pointer.Fingers(1);
+          pointer.Lift();
+          Expect(Total(page, EventType::kScrollFlingStart) == velocity, "a new nudge reused the last gesture");
+        }
+      }
+    }
+  }
+  for (double gap : {-0.01, 0.0, 0.5}) {
+    Pointer pointer;
+    ui::WaylandWindow page;
+    pointer.Over(&page);
+    pointer.Fingers(-20);
+    pointer.source.now.seconds = 1 + gap;
+    pointer.Fingers(2);
+    pointer.Lift();
+    Expect(Total(page, EventType::kScrollFlingStart) == 0, "a stale or invalid interval produced momentum");
+  }
+  {
+    Pointer pointer;
+    ui::WaylandWindow page;
+    pointer.Over(&page);
+    pointer.Fingers(-20);
+    pointer.Wheel(-1);
+    pointer.Fingers(1);
+    pointer.Lift();
+    Expect(Total(page, EventType::kScrollFlingStart) == 0, "a wheel step joined two separate gestures");
+  }
+  for (double delivery_gap : {0.0, 0.0001, 0.01, 0.25}) {
+    Pointer pointer;
+    ui::WaylandWindow page;
+    pointer.Over(&page);
+    pointer.source.now.seconds += 1;
+    for (int step = 0; step < 3; ++step) {
+      pointer.source.OnPointerAxisSourceEvent(WL_POINTER_AXIS_SOURCE_FINGER);
+      pointer.source.OnPointerAxisEvent({5, -10}, base::TimeTicks{1 + step * 0.01}, false);
+      pointer.source.now.seconds += delivery_gap;
+      pointer.source.OnPointerFrameEvent();
+    }
+    pointer.source.OnPointerAxisStopEvent(WL_POINTER_AXIS_VERTICAL_SCROLL, {1.03});
+    pointer.Frame();
+    const auto& fling = page.heard.back();
+    Expect(fling.type == EventType::kScrollFlingStart && std::abs(fling.x - 500) < 1 &&
+               std::abs(fling.y + 1000) < 1,
+           "dispatch timing changed the velocity of the same touchpad gesture");
   }
   std::cout << "ok\n";
 }

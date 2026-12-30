@@ -439,7 +439,7 @@ PATCHED_REQUEST
 void EveryRequestForACutIsOneWaylandAccepts() {
   int unscaled = 0, scaled = 0;
   for (float scale : {1.f, 1.25f, 1.5f, 1.75f, 2.f, 3.f}) {
-    for (const auto [sized, inexact] : {std::pair{true, false}, {true, true}, {false, false}}) {
+    for (const auto& [sized, inexact] : {std::pair{true, false}, {true, true}, {false, false}}) {
       for (float width = 1; width <= 701; width += 3.078125f) {
         const gfx::SizeF buffer(701 * scale, 841 * scale);
         const gfx::RectF crop((701 - width) / 701, 0, width / 701, 700.5f / 841);

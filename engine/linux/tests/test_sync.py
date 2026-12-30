@@ -20,10 +20,11 @@ def build(test, directory, name, fixture):
         test.skipTest('C++ compiler is unavailable')
     executable = pathlib.Path(directory) / name
     includes, core = core_rs_flags(test, directory)
+    flags = ['-Wl,--wrap=readdir'] if fixture == 'sync_scenarios.cc' else []
     compiled = subprocess.run([
         compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
         '-fno-omit-frame-pointer', '-I', str(ROOT / 'src'), '-I', str(ROOT.parent / 'desktop' / 'src'), *includes, *[str(LINUX / source) for source in HELPERS],
-        str(ROOT / 'tests/fixtures' / fixture), '-o', str(executable), *core, '-ldl',
+        str(ROOT / 'tests/fixtures' / fixture), '-o', str(executable), *core, '-ldl', *flags,
     ], capture_output=True, text=True, timeout=300)
     test.assertEqual(compiled.returncode, 0, compiled.stderr)
     return executable

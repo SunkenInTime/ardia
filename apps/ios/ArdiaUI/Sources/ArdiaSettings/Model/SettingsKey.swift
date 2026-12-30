@@ -37,6 +37,9 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
   case blockingAds = "blocking.ads"
   case blockingTrackers = "blocking.trackers"
   case blockingCookieBanners = "blocking.cookieBanners"
+  case readerSizeStep = "reader.sizeStep"
+  case readerSerif = "reader.serif"
+  case readerTheme = "reader.theme"
   case pageSummaries = "pageSummaries.enabled"
   case talkToMe = "talkToMe.enabled"
   case talkToMeVoice = "talkToMe.voice"
@@ -68,6 +71,9 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
     case .mediaSkipSeconds: .number(15)
     case .incognitoRockMode, .clearDataOnExit: .bool(false)
     case .blockingAds, .blockingTrackers, .blockingCookieBanners: .bool(true)
+    case .readerSizeStep: .number(2)
+    case .readerSerif: .bool(true)
+    case .readerTheme: .unset
     case .pageSummaries: .bool(true)
     case .talkToMe: .bool(false)
     case .talkToMeVoice: .text("Harper")

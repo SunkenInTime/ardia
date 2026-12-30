@@ -108,6 +108,7 @@ chromium chromium-share-picker-finishes-once.patch mac
 chromium chromium-windowless-page-screen-rects.patch mac,win
 chromium chromium-mac-soft-navigation-time-origin.patch mac
 chromium chromium-mac-mouse-move-cursor-check.patch mac
+chromium chromium-mac-page-surface-size.patch mac
 chromium chromium-freeze-spares-live-connections.patch
 chromium chromium-memory-saver-pinned-tabs.patch
 chromium chromium-embedder-discard-veto.patch

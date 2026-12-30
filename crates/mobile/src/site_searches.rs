@@ -2,7 +2,7 @@ use mobile_store::ids::new_id;
 use omnibox::safety::{LONGEST_QUERY, clamp_text};
 use omnibox::site_search::{
     CustomSiteSearch, POPULAR_SITE_SEARCHES, ScopeKind, ScopeSources, SearchScope, keyword_scope,
-    offered_site_search, scoped_search_url, validate_site_search,
+    offered_site_search, scoped_search_url, validate_site_search, without_engine_shortcuts,
 };
 
 use crate::browsing::web_page_url;
@@ -81,7 +81,10 @@ impl From<SearchScope> for SearchScopeInfo {
 impl Omnibox {
     fn with_sources<T>(&self, work: impl FnOnce(&ScopeSources<'_>) -> T) -> T {
         let (engines, _) = self.inner.omnibox.engines();
-        let custom_sites = self.inner.store.custom_site_searches();
+        let custom_sites = without_engine_shortcuts(
+            self.inner.store.custom_site_searches(),
+            engines.iter().map(|engine| engine.keyword.as_str()),
+        );
         work(&ScopeSources {
             engines: &engines,
             custom_sites: &custom_sites,

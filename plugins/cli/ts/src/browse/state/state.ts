@@ -493,7 +493,7 @@ export class State extends Refs implements temptabs.TempTabState {
       const before = info["type"] === "page" && info["url"] === "" ? known.get(String(info["targetId"])) : undefined;
       if (before === undefined) return [];
       flag("tab_blank_url_kept", true);
-      return [{ ...info, url: before["url"], title: info["title"] || before["title"] }];
+      return [{ ...info, url: before["url"], title: before["title"] }];
     });
     this.targetInfos = new Map(pages.map((info) => [String(info["targetId"]), info]));
     for (const targetId of [...this.pages.keys(), ...(this.current ? [this.current] : [])]) {
