@@ -422,9 +422,10 @@ impl AppCoordinator {
     fn set_now_playing(&self, tab: &TabId, report: Option<NowPlaying>) {
         let state = self.store.snapshot();
         let now = now_ms();
-        let (changed, resume) = {
+        let (changed, resume, known) = {
             let mut bridge = self.bridge.lock();
             let media = &mut bridge.media;
+            let known = media.book.sessions.contains_key(tab);
             let resume = media
                 .waking
                 .get(tab)
@@ -437,8 +438,11 @@ impl AppCoordinator {
             if resume.is_some() {
                 media.waking.remove(tab);
             }
-            (media.book.apply(&state, tab, report, now), resume)
+            (media.book.apply(&state, tab, report, now), resume, known)
         };
+        if !known {
+            self.ask_to_reconsider_pop_outs();
+        }
         for command in resume.unwrap_or_default() {
             self.send_media_command(tab, command);
         }

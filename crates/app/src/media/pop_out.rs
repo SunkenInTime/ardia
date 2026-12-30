@@ -18,6 +18,7 @@ enum Stage {
     Asking(u64),
     Sent(Instant),
     Open,
+    Closing,
 }
 
 impl Stage {
@@ -49,16 +50,21 @@ impl PopOuts {
     fn step(&mut self, tab: &TabId, seen: bool, wanted: bool, open: bool, now: Instant) -> Step {
         let stage = self.ours.get(tab).copied();
         let opening = stage.is_some_and(|stage| stage.is_opening(now));
+        let closing = open && stage == Some(Stage::Closing);
         if seen {
             self.in_sight.insert(tab.clone());
-            if opening && !open {
+            if closing || (opening && !open) {
                 return Step::Nothing;
             }
+            if open && matches!(stage, Some(Stage::Sent(_) | Stage::Open)) {
+                self.ours.insert(tab.clone(), Stage::Closing);
+                return Step::Close;
+            }
             self.ours.remove(tab);
-            return match stage {
-                Some(Stage::Sent(_) | Stage::Open) if open => Step::Close,
-                _ => Step::Nothing,
-            };
+            return Step::Nothing;
+        }
+        if closing {
+            return Step::Nothing;
         }
         let left = self.in_sight.remove(tab);
         if !wanted && matches!(stage, Some(Stage::Asking(_))) {
@@ -87,7 +93,8 @@ impl PopOuts {
     pub(crate) fn reported(&mut self, tab: &TabId, active: bool, now: Instant) {
         match (self.ours.get_mut(tab), active) {
             (Some(stage), true) if stage.is_opening(now) => *stage = Stage::Open,
-            (Some(Stage::Asking(_) | Stage::Sent(_)), true) | (Some(Stage::Open), false) => {
+            (Some(Stage::Asking(_) | Stage::Sent(_)), true)
+            | (Some(Stage::Open | Stage::Closing), false) => {
                 self.ours.remove(tab);
             }
             _ => {}
@@ -238,6 +245,13 @@ mod tests {
 
     fn tab() -> TabId {
         TabId::from("video")
+    }
+
+    fn playing_video() -> ui::media::session::NowPlaying {
+        let mut now = ui::media::session::NowPlaying::default();
+        now.has_video = true;
+        now.playback = Playback::Playing;
+        now
     }
 
     struct Watched {
@@ -414,9 +428,7 @@ mod tests {
         settle(&app);
         {
             let mut bridge = app.bridge.lock();
-            let mut now = ui::media::session::NowPlaying::default();
-            now.has_video = true;
-            now.playback = Playback::Playing;
+            let now = playing_video();
             let session = ui::media::session::Session {
                 now,
                 played_at: 1.0,
@@ -442,6 +454,74 @@ mod tests {
         assert_eq!(steps(), [(playing.clone(), Step::Nothing)], "back");
         leave();
         assert_eq!(steps(), [(playing, Step::Open(1))], "none is open by hand");
+    }
+
+    #[test]
+    fn a_second_video_still_pops_out_while_the_first_ones_pop_out_closes() {
+        use crate::extension_windows::tests::{new_tab, settle, world_on};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _engine, home) = world_on(true, engine::EngineBackend::Windows);
+        let first = new_tab(&app, &home, "https://first.example/");
+        let second = new_tab(&app, &home, "https://second.example/");
+        settle(&app);
+        {
+            let mut bridge = app.bridge.lock();
+            let media = &mut bridge.media;
+            for tab in [&first, &second] {
+                let now = playing_video();
+                let session = ui::media::session::Session {
+                    now,
+                    played_at: 1.0,
+                };
+                media.book.sessions.insert(tab.clone(), session);
+            }
+            media.book.pip_open.insert(first.clone());
+            media.pop_outs.ours.insert(first.clone(), Stage::Open);
+        }
+        let steps = || HashMap::from_iter(app.pop_out_steps(&app.shown_state()));
+        let nothing = HashMap::from([
+            (first.clone(), Step::Nothing),
+            (second.clone(), Step::Nothing),
+        ]);
+        assert_eq!(steps(), nothing, "the second is on screen");
+
+        let show = |tab: &TabId| {
+            let tab = tab.clone();
+            app.dispatch_quietly(state::Action::ActivateTab { tab });
+        };
+        show(&first);
+        let asked = HashMap::from([(first, Step::Close), (second.clone(), Step::Open(1))]);
+        assert_eq!(steps(), asked);
+        assert_eq!(steps(), nothing, "the first is still closing");
+        let now = app.clock_now();
+        let mut bridge = app.bridge.lock();
+        assert!(bridge.media.pop_outs.may_open(&second, 1, true, now));
+    }
+
+    #[test]
+    fn a_video_left_again_while_its_pop_out_closes_pops_out_once_that_is_done() {
+        let mut video = Watched::new();
+        let asked = video.leave();
+        assert!(video.may_open(asked, true));
+        video.reported(true);
+        assert_eq!(video.step(true, true, true), Step::Close);
+        assert_eq!(video.step(true, true, true), Step::Nothing, "asked once");
+        assert_eq!(video.step(false, true, true), Step::Nothing);
+        video.reported(false);
+        assert_eq!(video.step(false, true, false), Step::Open(2));
+    }
+
+    #[test]
+    fn a_video_that_starts_on_screen_is_known_to_be_in_sight_at_once() {
+        use crate::extension_windows::tests::{new_tab, settle, world_on};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _engine, home) = world_on(true, engine::EngineBackend::Windows);
+        let video = new_tab(&app, &home, "https://video.example/");
+        settle(&app);
+        app.set_now_playing(&video, Some(playing_video()));
+        settle(&app);
+        let known = app.bridge.lock().media.pop_outs.in_sight.contains(&video);
+        assert_eq!(known, APP_DECIDES_POP_OUTS);
     }
 
     #[test]
