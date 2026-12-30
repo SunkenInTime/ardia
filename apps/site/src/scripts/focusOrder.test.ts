@@ -94,5 +94,5 @@ test("CSS never shows controls in a different order than Tab and screen readers 
         match => `${path.replaceAll("\\", "/")} ${match[0]}`,
       ),
     );
-  assert.deepEqual(reordered, ["pages/release-notes/[version].astro order: 3"]);
+  assert.deepEqual(reordered, []);
 });

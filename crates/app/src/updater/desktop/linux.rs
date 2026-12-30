@@ -141,10 +141,16 @@ mod tests {
 
     fn notice(manager: Option<PackageManager>) -> UpdateNotice {
         UpdateNotice {
-            title: "Ardia 0.2.99 is available".to_owned(),
             message: "You have Ardia 0.2.51.".to_owned(),
-            release_page: kind::release_page("0.2.99"),
             manager,
+            ..kind::offer(
+                &InstallKind::AppImage,
+                PackageManager::Package,
+                RpmRepositories::NONE,
+                "0.2.51",
+                "0.2.99",
+                "0.2.99",
+            )
         }
     }
 
@@ -841,6 +847,88 @@ mod tests {
                 run.backend.current_session() == 2
             });
             assert!(checked, "the switch still gets its own check");
+        }
+    }
+
+    #[test]
+    fn a_clicked_update_that_fails_keeps_the_button_and_says_why() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use ui::host::UpdateCommand;
+        let _serial = RELAUNCH_TESTS.lock();
+        let appimage = update_core::PackageKind::AppImage;
+        let appcast = updates::tests::feed().appcast_url().to_owned();
+        for (breaks, status, body, reason) in [
+            (
+                appimage.name().to_owned(),
+                500,
+                &b""[..],
+                "The download failed (status 500).",
+            ),
+            (
+                appimage.name().to_owned(),
+                200,
+                &b"broken"[..],
+                "The download didn't match the signed release.",
+            ),
+            (appcast, 503, &b""[..], "The server answered 503."),
+        ] {
+            let files = updates::tests::release("9.9.9", &[(appimage, b"intact")]);
+            let release = updates::tests::with_appcast(&[("9.9.9", false)], files);
+            let downloads = breaks == appimage.name();
+            let broken = Arc::new(AtomicBool::new(false));
+            let breaking = broken.clone();
+            let served = Arc::new(AtomicBool::new(false));
+            let replied = served.clone();
+            let answering: Arc<parking_lot::Mutex<()>> = Arc::default();
+            let held = answering.clone();
+            let run = Running::start(None, move |url| {
+                if breaking.load(Ordering::SeqCst) && url.ends_with(&breaks) {
+                    let _arrives = held.lock();
+                    replied.store(true, Ordering::SeqCst);
+                    return crate::net::Reply {
+                        status,
+                        body: body.to_vec(),
+                        ..Default::default()
+                    };
+                }
+                (release.handler)("GET", url, None)
+            });
+            let check = || {
+                updater::with(true, true, |updater| {
+                    updater.sparkle.as_ref().unwrap().check_in_background()
+                })
+            };
+            let delivered = || {
+                served.load(Ordering::SeqCst)
+                    && run.backend.active_session().is_none()
+                    && !run.backend.undelivered()
+                    && !run.backend.lost()
+            };
+            super::super::set_default_bool(AUTOMATIC_DOWNLOADS_KEY, false);
+            check();
+            assert!(run.reaches(|| pending_downloaded() == Some(false)));
+            let offered = updater::pending_update();
+
+            broken.store(true, Ordering::SeqCst);
+            let arrives = answering.lock();
+            run.ask(UpdateCommand::Install);
+            let downloading = || updater::pending_update().is_some_and(|it| it.in_progress());
+            assert!(!downloads || run.reaches(downloading), "{reason}");
+            drop(arrives);
+            assert!(run.reaches(delivered), "{reason}");
+            assert_eq!(updater::pending_update(), offered, "{reason}");
+            assert!(!updater::install_when_ready(), "{reason}");
+            assert_eq!(run.installed(), None, "{reason}");
+            let told = run.notices();
+            assert_eq!(told.len(), 1, "{reason} {told:?}");
+            assert!(told[0].starts_with(reason), "{told:?}");
+            assert!(told[0].contains("Choose Update to try again"), "{told:?}");
+
+            served.store(false, Ordering::SeqCst);
+            super::super::set_default_bool(AUTOMATIC_DOWNLOADS_KEY, true);
+            check();
+            assert!(run.reaches(delivered), "{reason}");
+            assert!(run.notices().is_empty(), "a background failure is quiet");
         }
     }
 

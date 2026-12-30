@@ -127,7 +127,7 @@ fn a_view_drawn_around_a_rebuilt_view_keeps_no_state_of_its_removed_elements() {
         .unwrap();
     let leaf_states = |cx: &mut TestAppContext| {
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window
                 .rendered_frame
                 .element_states
@@ -196,7 +196,7 @@ mod ancestor_reuse {
 
     fn draw_child(cx: &mut VisualTestContext, value: usize) {
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let quads = window.painted_quads();
             assert_eq!(quads.len(), 1);
             assert_eq!(
@@ -436,7 +436,7 @@ mod copied_beside_gaps {
     ) -> Vec<Option<Hsla>> {
         cx.update(|window, cx| {
             change(window, cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window
                 .painted_quads()
                 .iter()
@@ -482,7 +482,7 @@ mod copied_beside_gaps {
         let (root, cx) = cx.add_window_view(|_, _| Row { views });
         let snapshot = |cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let records = &window.rendered_frame.retained.records;
                 let parent = records
                     .iter()
@@ -614,7 +614,7 @@ mod copied_beside_gaps {
                 row.views.swap(0, 1);
                 cx.notify();
             });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let records = &window.rendered_frame.retained.records;
             let parent = records
                 .iter()
@@ -742,7 +742,7 @@ mod copied_beside_gaps {
                     setter.value = 7;
                     cx.notify();
                 });
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let records = &window.rendered_frame.retained.records;
                 let parent = records
                     .iter()
@@ -893,7 +893,7 @@ mod copied_beside_gaps {
                         gap.offset = Some(offset);
                         cx.notify();
                     });
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
 
                     assert_eq!(prepaints.get(), 2, "speculative prepaint and retry");
                     assert_eq!(renders.get(), before + 1, "ancestor rebuilt");
@@ -1811,7 +1811,7 @@ mod copied_beside_gaps {
                     cx,
                 );
                 if window.fast_layers.frame == frame {
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 }
             });
         }
@@ -2168,7 +2168,7 @@ mod copied_beside_gaps {
                     cx,
                 );
                 if window.fast_layers.frame == frame {
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 }
             });
         }
@@ -2339,7 +2339,7 @@ mod copied_beside_gaps {
                         cx,
                     );
                     if window.fast_layers.frame == frame {
-                        window.draw(cx).clear(cx);
+                        window.draw(cx);
                     }
                 });
             }
@@ -2629,7 +2629,7 @@ mod deferred_beside_gaps {
     ) -> Vec<Option<Hsla>> {
         cx.update(|window, cx| {
             change(window, cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window
                 .painted_quads()
                 .iter()
@@ -2899,7 +2899,7 @@ mod around_cached_parts {
 
     fn draw(cx: &mut VisualTestContext) -> Vec<Option<Hsla>> {
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window
                 .painted_quads()
                 .iter()
@@ -3141,7 +3141,7 @@ mod isolated_views {
     }
 
     fn draw(cx: &mut VisualTestContext) {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
     }
 
     fn root_renders<V: 'static>(

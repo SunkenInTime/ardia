@@ -517,7 +517,7 @@ const SHARED = [
   "LINEAR_SRGB_FROM",
   "isBand",
   "isPinned",
-  "hasZeroOpacityAncestor",
+  "shownOpacity",
   "boxOf",
   "bandAt",
   "bandColor",

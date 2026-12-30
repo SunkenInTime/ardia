@@ -102,6 +102,15 @@ What stays:
   tab awake, after a restart, or if sync was turned off and on just before.
 - If an earlier left-over tab was cleaned up on only one computer, a shared tab can become two (#18731).
 
+## One visit from another device
+
+After one page arrives, the next look at history reads only that page if nothing else in history changed (`try_incremental` in
+`adapters/history/extract.rs`). Otherwise it reads all of it: after a second change or a removal, on a new day, at the limit of
+100,000 pages, when a page moves to another address, and while sync joins, rebases, recovers or retries an apply.
+
+`HistoryExtractAnchor::source` is never read on purpose: the weak reference keeps the last list's address taken, because
+`source_of` recognises a list by its address (#18483, #19317). It can go once `source_of` stops using addresses.
+
 ## A page visited at two addresses
 
 The history lists `docs`, `docs/` and `docs#part` as one entry, but each address has a record of its own in sync (#18490).
@@ -115,6 +124,10 @@ The history lists `docs`, `docs/` and `docs#part` as one entry, but each address
 - An address that was deleted doesn't remove the entry while another one is live. The browser engine keeps its visits, too: when
   the engine reports a deleted address, the app drops the whole entry. Once the last address goes, the engine deletes all of them.
   That includes the one with or without the last slash, for which there may be no record any more.
+- Different entries can share a Chromium address (#19320). For example, a phone can send `https://a.example?x=1` and
+  Chromium stores `https://a.example/?x=1`. Before deleting engine rows, sync, the history window and the CLI keep
+  addresses used by a surviving entry, including one arriving in the same sync. Otherwise Chromium's deletion report
+  would remove that entry and send another deletion on the next sync.
 - All addresses of a page go to the engine in one delete call, even if that makes the call longer than usual. When a call fails,
   the next sync only asks for pages that are still in history (#18739). For the same reason, Recently Closed and typed redirects are cleaned after the
   calls even if one failed.
@@ -128,3 +141,11 @@ The history lists `docs`, `docs/` and `docs#part` as one entry, but each address
 
 What stays, only with six steps and a deletion: next to a device with the old version, 5 of about 600,000 orders lose a visit that
 two old ones keep. In a few orders deleted visits come back, for the same reason as at one address (#18476).
+
+## Passwords that arrive from another device
+
+Sync needs a complete list before it adds, changes or removes a password. Otherwise it could mistake a login it can't
+read for one that's already gone. On Windows, Chromium enables `kSkipUndecryptablePasswords` by default, but
+`chromium-win-strict-login-list.patch` makes `GetAllLogins` fail if even one login can't be decrypted. Sync can keep
+the Windows default and stop the write on a read error (#15417). On macOS and Linux, `PasswordReadsCanBePartial`
+blocks both Sync reads and writes when that feature is enabled.

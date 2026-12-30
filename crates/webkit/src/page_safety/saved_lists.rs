@@ -9,6 +9,7 @@ const MOST_KEPT_AFTER_A_FAILURE: usize = 64 * 1024 * 1024;
 
 pub(super) type SavedList = (String, Arc<[u8]>);
 
+#[derive(Clone)]
 pub(super) struct HistorySave {
     pub(super) file: PathBuf,
     pub(super) folder: PathBuf,
@@ -158,6 +159,51 @@ impl Unwritten {
             .then(|| kept.list.clone())
             .flatten()
     }
+}
+
+pub(super) fn refresh(save: HistorySave, list: SavedList) -> Option<SavedHistory> {
+    let save = refreshed(save, list, &mut *history_writes().lock().ok()?)?;
+    let history = SavedHistory {
+        state: save.state.clone(),
+        generation: save.generation,
+    };
+    queue_save(save);
+    Some(history)
+}
+
+fn refreshed(
+    mut save: HistorySave,
+    (url, state): SavedList,
+    writes: &mut HistoryWrites,
+) -> Option<HistorySave> {
+    if save.body["url"].as_str() != Some(url.as_str()) || state == save.state {
+        return None;
+    }
+    save.state = state;
+    if !save.fits() {
+        return None;
+    }
+    if writes
+        .generations
+        .get(&save.folder)
+        .copied()
+        .unwrap_or_default()
+        != save.generation
+        || writes
+            .written
+            .get(&save.file)
+            .is_some_and(|&last| last > save.ticket)
+        || writes
+            .unwritten
+            .0
+            .get(&save.file)
+            .is_some_and(|last| last.ticket > save.ticket)
+    {
+        return None;
+    }
+    writes.next_ticket += 1;
+    save.ticket = writes.next_ticket;
+    Some(save)
 }
 
 pub(super) fn queue_save(save: HistorySave) -> bool {
@@ -333,6 +379,65 @@ mod tests {
 
     fn at(moment: u32) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(moment.into())
+    }
+
+    #[test]
+    fn a_hidden_form_only_replaces_its_own_snapshot_in_every_save_and_clear_state() {
+        let folder = PathBuf::from("tabs");
+        let file = folder.join("form");
+        let save = HistorySave {
+            file: file.clone(),
+            folder: folder.clone(),
+            body: serde_json::json!({ "version": 1, "url": "https://form.example/" }),
+            state: Arc::from(&b"before"[..]),
+            ticket: 2,
+            generation: 0,
+            epoch: None,
+            saved: at(10),
+        };
+        for written in 0..=3 {
+            for queued in 0..=3 {
+                for flags in 0..8 {
+                    let cleared = flags & 1 != 0;
+                    let moved = flags & 2 != 0;
+                    let changed = flags & 4 != 0;
+                    let mut writes = HistoryWrites {
+                        next_ticket: 3,
+                        ..Default::default()
+                    };
+                    if written > 0 {
+                        writes.written.insert(file.clone(), written);
+                    }
+                    if queued > 0 {
+                        writes
+                            .unwritten
+                            .keep(&file, (queued, 0), at(10), list(queued));
+                    }
+                    if cleared {
+                        writes.generations.insert(folder.clone(), 1);
+                    }
+                    let url = if moved {
+                        "https://other.example/"
+                    } else {
+                        "https://form.example/"
+                    };
+                    let bytes = if changed {
+                        Arc::from(&b"Hello more"[..])
+                    } else {
+                        save.state.clone()
+                    };
+                    let next = refreshed(save.clone(), (url.into(), bytes.clone()), &mut writes);
+                    let allowed = written <= 2 && queued <= 2 && !cleared && !moved && changed;
+                    assert_eq!(next.is_some(), allowed, "{written} {queued} {flags}");
+                    if let Some(next) = next {
+                        assert_eq!(next.ticket, 4);
+                        assert_eq!(next.state, bytes);
+                        assert_eq!(next.saved, save.saved);
+                        assert_eq!(next.file, file);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

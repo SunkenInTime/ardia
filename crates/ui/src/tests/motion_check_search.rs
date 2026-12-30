@@ -139,7 +139,7 @@ fn painted_panel(quads: &[Quad], layout: Bounds<Pixels>, scale: f32) -> Option<P
 fn capture(browser: &Browser, cx: &mut TestAppContext) -> Shot {
     let (quads, scale) = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         (window.painted_quads(), window.scale_factor())
     });
     let mut visual = browser.visual(cx);
@@ -1267,7 +1267,7 @@ struct ListFrame {
 fn list_frame(browser: &Browser, cx: &mut TestAppContext) -> ListFrame {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let outline = window.debug_bounds("command-panel");
         let viewport = window

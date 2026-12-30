@@ -18,9 +18,9 @@ use theme::layout::panel;
 use theme::tokens::icon_button;
 
 use super::history_model::{
-    DAY_HEADER, HistoryIndex, HistoryItem, HistoryLayout, ROW_HEIGHT, RowMenuItem, RowSelection,
-    all_rows, cleared, history_row_menu, host_label, moved_cursor, searched_rows, shown_rows,
-    time_label, toggled_cursor, toggled_row, without_rows,
+    DAY_HEADER, HistoryIndex, HistoryLayout, HistoryRow, ROW_HEIGHT, RowMenuItem, RowSelection,
+    RowUrls, all_rows, cleared, history_row_menu, host_label, moved_cursor, searched_rows,
+    shown_rows, time_label, toggled_cursor, toggled_row, without_rows,
 };
 use super::links::{OpenAllMode, OpenMode, open_links, open_mode_for, open_url};
 use super::shell::{PAGE_WIDTH, page_frame_with, page_header};
@@ -38,7 +38,7 @@ use crate::primitives::list::{self, ListRowState, Row, group};
 use crate::primitives::sheets::{dialog_actions, dialog_title};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::{SheetSize, space};
-use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, sections::Place, virtual_list};
 use crate::window::chrome::Chrome;
 
 type OptionToggle = Box<dyn Fn(bool, &mut App)>;
@@ -198,10 +198,9 @@ pub struct HistoryUi {
     pub dialog_focus: FocusHandle,
     pub list_key: SharedString,
     pub scroll: ScrollHandle,
-    pub items_revision: u64,
     pub index: HistoryIndex,
     pub last_query: Option<String>,
-    pub layout: Rc<HistoryLayout>,
+    pub layout: HistoryLayout,
     pub selection: Rc<RowSelection>,
     pub cursor_row: Option<usize>,
     pub url_query: Option<String>,
@@ -243,10 +242,9 @@ impl HistoryUi {
             dialog_focus: cx.focus_handle(),
             list_key,
             scroll,
-            items_revision: 0,
             index: HistoryIndex::default(),
             last_query: None,
-            layout: Rc::new(HistoryLayout::default()),
+            layout: HistoryLayout::default(),
             selection: Rc::new(RowSelection::default()),
             cursor_row: None,
             url_query: None,
@@ -304,12 +302,12 @@ impl HistoryUi {
         self.cursor_row = next
             .cursor
             .as_deref()
-            .and_then(|cursor| self.layout.rows.iter().position(|row| row.url == cursor));
+            .and_then(|cursor| self.layout.position(cursor));
         self.selection = Rc::new(next);
     }
 
     fn cursor_key(&self) -> Option<SharedString> {
-        self.cursor_row.map(row_key)
+        self.cursor_row.map(|at| Place::Row(at).key().into())
     }
 
     fn reveal_cursor(&self) {
@@ -322,10 +320,13 @@ impl HistoryUi {
         if self.selection.selected.len() < 2 || !self.selection.selected.contains(url) {
             return vec![(url.to_owned(), title.to_owned())];
         }
-        self.layout
-            .rows
-            .iter()
-            .filter(|row| self.selection.selected.contains(&row.url))
+        let selected = self.selection.selected.iter();
+        let mut rows: Vec<usize> = selected
+            .filter_map(|url| self.layout.position(url))
+            .collect();
+        rows.sort_unstable();
+        rows.into_iter()
+            .filter_map(|at| self.layout.row(at))
             .map(|row| (row.url.clone(), row.title.clone()))
             .collect()
     }
@@ -428,7 +429,7 @@ impl Ctx {
     fn toggle(&self, url: &str, shift: bool, window: &mut Window, cx: &mut App) {
         let focus = self.ui.read(cx).list_focus.clone();
         let emptied = self.ui.update(cx, |ui, cx| {
-            let next = toggled_row(&ui.layout.rows, &ui.selection, url, shift);
+            let next = toggled_row(&ui.layout, &ui.selection, url, shift);
             let emptied = next.selected.is_empty();
             ui.set_selection(next);
             cx.notify();
@@ -483,6 +484,7 @@ impl HistoryPage {
 
 impl RenderOnce for HistoryPage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::resume(window.current_view());
         let p = self.p;
         let ui = window.use_keyed_state(
             ElementId::Name(SharedString::from(format!("history-ui:{}", self.tab))),
@@ -508,8 +510,8 @@ impl RenderOnce for HistoryPage {
         if stale {
             let now = state::store::now_ms();
             ui.update(cx, |ui, _| {
-                ui.index.sync(self.history.as_ref());
-                let layout = Rc::new(ui.index.layout(&query, now));
+                ui.index
+                    .refresh(&mut ui.layout, self.history.as_ref(), &query, now);
                 let requeried = ui
                     .last_query
                     .as_deref()
@@ -518,13 +520,11 @@ impl RenderOnce for HistoryPage {
                     ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
                 }
                 let next_selection = if requeried {
-                    searched_rows(&layout.rows, &ui.selection)
+                    searched_rows(&ui.layout, &ui.selection)
                 } else {
-                    shown_rows(&layout.rows, &ui.selection)
+                    shown_rows(&ui.layout, &ui.selection)
                 };
-                ui.layout = layout;
                 ui.set_selection(next_selection);
-                ui.items_revision = ui.items_revision.wrapping_add(1);
                 ui.last_query = Some(query.clone());
             });
         }
@@ -584,7 +584,7 @@ impl RenderOnce for HistoryPage {
                     return;
                 }
                 let focus = search_keys.ui.read(cx).list_focus.clone();
-                let has_rows = !search_keys.ui.read(cx).layout.rows.is_empty();
+                let has_rows = !search_keys.ui.read(cx).layout.is_empty();
                 if !has_rows {
                     return;
                 }
@@ -595,7 +595,7 @@ impl RenderOnce for HistoryPage {
                         cursor: None,
                         ..(*ui.selection).clone()
                     };
-                    let next = moved_cursor(&ui.layout.rows, &reset, 1, false);
+                    let next = moved_cursor(&ui.layout, &reset, 1, false);
                     ui.set_selection(next);
                     ui.reveal_cursor();
                     cx.notify();
@@ -612,7 +612,7 @@ impl RenderOnce for HistoryPage {
             Some(actions),
             &p,
         );
-        let body = if state.layout.rows.is_empty() {
+        let body = if state.layout.is_empty() {
             list::empty_state(
                 Icon::History,
                 if query.is_empty() {
@@ -626,7 +626,7 @@ impl RenderOnce for HistoryPage {
             .size_full()
             .into_any_element()
         } else {
-            history_list(&ctx, state)
+            history_list(&ctx, state, window.scale_factor())
         };
         let menu = state.menu.clone().map(|menu| row_menu(&ctx, menu));
         let dialog = state.clear.clone().map(|dialog| {
@@ -654,22 +654,9 @@ impl RenderOnce for HistoryPage {
     }
 }
 
-fn row_key(at: usize) -> SharedString {
-    SharedString::from(format!("row:{at}"))
-}
-
-fn virtual_item(item: &HistoryItem) -> VirtualItem {
-    match item {
-        HistoryItem::Day(day) => {
-            VirtualItem::header(SharedString::from(format!("day:{day}")), DAY_HEADER)
-        }
-        HistoryItem::Row(at) => VirtualItem::new(row_key(*at), ROW_HEIGHT),
-    }
-}
-
-fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
-    let layout = Rc::clone(&state.layout);
-    let item_layout = Rc::clone(&state.layout);
+fn history_list(ctx: &Ctx, state: &HistoryUi, display: f32) -> AnyElement {
+    let layout = &state.layout;
+    let sections = layout.sections().drawn_on(display);
     let selection = RowView {
         selection: Rc::clone(&state.selection),
         hovered: state.hovered.clone(),
@@ -679,16 +666,16 @@ fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
     let dismiss = ctx.clone();
     let scrolled = ctx.ui.clone();
     let rows = virtual_list(state.list_key.clone(), &state.scroll)
-        .items_with(state.items_revision, layout.items.len(), move |index| {
-            virtual_item(&item_layout.items[index])
-        })
+        .sections(sections.clone())
         .small_list_rows(0)
         .overscan(ROW_HEIGHT)
         .keep(state.cursor_key())
-        .render(|index, _| match layout.items.get(index) {
-            Some(HistoryItem::Day(day)) => day_header(&layout.days[*day], &ctx.p),
-            Some(HistoryItem::Row(at)) => history_row(ctx, &layout, *at, &selection),
-            None => div().into_any_element(),
+        .render(|index, _| match sections.place(index) {
+            Some(Place::Header(day)) => day_header(day, layout.day_label(day), &ctx.p),
+            Some(Place::Row(at)) if let Some(row) = layout.row(at) => {
+                history_row(ctx, &row, at, &selection)
+            }
+            _ => div().into_any_element(),
         });
     div()
         .id("history-list")
@@ -714,18 +701,18 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
         "down" | "up" => {
             let step = if key == "down" { 1 } else { -1 };
             ctx.ui.update(cx, |ui, cx| {
-                let next = moved_cursor(&ui.layout.rows, &ui.selection, step, modifiers.shift);
+                let next = moved_cursor(&ui.layout, &ui.selection, step, modifiers.shift);
                 ui.set_selection(next);
                 ui.reveal_cursor();
                 cx.notify();
             });
         }
         "space" => ctx.ui.update(cx, |ui, cx| {
-            ui.set_selection(toggled_cursor(&ui.layout.rows, &ui.selection));
+            ui.set_selection(toggled_cursor(&ui.layout, &ui.selection));
             cx.notify();
         }),
         "a" if crate::keybindings::primary_held(&modifiers) => ctx.ui.update(cx, |ui, cx| {
-            let next = all_rows(&ui.layout.rows, &ui.selection);
+            let next = all_rows(&ui.layout, &ui.selection);
             ui.set_selection(next);
             cx.notify();
         }),
@@ -746,8 +733,9 @@ fn dismiss_selection(ctx: &Ctx, cx: &mut App) {
     });
 }
 
-fn day_header(label: &str, p: &Palette) -> AnyElement {
+fn day_header(day: usize, label: String, p: &Palette) -> AnyElement {
     div()
+        .debug_selector(move || format!("history-day-{day}"))
         .w_full()
         .flex()
         .justify_center()
@@ -765,7 +753,7 @@ fn day_header(label: &str, p: &Palette) -> AnyElement {
                     TextRole::SupportingStrong
                         .apply(div())
                         .text_color(p.text_secondary)
-                        .child(SharedString::from(label.to_owned())),
+                        .child(SharedString::from(label)),
                 ),
         )
         .into_any_element()
@@ -777,9 +765,8 @@ pub struct RowView {
     pub resting: Option<String>,
 }
 
-fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> AnyElement {
+fn history_row(ctx: &Ctx, row: &HistoryRow, at: usize, view: &RowView) -> AnyElement {
     let p = ctx.p;
-    let row = &layout.rows[at];
     let selection = &view.selection;
     let selecting = !selection.selected.is_empty();
     let selected = selection.selected.contains(&row.url);

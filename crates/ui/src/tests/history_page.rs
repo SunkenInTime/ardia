@@ -43,6 +43,11 @@ fn hover(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
 fn open_history(browser: &Browser, cx: &mut TestAppContext) {
     browser.open_history_by_keyboard(cx);
     browser.redraw(cx);
+    if let Some(row) = browser.bounds(cx, "history-row-0") {
+        let day = browser.bounds(cx, "history-day-0");
+        let above = day.is_some_and(|day| day.bottom() <= row.top());
+        assert!(above, "the first row stands under its day");
+    }
 }
 
 #[gpui::test]
@@ -75,10 +80,8 @@ fn selected_rows_are_deleted_after_confirming(cx: &mut TestAppContext) {
     let first = {
         let profile = profile(&browser);
         let state = browser.state();
-        let entries = crate::pages::history_model::entries_newest_first(
-            state.history_of(&profile).map(|h| h.as_ref()),
-        );
-        entries[0].url.clone()
+        let history = state.history_of(&profile).expect("history");
+        history.recent(1)[0].url.clone()
     };
     hover(&browser, cx, "history-link-0");
     browser.click(cx, "history-check-0");
@@ -334,6 +337,24 @@ fn native_row_menus_run_the_chosen_item(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_menu_of_checked_rows_lists_the_newest_page_first(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let urls = seed_pages(&browser, cx, 11, |i| format!("Page {i}"));
+    assert!(urls[10] < urls[2], "by name, the older page comes first");
+    hover(&browser, cx, "history-link-10");
+    browser.click(cx, "history-check-10");
+    browser.click(cx, "history-check-2");
+    browser.host.set_menu_pick(Some(Some("copy".to_owned())));
+    let row = browser.drawn(cx, "history-link-10");
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::none());
+    visual.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some([&*urls[2], &*urls[10]].join("\n")));
+}
+
+#[gpui::test]
 fn copying_a_download_link_from_its_menu_is_counted_as_uncleaned(cx: &mut TestAppContext) {
     let _scope = telemetry::scope::isolated();
     let dir = std::env::temp_dir().join(format!(
@@ -467,9 +488,7 @@ fn a_finished_download_drags_out_as_its_file_and_drops_into_the_tab_list(cx: &mu
 }
 
 #[gpui::test]
-fn large_history_page_renders_selects_and_navigates_with_items_with_revision(
-    cx: &mut TestAppContext,
-) {
+fn large_history_page_renders_selects_and_navigates(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let prof = profile(&browser);
     let now = state::store::now_ms();
@@ -501,6 +520,75 @@ fn large_history_page_renders_selects_and_navigates_with_items_with_revision(
         browser.redraw(cx);
     }
     assert!(browser.bounds(cx, "history-list").is_some());
+}
+
+#[gpui::test]
+fn a_visit_while_history_is_open_adds_a_row_and_keeps_the_place_and_the_cursor(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let two_days_ago = state::store::now_ms() - 2 * 86_400_000;
+    let entries = (0..2_000).map(|i| {
+        let at = two_days_ago - i * 1_800_000;
+        state::history::HistoryEntry {
+            url: format!("https://page{i}.example/"),
+            title: format!("Page {i}"),
+            favicon: None,
+            visits: 1,
+            last_visit: at,
+            visit_times: vec![at],
+            earlier_visit: None,
+        }
+    });
+    browser.act(
+        cx,
+        Action::ReplaceHistory {
+            profile: profile(&browser),
+            entries: entries.collect(),
+        },
+    );
+    open_history(&browser, cx);
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.keys(cx, "escape");
+    for _ in 0..39 {
+        browser.keys(cx, "down");
+    }
+    browser.redraw(cx);
+    let cursor = browser.drawn(cx, "history-row-39");
+    assert!(browser.bounds(cx, "history-row-0").is_none());
+    visit(&browser, cx, "https://new.example/", "New");
+    browser.redraw(cx);
+    let list = format!("history-page:{}", browser.active());
+    assert!(crate::primitives::virtual_list::item_keys(&list).is_empty());
+    let moved = browser.drawn(cx, "history-row-40");
+    let today = crate::scale::px(crate::pages::history_model::DAY_HEADER);
+    assert_eq!(moved.top() - cursor.top(), today + cursor.size.height);
+    browser.keys(cx, "up");
+    browser.redraw(cx);
+    assert_eq!(browser.drawn(cx, "history-row-39").top(), cursor.top());
+}
+
+#[gpui::test]
+fn keys_show_the_whole_row_on_a_display_that_draws_rows_taller(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.patch(
+        cx,
+        state::settings::SettingsPatch::new().set("interfaceScale", 0.85),
+    );
+    cx.simulate_window_scale_factor_change(browser.handle.into(), 1.1);
+    seed_pages(&browser, cx, 120, |i| format!("Page {i}"));
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    browser.keys(cx, "escape");
+    for _ in 0..60 {
+        browser.keys(cx, "down");
+    }
+    browser.redraw(cx);
+    let row = browser.drawn(cx, "history-row-60");
+    let list = browser.drawn(cx, "history-list");
+    assert!(row.size.height > crate::scale::px(38.5));
+    assert!(row.bottom() <= list.bottom() + gpui::px(1.0));
 }
 
 fn six_pages(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {

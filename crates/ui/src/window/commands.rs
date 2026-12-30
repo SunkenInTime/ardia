@@ -488,21 +488,13 @@ impl BrowserWindowView {
     }
 
     fn use_selection_for_find(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let read = self.host.selection_for_find(tab.clone());
-        cx.spawn_in(window, async move |view, cx| {
-            let Some(query) = read
-                .await
-                .ok()
-                .flatten()
-                .and_then(|text| crate::content::find_bar::selection_query(&text))
-            else {
-                return;
-            };
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.find_the_selection(tab, query, window, cx);
-            });
-        })
-        .detach();
+        self.find_memory.read_selection(
+            tab,
+            self.host.as_ref(),
+            window,
+            cx,
+            Self::find_the_selection,
+        );
     }
 
     pub(super) fn open_find_on(
@@ -515,6 +507,7 @@ impl BrowserWindowView {
         if self.find_target().is_some_and(|target| target.id == tab) {
             return self.find_in(tab, find, window, cx);
         }
+        self.find_memory.cancel_selection(&tab);
         let Some(state) = self.state.tab(tab.as_str()).map(|t| t.live.find.clone()) else {
             return;
         };

@@ -267,6 +267,7 @@ impl Shell {
         self.check_windows_ran_out(cx);
         let hidden =
             crate::hidden_frames::nudges_hidden_windows(self.coordinator.config().background);
+        ui::primitives::favicon::readers::notify(&report.icon_changes, cx);
         for window in report.refresh {
             if let Some(handle) = self.browser_or_little_search(&window) {
                 let repaint = report.repaint.contains(&window);
@@ -296,6 +297,17 @@ impl Shell {
         opened
     }
 
+    fn ready_for_onboarding(&self) -> bool {
+        use std::sync::atomic::Ordering;
+
+        let app = &self.coordinator;
+        if app.front_window_opens_last.load(Ordering::Acquire) {
+            app.first_window_tabs_shown.load(Ordering::Acquire)
+        } else {
+            self.presented_browser
+        }
+    }
+
     fn apply_effects(&mut self, cx: &mut App) -> bool {
         self.opened_browser = false;
         for effect in self.coordinator.take_effects() {
@@ -304,6 +316,12 @@ impl Shell {
                 continue;
             }
             self.apply(effect, cx);
+        }
+        if let Some(kind) = self.onboarding_waits
+            && self.ready_for_onboarding()
+        {
+            self.onboarding_waits = None;
+            self.open_utility(kind, cx);
         }
         std::mem::take(&mut self.opened_browser)
     }
@@ -417,9 +435,6 @@ impl Shell {
         }
         self.presented_browser = true;
         self.opened_browser = true;
-        if let Some(kind) = self.onboarding_waits.take() {
-            self.open_utility(kind, cx);
-        }
     }
 
     fn present(
@@ -533,6 +548,9 @@ pub fn install(
     let mut shell = Shell::new(coordinator.clone(), mode);
     bind_launch_shortcuts(&coordinator, cx);
     coordinator.show_windows_before_tabs();
+    if Shell::new_windows_take_the_keyboard() {
+        coordinator.open_the_front_window_last();
+    }
     coordinator.start();
     let opened_first = shell.run_pump(cx);
     cx.spawn(async move |cx| pump::keep_pumping(shell, wakes, opened_first, cx).await)

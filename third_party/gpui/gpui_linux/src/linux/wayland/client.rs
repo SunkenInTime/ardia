@@ -1223,13 +1223,23 @@ impl WaylandClientState {
     }
 
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface, focus: bool) {
-        if let Some(token) = self.startup_activation_token.take() {
-            activate_surface(
-                self.globals.activation.as_ref().filter(|_| focus),
-                token,
-                surface,
-            );
-        }
+        activate_launch_surface(
+            &mut self.startup_activation_token,
+            focus,
+            self.globals.activation.as_ref(),
+            surface,
+        );
+    }
+}
+
+fn activate_launch_surface(
+    launch_token: &mut Option<String>,
+    focus: bool,
+    activation: Option<&xdg_activation_v1::XdgActivationV1>,
+    surface: &wl_surface::WlSurface,
+) {
+    if let Some(token) = launch_token.take_if(|_| focus) {
+        activate_surface(activation, token, surface);
     }
 }
 
@@ -2701,6 +2711,14 @@ impl WaylandConnection {
         flush_host(&host, &connection, &flush_retry);
     }
 
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(state) = self.0.try_borrow() {
+            for window in state.windows.values() {
+                window.trim_memory();
+            }
+        }
+    }
+
     pub(crate) fn has_windows(&self) -> bool {
         !self.0.borrow().windows.is_empty()
     }
@@ -3029,31 +3047,22 @@ impl WaylandConnection {
         "Wayland"
     }
 
-    pub(crate) fn window_identifier(
-        &self,
-    ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
-        async fn inner(surface: Option<wl_surface::WlSurface>) -> Option<WindowIdentifier> {
-            if let Some(surface) = surface {
-                ashpd::WindowIdentifier::from_wayland(&surface).await
-            } else {
-                None
-            }
-        }
-
-        let client_state = self.0.borrow();
-        let active_window = client_state.keyboard_focused_window.as_ref();
-        inner(active_window.map(|aw| aw.surface()))
-    }
-
     pub(crate) fn open_picker(
         &self,
-    ) -> Result<
-        Option<crate::linux::open_pickers::OpenPicker>,
-        crate::linux::open_pickers::PickerIsOpen,
-    > {
+        parent: Option<AnyWindowHandle>,
+    ) -> Result<crate::linux::open_pickers::Picker, crate::linux::open_pickers::PickerIsOpen> {
         let state = self.0.borrow();
-        let window = state.keyboard_focused_window.as_ref();
-        window.map(|window| window.pickers.open()).transpose()
+        let window = match parent {
+            Some(parent) => state
+                .windows
+                .values()
+                .find(|window| window.handle() == parent),
+            None => state.keyboard_focused_window.as_ref(),
+        };
+        let picker = window.map(|window| window.pickers.open()).transpose()?;
+        let surface = window.map(|window| window.surface());
+        let identifier = async move { WindowIdentifier::from_wayland(&surface?).await };
+        Ok((Box::pin(identifier), picker))
     }
 }
 
@@ -4218,18 +4227,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.fast_move_press = None;
                 }
                 if state.mouse_focused_window.is_none() {
-                    if button_state == wl_pointer::ButtonState::Pressed
-                        && let Some(page) = state.page_pointer.clone()
+                    if let Some(page) = &mut state.page_pointer
+                        && page
+                            .starts_grab(button, button_state == wl_pointer::ButtonState::Pressed)
                     {
+                        let page = page.clone();
+                        let target = page.target();
                         let caught = page.window_position().and_then(|position| {
                             let window = get_window(&mut state, &page.views.parent_surface())?;
-                            window
-                                .catches_page_click(position)
+                            (target.is_none() || window.catches_page_click(position))
                                 .then_some((window, position))
                         });
                         let modifiers = state.modifiers;
                         drop(state);
-                        page.views.notify_focused(page.id);
+                        if let Some((id, _, _)) = target {
+                            page.views.notify_focused(id);
+                        }
                         if let Some((window, position)) = caught {
                             window.handle_input(PlatformInput::MouseDown(MouseDownEvent {
                                 button,
@@ -5075,13 +5088,48 @@ mod tests {
         activate_surface(None, "ignored".into(), &surface);
         activate_surface(Some(&activation), "outside".into(), &surface);
         connection.flush().unwrap();
+        assert_eq!(
+            request_bytes(&mut server),
+            activate_request(&activation, b"outside\0", &surface)
+        );
+    }
+
+    #[test]
+    fn the_launch_token_waits_for_the_first_window_that_asks_for_focus() {
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let queue = connection.new_event_queue::<SeatProbe>();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 1, &qh, ());
+        let activation: xdg_activation_v1::XdgActivationV1 = registry.bind(2, 1, &qh, ());
+        let behind = compositor.create_surface(&qh, ());
+        let front = compositor.create_surface(&qh, ());
+        connection.flush().unwrap();
+        requests_sent(&mut server);
+        let mut launch = Some(String::from("started"));
+        activate_launch_surface(&mut launch, false, Some(&activation), &behind);
+        activate_launch_surface(&mut launch, true, Some(&activation), &front);
+        activate_launch_surface(&mut launch, true, Some(&activation), &behind);
+        connection.flush().unwrap();
+        assert_eq!(
+            request_bytes(&mut server),
+            activate_request(&activation, b"started\0", &front)
+        );
+    }
+
+    fn activate_request(
+        activation: &xdg_activation_v1::XdgActivationV1,
+        token: &[u8; 8],
+        surface: &wl_surface::WlSurface,
+    ) -> Vec<u8> {
         let mut expected = Vec::new();
         for word in [activation.id().protocol_id(), (24 << 16) | 2, 8] {
             expected.extend_from_slice(&word.to_ne_bytes());
         }
-        expected.extend_from_slice(b"outside\0");
+        expected.extend_from_slice(token);
         expected.extend_from_slice(&surface.id().protocol_id().to_ne_bytes());
-        assert_eq!(request_bytes(&mut server), expected);
+        expected
     }
 
     fn request_bytes(server: &mut std::os::unix::net::UnixStream) -> Vec<u8> {

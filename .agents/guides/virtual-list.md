@@ -52,6 +52,7 @@ Builder (all optional except `items` and `render`):
 | `virtual_list(key, &ScrollHandle)` | `key` names the list; its measured heights and positions are kept under it. |
 | `.items(iter of VirtualItem)` | `VirtualItem::new(key, height)` for a row, `VirtualItem::header(key, height)` for a section header. Heights are in points; an estimate is fine, the helper measures and corrects. Keys must be unique in the list. |
 | `.items_with(revision, count, Fn(index) -> VirtualItem)` | The fast form for long lists. While `revision` and `count` stay the same, the helper skips building items and reuses its cached layout, so a frame costs only the rows on screen. Bump `revision` whenever any key or height changes (for example the `Arc` pointer of the data the rows come from). |
+| `.sections(Sections)` | For very long lists whose rows all have one height and whose headers all have another, such as History. The helper works out each position from the first row of every section, so a changed list costs only the rows on screen. `first_rows` holds that row for each header, in order. Keys are `row:N` and `header:N`. Nothing is measured: draw each row and header at the height you pass, without `.gap`, and call `.drawn_on(window.scale_factor())` so the list knows how tall they come out on this display. |
 | `.gap(pt)` | Vertical gap between rows. |
 | `.overscan(pt)` | Extra distance rendered above and below the viewport. |
 | `.keep(keys)` | Always render these items even off screen: the selected row, the row being dragged, a row whose geometry another element reads. |

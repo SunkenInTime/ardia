@@ -60,14 +60,14 @@ impl Ancestors {
         plan: Vec<StreamWatch>,
         on_event: impl Fn(notify::Result<Event>) + Send + 'static,
     ) -> (Option<Ancestors>, Vec<StreamWatch>) {
-        let (recursive, quiet): (Vec<_>, Vec<_>) = plan
+        let (primary, quiet): (Vec<_>, Vec<_>) = plan
             .into_iter()
-            .partition(|watch| watch.mode == WatchMode::Recursive);
+            .partition(|watch| watch.mode != WatchMode::Names);
         let (relay, mut rest) = Self::start(&quiet, on_event).unwrap_or_else(|problem| {
             log::warn!("[watch] folder ancestors share the folders' own watcher: {problem}");
             (None, quiet)
         });
-        rest.extend(recursive);
+        rest.extend(primary);
         (relay, rest)
     }
 

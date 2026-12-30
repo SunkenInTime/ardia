@@ -119,6 +119,49 @@ fn tombstone_retention_spans_both_clock_limits() {
 }
 
 #[test]
+fn a_history_move_loses_to_the_next_visit_even_when_its_clock_is_behind() {
+    let key = "h:https://a.example/docs";
+    for (mover, visitor) in [("AAAA", "BBBB"), ("BBBB", "AAAA")] {
+        for counter in [0, 7, 36u64.pow(4) - 1] {
+            let known = crate::format_hlc(100, counter, "origin");
+            let deletion = Clock::with_now(mover, None, || 200)
+                .right_after(&known, 0)
+                .unwrap();
+            let visit = Clock::with_now(visitor, Some(&known), || 99).tick();
+            let records = [
+                SyncRecord {
+                    h: known,
+                    v: json!({"vt": [100]}),
+                    o: ("origin".into(), 1),
+                },
+                SyncRecord {
+                    h: deletion,
+                    v: Value::Null,
+                    o: (mover.into(), 1),
+                },
+                SyncRecord {
+                    h: visit,
+                    v: json!({"vt": [100, 99]}),
+                    o: (visitor.into(), 1),
+                },
+            ];
+            for mut order in 0..3usize.pow(4) {
+                let mut state = ScopeState::default();
+                let mut clock = Clock::with_now("peer", None, || 100);
+                let mut winner = 0;
+                for _ in 0..4 {
+                    let index = order % 3;
+                    order /= 3;
+                    winner = winner.max(index);
+                    merge_remote(&mut state, key, records[index].clone(), &mut clock);
+                    assert_eq!(state.records[key], records[winner]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn logs_converge_across_deletes_resurrections_and_duplicate_delivery() {
     for mask in 0..8 {
         let logs = [("a", 1, 0), ("b", 1, 0), ("a", 2, 1)].map(|(device, seq, counter)| {

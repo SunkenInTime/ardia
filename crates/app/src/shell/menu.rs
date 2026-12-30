@@ -1,3 +1,6 @@
+#[path = "menu/held.rs"]
+mod held;
+
 use crate::dock_draws::LONGEST_WAIT;
 use crate::host_window::{SLIDE_RECHECK, slide_recheck_after};
 use crate::shell::{App, AppCoordinator, MenuCommand, Shell, ShellMode, WakeReceiver, WindowId};
@@ -350,7 +353,10 @@ impl Shell {
             return;
         }
         let shortcuts_changed = self.menus.signature.is_none_or(|(_, old)| old != shortcuts);
-        let mut bar = initial_bar.unwrap_or_else(|| native::menu_bar(&context));
+        let mut bar = initial_bar.unwrap_or_else(|| {
+            context.held_bookmarks = Some(held::bookmark_menus(&context.bookmarks));
+            native::menu_bar(&context)
+        });
         native::retitle(&mut bar, &titles);
         crate::app_commands::native::check_command(&mut bar, "toggleKeepOnTop", on_top);
         native::add_tile_pin_item(&mut bar, tile_pin);
@@ -380,6 +386,7 @@ impl Shell {
         match self.mode {
             ShellMode::Hosted => {
                 if !install(&bar, &dock, shortcuts_changed, coordinator) {
+                    self.menus.greying.forget();
                     return;
                 }
                 self.menus.greying.installed(&bar);
@@ -430,7 +437,7 @@ fn localize_menu_list(menus: &mut [engine::macos::menu::Menu], inside_bookmarks:
                 MenuItem::Submenu(submenu) => {
                     localize_menu_list(std::slice::from_mut(submenu), children_are_bookmarks);
                 }
-                MenuItem::Separator => {}
+                MenuItem::Held(_) | MenuItem::Separator => {}
             }
         }
     }

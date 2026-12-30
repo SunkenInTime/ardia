@@ -36,7 +36,7 @@ use isolation::isolate_uncompiled;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use saves::use_user_filters;
 use saves::{remove_marker, save_marker, save_rejected, save_settings};
-pub use saves::{unfinished_saves, user_filters_text};
+pub use saves::{unfinished_saves, user_filters_text, user_filters_text_if};
 use submission::Gather;
 
 type Job = Box<dyn FnOnce() + Send>;

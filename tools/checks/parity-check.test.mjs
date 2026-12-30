@@ -61,6 +61,33 @@ test("a phone can't share a command whose core action it only matches on and nev
   assert.deepEqual(uncalledActionErrors({ cleanUpTabs: { ...commands.cleanUpTabs, iphone: "tracked:#1", android: "tracked:#1" } }, matched), []);
 });
 
+test("iPhone parity ignores examples in Swift comments and strings", () => {
+  const commands = { cleanUpTabs: { iphone: "shared", mobileAction: "RunAutoArchive" } };
+  const call = "run(.runAutoArchive(interval: day))";
+  for (const iphone of [
+    "// runtime.applyMobile(.runAutoArchive(interval: day), nowMs: now)",
+    "/* example /* old */ apply(.runAutoArchive(interval: day)) */",
+    'let example = "run(.runAutoArchive(interval: day))"',
+    'let example = #"use "apply(.runAutoArchive(interval: day))" here"#',
+    'let example = """\n"applyMobile(.runAutoArchive(interval: day))"\n"""',
+    'let example = "Example \\(format(")")) run(.runAutoArchive(interval: day))"',
+    'let example = "try \\"run(.runAutoArchive(interval: day))\\""',
+    'run("value".runAutoArchive(interval: day))',
+  ]) {
+    assert.deepEqual(uncalledActionErrors(commands, { iphone }), [
+      'Command "cleanUpTabs" is shared on iphone, but no iphone code calls RunAutoArchive',
+    ], iphone);
+    assert.deepEqual(uncalledActionErrors(commands, { iphone: iphone + "\n" + call }), [], iphone);
+  }
+  for (const iphone of [
+    "runtime.applyMobile(\n  /* cleanup */ .runAutoArchive(interval: day), nowMs: now)",
+    'let result = "Did run? \\(run(.runAutoArchive(interval: day)))"',
+    'let result = #"Did run? \\#(apply(.runAutoArchive(interval: day)))"#',
+  ]) {
+    assert.deepEqual(uncalledActionErrors(commands, { iphone }), [], iphone);
+  }
+});
+
 test("Android parity finds wrapped and nested actions inside apply", () => {
   const commands = { cleanUpTabs: { android: "shared", mobileAction: "RunAutoArchive" } };
   for (const android of [

@@ -309,6 +309,13 @@ pub struct WgpuRenderer {
 }
 
 impl WgpuRenderer {
+    pub fn trim_memory(&mut self, visibility: gpui::WindowVisibility) {
+        let prepared = self.prepared.is_some();
+        if let Some(core) = self.core_mut() {
+            core.trim_depth(visibility, prepared);
+        }
+    }
+
     fn core(&self) -> Option<&WgpuRendererCore> {
         match &self.state {
             RendererState::Ready { core, .. } | RendererState::Unconfigured { core } => Some(core),
@@ -1491,6 +1498,13 @@ impl WgpuRendererCore {
         &mut self.resources
     }
 
+    fn trim_depth(&mut self, visibility: gpui::WindowVisibility, prepared: bool) {
+        if !visibility.is_visible() && !prepared {
+            self.fast_frame.depth = Default::default();
+            self.depth_texture = None;
+        }
+    }
+
     pub(crate) fn render_frame(
         &mut self,
         scene: &Scene,
@@ -2487,6 +2501,22 @@ pub struct WgpuHeadlessRenderer {
     any(test, feature = "bench-support", feature = "test-support")
 ))]
 impl WgpuHeadlessRenderer {
+    #[cfg(feature = "test-support")]
+    pub fn trim_depth_for_test(
+        &mut self,
+        visibility: gpui::WindowVisibility,
+        prepared: bool,
+    ) -> bool {
+        self.core.trim_depth(visibility, prepared);
+        self.render_target.as_ref().is_some_and(|target| {
+            self.core
+                .fast_frame
+                .depth
+                .view(target.texture.width(), target.texture.height())
+                .is_some()
+        })
+    }
+
     pub fn set_native_view_holes(&mut self, holes: Option<NativeViewHoles>) {
         self.core.fast_frame.native_view_holes = holes;
     }

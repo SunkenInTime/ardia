@@ -27,6 +27,7 @@ use crate::linux::{HostLoop, NativeViewFrame, NativeViewNotice, WaylandClientSta
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
 type KeyboardReleased = Box<dyn Fn()>;
 type PageCommitted = Box<dyn Fn()>;
+type PageHitTest = Box<dyn Fn(gpui::Point<gpui::Pixels>) -> bool>;
 type PointerLockChanged = Box<dyn Fn(bool)>;
 
 thread_local! {
@@ -158,12 +159,80 @@ pub(crate) struct PagePointer {
     pub(crate) views: Rc<WaylandNativeViews>,
     pub(crate) id: NativeViewId,
     local: gpui::Point<gpui::Pixels>,
+    buttons: u8,
+}
+
+pub fn wayland_pointer_target(surface: u64, x: f32, y: f32) -> Option<(u64, f32, f32)> {
+    let (views, id) = owner_of(surface as usize)?;
+    let pointer = PagePointer {
+        views,
+        id,
+        local: point(gpui::px(x), gpui::px(y)),
+        buttons: 0,
+    };
+    let (_, key, local) = pointer.target()?;
+    Some((key, local.x.into(), local.y.into()))
 }
 
 impl PagePointer {
+    pub(crate) fn target(&self) -> Option<(NativeViewId, u64, gpui::Point<gpui::Pixels>)> {
+        let position = self.window_position()?;
+        let views = self.views.views.try_borrow().ok()?;
+        let target = |view: &AttachedView| {
+            let local = if view.id == self.id {
+                self.local
+            } else {
+                position - view.placement?.visible.origin.map(|v| gpui::px(v as f32))
+            };
+            Some((view.id, view.key as u64, local))
+        };
+        if let Some(locked) = self.views.pointer_locked.get() {
+            return target(views.iter().find(|view| view.id == locked)?);
+        }
+        if !self.views.page_hit_test.borrow().as_ref()?(position) {
+            return None;
+        }
+        let pixel = point(
+            f32::from(position.x).floor() as i32,
+            f32::from(position.y).floor() as i32,
+        );
+        let stack = self.views.stacked.try_borrow().ok()?;
+        stack.iter().rev().find_map(|id| {
+            let view = views.iter().find(|view| view.id == *id)?;
+            let visible = view.placement?.visible;
+            if !visible.contains(&pixel) {
+                return None;
+            }
+            target(view)
+        })
+    }
+
     pub(crate) fn entered(surface: &ObjectId, local: gpui::Point<gpui::Pixels>) -> Option<Self> {
         let (views, id) = native_view_of_surface(surface)?;
-        Some(Self { views, id, local })
+        Some(Self {
+            views,
+            id,
+            local,
+            buttons: 0,
+        })
+    }
+
+    pub(crate) fn starts_grab(&mut self, button: gpui::MouseButton, pressed: bool) -> bool {
+        use gpui::{MouseButton::*, NavigationDirection::*};
+        let mask = match button {
+            Left => 1,
+            Middle => 2,
+            Right => 4,
+            Navigate(Back) => 8,
+            Navigate(Forward) => 16,
+        };
+        let first = pressed && self.buttons == 0;
+        if pressed {
+            self.buttons |= mask;
+        } else {
+            self.buttons &= !mask;
+        }
+        first
     }
 
     pub(crate) fn moved(&mut self, local: gpui::Point<gpui::Pixels>) {
@@ -649,6 +718,7 @@ pub(crate) struct WaylandNativeViews {
     input_stop: RefCell<Option<InputStop>>,
     views: RefCell<Vec<AttachedView>>,
     stacked: RefCell<Vec<NativeViewId>>,
+    page_hit_test: RefCell<Option<PageHitTest>>,
     pointer_locked: Cell<Option<NativeViewId>>,
     pointer_lock_changed: RefCell<Option<PointerLockChanged>>,
     focused: Cell<Option<NativeViewId>>,
@@ -698,6 +768,7 @@ impl WaylandNativeViews {
             input_stop: RefCell::default(),
             views: RefCell::default(),
             stacked: RefCell::default(),
+            page_hit_test: RefCell::default(),
             pointer_locked: Cell::new(None),
             pointer_lock_changed: RefCell::new(None),
             focused: Cell::new(None),
@@ -784,6 +855,10 @@ impl WaylandNativeViews {
 
     pub(crate) fn set_page_committed(&self, committed: PageCommitted) {
         *self.page_committed.borrow_mut() = Some(committed);
+    }
+
+    pub(super) fn set_page_hit_test(&self, test: PageHitTest) {
+        *self.page_hit_test.borrow_mut() = Some(test);
     }
 
     pub(crate) fn set_pointer_lock_changed(&self, changed: PointerLockChanged) {
@@ -3528,6 +3603,107 @@ mod tests {
     }
 
     #[test]
+    fn stationary_pointer_tracks_the_top_page_at_its_visible_origin() {
+        use gpui::{NativeViewInputStep::*, px, size};
+        let window = RecordedWindow::with_pages(3);
+        let area = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(900.)));
+        let steps = Rc::new(RefCell::new(vec![ToView(area)]));
+        window.views.set_page_hit_test(Box::new({
+            let steps = steps.clone();
+            move |at| super::super::window::input_goes_to_page(Some(&steps.borrow()), at)
+        }));
+        let keys: Vec<_> = window
+            .views
+            .views
+            .borrow()
+            .iter()
+            .map(|v| v.key as u64)
+            .collect();
+        let [source, peek, popup] = [0, 1, 2].map(|i| window.pages[i].0);
+        let layer = |id, visible| (id, page(rect(0, 0, 1200, 900), visible), Hsla::default());
+        let back = layer(source, rect(40, 20, 1100, 850));
+        let card = layer(peek, rect(120, 80, 800, 600));
+        let menu = layer(popup, rect(750, 440, 100, 80));
+        let hit = || wayland_pointer_target(keys[0], 770.25, 451.5);
+        for stack in [
+            vec![back],
+            vec![back, card],
+            vec![back, card, menu],
+            vec![back, menu, card],
+            vec![back, card],
+            vec![back],
+        ] {
+            let top = stack.last().unwrap().0;
+            window.views.place_pages(stack);
+            let expected = if top == peek {
+                (keys[1], 690.25, 391.5)
+            } else if top == popup {
+                (keys[2], 60.25, 31.5)
+            } else {
+                (keys[0], 770.25, 451.5)
+            };
+            assert_eq!(hit(), Some(expected));
+            steps.borrow_mut().push(ToWindow(area));
+            assert_eq!(hit(), None);
+            steps.borrow_mut().pop();
+        }
+        window.views.place_pages(vec![back, card]);
+        for x in [119.75, 120., 919.75, 920.] {
+            for y in [79.75, 80., 679.75, 680.] {
+                let target = wayland_pointer_target(keys[0], x - 40., y - 20.).unwrap();
+                assert_eq!(
+                    target.0 == keys[1],
+                    (120.0..920.).contains(&x) && (80.0..680.).contains(&y)
+                );
+            }
+        }
+        steps.borrow_mut().push(ScrollThrough(area));
+        assert_eq!(hit(), Some((keys[1], 690.25, 391.5)));
+        steps.borrow_mut().push(ToWindow(area));
+        for (locked, expected) in [
+            (source, (keys[0], 770.25, 451.5)),
+            (peek, (keys[1], 690.25, 391.5)),
+        ] {
+            window.views.set_pointer_locked(locked, true);
+            assert_eq!(hit(), Some(expected));
+            window.views.set_pointer_locked(locked, false);
+            assert_eq!(hit(), None);
+        }
+        steps.borrow_mut().pop();
+        window.views.detach(peek);
+        assert_eq!(hit(), Some((keys[0], 770.25, 451.5)));
+        window.views.place_pages(vec![]);
+        assert_eq!(hit(), None);
+    }
+
+    #[test]
+    fn stationary_pointer_only_changes_focus_on_the_first_button() {
+        let window = RecordedWindow::with_pages(1);
+        let surface = window.views.views.borrow()[0].surface.id();
+        let buttons = gpui::MouseButton::all();
+        for held in 0..1 << buttons.len() {
+            for (index, button) in buttons.iter().enumerate() {
+                for pressed in [true, false] {
+                    let mut pointer = PagePointer::entered(&surface, Default::default()).unwrap();
+                    for (i, held_button) in buttons.iter().enumerate() {
+                        if held & (1 << i) != 0 {
+                            pointer.starts_grab(*held_button, true);
+                        }
+                    }
+                    pointer.moved(point(gpui::px(500.), gpui::px(500.)));
+                    assert_eq!(pointer.starts_grab(*button, pressed), pressed && held == 0);
+                    let free = !pressed && held & !(1 << index) == 0;
+                    assert_eq!(pointer.starts_grab(*button, true), free);
+                    for other in &buttons {
+                        assert!(!pointer.starts_grab(*other, false));
+                    }
+                    assert!(pointer.starts_grab(*button, true));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_pointer_over_a_page_keeps_its_latest_place_in_the_window() {
         let window = RecordedWindow::with_pages(2);
         let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
@@ -3984,7 +4160,7 @@ mod tests {
             let steps = cx
                 .update(|cx| {
                     cx.update_window(window.into(), |_, window, cx| {
-                        window.draw(cx).clear(cx);
+                        window.draw(cx);
                         window.native_view_input_steps_for_test()
                     })
                 })
@@ -4393,8 +4569,8 @@ mod hole_tests {
         let mut renderer = WgpuHeadlessRenderer::new().expect("the hole test needs WGPU");
         window
             .update(cx, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
+                window.draw(cx);
                 let scene = window.painted_scene();
                 let scale = window.scale_factor();
                 renderer.set_native_view_holes(holes.then(|| NativeViewHoles {
@@ -4547,8 +4723,8 @@ mod hole_tests {
             });
             window
                 .update(cx, |_, window, cx| {
-                    window.draw(cx).clear(cx);
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
+                    window.draw(cx);
                     let case = format!(
                         "rounds_hole {rounds_hole}, scroll-through catcher {scroll_through_catcher}"
                     );

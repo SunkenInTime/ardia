@@ -189,7 +189,7 @@ fn gpu_written_textures_are_owned_clipped_and_context_local(cx: &mut gpui::TestA
         .unwrap();
     window
         .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let side = DevicePixels((64. * scale) as i32);
             let image = renderer
@@ -228,7 +228,7 @@ fn gpu_written_textures_are_owned_clipped_and_context_local(cx: &mut gpui::TestA
         .unwrap();
     window
         .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let image = draw_other(
                 &other,
@@ -310,7 +310,7 @@ fn uploaded_textures_update_subregions_and_stay_context_local(cx: &mut gpui::Tes
         let mut primary_epoch = headless_ctx.errors().current_generation();
         let mut other_epoch = other.errors().current_generation();
 
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let side = DevicePixels((64. * scale) as i32);
         let image = renderer
@@ -345,7 +345,7 @@ fn uploaded_textures_update_subregions_and_stay_context_local(cx: &mut gpui::Tes
             )
             .expect("update interior patch");
 
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let updated = renderer
             .render_scene_to_image(window.painted_scene(), size(side, side))
             .unwrap();
@@ -422,7 +422,7 @@ fn uploaded_textures_preserve_paused_and_partial_post_recovery_pixels(
         window
             .update_dynamic_texture(texture, full, &blue, stride)
             .unwrap();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let before = draw_other(
             &old,
@@ -486,7 +486,7 @@ fn uploaded_textures_preserve_paused_and_partial_post_recovery_pixels(
         })
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let side = DevicePixels((64. * scale) as i32);
         let partial = renderer
@@ -498,7 +498,7 @@ fn uploaded_textures_preserve_paused_and_partial_post_recovery_pixels(
         window
             .update_dynamic_texture(texture, full, &blue, stride)
             .unwrap();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let resumed = renderer
             .render_scene_to_image(window.painted_scene(), size(side, side))
             .unwrap();

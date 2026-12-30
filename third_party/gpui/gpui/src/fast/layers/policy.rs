@@ -1010,7 +1010,7 @@ mod tests {
     fn a_uniform_list_inside_an_effect_keeps_its_layer_bookkeeping(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let id = GlobalElementId::new(&[]);
             let bounds = crate::Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
             let layer = layer_mut(window, &id);
@@ -1052,7 +1052,7 @@ mod tests {
     fn an_undone_splice_restores_what_a_uniform_list_scrolls_directly_by(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let id = GlobalElementId::new(&[]);
             let layer = layer_mut(window, &id);
             layer.rows.uniform = Some((px(20.), 50));

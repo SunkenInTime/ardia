@@ -115,13 +115,18 @@ pub fn live_shift_layer() -> ShiftLayer {
         layer
             .borrow_mut()
             .get_or_insert_with(|| {
-                global_hotkey::main_keys_shift_layer(
-                    &live_layout(),
-                    &translated_layout(SHIFT_KEY_STATE),
-                )
+                if cfg!(test) {
+                    ShiftLayer::us()
+                } else {
+                    host_shift_layer()
+                }
             })
             .clone()
     })
+}
+
+fn host_shift_layer() -> ShiftLayer {
+    global_hotkey::main_keys_shift_layer(&live_layout(), &translated_layout(SHIFT_KEY_STATE))
 }
 
 fn live_layout() -> Vec<Option<String>> {
@@ -129,6 +134,8 @@ fn live_layout() -> Vec<Option<String>> {
 }
 
 fn translated_layout(modifier_state: u32) -> Vec<Option<String>> {
+    #[cfg(test)]
+    tests::READ_HOST_LAYOUT.set(true);
     let (action, options) = if modifier_state == 0 {
         (KEY_ACTION_DISPLAY, 0)
     } else {
@@ -437,13 +444,15 @@ pub(crate) fn input_source_changed(coordinator: &AppCoordinator) {
 mod tests {
     use super::{
         Carbon, HOT_KEY, HotKey, HotKeys, Registry, WantedKeys, heard, hold_shift_layer,
-        live_layout, live_shift_layer, refresh, reset_input_source, shift_layer_epoch, start,
+        host_shift_layer, live_layout, live_shift_layer, refresh, reset_input_source,
+        shift_layer_epoch, start,
     };
     use crate::global_hotkey::{LAYOUT_KEY_CODES, LayoutCodes, key_code};
-    use state::shortcuts::Key;
+    use state::shortcuts::{Key, ShiftLayer};
     use std::cell::Cell;
 
     thread_local! {
+        pub(super) static READ_HOST_LAYOUT: Cell<bool> = const { Cell::new(false) };
         pub(super) static MACOS_SAYS_ACTIVE: Cell<bool> = const { Cell::new(false) };
     }
 
@@ -487,7 +496,9 @@ mod tests {
                 ),
             from_sync: false,
         });
-        let layout = live_layout();
+        let mut layout = vec![None; usize::from(LAYOUT_KEY_CODES)];
+        layout[0x01] = Some("s".to_owned());
+        layout[0x2D] = Some("n".to_owned());
         let state = app.store().snapshot();
         let while_away = HotKeys::wanted(&state, false, &mut LayoutCodes::new(|| layout.clone()));
         assert!(while_away.little.is_some() && while_away.search.is_some());
@@ -579,17 +590,19 @@ mod tests {
 
     #[test]
     fn input_source_change_drops_the_cached_shift_layer_and_bumps_the_epoch() {
-        let held = state::shortcuts::ShiftLayer::from_keys([('1', '"')]);
+        let held = ShiftLayer::from_keys([('1', '"')]);
         hold_shift_layer(held.clone());
         assert_eq!(live_shift_layer(), held);
         let epoch = shift_layer_epoch();
         reset_input_source(None);
         assert_eq!(shift_layer_epoch(), epoch.wrapping_add(1));
-        assert_ne!(
-            live_shift_layer(),
-            held,
-            "a layout change must re-read the keyboard instead of serving the cached layer"
-        );
+        assert_eq!(live_shift_layer(), ShiftLayer::us());
+    }
+
+    #[test]
+    fn tests_see_a_us_shift_layer_whatever_the_macs_keyboard() {
+        assert_eq!(live_shift_layer(), ShiftLayer::us());
+        assert!(!READ_HOST_LAYOUT.get());
     }
 
     #[test]
@@ -612,13 +625,14 @@ mod tests {
             Some("+"),
             "a US Mac's keypad types +"
         );
-        assert_eq!(live_shift_layer().base_of('+'), Some('='));
-        assert_eq!(live_shift_layer().base_of('{'), Some('['));
+        let layer = host_shift_layer();
+        assert_eq!(layer.base_of('+'), Some('='));
+        assert_eq!(layer.base_of('{'), Some('['));
     }
 
     #[test]
     fn the_macs_own_layout_knows_which_symbols_need_shift() {
-        let layer = live_shift_layer();
+        let layer = host_shift_layer();
         let shifted: Vec<(char, char)> = live_layout()
             .iter()
             .flatten()
