@@ -679,6 +679,19 @@
       ]
     },
     {
+      "id": "engine-op:writeClipboardImage",
+      "source": "page",
+      "guard": "Visible hosted Wayland captures send only image/png with at most 16 MiB of PNG, 32 Mi pixels and 16 MiB of optional text. The host checks the encoded size before Base64 decoding, bounds the decoded bytes and dimensions before PNG decoding, then writes the bitmap and any text together only after successful decoding. Hidden captures stay private. Only a positive host reply confirms the copy.",
+      "detected": false,
+      "checks": [
+        "crates/app-host/src/clipboard_image.rs#fn clipboard_image_args",
+        "crates/app-host/src/host_loop.rs#fn invalid_or_oversized_clipboard_images_never_reach_the_host",
+        "crates/app-host/src/host_loop.rs#fn clipboard_replies_complete_only_the_matching_write_once",
+        "engine/desktop/src/ardia/desktop/ac_desktop_clipboard.cc#void WriteDesktopClipboardImage",
+        "engine/linux/tests/test_app_host.py#def test_wayland_copies_one_png_and_its_text_in_one_posted_write"
+      ]
+    },
+    {
       "id": "engine-op:readClipboardText",
       "source": "other-app",
       "guard": "On Linux a GPUI text field's Paste and Paste and Match Style, the address bar menu's paste check and a plugin's clipboard read take the copy-and-paste clipboard (another app's selection, a page's copy or the app's own) through engine.op readClipboardText, which answers only ui::Clipboard's plain text; a field's text goes through the same insert_pasted path as any paste (newline folding where the field asks for it), the menu only classifies it with classify_paste, a plugin gets it as a string, it is never parsed or run, an empty answer is final, and only an engine that cannot answer falls back to GPUI's own clipboard; a hidden instance asks only an engine that lists ArdiaShell.privateClipboard (chromium-linux-background-clipboard.patch), so no other app's text reaches it",
@@ -2186,6 +2199,18 @@
         "third_party/gpui/gpui_linux/src/linux/x11/client.rs#fn xdnd_take_data",
         "third_party/gpui/gpui_linux/src/linux/wayland/client.rs#every_order_of_a_wayland_drag_submits_a_drop_once_and_never_one_that_left",
         "third_party/gpui/gpui_linux/src/linux/platform.rs#a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles"
+      ],
+      "detected": false
+    },
+    {
+      "id": "other-app-input-method:linux-x11",
+      "source": "other-app",
+      "guard": "Text an X11 input method sends over XIM: XimConnection rewrites only a GetProperty reply that holds an XIM_COMMIT with text or an XIM_PREEDIT_DRAW, and only the text in it. Every length in the message is checked against the bytes that came, so a message that is cut short, doesn't parse, or would outgrow its 16-bit text length is passed on unchanged. The text only gets escape sequences that name the character set it already had, and is never run or opened: it goes to the focused field like typed text",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#fn rewrite_reply",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#only_the_text_of_a_message_changes",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#a_rewritten_reply_parses",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#every_order_of_character_sets_keeps_its_text"
       ],
       "detected": false
     },

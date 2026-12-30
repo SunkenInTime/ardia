@@ -377,6 +377,63 @@ pub struct WaylandPopupSurfaceState {
     next_reposition_token: Cell<u32>,
 }
 
+fn changed_size_and_scale(
+    current: (Size<Pixels>, f32),
+    size: Option<Size<Pixels>>,
+    scale: Option<f32>,
+) -> Option<(Size<Pixels>, f32)> {
+    let size = size
+        .unwrap_or(current.0)
+        .map(|dimension| px(f32::from(dimension).max(1.0)));
+    let next = (size, scale.unwrap_or(current.1));
+    (next != current).then_some(next)
+}
+
+#[cfg(test)]
+mod size_and_scale_tests {
+    use super::{changed_size_and_scale, px, size};
+
+    #[test]
+    fn a_window_is_never_smaller_than_one_pixel() {
+        let current = (size(px(800.), px(600.)), 1.);
+        for (asked, applied) in [
+            ((0., 0.), (1., 1.)),
+            ((-4., 32.), (1., 32.)),
+            ((32., 0.5), (32., 1.)),
+            ((480., 320.), (480., 320.)),
+        ] {
+            let asked = size(px(asked.0), px(asked.1));
+            let applied = size(px(applied.0), px(applied.1));
+            assert_eq!(
+                changed_size_and_scale(current, Some(asked), None),
+                Some((applied, 1.))
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_created_empty_and_then_only_rescaled_gets_one_pixel() {
+        let bar = (size(px(0.), px(32.)), 1.);
+        assert_eq!(
+            changed_size_and_scale(bar, None, Some(1.5)),
+            Some((size(px(1.), px(32.)), 1.5))
+        );
+    }
+
+    #[test]
+    fn a_window_that_keeps_its_size_and_scale_is_not_resized() {
+        let current = (size(px(800.), px(600.)), 2.);
+        assert_eq!(changed_size_and_scale(current, None, None), None);
+        assert_eq!(
+            changed_size_and_scale(current, Some(current.0), Some(2.)),
+            None
+        );
+        let smallest = (size(px(1.), px(1.)), 1.);
+        let nothing = size(px(0.), px(0.));
+        assert_eq!(changed_size_and_scale(smallest, Some(nothing), None), None);
+    }
+}
+
 fn build_popup_positioner(
     globals: &Globals,
     options: &PopupOptions,
@@ -2407,18 +2464,13 @@ impl WaylandWindowStatePtr {
     pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {
         let (size, scale) = {
             let mut state = self.state.borrow_mut();
-            if size.is_none_or(|size| size == state.bounds.size)
-                && scale.is_none_or(|scale| scale == state.scale)
-            {
+            let current = (state.bounds.size, state.scale);
+            let Some((size, scale)) = changed_size_and_scale(current, size, scale) else {
                 return;
-            }
+            };
             self.native_views.stage_parent_geometry();
-            if let Some(size) = size {
-                state.bounds.size = size;
-            }
-            if let Some(scale) = scale {
-                state.scale = scale;
-            }
+            state.bounds.size = size;
+            state.scale = scale;
             let device_bounds = state.bounds.to_device_pixels(state.scale);
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(device_bounds.size);

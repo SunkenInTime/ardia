@@ -1,74 +1,67 @@
-static inline float3 haloHash33(float3 p) {
-    float3 p3 = fract(p * float3(0.1031f, 0.11369f, 0.13787f));
-    p3 += dot(p3, p3.yxz + 19.19f);
-    return -1.0f + 2.0f * fract((p3.xxy + p3.yzz) * p3.zyx);
+float perimeterPhase(float2 axis, int edge) {
+    float2 local = (edge & 1) ? axis.yx : axis;
+    if (edge & 2) local.y = -local.y;
+    return atan2(abs(local.x), local.y) / M_PI_F;
 }
 
-static float haloNoise(float3 p) {
-    const float F3 = 0.333333343f, G3 = 0.166666672f;
-    float3 s = floor(p + (p.x + p.y + p.z) * F3);
-    float3 x = p - s + (s.x + s.y + s.z) * G3;
-    float3 e = select(float3(0.0f), float3(1.0f), x - x.yzx >= 0.0f);
-    float3 i1 = e * (1.0f - e.zxy);
-    float3 i2 = 1.0f - e.zxy * (1.0f - e);
-    float3 x1 = x - i1 + G3;
-    float3 x2 = x - i2 + 2.0f * G3;
-    float3 x3 = x - 0.5f;
-    float4 w = max(0.6f - float4(dot(x, x), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0f);
-    w = pow(w, float4(4.0f));
-    float4 d = float4(dot(x, haloHash33(s)), dot(x1, haloHash33(s + i1)),
-                      dot(x2, haloHash33(s + i2)), dot(x3, haloHash33(s + 1.0f)));
-    return dot(float4(31.316f), d * w);
+float cornerLight(float3 cell, float3 delta) {
+    float support = max(0.6f - dot(delta, delta), 0.0f);
+    float square = support * support;
+    float3 seed = fract(cell * float3(0.1031f, 0.11369f, 0.13787f));
+    float3 key = seed + dot(seed, 19.19f + seed.yxz);
+    float3 products = float3((key.x + key.y) * key.z,
+                             (key.x + key.z) * key.y,
+                             (key.y + key.z) * key.x);
+    float3 gradient = 2.0f * fract(products) - 1.0f;
+    return dot(gradient, delta) * square * square;
 }
 
-fragment float4 haloFragment(FullscreenOut in                 [[stage_in]],
-                             constant float2 &resolution      [[buffer(0)]],
-                             constant int    &direction       [[buffer(1)]],
-                             constant float4 *colors          [[buffer(2)]],
-                             constant bool   &isDark          [[buffer(3)]],
-                             constant float  &time            [[buffer(4)]],
-                             constant float  &speed           [[buffer(5)]],
-                             constant float  &delay           [[buffer(6)]],
-                             constant float  &fadeOutStart    [[buffer(7)]],
-                             constant float  &fadeOutDuration [[buffer(8)]],
-                             constant float  &inset           [[buffer(9)]],
-                             constant float  &cornerRadius    [[buffer(10)]])
-{
-    float aspect = resolution.x / resolution.y;
-    float2 p = (in.uv - 0.5f) * 2.0f;
-    p.x *= aspect;
-    float inset2 = inset * 2.0f;
-    float hx = 1.0f - inset2 / resolution.x;
-    float hy = 1.0f - inset2 / resolution.y;
-    float2 halfSize = aspect > 1.0f ? float2(hx * aspect, hy) : float2(hx, hy / aspect);
-    float r = cornerRadius / min(resolution.x - inset2, resolution.y - inset2);
-    float dist = abs(length(max(abs(p) - halfSize + r, 0.0f)) - r);
+float ripple(float3 samplePoint) {
+    float3 cell = floor(samplePoint + dot(samplePoint, float3(1.0f / 3.0f)));
+    float3 local = samplePoint - cell + dot(cell, float3(1.0f / 6.0f));
+    float3 wins = step(local.yzx, local);
+    float3 rank = wins + (1.0f - wins.zxy);
+    float3 first = step(float3(2.0f), rank);
+    float3 pair = step(float3(1.0f), rank);
+    float sum = cornerLight(cell, local) + cornerLight(cell + 1.0f, local - 0.5f);
+    sum += cornerLight(cell + first, local - first + 1.0f / 6.0f);
+    sum += cornerLight(cell + pair, local - pair + 1.0f / 3.0f);
+    return 0.5f + 31.316f * sum;
+}
 
-    float t = speed * 0.8f * time - delay;
-    float sweep = (t == 1.0f) ? 1.25f : (1.0f - pow(2.0f, -10.0f * t)) * 1.25f;
-    float2 n = p / halfSize;
-    float angle = atan2(n.y, n.x);
-    if (angle < 0.0f) angle += 6.28318548f;
-    float offset = direction == 1 ? 1.57079637f : direction == 2 ? 3.14159274f : direction == 3 ? 4.71238899f : 0.0f;
-    float around = fmod(1.25f - fmod(offset + angle, 6.28318548f) * 0.159154937f, 1.0f);
-    if (around > 0.5f) around = 1.0f - around;
-    around *= 2.0f;
-    float arc = smoothstep(0.0f, 1.0f, clamp((abs(around - sweep) - 0.22f) * -4.54545450f, 0.0f, 1.0f));
+fragment float4 haloFragment(
+    LightPoint point [[stage_in]],
+    constant float2 &size [[buffer(0)]],
+    constant int &edge [[buffer(1)]],
+    constant float4 *inks [[buffer(2)]],
+    constant uchar &night [[buffer(3)]],
+    constant float &seconds [[buffer(4)]],
+    constant float &rate [[buffer(5)]],
+    constant float &delay [[buffer(6)]],
+    constant float &release [[buffer(7)]],
+    constant float &decay [[buffer(8)]],
+    constant float &padding [[buffer(9)]],
+    constant float &rounding [[buffer(10)]]) {
+    float clock = 0.8f * rate * seconds - delay;
+    float sweep = 1.25f * (1.0f - exp2(-10.0f * clock));
+    float2 halfBar = 0.5f * size - padding;
+    if (sweep <= -0.22f || sweep >= 1.22f || any(halfBar <= 0.0f)) return 0.0f;
 
-    float line = smoothstep(0.0f, 1.0f, clamp((dist - 0.025f) * -40.0f, 0.0f, 1.0f)) * arc * (isDark ? 0.4f : 1.0f);
+    float2 offset = (point.uv - 0.5f) * size;
+    float unit = size.y * 0.5f;
+    float radius = min(rounding * unit / (2.0f * min(halfBar.x, halfBar.y)), min(halfBar.x, halfBar.y));
+    float2 corner = abs(offset) - halfBar + radius;
+    float distance = abs(length(max(corner, 0.0f)) - radius);
+    if (distance >= padding || all(offset == 0.0f)) return 0.0f;
 
-    float nz = haloNoise(float3(p * 0.5f, time)) + 0.5f;
-    float glowWidth = mix(0.1f, 0.2f, nz);
-    float shrink = (1.0f - t) * 0.95f;
-    float g1 = shrink == 0.0f ? 0.0f : clamp((dist - shrink) / -shrink, 0.0f, 1.0f);
-    float g2 = clamp((dist - glowWidth) / -glowWidth, 0.0f, 1.0f);
-    float g = g1 * g2;
-    float glow = g * g * (isDark ? 0.1f : 0.12f) * arc * (3.0f - 2.0f * g1) * (3.0f - 2.0f * g2);
-
-    float alpha = mix(colors[0].a, colors[1].a, nz) * clamp(glow + line, 0.0f, 1.0f);
-    if (t > fadeOutStart) {
-        alpha *= 1.0f - clamp((t - fadeOutStart) / fadeOutDuration, 0.0f, 1.0f);
-    }
-    float3 rgb = clamp(mix(colors[0].rgb, colors[1].rgb, nz) + line, 0.0f, 1.0f);
-    return float4(rgb * alpha, alpha);
+    float arc = feather(abs(perimeterPhase(offset / halfBar, edge) - sweep), 0.22f);
+    if (arc == 0.0f) return 0.0f;
+    float shimmer = ripple(float3(offset / size.y, seconds));
+    float4 tint = mix(inks[0], inks[1], shimmer);
+    float rim = arc * feather(distance, unit * 0.025f) * (night ? 0.4f : 1.0f);
+    float aura = feather(distance, unit * (0.1f + 0.1f * shimmer))
+               * feather(distance, unit * 0.95f * (1.0f - clock));
+    float opacity = rim + (night ? 0.1f : 0.12f) * arc * aura;
+    float life = saturate((release + decay - clock) / max(decay, 1e-6f));
+    return lightPixel(tint.rgb + rim, tint.a * life * saturate(opacity) * feather(distance - 0.9f * padding, 0.1f * padding));
 }

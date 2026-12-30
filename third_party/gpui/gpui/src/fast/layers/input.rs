@@ -120,17 +120,22 @@ impl LayerInput {
 /// refresh) prevents, and its content is not about to see input. It is
 /// painted again otherwise, which the policy does not take for a change of
 /// the content.
-pub(crate) fn decide(window: &mut Window, id: &GlobalElementId, decision: Decision) -> Decision {
-    let frame = window.fast_layers.frame;
-    let owner = window.retained_state.subtree_stack.last();
-    let Some(layer) = window.fast_layers.layers.get_mut(id) else {
-        return decision;
-    };
+#[inline]
+pub(crate) fn decide_layer(
+    layer: &mut Layer,
+    frame: u64,
+    owner: Option<&GlobalElementId>,
+    decision: Decision,
+    save_undo: bool,
+) -> (Decision, Option<Option<GlobalElementId>>) {
     let has_record = layer.record.is_some();
     let input = &mut layer.input;
-    if input.owner.as_ref() != owner {
-        input.owner = owner.cloned();
-    }
+    let prev_owner = if input.owner.as_ref() != owner {
+        let old = std::mem::replace(&mut input.owner, owner.cloned());
+        save_undo.then_some(old)
+    } else {
+        None
+    };
     let rebuild = std::mem::take(&mut input.rebuild);
     let decision = if decision == Decision::Composite
         && (rebuild
@@ -148,7 +153,7 @@ pub(crate) fn decide(window: &mut Window, id: &GlobalElementId, decision: Decisi
         // straight into the frame.
         input.stale = Point::default();
     }
-    decision
+    (decision, prev_owner)
 }
 
 /// Brings the content of every layer that `event` could reach up to date

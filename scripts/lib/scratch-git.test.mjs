@@ -133,3 +133,61 @@ test("every Python test that writes to a git repository in a scratch folder uses
   const unusual = files.filter((file) => pythonWithoutTheHelper(readFileSync(join(repo, file), "utf8")));
   assert.deepEqual(unusual, Object.keys(NO_UPKEEP).sort(), "import scripts/lib/scratch_git.py, or say here why git never starts its maintenance");
 });
+
+const APPLE_SDK_VARS = ["SDKROOT", "DEVELOPER_DIR"];
+
+function setsAppleSdkVar(text, name) {
+  return new RegExp(
+    String.raw`(?:(?:\b|["'])${name}["']?\s*:(?![-=+?])|\.${name}\s*=(?!=)|\[["']${name}["']\]\s*=(?!=))(?!\s*undefined\b)`,
+  ).test(text);
+}
+
+function sanitizesTool(text, tool, name) {
+  const inlineEnv = new RegExp(String.raw`\benv\b[^\n;]*-u\s+${name}\b[^\n;]*\b${tool}\b`);
+  const wrappedTool = new RegExp(
+    String.raw`(?:tool\([^)]*["']${tool}["']|join\([^)]*["']${tool}["']\))[\s\S]{0,400}?(?:\bunset\b[^\n;]*\b${name}\b|\benv\b[^\n;]*-u\s+${name}\b)`,
+  );
+  return inlineEnv.test(text) || wrappedTool.test(text);
+}
+
+function unguardedAppleSdkEnv(text) {
+  const blocks = text.split(/(?=^test\s*\()/m);
+  for (const name of APPLE_SDK_VARS) {
+    const settingBlocks = blocks.filter((block) => setsAppleSdkVar(block, name));
+    if (settingBlocks.length === 0) continue;
+    const guardsGit = sanitizesTool(text, "git", name);
+    const guardsPython = sanitizesTool(text, "python3", name);
+    if (!guardsGit && !guardsPython) return true;
+    const scope = !/^test\s*\(/.test(blocks[0]) && setsAppleSdkVar(blocks[0], name) ? blocks : settingBlocks;
+    for (const block of scope) {
+      if (/\bgit\b/.test(block) && !guardsGit) return true;
+      if (/\bpython3\b/.test(block) && !guardsPython) return true;
+    }
+  }
+  return false;
+}
+
+test("every test that sets a fake SDKROOT or DEVELOPER_DIR unsets it before Apple xcrun shims like /usr/bin/git", () => {
+  assert.ok(unguardedAppleSdkEnv('run([], { env: { SDKROOT: "/sdk/MacOSX.sdk" } });'));
+  assert.ok(unguardedAppleSdkEnv('run([], { env: { "SDKROOT": "/sdk/MacOSX.sdk" } });'));
+  assert.ok(unguardedAppleSdkEnv('process.env.SDKROOT = "/sdk/MacOSX.sdk";'));
+  assert.ok(unguardedAppleSdkEnv('const env = { DEVELOPER_DIR: fakeDir };'));
+  assert.ok(unguardedAppleSdkEnv('env["DEVELOPER_DIR"] = fakeDir;'));
+  assert.ok(unguardedAppleSdkEnv('env.DEVELOPER_DIR = fakeDir;'));
+  assert.ok(
+    unguardedAppleSdkEnv(
+      'test("mixed", () => { const py = "exec env -u SDKROOT python3 -c 1"; spawnSync("git", ["status"], { env: { SDKROOT: "/sdk" } }); });',
+    ),
+  );
+  assert.ok(
+    unguardedAppleSdkEnv(
+      'const env = { ...process.env, SDKROOT: "/sdk" };\ntest("python", () => execSync("env -u SDKROOT python3 -c 1", { env }));\ntest("git", () => spawnSync("git", ["status"], { env }));',
+    ),
+  );
+  assert.ok(!unguardedAppleSdkEnv('tool("git", "unset SDKROOT DEVELOPER_DIR\\nexec git \\"$@\\""); run([], { env: { SDKROOT: "/sdk/MacOSX.sdk" } });'));
+  assert.ok(!unguardedAppleSdkEnv('exec env -u DEVELOPER_DIR python3 -c ""; const env = { DEVELOPER_DIR: fakeDir };'));
+  assert.ok(!unguardedAppleSdkEnv('test("a", () => { execFileSync("git", ["grep"]); });\ntest("b", () => { const py = "exec env -u DEVELOPER_DIR python3"; const env = { DEVELOPER_DIR: fakeDir }; });'));
+  const files = execFileSync("git", ["-C", repo, "ls-files", "-z", "*.test.mjs", "*.test.cjs", "*.test.js", "*.test.ts"], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((file) => file && file !== "scripts/lib/scratch-git.test.mjs" && existsSync(join(repo, file)));
+  const unguarded = files.filter((file) => unguardedAppleSdkEnv(readFileSync(join(repo, file), "utf8")));
+  assert.deepEqual(unguarded, [], "wrap git/python3 with unset SDKROOT/DEVELOPER_DIR (or env -u) so macOS /usr/bin shims never trigger the Command Line Tools installer popup");
+});

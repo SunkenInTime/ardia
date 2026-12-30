@@ -66,7 +66,7 @@ pub fn address_field_shown(state: &BrowserState, window: &str, sidebar_or_peek: 
     if state.window(window).is_none() || state.minimalism_in(window) {
         return false;
     }
-    if state.effective_layout(window) == EffectiveLayout::ArcSidebar {
+    if state.effective_layout(window) == EffectiveLayout::FieldSidebar {
         return sidebar_or_peek;
     }
     state
@@ -86,7 +86,7 @@ pub fn panel_variant(
     } else if state
         .window(window)
         .is_some_and(|w| w.kind == WindowKind::LittleArdia)
-        || state.effective_layout(window) == EffectiveLayout::ArcSidebar
+        || state.effective_layout(window) == EffectiveLayout::FieldSidebar
     {
         Variant::Dropdown
     } else {

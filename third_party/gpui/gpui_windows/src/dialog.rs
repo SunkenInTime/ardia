@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
+    path::Path,
     rc::Rc,
     sync::{
         Arc,
@@ -21,6 +22,7 @@ use windows::{
         System::{Com::*, Threading::GetCurrentThreadId},
         UI::{
             Controls::{TASKDIALOG_NOTIFICATIONS, TDN_BUTTON_CLICKED},
+            Shell::{SHELLFLAGSTATE, SHGetSettings, SSF_SHOWEXTENSIONS},
             WindowsAndMessaging::*,
         },
     },
@@ -265,24 +267,38 @@ unsafe extern "system" fn close_dialog(hwnd: HWND, _: LPARAM) -> BOOL {
     TRUE
 }
 
+pub(crate) fn default_extension(suggested_name: &str, shows_extensions: bool) -> Option<&str> {
+    let extension = Path::new(suggested_name).extension()?.to_str()?;
+    (!shows_extensions && !extension.is_empty() && !extension.contains('\0')).then_some(extension)
+}
+
+pub(crate) fn shows_extensions() -> bool {
+    let mut state = SHELLFLAGSTATE::default();
+    unsafe { SHGetSettings(&mut state, SSF_SHOWEXTENSIONS.0) };
+    state._bitfield & SSF_SHOWEXTENSIONS.0 as i32 != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::platform::{
-        file_open_dialog, new_open_dialog, new_save_dialog, open_dialog_options,
-        save_dialog_options,
+        file_open_dialog, file_system_path, new_open_dialog, new_save_dialog, open_dialog_options,
+        save_dialog_options, show_file_dialog,
     };
     use futures::FutureExt as _;
     use gpui::{PathPromptOptions, PlatformDispatcher, Priority, RunnableVariant};
     use parking_lot::Mutex as QueueLock;
     use std::{
         collections::VecDeque,
-        path::{Path, PathBuf},
+        path::PathBuf,
         sync::mpsc,
         thread::ThreadId,
         time::{Duration, Instant},
     };
-    use windows::Win32::UI::{Input::KeyboardAndMouse::IsWindowEnabled, Shell::*};
+    use windows::{
+        Win32::UI::{Input::KeyboardAndMouse::IsWindowEnabled, Shell::*},
+        core::HSTRING,
+    };
 
     const FILE_SYSTEM_ONLY: FILEOPENDIALOGOPTIONS =
         FILEOPENDIALOGOPTIONS(FOS_FORCEFILESYSTEM.0 | FOS_PATHMUSTEXIST.0 | FOS_NOCHANGEDIR.0);
@@ -369,7 +385,7 @@ mod tests {
                 unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL) }
                     .expect("save dialog");
             let defaults = unsafe { fresh.GetOptions() }.expect("default options");
-            let dialog = new_save_dialog(Path::new(""), Some("bookmarks.html"))
+            let dialog = new_save_dialog(Path::new(""), Some("bookmarks.html"), true)
                 .expect("configured save dialog");
             let applied = unsafe { dialog.GetOptions() }.expect("applied options");
             (defaults, applied)
@@ -515,6 +531,71 @@ mod tests {
 
         assert_eq!(shown.owner, None);
         assert!(matches!(shown.result, Ok(None)), "{:?}", shown.result);
+    }
+
+    fn saved_name(suggested: &'static str, typed: &'static str, shows_extensions: bool) -> String {
+        let directory =
+            std::env::temp_dir().join(format!("gpui-save-dialog-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a folder to save in");
+        let (thread_sender, thread_receiver) = mpsc::channel();
+        let (result_sender, result_receiver) = mpsc::channel();
+        let folder = directory.clone();
+        let worker = std::thread::spawn(move || {
+            let _apartment = Apartment::new().expect("single-threaded apartment");
+            thread_sender.send(unsafe { GetCurrentThreadId() }).ok();
+            let dialog = new_save_dialog(&folder, Some(suggested), shows_extensions)
+                .expect("configured save dialog");
+            unsafe { dialog.SetFileName(&HSTRING::from(typed)) }.expect("the typed name");
+            let saved = show_file_dialog(&dialog, None).map(|saved| {
+                saved.then(|| {
+                    let item = unsafe { dialog.GetResult() }.expect("the chosen file");
+                    file_system_path(&item).expect("a file system path")
+                })
+            });
+            result_sender.send(saved).ok();
+        });
+        let dialog_thread = thread_receiver.recv().expect("dialog thread id");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let saved = loop {
+            if let Ok(saved) = result_receiver.recv_timeout(Duration::from_millis(250)) {
+                break saved;
+            }
+            assert!(Instant::now() < deadline, "the Save dialog never saved");
+            if let Some(dialog) = visible_dialog_on(dialog_thread) {
+                let save = WPARAM(IDOK.0 as usize);
+                unsafe { PostMessageW(Some(dialog), WM_COMMAND, save, LPARAM(0)) }.ok();
+            }
+        };
+        worker.join().expect("dialog thread");
+        std::fs::remove_dir(&directory).ok();
+        let path = saved.expect("the Save dialog").expect("a saved file");
+        let name = path.file_name().expect("a file name");
+        name.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    #[ignore = "interactive desktop; shows a real Shell dialog: cargo test -p gpui_windows --lib dialog::tests::modal_ -- --ignored"]
+    fn modal_save_dialog_keeps_a_hidden_extension_when_the_name_changes() {
+        assert_eq!(saved_name("note.txt", "note2", false), "note2.txt");
+        assert_eq!(saved_name("a.rs", "Makefile", true), "Makefile");
+    }
+
+    #[test]
+    fn a_default_extension_is_set_only_while_windows_hides_extensions() {
+        for (name, extension) in [("note.txt", "txt"), ("archive.tar.gz", "gz")] {
+            assert_eq!(default_extension(name, false), Some(extension), "{name}");
+            assert_eq!(default_extension(name, true), None, "{name}");
+        }
+        for name in [
+            "",
+            "Makefile",
+            ".gitignore",
+            "note.",
+            "dir.d\\Makefile",
+            "note.t\0t",
+        ] {
+            assert_eq!(default_extension(name, false), None, "{name:?}");
+        }
     }
 
     #[test]

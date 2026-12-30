@@ -97,9 +97,9 @@ pub fn floating_incognito_overlay(c: &Chrome, card: Rect) -> Option<AnyElement> 
     let right_inset = (c.layout.width - card.right()).max(0.0) + trailing_edge;
     Some(
         div()
-            .id("arc-hidden-incognito")
+            .id("side-hidden-incognito")
             .a11y(crate::primitives::a11y::Role::Group, "Incognito")
-            .debug_selector(|| "arc-hidden-incognito".into())
+            .debug_selector(|| "side-hidden-incognito".into())
             .absolute()
             .top(px(card.y + c.layout.toolbar + 8.0))
             .right(px(right_inset))

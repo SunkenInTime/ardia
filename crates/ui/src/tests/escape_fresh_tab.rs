@@ -24,7 +24,7 @@ fn open_in(cx: &mut TestAppContext, layout: Layout) -> Browser {
     browser.redraw(cx);
     let expected = match layout {
         Layout::Toolbar => EffectiveLayout::Sidebar,
-        Layout::AddressInSidebar => EffectiveLayout::ArcSidebar,
+        Layout::AddressInSidebar => EffectiveLayout::FieldSidebar,
     };
     assert_eq!(
         browser.state().effective_layout(browser.window.as_str()),

@@ -153,7 +153,7 @@ pub struct AnonymousIdentity {
     pub angle: u32,
 }
 
-fn fnv1a32(text: &str) -> u32 {
+pub(super) fn fnv1a32(text: &str) -> u32 {
     let mut hash: u32 = 0x811c_9dc5;
     for unit in text.encode_utf16() {
         hash ^= u32::from(unit);
