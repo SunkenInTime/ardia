@@ -10,12 +10,12 @@ use crate::control_decide::{Opening, OpeningAsk};
 use crate::coordinator::AppCoordinator;
 use crate::events_pump::{PendingLink, is_blank_link};
 
-fn popup_frame(asked: PopupBounds, home: LogicalRect, inset: f32) -> Frame {
+fn popup_frame(asked: PopupBounds, home: LogicalRect, inset: f32, scale: f32) -> Frame {
     let side = |asked: Option<f64>, axis: usize, around: f32| {
         let usable = asked.filter(|side| side.is_finite() && *side > 0.0);
         usable
             .map_or(f64::from(LITTLE_ARDIA_DEFAULT_SIZE[axis]), |side| {
-                side + f64::from(around)
+                side + f64::from(around * scale)
             })
             .max(f64::from(LITTLE_ARDIA_MIN_SIZE[axis]))
     };
@@ -213,11 +213,12 @@ impl AppCoordinator {
             .map(|geometry| geometry.frame)
             .unwrap_or_default();
         let inset = state.settings.page_frame_inset(false, false);
+        let scale = ui::scale::sanitize(state.settings.interface_scale);
         let opened = self.store().dispatch(Action::OpenWindow {
             kind: WindowKind::LittleArdia,
             profile,
             url: None,
-            frame: Some(popup_frame(asked, around, inset)),
+            frame: Some(popup_frame(asked, around, inset, scale)),
         });
         let Some((popup, Some(placeholder))) = opened
             .ok()
@@ -580,10 +581,17 @@ mod tests {
             asked(Some(30.0), Some(40.0), Some([500.0, 600.0])),
             home,
             9.0,
+            1.0,
         );
         assert_eq!(placed, Frame::new(30.0, 40.0, 518.0, 609.0 + bar));
-        let centered = popup_frame(asked(None, None, Some([500.0, 600.0])), home, 9.0);
+        let centered = popup_frame(asked(None, None, Some([500.0, 600.0])), home, 9.0, 1.0);
         assert_eq!(centered, Frame::new(441.0, 127.0, 518.0, 609.0 + bar));
+        let larger = popup_frame(asked(None, None, Some([500.0, 600.0])), home, 9.0, 1.5);
+        assert_eq!(
+            [larger.width, larger.height],
+            [527.0, 613.5 + bar * 1.5],
+            "a larger interface takes nothing from the page"
+        );
     }
 
     #[test]
@@ -591,12 +599,12 @@ mod tests {
         let home = LogicalRect::new(0.0, 0.0, 400.0, 200.0);
         let [width, height] = LITTLE_ARDIA_MIN_SIZE.map(f64::from);
         for size in [[1.0, 1.0], [f64::NAN, -4.0]] {
-            let frame = popup_frame(asked(None, None, Some(size)), home, 9.0);
+            let frame = popup_frame(asked(None, None, Some(size)), home, 9.0, 1.0);
             assert!(frame.width >= width && frame.height >= height);
             assert_eq!([frame.x, frame.y], [0.0, 0.0]);
         }
         let [width, height] = LITTLE_ARDIA_DEFAULT_SIZE.map(f64::from);
-        let unsized_popup = popup_frame(asked(None, None, None), home, 9.0);
+        let unsized_popup = popup_frame(asked(None, None, None), home, 9.0, 1.0);
         assert_eq!([unsized_popup.width, unsized_popup.height], [width, height]);
     }
 }
