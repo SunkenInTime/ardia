@@ -740,6 +740,33 @@ fn settings_opened(calls: &[crate::mock::HostCall]) -> usize {
 }
 
 #[gpui::test]
+fn page_menu_print_follows_the_shown_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let check = |cx: &mut TestAppContext, enabled: bool| {
+        open_menu(&browser, cx, crate::msg::MenuTarget::App);
+        let tree = spoken(cx, browser.handle.into());
+        let print = find(&tree, Role::MenuItem, "Print…");
+        assert_eq!((print.disabled, print.presses), (!enabled, enabled));
+        assert!(!find(&tree, Role::MenuItem, "Settings…").disabled);
+        browser.keys(cx, "escape");
+    };
+    check(cx, true);
+    for url in ["", "ardia://newtab", "ardia://history"] {
+        browser.new_tab(cx, url);
+        check(cx, false);
+    }
+    browser.act(
+        cx,
+        Action::OpenPeek {
+            window: browser.window.clone(),
+            url: "https://example.org/".into(),
+            source: Some(browser.active()),
+        },
+    );
+    check(cx, true);
+}
+
+#[gpui::test]
 fn enter_on_a_focused_menu_row_runs_that_row_once(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     open_app_menu_with_settings_focused(&browser, cx);

@@ -76,6 +76,17 @@ pub trait HostLoop {
 
     fn native_view_attached(&self, _window: u64, _view: u64, _generation: u64, _attached: bool) {}
 
+    fn write_clipboard_image(
+        &self,
+        _mime: &str,
+        _bytes: &[u8],
+        _text: Option<String>,
+        done: Box<dyn FnOnce(bool)>,
+    ) -> bool {
+        done(false);
+        false
+    }
+
     fn write_clipboard_text(&self, _text: String) -> bool {
         false
     }

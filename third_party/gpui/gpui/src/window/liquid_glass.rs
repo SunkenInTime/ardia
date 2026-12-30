@@ -40,6 +40,15 @@ impl Window {
         self.platform_window.liquid_glass_available()
     }
 
+    #[doc(hidden)]
+    pub fn prepare_liquid_glass(&self, size: Size<Pixels>, corner_radius: Pixels) {
+        let valid = |px: Pixels| f32::from(px).is_finite() && f32::from(px) > 0.;
+        if valid(size.width) && valid(size.height) && valid(corner_radius) {
+            self.platform_window
+                .prepare_liquid_glass(size, corner_radius);
+        }
+    }
+
     pub fn composites_liquid_glass(&self) -> bool {
         self.platform_window.composites_liquid_glass()
             && self.platform_window.background_appearance() != WindowBackgroundAppearance::Opaque

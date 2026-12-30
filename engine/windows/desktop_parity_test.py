@@ -25,6 +25,7 @@ LINUX_ONLY_ENGINE_OPS = {
     'askBeforeTerminating': 'Windows has no quit confirmation gate yet (#6646); it is a prompt op',
     'answerTerminate': 'answers the askBeforeTerminating prompt, so it lands with that gate (#6646)',
     'writeConcealedClipboardText': 'the Windows app marks and writes the recovery words itself, without the engine',
+    'writeClipboardImage': 'hosted Wayland sends images through Chromium while GPUI writes directly to the Windows clipboard (#12565)',
 }
 LINUX_ONLY_ENGINE_HOOKS = {
     'set_pip_close_pauses_video': 'Windows does not build pip/ac_pip_window.cc, which owns the switch (#8567)',

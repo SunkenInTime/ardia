@@ -361,8 +361,11 @@ fn has_news(cx: &ExtractContext, key: &str) -> bool {
     let (Some(theirs), Some(was)) = (cx.remote(key), cx.base(key)) else {
         return false;
     };
-    let mut fields = ["g", "pos", "t", "i"].iter();
-    theirs.is_null() || fields.any(|field| theirs.get(field) != was.get(field))
+    let changed = |field: &str| theirs.get(field) != was.get(field);
+    let own_address = theirs.get("g").is_none_or(Value::is_null);
+    theirs.is_null()
+        || ["g", "pos", "t", "i"].into_iter().any(changed)
+        || (own_address && changed("u"))
 }
 
 pub fn extract_pinned(

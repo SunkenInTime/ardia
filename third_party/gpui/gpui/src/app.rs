@@ -2415,6 +2415,17 @@ impl App {
         }
     }
 
+    #[allow(missing_docs)]
+    pub fn write_to_clipboard_with_result(&self, item: ClipboardItem, done: Box<dyn FnOnce(bool)>) {
+        match &self.private_clipboard {
+            Some(private) => {
+                private.copy(item);
+                done(true);
+            }
+            None => self.platform.write_to_clipboard_with_result(item, done),
+        }
+    }
+
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

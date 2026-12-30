@@ -17,6 +17,7 @@ import { activeWatch, arrival, arriving, attach, settled } from "../changes/obse
 import type { View } from "../changes/report.ts";
 import { Ctx, wantsShow } from "./ctx.ts";
 import { register } from "./index.ts";
+import { closeFailedTab } from "./opening.ts";
 import { noteLanded, OPEN_FLAGS, openTarget, refuseOnBorrowed, tracksBorrowedNav } from "./borrowed.ts";
 import { applyReadDelta, cmdRead } from "./read-page.ts";
 import { type Flags, need, normalizeUrl, type Parsed, parse } from "./parse.ts";
@@ -399,6 +400,12 @@ async function reopenLostTab(state: State, url: string | null): Promise<string> 
   }
 }
 
+function checkTabLabel(state: State, label: string, owner?: string): void {
+  if (state.targetInfos.has(label)) throw new BrowseError(`The label ${label} is a live tab's target id`);
+  const holder = state.labels.get(label);
+  if (holder !== undefined && holder !== owner) throw new BrowseError(`The label ${label} is already used by another tab`);
+}
+
 export async function newTab(
   ctx: Ctx,
   url: string | null,
@@ -413,7 +420,7 @@ export async function newTab(
   await state.connect();
   const holder = label ? state.labels.get(label) : undefined;
   if (label && holder !== undefined && !state.targetInfos.has(holder)) state.labels.delete(label);
-  if (label && state.labels.has(label)) throw new BrowseError(`The label ${label} is already used by another tab`);
+  if (label) checkTabLabel(state, label);
   let targetId: string;
   if (profile !== null) {
     const opened = await createProfileTarget(state, profile);
@@ -453,7 +460,12 @@ export async function newTab(
   state.pairOpenedLater(targetId);
   state.tabId(targetId);
   if (label) {
-    if (state.labels.has(label)) throw new BrowseError(`The label ${label} is already used by another tab`);
+    try {
+      checkTabLabel(state, label);
+    } catch (error) {
+      if (created === null) await closeFailedTab(state, targetId);
+      throw error;
+    }
     state.labels.set(label, targetId);
   }
   if (activate) {
@@ -741,7 +753,7 @@ async function openTab(ctx: Ctx, options: Parsed, args: string[], here: string |
     beforeLoader = page.loader(page.mainFrame);
     if (scoped !== null && options["label"]) {
       const label = String(options["label"]);
-      if (state.labels.has(label) && state.labels.get(label) !== page.targetId) throw new BrowseError(`The label ${label} is already used by another tab`);
+      checkTabLabel(state, label, page.targetId);
       state.labels.set(label, page.targetId);
     }
     cameFrom = page.url;

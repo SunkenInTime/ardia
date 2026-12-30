@@ -463,6 +463,38 @@ fn a_plugin_restart_after_a_good_answer_leaves_control_on() {
 }
 
 #[test]
+fn a_reload_before_the_main_thread_handles_an_update_keeps_the_restore() {
+    for automatic in [false, true] {
+        let mut machine = off_by_a_failed_launch("reload after a background update");
+        machine.pinned_build = build("updated");
+        machine.serve_pinned_build();
+        let manager = Arc::clone(&machine.bench.manager);
+        let before = asked(&machine);
+        std::thread::spawn(move || {
+            if automatic {
+                let outcomes = manager.update_officials_at_start();
+                assert_eq!(outcomes.get(CONTROL_PLUGIN), Some(&Ok(())));
+            } else {
+                manager
+                    .deliver_official(CONTROL_PLUGIN, manager.official_download().as_ref())
+                    .unwrap()
+                    .expect("an update was due");
+            }
+            manager.reload(CONTROL_PLUGIN).unwrap();
+        })
+        .join()
+        .unwrap();
+        assert_eq!(asked(&machine), before);
+        machine.pump();
+        machine.assert_on("the updated plugin restarted before the main thread ran");
+        assert_eq!(asked(&machine)[before.len()..], [true, true]);
+        machine.quit();
+        machine.launch();
+        machine.assert_on("the restored setting survived relaunch");
+    }
+}
+
+#[test]
 fn a_failure_after_a_good_answer_still_allows_an_update_to_restore() {
     let mut machine = off_by_a_failed_launch("failure after a good answer");
     machine.quit();

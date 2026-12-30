@@ -1,6 +1,6 @@
 # Architecture and Code Map
 
-Ardia is a desktop and mobile browser aiming for full feature and visual parity with Dia (The Browser Company) with Arc's sidebar layout, built on Chrome's own framework (`Chromium Framework.framework`, Chromium + Helium + Ardia's patch series).
+Ardia is a desktop and mobile browser built on Chrome's own framework (`Chromium Framework.framework`, Chromium + Helium + Ardia's patch series).
 
 ## Stack
 
@@ -35,7 +35,7 @@ Engine files live in `engine/core/src/ardia/core` (desktop calls through `crates
 | Tab activation | `ardiacore_window.mm` `-activateTab:`, `ac_window_host_tabs.mm` `ActiveTabChanged` | `crates/app/src/coordinator.rs`, `crates/engine/src/commands.rs` |
 | Focus guard (hidden instances) | `ac_window_host.mm` (`WindowHost` activation) | `crates/app/src/cli/mod.rs`, `crates/app/src/boot.rs` |
 | Fullscreen | `ac_browser_window_exclusive_access.mm` (`ExclusiveAccessContext`), `ac_window_host_tabs.mm` `FullscreenChanged` | `crates/app/src/acted_full_screen.rs`, `crates/app/src/full_screen_menu_bar/mod.rs` |
-| Picture in Picture | `ac_picture_in_picture.mm`; background instances hide in-process PiP windows with `ac_invisible_window.mm`, whose `alphaValue` KVO pin unregisters on `NSWindowWillCloseNotification`; Dia controls in `engine/chromium/.../ardia/pip/`; auto-PiP hook in `engine/core/apply.sh` | `crates/app/src/media/pip.rs`, `crates/app/src/pip_activation.rs`, `crates/engine/src/macos/pip/ArdiaPiPController.mm` |
+| Picture in Picture | `ac_picture_in_picture.mm`; background instances hide in-process PiP windows with `ac_invisible_window.mm`, whose `alphaValue` KVO pin unregisters on `NSWindowWillCloseNotification`; PiP controls in `engine/chromium/.../ardia/pip/`; auto-PiP hook in `engine/core/apply.sh` | `crates/app/src/media/pip.rs`, `crates/app/src/pip_activation.rs`, `crates/engine/src/macos/pip/ArdiaPiPController.mm` |
 | Passwords and autofill | `ac_password_prompt.mm`, `ac_browser_window.h` (`ACAutofillBubbleHandler`), `ac_autofill_trigger.mm` | `crates/app/src/prompts.rs`, `crates/app/src/webkit/autofill.rs` |
 | Screen and tab sharing | `ardiacore_tab_media.mm` (`TabSharingDelegateFor`), `ac_desktop_capture.mm` | `crates/app/src/screen_share.rs`, `crates/app/src/screen_share/bar.rs`, `crates/app/src/screen_share/popups.rs` |
 | Restore and discard | `engine/chromium/.../ac_tab_restore.cc`, `ac_tab_restore_history.cc` | `crates/app/src/tab_lifecycle.rs`, `crates/app/src/window_frames.rs` |
@@ -54,6 +54,7 @@ Engine files live in `engine/core/src/ardia/core` (desktop calls through `crates
   3. Wire into `crates/engine` (`commands.rs`, `src/macos/bridge.mm`, `desktop.rs`, `mock.rs`).
 - **Page scripts**: macOS Chromium uses `crates/engine/src/page_script.js`; macOS WebKit uses `crates/webkit/assets/webkit/*.js`; Linux engine copies `engine/ios/page_script.js` (`engine/linux/copies.tsv`, an engine-key input). When the macOS script starts, Chromium hasn't added the objects only secure pages get yet (`MediaKeySystemAccess`, `Notification`, `ServiceWorkerRegistration`): read them later, like `watchKeys` and `installNotifications` do (#14949). `page_script.test.mjs` fails when the script reads one of its listed objects at the start.
 - **WebKit permission questions**: `queried_kind` in `crates/webkit/src/permissions.rs` answers only camera, microphone and location. Don't add notifications: WebKit passes only the top site, so a frame of another site would read that site's answer (#16871).
+- **Sharing sign-ins between Chromium and WebKit on macOS**. When Ardia can read both engines' cookies, it moves or keeps Google and YouTube login cookies together with their `SID` to avoid mixing accounts. If Ardia hasn't checked a WebKit page for a host, login cookies on that host, such as `LSID` on `accounts.google.com`, keep their Chromium values. Ardia handles other sites one cookie at a time (#18909).
 - **Removing a WebKit store**: use `page::remove_stores`. Listing or removing `WKWebsiteDataStore`s crashes the app (macOS 15 to 27) when nothing in the process has used WebKit yet, so it makes and drops an empty `WKWebViewConfiguration` first. WebKit refuses while a page or store object is alive, and for about 0.4 s after (#13527).
 - **Don't escape `%` in notification text**: macOS and iOS show the body of `UNMutableNotificationContent` as written, so `%%` would show as two signs. Apple's documentation calls it a format string, but tests on iOS 27.2, macOS 26.7 and macOS 15.8 showed otherwise (#17823).
 - **Keyboard shortcuts**: macOS menu and defaults live in `crates/state/src/commands.rs`, `crates/ui/src/keybindings.rs`, and `crates/app/src/app_commands.rs`.
@@ -114,7 +115,7 @@ Old cases are held in `tools/lint-rules/ratchet/os-split-outside-adapter` (one f
 
 - **AI only through the plugin**: the base browser has no AI feature and runs no AI code. AI ships as a first-party Plugins v3 plugin (#2462, #2463), off until enabled, and anything it needs becomes a public extension point. Phone exceptions (Browse for Me and Pinch to Summarize) are documented in the phone docs.
 - **AI plugin UX**: reuse T3 Code's chat UX (timeline, streaming markdown, reasoning, work log, composer, copy, tables) with Ardia's Liquid Glass styling — only user messages and the composer use Liquid Glass; AI answers and the timeline run full width with no background; composer tab chips have equal top/left inset; the send button sits concentric inside the capsule end cap.
-- **Tab and sidebar UX (overrides legacy/Dia where they differ)**:
+- **Tab and sidebar UX (takes precedence over legacy behavior)**:
   - Long-hovering a dragged tab over another tab opens split view; its first menu option creates a tab group (toggleable in Settings). The hover timer starts immediately on hover and does not reset when the cursor stops.
   - In split view, dragging a tab reorders it or moves it to the other pane.
   - Pressing `Cmd+1`..`Cmd+N` twice on the active tab resets it (keyboard equivalent of double-clicking a pinned/bookmarked tab).

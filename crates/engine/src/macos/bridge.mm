@@ -4039,7 +4039,8 @@ extern "C" bool ardia_bridge_close_foreign_window(void *window) {
     return [NSApp targetForAction:@selector(pasteAndMatchStyle:)] != nil || [NSApp targetForAction:@selector(pasteAsPlainText:)] != nil;
   NSDictionary *command = [item.representedObject isKindOfClass:NSDictionary.class] ? item.representedObject : nil;
   if (!command || [command[@"enabled"] isEqual:@NO]) return NO;
-  return Decide(@{@"question" : @"validateMenuItem", @"command" : command[@"command"] ?: @"", @"arg" : command[@"arg"] ?: NSNull.null}, true);
+  return Decide(@{@"question" : @"validateMenuItem", @"command" : command[@"command"] ?: @"",
+                  @"arg" : command[@"arg"] ?: NSNull.null, @"shortcut" : @(ardia_dialog_keys::gAsking)}, true);
 }
 
 @end

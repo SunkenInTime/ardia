@@ -18,7 +18,9 @@ test("the Dock icon is only drawn after asking whether a sidebar slides", () => 
 });
 
 test("the menu bar and the Dock icon wait for the same slides", () => {
-  assert.match(bodyOf("shell/menu.rs", "menu_waits_for_pager"), /if !slides_on_screen\(&self\.coordinator, state\)/);
+  assert.match(bodyOf("shell/menu.rs", "menu_waits_for_pager"), /let Some\(wait\) = slide_recheck_after\(&self\.coordinator, state, SLIDE_RECHECK\) else[\s\S]*\.timer\(wait\)/);
+  assert.match(bodyOf("host_window/mod.rs", "slides_on_screen"), /slide_recheck_after\(coordinator, state, Duration::ZERO\)\.is_some\(\)/);
+  assert.match(bodyOf("host_window/mod.rs", "slide_recheck_after"), /paging\(window\.as_str\(\)\) && is_shown_on_screen\(coordinator, window\)/);
   assert.match(bodyOf("app_icon_theme.rs", "sync_app_icon_theme"), /slides_on_screen\(&app, &app\.store\.snapshot\(\)\)[\s\S]*sync_theme\(self\.app_icon_theme_seed\(\), sliding\)/);
   assert.match(bodyOf("app_icon_theme.rs", "sync_theme"), /\bshow_default\(sliding\)/);
   assert.match(bodyOf("app_icon_choice/mod.rs", "show_default"), /\bplatform::show\("default", sliding\)/);

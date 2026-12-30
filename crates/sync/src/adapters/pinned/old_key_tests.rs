@@ -2473,6 +2473,46 @@ fn a_page_in_a_pin_that_fell_asleep_is_not_replaced_by_somebody_elses_change() {
 }
 
 #[test]
+fn a_new_own_address_survives_browsing_on_another_computer() {
+    for place in [PinPlace::Loose, PinPlace::TopApp] {
+        for browsed_first in [false, true] {
+            let (macs, _folder) = three_with_a_pin(place, false);
+            let [a, b, c] = &macs;
+            let on_b = pinned_tab(b, MAIL);
+            if browsed_first {
+                show(b, &on_b, NEWS, "News");
+            }
+            let (tab, url) = (pinned_tab(a, MAIL), Some(CHANGED.into()));
+            edit(a, Action::SetPinnedUrl { tab, url });
+            a.cycles(1);
+            if !browsed_first {
+                show(b, &on_b, NEWS, "News");
+            }
+            b.cycles(1);
+            settle(&[a, b, c]);
+            let case = format!("{place:?} browsed first {browsed_first}");
+            let want = [format!(" {CHANGED}"), format!("Work {DOCS}")];
+            for m in &macs {
+                assert_eq!(pins(&m.store.snapshot()), want, "{case} on {}", m.name);
+            }
+            assert_eq!(b.store.snapshot().tabs[&on_b].url, NEWS, "{case}");
+        }
+    }
+}
+
+#[test]
+fn two_new_pages_in_a_folder_are_shared_without_waiting() {
+    let (macs, _folder) = three_with_a_pin(PinPlace::Folder, false);
+    let [a, b, c] = &macs;
+    show(a, &pinned_tab(a, MAIL), CHANGED, "Changed");
+    a.cycles(1);
+    show(b, &pinned_tab(b, MAIL), NEWS, "News");
+    b.cycles(1);
+    c.cycles(1);
+    assert_eq!(page_told(c), (NEWS.to_owned(), "News".to_owned()));
+}
+
+#[test]
 fn a_new_own_address_is_not_lost_when_somebody_else_renames_the_pin() {
     for place in [PinPlace::Loose, PinPlace::TopApp] {
         let (macs, _folder) = three_with_a_pin(place, false);

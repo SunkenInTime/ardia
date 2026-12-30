@@ -26,6 +26,8 @@ use super::page_placement::place_args;
 
 #[path = "host_loop/clipboard.rs"]
 mod clipboard;
+#[path = "clipboard_image.rs"]
+mod clipboard_image;
 
 use clipboard::{
     Copied, clipboard_write_args, clipboard_written, concealed_clipboard_write_args,
@@ -49,6 +51,7 @@ struct Watch {
 struct Registry {
     next: u64,
     tasks: HashMap<u64, Task>,
+    images: HashMap<u64, Copied>,
     watches: HashMap<u64, Watch>,
     tab_drag: Option<TabDrag>,
     copies: HashMap<u64, Copied>,
@@ -379,6 +382,7 @@ impl TableLoop {
         NOTICE_TABLE.take();
         REGISTRY.with_borrow_mut(|registry| registry.tab_drag.take());
         drop(REGISTRY.with_borrow_mut(|registry| std::mem::take(&mut registry.copies)));
+        clipboard_image::cancel_pending();
         let (watches, tasks) = REGISTRY.with_borrow_mut(|registry| {
             (
                 std::mem::take(&mut registry.watches),
@@ -592,6 +596,16 @@ impl HostLoop for TableLoop {
         self.call_host("page.attached", &args.to_string(), window, ignore_reply);
     }
 
+    fn write_clipboard_image(
+        &self,
+        mime: &str,
+        bytes: &[u8],
+        text: Option<String>,
+        done: Box<dyn FnOnce(bool)>,
+    ) -> bool {
+        clipboard_image::write(self, mime, bytes, text, done)
+    }
+
     fn write_clipboard_text(&self, text: String) -> bool {
         self.wayland_display.is_some()
             && self.call_host(
@@ -633,7 +647,10 @@ impl HostLoop for TableLoop {
 
 #[cfg(test)]
 mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
     use super::clipboard::clipboard_write_refusal;
+    use super::clipboard_image::MAX_CLIPBOARD_BYTES;
     use super::*;
 
     #[test]
@@ -752,6 +769,7 @@ mod tests {
     #[derive(Default)]
     struct FakeEngine {
         notices: std::collections::VecDeque<String>,
+        images: Vec<(Value, engine::abi::AcEngineReply, *mut c_void)>,
         watch: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
         tasks: std::collections::VecDeque<(unsafe extern "C" fn(*mut c_void), *mut c_void)>,
     }
@@ -775,11 +793,16 @@ mod tests {
 
     unsafe extern "C" fn engine_call(
         verb: *const c_char,
-        _args: *const c_char,
+        args: *const c_char,
         _window: u64,
         reply: unsafe extern "C" fn(*mut c_void, *const c_char),
-        _context: *mut c_void,
+        context: *mut c_void,
     ) {
+        if unsafe { CStr::from_ptr(verb) } == c"engine.op" {
+            let args = serde_json::from_slice(unsafe { CStr::from_ptr(args) }.to_bytes()).unwrap();
+            ENGINE.with_borrow_mut(|engine| engine.images.push((args, reply, context)));
+            return;
+        }
         assert_eq!(unsafe { CStr::from_ptr(verb) }, c"wayland.watchPages");
         ENGINE.with_borrow_mut(|engine| engine.watch = Some(reply));
         deliver_notice();
@@ -907,6 +930,96 @@ mod tests {
         });
         *table.this.borrow_mut() = Rc::downgrade(&table);
         table
+    }
+
+    fn clipboard_png() -> Vec<u8> {
+        STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap()
+    }
+
+    #[test]
+    fn invalid_or_oversized_clipboard_images_never_reach_the_host() {
+        let table = fake_table();
+        let png = clipboard_png();
+        let mut huge = png.clone();
+        huge[16..24].fill(255);
+        let mut long = png.clone();
+        long.resize(MAX_CLIPBOARD_BYTES + 1, 0);
+        long[MAX_CLIPBOARD_BYTES - 11..].copy_from_slice(&png[png.len() - 12..]);
+        for (mime, data) in [
+            ("image/jpeg", png.as_slice()),
+            ("image/png", b"garbage".as_slice()),
+            ("image/png", &png[..33]),
+            ("image/png", &huge),
+            ("image/png", &long),
+        ] {
+            let result = Rc::new(Cell::new(None));
+            let record = result.clone();
+            assert!(!table.write_clipboard_image(
+                mime,
+                data,
+                None,
+                Box::new(move |ok| record.set(Some(ok)))
+            ));
+            assert_eq!(result.get(), Some(false));
+        }
+        assert!(ENGINE.with_borrow(|engine| engine.images.is_empty()));
+    }
+
+    #[test]
+    fn clipboard_replies_complete_only_the_matching_write_once() {
+        let png = clipboard_png();
+        for order in [[0, 1], [1, 0]] {
+            for stop_after in 0..=2 {
+                for response in [
+                    r#"{"ok":true}"#,
+                    r#"{"error":"unsupported"}"#,
+                    "bad",
+                    r#"{"ok":false}"#,
+                ] {
+                    let table = fake_table();
+                    let results = Rc::new(RefCell::new(Vec::new()));
+                    for (i, text) in [None, Some("a\0b".to_owned())].into_iter().enumerate() {
+                        let record = results.clone();
+                        assert!(table.write_clipboard_image(
+                            "image/png",
+                            &png,
+                            text.clone(),
+                            Box::new(move |ok| record.borrow_mut().push((i, ok)))
+                        ));
+                        ENGINE.with_borrow(|engine| {
+                            let args = &engine.images[i].0;
+                            assert_eq!(args["op"], "writeClipboardImage");
+                            assert_eq!(args["mime"], "image/png");
+                            assert_eq!(args["data"], STANDARD.encode(&png));
+                            assert_eq!(args["text"], json!(text));
+                        });
+                    }
+                    assert!(results.borrow().is_empty());
+                    for (step, i) in order.into_iter().enumerate() {
+                        if step == stop_after {
+                            clipboard_image::cancel_pending();
+                        }
+                        let (_, reply, context) =
+                            ENGINE.with_borrow(|engine| engine.images[i].clone());
+                        let answer =
+                            CString::new(if i == 0 { response } else { r#"{"ok":true}"# }).unwrap();
+                        for _ in 0..2 {
+                            unsafe { reply(context, answer.as_ptr()) };
+                        }
+                    }
+                    let mut got = results.take();
+                    got.sort_unstable();
+                    let expected = [0, 1].map(|i| {
+                        (
+                            i,
+                            order[..stop_after].contains(&i)
+                                && (i == 1 || response == r#"{"ok":true}"#),
+                        )
+                    });
+                    assert_eq!(got, expected);
+                }
+            }
+        }
     }
 
     fn play(steps: &[Step]) {

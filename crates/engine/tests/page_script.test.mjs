@@ -2177,10 +2177,15 @@ scrollTest("the toolbar tint is sampled at once when the page returns to the top
 
 scrollTest("a translucent fixed header keeps sampling at most every 100 ms while scrolling mid-page", (scriptPath) => {
   const page = scrollingPage(scriptPath);
+  let rectReads = 0;
+  const bandRect = (height) => () => {
+    rectReads++;
+    return { left: 0, right: 1280, top: 0, bottom: height, width: 1280, height };
+  };
   const glass = new page.env.sandbox.HTMLElement({ localName: "header" });
-  glass.getBoundingClientRect = () => ({ left: 0, right: 1280, top: 0, bottom: 60, width: 1280, height: 60 });
+  glass.getBoundingClientRect = bandRect(60);
   const section = new page.env.sandbox.HTMLElement({ localName: "section" });
-  section.getBoundingClientRect = () => ({ left: 0, right: 1280, top: 0, bottom: 800, width: 1280, height: 800 });
+  section.getBoundingClientRect = bandRect(800);
   page.env.sandbox.getComputedStyle = (el) => {
     page.reads.style++;
     if (el === glass) return { backgroundColor: "rgba(255, 255, 255, 0.6)", backgroundImage: "none", position: "fixed", opacity: "1", visibility: "visible" };
@@ -2195,6 +2200,7 @@ scrollTest("a translucent fixed header keeps sampling at most every 100 ms while
   page.gesture(60, 40);
   assert.equal(page.framesAsked, 5, "translucent pinned header samples at most every 100 ms during a 480 ms gesture");
   assert.equal(page.reads.hits, 20);
+  assert.deepEqual({ style: page.reads.style, rect: rectReads }, { style: 15, rect: 10 }, "each of five samples reads three styles and two boxes once across all four probes");
   page.settle(400);
   assert.equal(page.reads.hits, 24);
   page.reads.hits = 0;
@@ -2439,7 +2445,7 @@ function bandPage({ scrollY = 0, page = "rgb(255, 255, 255)", scriptPath } = {})
   return { env, band, themes, resample, scrollTo, fresh, settle, scroll };
 }
 
-test("the toolbar takes the header painted under it and ignores the page's theme-color, as Dia 1.60 does", () => {
+test("the toolbar takes the header painted under it and ignores the page's theme-color", () => {
   const page = bandPage({ page: "rgb(13, 17, 23)" });
   const meta = new page.env.sandbox.HTMLElement({ localName: "meta", attrs: { name: "theme-color", content: "#1e2327" } });
   page.env.document.querySelectorAll = (selector) => (String(selector).includes("theme-color") ? [meta] : []);
@@ -2447,6 +2453,41 @@ test("the toolbar takes the header painted under it and ignores the page's theme
   assert.deepEqual(page.resample(), { color: "#010409", source: "header" });
   assert.deepEqual(page.scrollTo(300), { color: "#0D1117", source: "background" }, "scrolled past a header that doesn't stick, the page's own background shows");
   assert.deepEqual(page.scrollTo(0), { color: "#010409", source: "header" });
+});
+
+scrollTest("each sample rechecks the same header's size, pinning ancestor and underlying paint", (scriptPath) => {
+  const page = bandPage({ scriptPath });
+  const parent = page.band({ position: "fixed" });
+  const glass = page.band({ background: "rgba(255, 255, 255, 0.5)", parent, front: true });
+  const section = page.band({ background: "rgb(0, 0, 0)" });
+  assert.equal(page.scroll(100).color, "#808080");
+  section._style = { ...section._style, backgroundColor: "rgb(255, 0, 0)" };
+  assert.equal(page.scroll(200).color, "#FF8080");
+  const fullSize = glass.getBoundingClientRect;
+  glass.getBoundingClientRect = () => ({ ...fullSize(), height: 2, bottom: 2 });
+  assert.equal(page.resample().color, "#FFFFFF");
+  glass.getBoundingClientRect = fullSize;
+  parent._style = { ...parent._style, position: "static" };
+  assert.equal(page.resample().color, "#FFFFFF");
+  parent._style = { ...parent._style, position: "sticky" };
+  assert.equal(page.resample().color, "#FF8080");
+  glass._parentElement = page.env.document.body;
+  assert.equal(page.scroll(300).color, "#FFFFFF");
+});
+
+scrollTest("a picture covered at the first probe still wins the other three with one box read", (scriptPath) => {
+  const page = bandPage({ scriptPath });
+  const cover = page.band({ background: "rgba(0, 0, 0, 0.5)" });
+  const hero = page.band({ tag: "img" });
+  const bounds = hero.getBoundingClientRect;
+  let reads = 0;
+  hero.getBoundingClientRect = () => {
+    reads++;
+    return bounds();
+  };
+  page.env.document.elementsFromPoint = (x) => (x === 0 ? [cover, hero] : [hero]);
+  assert.equal(page.fresh().picture, true);
+  assert.equal(reads, 1);
 });
 
 test("once the page is scrolled only a fixed or sticky band colours the toolbar, never the sections passing under it", () => {

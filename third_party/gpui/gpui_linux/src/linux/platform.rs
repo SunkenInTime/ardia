@@ -1660,6 +1660,15 @@ impl Platform for LinuxPlatform {
             .write_concealed_to_clipboard(text, copied)
     }
 
+    fn write_to_clipboard_with_result(&self, item: ClipboardItem, done: Box<dyn FnOnce(bool)>) {
+        #[cfg(feature = "wayland")]
+        if let DisplayConnection::Wayland(connection) = &*self.connection.borrow() {
+            connection.write_to_clipboard_with_result(item, done);
+            return;
+        }
+        done(self.write_to_clipboard(item));
+    }
+
     fn read_from_primary(&self) -> Option<ClipboardItem> {
         self.connection.borrow().read_from_primary()
     }

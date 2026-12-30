@@ -152,7 +152,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
 
 - **Where it runs:** `infra/telemetry/hexclave.deploy.ts` (ClickHouse, OpenTelemetry Collector, SeaweedFS; all
   private, images pinned by digest) and the routes in `infra/site/nginx.conf`. The SeaweedFS there (`ph-objects`)
-  holds replays only; Report a Problem's files are on `ardia-feedback-objects` (`infra/site/hexclave.deploy.ts`),
+  holds replays only; Report a Problem's files are on `ardia-feedback-objects` (`infra/feedback/hexclave.deploy.ts`),
   so a full replay disk can't refuse a report. Only nginx is public. It limits
   bodies (512 KB events, 2 MB replay chunks), rates per visitor (20/s events, 5/s replays), and only accepts
   OTLP logs (no traces or metrics).
@@ -250,8 +250,8 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     the log, now with the action in front (`browser import`, `csv import`, `settings edit`, `settings delete`,
     `sync delete`). Added to tell which of the two engine refusals the daily password-save warnings are, and from
     which import.
-  - `search_engine_import` (once per import from a Chrome-family browser or Arc, issue #1760): `source` (the browser's
-    import id, such as `arc`, `chrome` or `braveBeta`), `outcome` (`built_in`: the source's engine is one Ardia has
+  - `search_engine_import` (once per import from a supported browser, issue #1760): `source` (the browser's
+    import id, such as `chrome` or `braveBeta`), `outcome` (`built_in`: the source's engine is one Ardia has
     built in; `custom`: it came over as a custom engine; `source_default`: the source was on its own default, so
     Ardia's engine stayed; `unusable`: its address couldn't be used), `changed` (Ardia's engine changed) and `offered`
     (you had chosen an engine yourself, so Ardia kept it and the done screen offered the source's instead). Never
@@ -277,7 +277,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     to the first press in its page, within 60 s), `range_selects` (⇧-clicks that selected a range of tabs) and
     `range_from_shown` (those whose last clicked tab was no longer the shown one, so the range started at the shown tab:
     #1074, where it started at a Top Apps tile and took every pinned tab), `page_refused` (presses on the sidebar or anything else drawn over a
-    WebKit page that the page turned away, `WebKitPagePresses.swift`). Issue #3965 (a double-click on a Top Apps tile already at its pinned URL refreshes it, as Dia's) adds `tile_double_returns` (double-clicks that went back to the pinned URL), `tile_double_reloads` (those that refreshed the page), `tile_double_fresh` (those that did nothing because the page was fresh: the pair's first click switched to the tile or woke it, or it was still loading) and `tile_double_missed` (refreshes that found no page, or that the engine rejected or threw on: should stay near zero). A refresh counts once, as a reload or a miss, when the page answers. Issue #1386 (a sidebar tab sometimes needs a second click) adds
+    WebKit page that the page turned away, `WebKitPagePresses.swift`). Issue #3965 (a double-click on a Top Apps tile already at its pinned URL refreshes it) adds `tile_double_returns` (double-clicks that went back to the pinned URL), `tile_double_reloads` (those that refreshed the page), `tile_double_fresh` (those that did nothing because the page was fresh: the pair's first click switched to the tile or woke it, or it was still loading) and `tile_double_missed` (refreshes that found no page, or that the engine rejected or threw on: should stay near zero). A refresh counts once, as a reload or a miss, when the page answers. Issue #1386 (a sidebar tab sometimes needs a second click) adds
     counts of where a press is lost: `drop_no_release`/`drop_not_dragged`/`drop_no_start`/`drop_start_mismatch` (the
     condition that stopped a drag from being rescued as a click; they add up to `drags`), `press_out_no_press` (presses
     Pressable ended without `onPress`), `unfocused_presses` and `unfocused_no_press` (presses that began while the

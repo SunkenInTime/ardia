@@ -325,6 +325,7 @@ test("a pull request that changes any file these scans read runs them", () => {
 test("a pull request runs the scans that list folders or search text, and leaves out the ones it can't break", () => {
   const phrase = (...words) => words.join(" ");
   for (const [testFile, file, text] of [
+    ["apps/site/server/test/storage.test.mjs", "infra/site/hexclave.deploy.ts"],
     ["scripts/lib/git-fetch.test.mjs", "scripts/dev/agent/film-gnome"],
     ["scripts/dev/symbols/build-versions.test.mjs", "scripts/build/linux/new.mjs"],
     ["scripts/dev/symbols/build-versions.test.mjs", "apps/dashboard/src/new.tsx"],

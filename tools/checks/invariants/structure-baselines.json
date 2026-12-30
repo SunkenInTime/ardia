@@ -174,7 +174,7 @@
     "productionLines": 674
   },
   "crates/app/src/policy.rs": {
-    "productionLines": 715
+    "productionLines": 628
   },
   "crates/app/src/program_control.rs": {
     "productionLines": 755,

@@ -42,14 +42,14 @@ pub const PEEK_ARRIVAL: Duration = crate::primitives::tokens::duration::LONG;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slides {
     pub dock_until: Option<Instant>,
-    pub peek_leaving_until: Option<Instant>,
+    pub peek_until: Option<Instant>,
     pub peek_arrived_at: Option<Instant>,
 }
 
 impl Slides {
     pub fn sliding(&self, now: Instant) -> bool {
         self.dock_until.is_some_and(|until| now < until)
-            || self.peek_leaving_until.is_some_and(|until| now < until)
+            || self.peek_until.is_some_and(|until| now < until)
             || self
                 .peek_arrived_at
                 .is_some_and(|at| now.saturating_duration_since(at) < PEEK_ARRIVAL)
@@ -508,7 +508,7 @@ pub fn note_slides(
         let entry = slides.entry(window.to_owned()).or_default();
         entry.dock_until = dock.ends_at().filter(|_| dock.running(now));
         let peek_shown = peek.target() > 0.5;
-        entry.peek_leaving_until = peek.ends_at().filter(|_| !peek_shown && peek.running(now));
+        entry.peek_until = peek.ends_at().filter(|_| peek.running(now));
         if !peek_shown {
             entry.peek_arrived_at = None;
         }
@@ -535,13 +535,13 @@ pub fn sidebar_sliding(window: &str) -> bool {
     })
 }
 
-pub fn dock_slides_left() -> Option<Duration> {
+pub fn sidebar_slide_remaining() -> Option<Duration> {
     let now = crate::sidebar::motion_clock::now();
     SLIDES.with(|slides| {
         slides
             .borrow()
             .values()
-            .filter_map(|slides| slides.dock_until)
+            .filter_map(|slides| slides.dock_until.max(slides.peek_until))
             .map(|until| until.saturating_duration_since(now))
             .filter(|left| !left.is_zero())
             .max()
@@ -602,19 +602,27 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_bar_knows_how_long_the_dock_still_slides() {
-        use crate::window::motion::Motion;
+    fn the_menu_bar_waits_for_docking_and_both_directions_of_a_peek() {
+        use crate::window::motion::{Motion, PEEK_MOVE};
         let _clock = crate::tests::support::SteppedClock::start();
         let start = crate::sidebar::motion_clock::now();
-        let peek = Motion::rest(0.0);
+        let mut peek = Motion::rest(0.0);
         let mut dock = Motion::rest(1.0);
         dock.go_spring(0.0, theme::motion::Spring::SIDEBAR_DOCK, start);
         note_slides("w-menu-slide-test", &dock, &peek, start);
-        let left = dock_slides_left().expect("the dock is sliding");
+        let left = sidebar_slide_remaining().expect("the dock is sliding");
         let end = dock.ends_at().expect("a spring ends");
         assert_eq!(left, end.duration_since(start));
         crate::sidebar::motion_clock::advance(left);
-        assert_eq!(dock_slides_left(), None);
+        assert_eq!(sidebar_slide_remaining(), None);
+        for target in [1.0, 0.0] {
+            let now = crate::sidebar::motion_clock::now();
+            peek.go(target, PEEK_MOVE.0, PEEK_MOVE.1, now);
+            note_slides("w-menu-slide-test", &dock, &peek, now);
+            assert_eq!(sidebar_slide_remaining(), Some(PEEK_MOVE.0));
+            crate::sidebar::motion_clock::advance(PEEK_MOVE.0);
+            assert_eq!(sidebar_slide_remaining(), None);
+        }
         crate::window::forget::forget_registered("w-menu-slide-test");
     }
 
