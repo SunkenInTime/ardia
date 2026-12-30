@@ -124,10 +124,10 @@ and `themes/*.json` from there (`crates/app/src/earlier_config.rs`, #19043):
   normal level, so they go behind the app you click. Windows already open keep their level, and the pin in Little
   Ardia's bar changes one window. Wayland has no way to keep a window on top, so there the key does nothing.
 - `appIconTintWithTheme` (`true`; this Mac only, not synced) is Settings › Appearance › Look › Tint the Default icon
-  with the profile color, shown on the Mac under App Icon. On, the Winter (default) Dock icon takes the active
-  profile's theme color and follows profile switches. Off, it stays the neutral icon that ships with Ardia across
-  every profile, and turning it back on re-tints it at once. Other icons, Tinted and Clear icon styles, and dev
-  builds never tint.
+  with the profile color, shown on the Mac under App Icon. On, the Winter (default) Dock icon takes the active profile's
+  theme color and follows profile switches, once the sidebar has stopped sliding or after about a second. Off, it stays
+  the neutral icon that ships with Ardia across every profile, and turning it back on re-tints it. Other icons, Tinted
+  and Clear icon styles, and dev builds never tint.
 - `slidingTabHighlight` (`true`) slides the selected tab's highlight to the tab you switch to, in the sidebar and in
   tabs across the top. Off, it appears there at once. Reduce Motion always turns it off.
 - `mouseGestures` (`false`) turns on Edge-style mouse gestures on the Mac: hold the right button over a page and draw

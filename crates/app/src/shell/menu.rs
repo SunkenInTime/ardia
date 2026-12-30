@@ -1,9 +1,8 @@
+use crate::host_window::{SLIDE_RECHECK, slides_on_screen};
 use crate::shell::{App, AppCoordinator, MenuCommand, Shell, ShellMode, WakeReceiver, WindowId};
 use futures::FutureExt as _;
 use futures::future::{Fuse, FusedFuture};
 use std::time::Duration;
-
-const PAGER_RECHECK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MenuSyncKey {
@@ -69,10 +68,7 @@ impl Shell {
         state: &state::BrowserState,
         cx: &App,
     ) -> bool {
-        if !state.window_order.iter().any(|window| {
-            ui::sidebar::pager::paging(window.as_str())
-                && crate::host_window::is_shown_on_screen(&self.coordinator, window)
-        }) {
+        if !slides_on_screen(&self.coordinator, state) {
             return false;
         }
         if self
@@ -83,7 +79,7 @@ impl Shell {
         {
             self.menus.pending = Some(PendingMenu {
                 tab: key.active_tab.clone(),
-                timer: cx.background_executor().timer(PAGER_RECHECK).fuse(),
+                timer: cx.background_executor().timer(SLIDE_RECHECK).fuse(),
             });
         }
         true

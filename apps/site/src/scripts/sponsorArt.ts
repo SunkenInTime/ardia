@@ -45,7 +45,7 @@ for (const art of document.querySelectorAll<SVGSVGElement>("[data-sponsor-art]")
   }
 
   art.addEventListener("animationend", event => {
-    if ((event.target as Element).matches(".hammer, .verdict")) art.removeAttribute("data-play");
+    if ((event.target as Element).matches(".hammer, .rabbit")) art.removeAttribute("data-play");
   });
   art.addEventListener("pointerenter", blink);
   art.addEventListener("pointerenter", track);

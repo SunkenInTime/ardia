@@ -42,7 +42,7 @@ mod tests {
     fn the_footer_corner_button_rounds_with_the_corner_beside_it() {
         let docked = LayoutInput {
             dock: 1.0,
-            ..LayoutInput::for_tests(EffectiveLayout::ArcSidebar)
+            ..LayoutInput::for_tests(EffectiveLayout::FieldSidebar)
         };
         let corner = |input| footer_corner(&chrome_layout(input));
         assert_eq!(corner(docked), Some(19.0 - footer_downloads_inset()));

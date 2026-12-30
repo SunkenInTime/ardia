@@ -4,7 +4,7 @@ mod appkit {
 
     use engine::macos::dialogs::{Alert, FilePanel};
     use engine::macos::menu::{
-        MenuBookmark, MenuBookmarks, MenuContext, ProfileEntry, dia_menu_bar,
+        MenuBookmark, MenuBookmarks, MenuContext, ProfileEntry, app_menu_bar,
     };
     use engine::macos::{missing_classes, platform, retain_window};
     use engine::{Modifiers, NativeWindow, NativeWindowHandle};
@@ -53,7 +53,7 @@ mod appkit {
     }
 
     fn menu_bar_materializes_through_appkit(_: MainThreadMarker) -> Result<(), String> {
-        let described = dia_menu_bar(&context())
+        let described = app_menu_bar(&context())
             .build_and_describe()
             .map_err(|e| e.to_string())?;
         let menus = described["menus"].as_array().ok_or("no menus")?;
@@ -1273,8 +1273,8 @@ mod appkit {
             -> i32;
         }
 
-        extern "C-unwind" fn is_page_view(_: &AnyClass, _: Sel, _: &AnyObject) -> Bool {
-            Bool::YES
+        extern "C-unwind" fn is_page_view(_: &AnyClass, _: Sel, view: &AnyObject) -> Bool {
+            Bool::new(view.class().name() == c"ArdiaTestRenderWidget")
         }
 
         let mut page = ClassBuilder::new(c"ArdiaCorePageView", NSObject::class())
@@ -1286,20 +1286,24 @@ mod appkit {
             );
             page.register();
             let container: Retained<AnyObject> = msg_send![class!(NSView), new];
-            let widget: Retained<AnyObject> = msg_send![class!(NSView), new];
+            let renderer = ClassBuilder::new(c"ArdiaTestRenderWidget", class!(NSView))
+                .ok_or("unexpected test widget class")?
+                .register();
+            let widget: Retained<AnyObject> = msg_send![renderer, new];
             let _: () = msg_send![&*container, addSubview: &*widget];
             let _: () = msg_send![&*widget, setWantsLayer: true];
             let root: Retained<AnyObject> = msg_send![&*widget, layer];
             let tree: Retained<AnyObject> = msg_send![class!(CALayer), new];
             let _: () = msg_send![&*root, addSublayer: &*tree];
-            let frame = || -> Result<_, String> {
+            let frame_of = |target: &Retained<AnyObject>| -> Result<_, String> {
                 let mut mark = 0;
                 let mut hidden = false;
-                let view = Retained::as_ptr(&widget) as *mut c_void;
+                let view = Retained::as_ptr(target) as *mut c_void;
                 let status = ardia_bridge_page_frame(view, &mut mark, &mut hidden);
                 ensure(status == 0, format!("page frame status {status}"))?;
                 Ok((mark, hidden))
             };
+            let frame = || frame_of(&container);
             let _: () = msg_send![&*container, setHidden: true];
             ensure(frame()?.1, "no frame behind a hidden container")?;
             let host: Retained<AnyObject> = msg_send![class!(CALayerHost), new];
@@ -1325,7 +1329,47 @@ mod appkit {
             ensure(
                 !hidden && drawn != empty,
                 "software contents supply a frame",
-            )
+            )?;
+
+            let restored: Retained<AnyObject> = msg_send![renderer, new];
+            let _: () = msg_send![&*container, addSubview: &*restored];
+            let _: () = msg_send![&*restored, setWantsLayer: true];
+            let restored_root: Retained<AnyObject> = msg_send![&*restored, layer];
+            let restored_tree: Retained<AnyObject> = msg_send![class!(CALayer), new];
+            let _: () = msg_send![&*restored_root, addSublayer: &*restored_tree];
+            let _: () = msg_send![&*restored_tree, addSublayer: &*host];
+            let _: () = msg_send![&*widget, setHidden: true];
+            let _: () = msg_send![&*restored, setHidden: true];
+            let (before, hidden) = frame()?;
+            ensure(hidden, "a hidden tab still needs a frame")?;
+            let _: () = msg_send![&*restored, setHidden: false];
+            let (after, hidden) = frame()?;
+            ensure(
+                !hidden && before != after,
+                "a cached history entry masked the restored page's first frame",
+            )?;
+
+            for parent_hidden in [false, true] {
+                for first_hidden in [false, true] {
+                    for second_hidden in [false, true] {
+                        let _: () = msg_send![&*container, setHidden: parent_hidden];
+                        let _: () = msg_send![&*widget, setHidden: first_hidden];
+                        let _: () = msg_send![&*restored, setHidden: second_hidden];
+                        let expected = if first_hidden && !second_hidden {
+                            &restored
+                        } else {
+                            &widget
+                        };
+                        ensure(
+                            frame()? == frame_of(expected)?,
+                            format!(
+                                "wrong frame for parent={parent_hidden} first={first_hidden} second={second_hidden}"
+                            ),
+                        )?;
+                    }
+                }
+            }
+            Ok(())
         }
     }
 
@@ -1356,7 +1400,7 @@ mod appkit {
             url: None,
             children: Some(vec![link("inside")]),
         };
-        let bar = dia_menu_bar(&MenuContext {
+        let bar = app_menu_bar(&MenuContext {
             bookmarks: MenuBookmarks {
                 bar: vec![link("first"), folder],
                 other: vec![link("other")],
@@ -1413,7 +1457,7 @@ mod appkit {
 
     fn menu_installs_as_the_main_menu(mtm: MainThreadMarker) -> Result<(), String> {
         use engine::macos::menu::{MenuItem, Shortcut};
-        let mut bar = dia_menu_bar(&context());
+        let mut bar = app_menu_bar(&context());
         bar.install().map_err(|e| e.to_string())?;
         let app = NSApplication::sharedApplication(mtm);
         let menu = app.mainMenu().ok_or("no main menu")?;
@@ -1488,7 +1532,7 @@ mod appkit {
             roots() == after,
             "an identical install preserves every submenu",
         )?;
-        dia_menu_bar(&context())
+        app_menu_bar(&context())
             .install()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1595,7 +1639,7 @@ mod appkit {
         let app = NSApplication::sharedApplication(mtm);
         platform::install_bridge_host_for_test(note)
             .map_err(|e| format!("the bridge takes this host: {e}"))?;
-        dia_menu_bar(&context())
+        app_menu_bar(&context())
             .install()
             .map_err(|e| e.to_string())?;
         print_preview::stand_in_for_the_key_window();
@@ -1662,7 +1706,7 @@ mod appkit {
         platform::install_background_guard().map_err(|e| e.to_string())?;
         let app = NSApplication::sharedApplication(mtm);
         app.finishLaunching();
-        let mut bar = dia_menu_bar(&context());
+        let mut bar = app_menu_bar(&context());
         bar.install().map_err(|e| e.to_string())?;
         let first = app.mainMenu().ok_or("no main menu")?;
         let customized = character_palette_items(&first)?;

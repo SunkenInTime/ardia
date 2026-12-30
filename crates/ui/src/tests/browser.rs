@@ -1053,7 +1053,7 @@ fn folder_title_alignment_and_multiline_names(cx: &mut TestAppContext) {
     let want = sb::ROW_CONTENT_LEFT + sb::ROW_FAVICON + sb::ROW_TITLE_GAP;
     assert_eq!(dx, want);
     let gap = sb::ROW_TITLE_GAP + crate::primitives::fade_label::LABEL_CELL_INSET;
-    assert_eq!(gap, sb::DIA_ROW_TITLE_GAP);
+    assert_eq!(gap, sb::ROW_TITLE_TEXT_GAP);
     b.group(cx, vec![lines], "Work\nReading");
     b.redraw(cx);
     assert!(b.shown(cx, "sidebar"));
@@ -1134,7 +1134,7 @@ fn tab_layouts_swap_and_top_strip_hides_cleanly(cx: &mut TestAppContext) {
     b.set(cx, "addressBar", "sidebar");
     assert!(!b.shown(cx, "toolbar") && b.rect(cx, "content-card").origin.y == px(9.));
     let layout = b.view(cx, |v| v.chrome_layout().map(|l| l.layout));
-    assert_eq!(layout, Some(EffectiveLayout::ArcSidebar));
+    assert_eq!(layout, Some(EffectiveLayout::FieldSidebar));
 }
 
 #[gpui::test]

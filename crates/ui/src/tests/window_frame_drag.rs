@@ -135,7 +135,7 @@ fn docked_sidebar_header_outer_edge_drags_while_buttons_and_resize_handle_do_not
         "pressing the sidebar resize handle must not start a window drag"
     );
 
-    let toggle = browser.drawn(cx, "arc-sidebar-toggle");
+    let toggle = browser.drawn(cx, "side-toggle");
     press_left(&browser, cx, toggle.center());
     assert_eq!(
         sharing.taken("window_drags_native"),
@@ -744,7 +744,7 @@ impl AddressSurface {
             AddressSurface::ToolbarField
             | AddressSurface::HorizontalTabs
             | AddressSurface::CompactToolbar => "url-field",
-            AddressSurface::SidebarField | AddressSurface::FloatingSidebar => "arc-address",
+            AddressSurface::SidebarField | AddressSurface::FloatingSidebar => "side-address",
         }
     }
 

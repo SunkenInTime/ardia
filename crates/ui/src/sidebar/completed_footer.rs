@@ -28,7 +28,7 @@ pub const SHOWN_FOR: i64 = 24 * 3_600_000;
 pub const LEAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 pub const DONE_OPACITY: f32 = theme::tokens::opacity::STRONG;
 pub const ROW_PAD_RIGHT: f32 = space::M;
-pub const TITLE_GAP: f32 = sidebar::DIA_ROW_TITLE_GAP;
+pub const TITLE_GAP: f32 = sidebar::ROW_TITLE_TEXT_GAP;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompletedRow {

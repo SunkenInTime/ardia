@@ -44,7 +44,7 @@ fn wrapping_and_inspecting_the_sidebar_preserve_native_regions(cx: &mut TestAppC
         opened.settle(cx);
         [
             "sidebar-header",
-            "arc-address",
+            "side-address",
             "sidebar-pages",
             "sidebar-footer",
         ]
