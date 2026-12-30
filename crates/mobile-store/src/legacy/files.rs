@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{EXPO_SCHEMA_VERSION, SETTLED_SHARES, STAGING_PREFIX};
+use crate::db::Database;
 use crate::error::{StoreError, StoreResult};
 
 #[cfg_attr(unix, path = "files/unix.rs")]
@@ -82,8 +83,10 @@ fn write_durably(file: &Path, contents: &[u8]) -> StoreResult<()> {
     Ok(written?)
 }
 
-pub(super) fn write_receipt(receipt: &Path, marker: &str) {
-    let _ = write_durably(receipt, marker.as_bytes());
+pub(super) fn write_receipt(db: &Database, receipt: &Path, marker: &str) {
+    if db.persist().is_ok() {
+        let _ = write_durably(receipt, marker.as_bytes());
+    }
 }
 
 pub(super) fn read_receipt(receipt: &Path) -> String {

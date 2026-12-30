@@ -245,7 +245,7 @@
   },
   "testOnlyItems": [
     "crates/theme/src/grain.rs composite_channel",
-    "crates/theme/src/layout.rs DIA_SIDEBAR_CENTERS",
+    "crates/theme/src/layout.rs SIDEBAR_CENTERS",
     "crates/theme/src/theme_look.rs from_override",
     "crates/theme/src/theme_look.rs set_thread_look",
     "crates/ui/src/chrome_slots.rs owner_registrations",

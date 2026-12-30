@@ -855,6 +855,10 @@ impl Platform for TestPlatform {
         true
     }
 
+    fn write_concealed_to_clipboard(&self, text: String, copied: Box<dyn FnOnce(bool)>) {
+        copied(self.write_to_clipboard(ClipboardItem::new_string(text)))
+    }
+
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn read_from_primary(&self) -> Option<ClipboardItem> {
         self.current_primary_item.lock().clone()

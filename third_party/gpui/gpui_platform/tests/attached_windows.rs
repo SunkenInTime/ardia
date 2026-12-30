@@ -162,6 +162,7 @@ mod windows_host {
         closing_a_window_hands_its_page_and_host_popups_back(&platform);
         a_closed_window_reports_no_pointer_before_it_is_destroyed(&platform);
         a_closed_window_still_reports_its_last_place(&platform);
+        leaving_right_after_crossing_the_title_bar_is_one_exit(&platform);
         gpui_draws_over_pages(&platform);
         a_window_opened_without_focus_stays_behind(&platform);
         quit_asks_the_host(&platform, &quit_requested);
@@ -846,7 +847,13 @@ mod windows_host {
     fn pointer_over(window: HWND, client: [i32; 2], expected: HWND, what: &str) {
         let under = place_under_cursor(window, client).expect("the pointer has a position");
         assert_eq!(under, expected, "{what} is under the pointer");
-        pump_for(Duration::from_millis(50));
+    }
+
+    fn wait_for_leave_tracking(window: HWND) {
+        pump_until(
+            || leave_tracked_for(window),
+            "Windows to arm leave tracking on the window under the pointer",
+        );
     }
 
     fn leaving_for_the_page_is_one_exit_per_crossing(
@@ -869,13 +876,15 @@ mod windows_host {
             .expect("the test window goes on top")
         };
         pointer_over(hwnd, on_page, page, "the page");
+        wait_for_leave_tracking(page);
         unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
-        stop_leave_tracking(hwnd);
-        pump_for(Duration::from_millis(50));
+        let return_to_chrome = || {
+            pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
+            wait_for_leave_tracking(hwnd);
+        };
         for crossing in 1..=2 {
             inputs.borrow_mut().clear();
-            pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
-            unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+            return_to_chrome();
             assert!(
                 moves(inputs) >= 1,
                 "crossing {crossing}: GPUI hears the pointer come back, even on the pixel it left from"
@@ -885,25 +894,20 @@ mod windows_host {
                 0,
                 "crossing {crossing}: no exit while the pointer is over GPUI"
             );
-            assert!(
-                leave_tracked_for(hwnd),
-                "crossing {crossing}: coming back re-arms leave tracking"
-            );
             pointer_over(hwnd, on_page, page, "the page");
-            if exits(inputs) == 0 {
-                unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
-            }
-            pump_for(Duration::from_millis(50));
+            pump_until(
+                || exits(inputs) > 0,
+                "GPUI to hear the pointer leave for the page",
+            );
+            unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
             assert_eq!(
                 exits(inputs),
                 1,
                 "crossing {crossing}: leaving GPUI for the page is exactly one mouse exit"
             );
-            stop_leave_tracking(hwnd);
         }
 
-        pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
-        unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+        return_to_chrome();
         inputs.borrow_mut().clear();
         unsafe { SetCapture(hwnd) };
         pointer_over(hwnd, on_page, page, "the page");
@@ -963,8 +967,7 @@ mod windows_host {
             "the mouse up releases capture"
         );
 
-        pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
-        unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+        return_to_chrome();
         inputs.borrow_mut().clear();
         unsafe { SetCapture(hwnd) };
         pointer_over(hwnd, on_page, page, "the page");
@@ -1017,11 +1020,13 @@ mod windows_host {
             pump_for(Duration::from_millis(80));
             crossings()
         };
+        let foreign = create_test_window(WS_POPUP, None);
         let show = |window: HWND, what: &str| {
             raise(window, HWND_TOPMOST, SWP_SHOWWINDOW);
             pointer_over(window, [20, 20], window, what);
-            let moved = client_lparam([20, 20]);
-            unsafe { PostMessageW(Some(window), WM_MOUSEMOVE, WPARAM(0), moved) }.unwrap();
+            if window != foreign {
+                wait_for_leave_tracking(window);
+            }
         };
         let away = || {
             place_under_cursor(hwnd, [-300, -300]);
@@ -1031,6 +1036,7 @@ mod windows_host {
         heard();
 
         pointer_over(hwnd, on_page, page, "a page inside the window");
+        wait_for_leave_tracking(page);
         let moved = client_lparam(on_page);
         for _ in 0..2 {
             unsafe { PostMessageW(Some(page), WM_MOUSEMOVE, WPARAM(0), moved) }.unwrap();
@@ -1045,7 +1051,6 @@ mod windows_host {
         assert_eq!(heard(), [None], "the page never asked for that report");
 
         let popup = create_test_window(WS_POPUP, Some(hwnd));
-        let foreign = create_test_window(WS_POPUP, None);
         show(
             popup,
             "a page in a window of its own, as the engine makes them",
@@ -1496,7 +1501,7 @@ mod windows_host {
         }));
         window.on_hit_test_window_control(Box::new({
             let hit_tests = hit_tests.clone();
-            move || {
+            move |_| {
                 hit_tests.set(hit_tests.get() + 1);
                 Some(WindowControlArea::Close)
             }
@@ -1563,6 +1568,50 @@ mod windows_host {
             maximized,
             "a destroyed window keeps the place it had when it closed"
         );
+    }
+
+    fn leaving_right_after_crossing_the_title_bar_is_one_exit(platform: &Rc<dyn Platform>) {
+        let (window, hwnd) = open_window(platform, 7);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        let place = |after: HWND, x: i32, y: i32, flags: SET_WINDOW_POS_FLAGS| {
+            let flags = flags | SWP_NOSIZE | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(hwnd, Some(after), x, y, 0, 0, flags) }.expect("a placed window")
+        };
+        place(HWND_TOPMOST, 0, 0, SWP_NOMOVE);
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let inputs = inputs.clone();
+            move |input| {
+                inputs.borrow_mut().push(input);
+                DispatchEventResult::default()
+            }
+        }));
+        window.on_hit_test_window_control(Box::new(|position| {
+            (position.y < px(60.)).then_some(WindowControlArea::Drag)
+        }));
+        let scale = window.scale_factor();
+        let title_bar = at_device([300, 40], scale);
+        let content = at_device([300, 300], scale);
+        for (from, to) in [(content, title_bar), (title_bar, content)] {
+            pointer_over(hwnd, from, hwnd, "the window");
+            wait_for_leave_tracking(hwnd);
+            inputs.borrow_mut().clear();
+            pointer_over(hwnd, to, hwnd, "the window");
+            pump_until(|| moves(&inputs) > 0, "GPUI to hear the pointer cross");
+            assert_eq!(exits(&inputs), 0, "the pointer is still over the window");
+            place(HWND_TOPMOST, -4000, -4000, SWP_NOZORDER);
+            pump_until(
+                || exits(&inputs) > 0,
+                "GPUI to hear the pointer leave right after it crossed",
+            );
+            pump_for(Duration::from_millis(50));
+            assert_eq!(exits(&inputs), 1, "leaving is exactly one mouse exit");
+        }
+        drop(window);
+        pump_for(Duration::from_millis(50));
     }
 
     fn page_survives_its_window(platform: &Rc<dyn Platform>, page: HWND) {

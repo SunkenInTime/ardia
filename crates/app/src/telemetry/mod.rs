@@ -9,7 +9,7 @@ use telemetry::{AppInfo, Config, Poster, SharingSource, counts};
 
 use crate::net::Transport;
 
-pub use crate::platform::telemetry::{boot_time_ms, memory_gb, os_version};
+pub use crate::platform::telemetry::{boot_time_ms, memory_gb, model, os_version};
 use crate::platform::telemetry::{recorded_engine_match, share_native_consent};
 
 pub struct SharedNetPoster;

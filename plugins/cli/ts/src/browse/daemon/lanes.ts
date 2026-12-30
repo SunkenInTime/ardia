@@ -3,7 +3,7 @@ import { LISTENING_CDP } from "../commands/cdp-args.ts";
 import { cdpTarget, parseCdp } from "../commands/cdp.ts";
 import { notesTab } from "../commands/notes.ts";
 import { parse } from "../commands/parse.ts";
-import { type State, targetByPrefix } from "../state/state.ts";
+import { localTabTarget, type State, targetByPrefix } from "../state/state.ts";
 import type { Keys } from "./scheduler.ts";
 
 export const SESSION_LANE = "session";
@@ -18,10 +18,7 @@ export type TabLane = { kind: "tab"; primary: boolean; keys: Keys; bound: () => 
 export type Lane = { kind: "read" } | { kind: "exclusive" } | TabLane;
 
 export function tabNamed(state: State, ref: string): string | null {
-  const labelled = state.labels.get(ref);
-  if (labelled !== undefined) return labelled;
-  for (const [targetId, tab] of state.tabIds) if (tab === ref && state.targetInfos.has(targetId)) return targetId;
-  return state.targetInfos.has(ref) ? ref : targetByPrefix(state.targetInfos.keys(), ref);
+  return localTabTarget(state, ref) ?? targetByPrefix(state.targetInfos.keys(), ref);
 }
 
 function currentReadable(state: State): boolean {

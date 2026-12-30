@@ -31,13 +31,9 @@ pub fn advanced_menu_items_on(
     locked: bool,
     folder_exists: bool,
 ) -> Vec<NativeMenuItem> {
-    let mut items =
-        vec![NativeMenuItem::new("kit", "Save Recovery Kit…", "arrow.down.doc").enabled(!locked)];
-    if !matches!(platform, Platform::Linux) {
-        items
-            .push(NativeMenuItem::new("copy", "Copy Recovery Code", "doc.on.doc").enabled(!locked));
-    }
-    items.extend([
+    vec![
+        NativeMenuItem::new("kit", "Save Recovery Kit…", "arrow.down.doc").enabled(!locked),
+        NativeMenuItem::new("copy", "Copy Recovery Code", "doc.on.doc").enabled(!locked),
         NativeMenuItem::separator(),
         NativeMenuItem::new("now", "Sync Now", "arrow.triangle.2.circlepath"),
         NativeMenuItem::new(
@@ -48,8 +44,7 @@ pub fn advanced_menu_items_on(
         .enabled(folder_exists),
         NativeMenuItem::separator(),
         NativeMenuItem::new("stop", "Stop Syncing…", "xmark.circle"),
-    ]);
-    items
+    ]
 }
 
 pub fn kit_menu_items() -> Vec<NativeMenuItem> {

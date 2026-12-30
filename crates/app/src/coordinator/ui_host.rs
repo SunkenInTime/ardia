@@ -76,11 +76,8 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_holds_pointer(&self, tab_id: &TabId) -> bool {
-        self.engine_tab(tab_id).is_some_and(|tab| {
-            crate::pointer_hold::HOLDS
-                .lock()
-                .is_ok_and(|holds| holds.holds(tab))
-        })
+        self.engine_tab(tab_id)
+            .is_some_and(|tab| self.pointer_holds.lock().holds(tab))
     }
 
     fn back_to_new_tab(&self, tab_id: &TabId) -> bool {

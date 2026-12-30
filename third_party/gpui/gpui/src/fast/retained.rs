@@ -309,7 +309,10 @@ pub(crate) struct RetainedState {
     /// splice to the next. See [`crate::fast::splice`].
     pub(crate) splice_keys: FxHashSet<u64>,
     pub(crate) retryable_splice: bool,
+    pub(crate) splice_token: u64,
+    pub(crate) active_splice_token: u64,
     pub(crate) splice_layer_undo: Vec<crate::fast::layers::reuse::UndoPrepaint>,
+    pub(crate) splice_row_prepaints: Vec<(usize, Range<PrepaintStateIndex>)>,
     /// Where in the write generation each view rendered this frame began to
     /// render: what it writes from then on is part of building it, not a
     /// change of what it read. See [`note_rendering`].
@@ -352,7 +355,10 @@ impl RetainedState {
             view_retention: std::env::var("GPUI_VIEW_RETENTION").map_or(true, |value| value != "0"),
             splice_keys: FxHashSet::default(),
             retryable_splice: false,
+            splice_token: 0,
+            active_splice_token: 0,
             splice_layer_undo: Vec::new(),
+            splice_row_prepaints: Vec::new(),
             rendering_since: FxHashMap::default(),
             render_writes: FxHashMap::default(),
             installed_input_focus: None,

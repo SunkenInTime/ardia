@@ -29,7 +29,7 @@ use crate::window::layout::Rect;
 
 pub const MARK_SIZE: f32 = 100.0;
 pub const MARK_ABOVE_BAR: f32 = 84.1;
-pub const DIA_OFFSET: f32 = 1.0;
+pub const BAR_OFFSET: f32 = 1.0;
 pub const CENTRE_LIFT: f32 = 158.0;
 pub const MIN_CENTRED_TOP: f32 = 100.0;
 pub const BAR_DROP: f32 = 38.0;
@@ -101,7 +101,7 @@ pub fn bar_width(view_width: f32) -> f32 {
 
 pub fn bar_top(height: f32, under: f32, heading_height: f32) -> f32 {
     let centred =
-        ((height - under) / 2.0 - CENTRE_LIFT).max(MIN_CENTRED_TOP) + BAR_DROP + DIA_OFFSET + under;
+        ((height - under) / 2.0 - CENTRE_LIFT).max(MIN_CENTRED_TOP) + BAR_DROP + BAR_OFFSET + under;
     let reserve = if heading_height > 0.0 {
         HEADING_EDGE + heading_height + HEADING_GAP_ABOVE_MARK + MARK_ABOVE_BAR
     } else {
@@ -150,12 +150,12 @@ pub fn hero_geometry(c: &Chrome, page: Rect, has_results: bool) -> NtpGeometry {
 
 pub fn geometry_with_heading(page: Rect, heading: bool, under: f32) -> NtpGeometry {
     let width = bar_width(page.w).max(0.0);
-    let x = page.x + (page.w / 2.0 - width / 2.0).max(command_bar::NTP_MIN_X) + DIA_OFFSET;
+    let x = page.x + (page.w / 2.0 - width / 2.0).max(command_bar::NTP_MIN_X) + BAR_OFFSET;
     let top = page.y + bar_top(page.h, under, if heading { HEADING_HEIGHT } else { 0.0 });
     NtpGeometry {
         bar: Rect::new(x, top, width, command_bar::NTP_HEIGHT),
         mark: Rect::new(
-            page.x + page.w / 2.0 + DIA_OFFSET - MARK_SIZE / 2.0,
+            page.x + page.w / 2.0 + BAR_OFFSET - MARK_SIZE / 2.0,
             top - MARK_ABOVE_BAR,
             MARK_SIZE,
             MARK_ABOVE_BAR,
