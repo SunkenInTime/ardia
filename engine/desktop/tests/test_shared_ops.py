@@ -4789,6 +4789,9 @@ void TestMainFrameStartWhileLoadingUpdatesVisibleUrl() {
   assert(sent[0].payload.FindDict("data")->FindBool("isLoading") == true);
 
   sent.clear();
+  observer->WasDiscarded();
+  assert(sent.empty());
+
   content::NavigationHandle second;
   second.url_ = GURL("https://second.ardia.test/");
   wc->main_frame_.url_ = second.url_;
