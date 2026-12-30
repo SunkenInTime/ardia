@@ -1,12 +1,11 @@
-# Onboarding redesign: "Arc brain or Dia brain?"
+# Onboarding and browser presets
 
 Approved by the owner on 2026-10-24, with one addition: every option is animated, so you see what it does
 instead of reading about it.
 
 ## Idea
 
-Ardia is Dia's polish with Arc's sidebar, and many settings already say "as in Arc" or "as in Dia". Onboarding
-asks once which browser feels like home, uses the answer to fill in a preset, and then shows this-or-that cards.
+Onboarding asks which browser feels familiar, applies its preset and shows the remaining choices in pairs.
 The preview on the right keeps the same browser frame across questions. It follows the selected answer
 even when the pointer moves over another choice.
 
@@ -15,8 +14,8 @@ even when the pointer moves over another choice.
 | # | Screen | Choices |
 |---|---|---|
 | 1 | Intro | unchanged |
-| 2 | Which browser are you coming from? | Quick setup (default) or Custom setup · Arc · Dia · Chrome · Safari · Firefox · Brave/Edge · Starting fresh. Browsers found on this Mac come first ("Found on this Mac"). Picking one sets that browser's preset (see Presets) and, unless it's "Starting fresh", offers the import for that browser, which runs while the next screens are shown. |
-| 3 | Layout | Tabs: Sidebar / Top · Address bar: Toolbar / Sidebar (hidden with top tabs) · ⌘L: Under the address / Centred. A tag shows "Arc-style", "Dia-style" or "Your mix". |
+| 2 | Which browser are you coming from? | Quick setup (default) or Custom setup · Supported browsers · Starting fresh. Browsers found on this Mac come first ("Found on this Mac"). Picking one sets that browser's preset (see Presets) and, unless it's "Starting fresh", offers the import for that browser, which runs while the next screens are shown. |
+| 3 | Layout | Tabs: Sidebar / Top · Address bar: Toolbar / Sidebar (hidden with top tabs) · ⌘L: Under the address / Centred. A tag shows the matching preset or "Your mix". |
 | 4 | Tabs | ⌘T: New Tab page / Command bar · New tabs: Bottom / Top · Old tabs: Keep / Tidy after 12 h, 1 day, 1 week · On quit: Restore / Start fresh · Windows: Separate / Shared tabs. More options: Top Apps grid, peek modifier, ⌘Z reopens closed tab, ⌘-click tab groups. |
 | 5 | Look | Theme color · Auto / Light / Dark · Page frame: Framed / Thin / Edge to edge and a slider (Custom setup) · Website color in the tab bar on / off. More options: app icon, hide toolbar while scrolling, bookmarks bar. |
 | 6 | Search | Choose a search engine in Custom setup. |
@@ -52,7 +51,7 @@ use the selected setup mode without applying an imported browser preset.
 
 Each heading and option label stands on its own. Keep status, errors and permission prompts visible.
 
-| Setting | Arc | Dia | Zen | Chrome | Firefox | Safari | Brave | Edge | Starting fresh |
+| Setting | Sidebar with address field | Sidebar with toolbar | Zen | Chrome | Firefox | Safari | Brave | Edge | Starting fresh |
 |---|---|---|---|---|---|---|---|---|---|
 | Tabs (`tabLayout`) | sidebar | sidebar | sidebar | top | top | top | top | top | sidebar |
 | Address bar (`addressBar`) | sidebar | toolbar | sidebar | toolbar | toolbar | toolbar | toolbar | toolbar | sidebar |
@@ -81,16 +80,16 @@ Deliberate departures from the source browser:
   to the Reading List (Safari), and ⌥-click only downloads the link, which hardly anyone does on purpose.
   Zen's Glance is ⌥-click too.
 
-The Layout screen's tag names the chosen browser when the layout still matches its preset ("Chrome-style"), then
-Arc or Dia when it matches theirs, otherwise "Your mix". Setup codes store the preset as its index in
-`["arc", "dia", "chrome", "safari", "firefox", "zen", "brave", "edge", "fresh"]`, so older codes still read.
+The Layout screen names the chosen browser when the layout matches its preset ("Chrome-style"). It then checks
+the two sidebar presets before falling back to "Your mix". Setup codes use stable indices. The first two sidebar
+presets occupy slots 0 and 1, followed by Chrome, Safari, Firefox, Zen, Brave, Edge and Starting fresh in that order.
+Keep that order so older codes still work.
 
 ## Animation rules
 
 - The preview follows the checked option on the active question. Hovering highlights the row only.
   Moving across other options or leaving the question must keep the selected demo playing.
-- Use short, eased motion in the style of Dia's onboarding: 160–400 ms per move, ease-out, a demo of at most
-  about 1.6 s.
+- Use an ease-out curve over 160–400 ms per move. Keep each demo under about 1.6 s.
 - The mock window animates between states (the sidebar slides away for top tabs, the address field moves to
   the sidebar, the command bar drops in centred) instead of jumping.
 

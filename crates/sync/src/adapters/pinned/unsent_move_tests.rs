@@ -7,18 +7,12 @@ use state::sync_engine::hlc::Clock;
 use state::{BrowserState, GroupId, TabId, WindowId};
 
 use crate::rebase_tests::default_profile;
-use crate::tests::{Mac, mac, open_win, pstr, tmp};
+use crate::tests::{Mac, edit, mac, open_page, open_win, pstr, settle, tmp};
 
 const MAIL: &str = "https://mail.example/";
 const DOCS: &str = "https://docs.example/";
 const NEWS: &str = "https://news.example/";
 const PLAN: &str = "https://plan.example/";
-
-fn edit(m: &Mac, action: Action) {
-    let before = m.store.snapshot();
-    m.store.dispatch(action).unwrap();
-    m.engine.note_pin_choices(&before, &m.store.snapshot());
-}
 
 fn window(m: &Mac) -> WindowId {
     let s = m.store.snapshot();
@@ -26,13 +20,7 @@ fn window(m: &Mac) -> WindowId {
 }
 
 fn open(m: &Mac, url: &str) -> TabId {
-    let tab = NewTab {
-        url: Some(url.into()),
-        ..NewTab::default()
-    };
-    let window = window(m);
-    let made = m.store.dispatch(Action::NewTab { window, tab }).unwrap();
-    made.tab.unwrap()
+    open_page(m, &window(m), url)
 }
 
 fn tab_at(m: &Mac, url: &str) -> TabId {
@@ -69,14 +57,6 @@ fn nest(m: &Mac, child: &str, parent: &str) {
         parent,
     };
     edit(m, nest);
-}
-
-fn settle(macs: &[&Mac]) {
-    for _ in 0..6 {
-        for m in macs {
-            m.cycles(1);
-        }
-    }
 }
 
 fn pins(s: &BrowserState) -> Vec<String> {

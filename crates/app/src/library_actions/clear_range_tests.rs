@@ -256,13 +256,20 @@ impl World {
             Step::EngineForgets => *self.answers.lock() = rows(LEFT, false),
             Step::HistoryAnswers => assert!(self.engine.gate().release(clears[0])),
             Step::SiteDataAnswers => assert!(self.engine.gate().release(clears[1])),
-            Step::EngineReports => self.engine_reports(1),
+            Step::EngineReports => self.report_range(),
         }
         self.settle();
     }
 
-    fn engine_reports(&self, count: usize) {
-        let reports = vec![json!({ "kind": "deleted", "all": true }); count];
+    fn report_range(&self) {
+        self.engine_reports(vec![json!({"kind":"deleted","since":SINCE})]);
+    }
+
+    fn report_wipe(&self) {
+        self.engine_reports(vec![json!({"kind":"deleted","all":true})]);
+    }
+
+    fn engine_reports(&self, reports: Vec<Value>) {
         self.app.engine_history_changed(&engine::ServiceEvent {
             topic: "history.changed".into(),
             profile: Some("Default".into()),
@@ -432,7 +439,7 @@ fn sharing_that_starts_at_any_point_of_a_clear_keeps_what_the_clear_leaves() {
 }
 
 #[test]
-fn a_copy_goes_on_only_when_a_range_clear_explains_every_report() {
+fn a_copy_goes_on_through_ranges_but_never_through_a_wipe() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let cases: [(usize, &[usize], bool); 9] = [
         (0, &[], true),
@@ -452,8 +459,17 @@ fn a_copy_goes_on_only_when_a_range_clear_explains_every_report() {
             world.settle();
         }
         world.carry(only_carried());
+        let mut pending = clears;
         for reports in batches {
-            world.engine_reports(*reports);
+            let changes = (0..*reports).map(|_| {
+                if pending > 0 {
+                    pending -= 1;
+                    json!({"kind":"deleted","since":SINCE})
+                } else {
+                    json!({"kind":"deleted","all":true})
+                }
+            });
+            world.engine_reports(changes.collect());
         }
         world.come_to_rest();
         let left = if clears > 0 { vec![10] } else { vec![10, 30] };
@@ -463,14 +479,9 @@ fn a_copy_goes_on_only_when_a_range_clear_explains_every_report() {
 }
 
 #[test]
-fn a_report_long_after_the_engines_answer_is_a_wipe_of_its_own() {
+fn a_late_range_still_preserves_visits_before_its_start() {
     let _scope = crate::control_scope::ControlScope::isolated();
-    for (refused, late_ms, stays) in [
-        (false, 0, true),
-        (false, 999, true),
-        (false, 1_000, false),
-        (true, 0, false),
-    ] {
+    for (refused, late_ms) in [(false, 0), (false, 999), (false, 1_000), (true, 0)] {
         let mut world = World::holding_clears(false);
         world.clear(true);
         world.settle();
@@ -483,11 +494,11 @@ fn a_report_long_after_the_engines_answer_is_a_wipe_of_its_own() {
             world.take(Step::HistoryAnswers, &clears);
         }
         world.pass(Duration::from_millis(late_ms));
-        world.engine_reports(1);
+        world.report_range();
         world.take(Step::SiteDataAnswers, &clears);
         world.come_to_rest();
         let case = format!("refused {refused}, {late_ms} ms late");
-        assert_eq!(world.visits(CARRIED), stays.then(|| vec![10]), "{case}");
+        assert_eq!(world.visits(CARRIED), Some(vec![10]), "{case}");
     }
 }
 
@@ -507,7 +518,7 @@ fn clearing_everything_leaves_nothing_of_a_running_copy() {
             let clears = world.holds("clearBrowsingData");
             *world.answers.lock() = json!({ "entries": [] });
             if reports_first {
-                world.engine_reports(1);
+                world.report_wipe();
             }
             for id in clears {
                 assert!(world.engine.gate().release(id));
@@ -529,7 +540,7 @@ fn a_wipe_before_the_engine_is_asked_to_clear_a_range_ends_the_copy() {
     world.carry(only_carried());
     world.clear(false);
     assert!(world.holds("clearBrowsingData").is_empty());
-    world.engine_reports(1);
+    world.report_wipe();
     world.come_to_rest();
     assert!(world.finished_well());
     assert_eq!(world.visits(CARRIED), None);
@@ -563,7 +574,11 @@ fn a_copy_never_shows_visits_from_before_a_wipe_that_reports_before_the_range() 
                     }
                     if at < 2 {
                         assert_eq!(world.visits(CARRIED), None, "before report {at}: {case}");
-                        world.engine_reports(1);
+                        if at == 0 {
+                            world.report_wipe();
+                        } else {
+                            world.report_range();
+                        }
                         world.pass(Duration::from_millis(400));
                         assert_eq!(world.visits(CARRIED), None, "after report {at}: {case}");
                     }
@@ -571,6 +586,78 @@ fn a_copy_never_shows_visits_from_before_a_wipe_that_reports_before_the_range() 
                 world.come_to_rest();
                 assert_eq!(world.visits(CARRIED), None, "{case}");
                 assert_eq!(world.saved(CARRIED), None, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn chromium_deletions_leave_no_stale_visits_in_either_live_history() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for all in [false, true] {
+        for reading in [false, true] {
+            for clearing in [false, true] {
+                let mut world = World::holding_clears(true);
+                if reading {
+                    world.app.reload_engine_history(&world.home);
+                    world.settle();
+                }
+                if clearing {
+                    world.clear(false);
+                    world.settle();
+                }
+                let store = world.app.store();
+                store
+                    .dispatch_at(
+                        state::Action::RecordTypedRedirect {
+                            profile: world.home.clone(),
+                            url: "https://typed.example/".into(),
+                            target_url: ONLY_IN.into(),
+                            title: String::new(),
+                            favicon: None,
+                            counts_visit: true,
+                        },
+                        30,
+                    )
+                    .unwrap();
+                assert_eq!(store.snapshot().suggestion_redirects(&world.home).len(), 1);
+                let deleted = if all {
+                    *world.answers.lock() = json!({"entries":[]});
+                    json!({"kind":"deleted","all":true})
+                } else {
+                    *world.answers.lock() = rows(LEFT, false);
+                    json!({"kind":"deleted","since":30.0,"before":50.0})
+                };
+                world.engine_reports(vec![deleted]);
+                let check = |world: &World| {
+                    let state = world.app.store().snapshot();
+                    let case = format!("all {all}, reading {reading}, clearing {clearing}");
+                    for history in [
+                        state.history_of(&world.home),
+                        state.suggestion_history(&world.home),
+                    ] {
+                        let history = history.unwrap();
+                        assert!(history.get(ONLY_IN).is_none(), "{case}");
+                        if all {
+                            assert!(history.is_empty(), "{case}");
+                        } else {
+                            assert_eq!(
+                                history.get(AROUND).unwrap().visit_times,
+                                [10, 50],
+                                "{case}"
+                            );
+                            assert_eq!(
+                                history.get(NOT_IN_ENGINE).unwrap().visit_times,
+                                [10],
+                                "{case}"
+                            );
+                        }
+                    }
+                    assert!(state.suggestion_redirects(&world.home).is_empty(), "{case}");
+                };
+                check(&world);
+                world.come_to_rest();
+                check(&world);
             }
         }
     }

@@ -42,7 +42,7 @@ fn bounds(
 fn painted_width(cx: &mut TestAppContext, window: AnyWindowHandle, target: Bounds<Pixels>) -> f32 {
     cx.in_window(window, |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let center = target.center();
         window

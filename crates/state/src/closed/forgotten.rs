@@ -116,13 +116,6 @@ pub fn forget_removed_pages(
             .get(&c.tab.profile_id)
             .is_some_and(|p| p.sync_tabs && open_tabs_sync(&c.tab.profile_id))
     };
-    let pins_wait = |w: &ClosedWindow| {
-        w.last_window
-            && w.window
-                .profile_id
-                .as_ref()
-                .is_some_and(|p| state.persisted.parked_pins.contains_key(p))
-    };
     let kept_window = |w: &ClosedWindow| {
         if w.tabs.is_empty() {
             return Some(w.clone());
@@ -132,14 +125,7 @@ pub fn forget_removed_pages(
                 left.tabs.len() == w.tabs.len()
                     || left.tabs.iter().any(|t| !t.snapshot.url.is_empty())
             })
-            .or_else(|| {
-                pins_wait(w).then(|| ClosedWindow {
-                    tabs: Vec::new(),
-                    groups: Vec::new(),
-                    splits: None,
-                    ..w.clone()
-                })
-            })
+            .or_else(|| w.parked_pins_only(state))
     };
     let mut closed = (*state.closed).clone();
     let mut cleared = (*state.cleared).clone();

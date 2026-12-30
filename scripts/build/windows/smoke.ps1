@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "control-pipe.ps1")
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $outRoot = (Resolve-Path -LiteralPath $Out).Path
@@ -177,24 +178,6 @@ function Find-ControlPipe([string]$dir, [string]$sid) {
   return $match.Substring("\\.\pipe\".Length)
 }
 
-function Invoke-PipeRequest([System.IO.StreamWriter]$writer, [System.IO.StreamReader]$reader, [int]$id, [string]$method, [hashtable]$params, [double]$ReplyTimeoutSeconds = 20) {
-  $req = [ordered]@{ id = $id; method = $method; params = $params } | ConvertTo-Json -Depth 10 -Compress
-  $writer.WriteLine($req)
-  $writer.Flush()
-  $readTask = $reader.ReadLineAsync()
-  $deadline = (Get-Date).AddSeconds([Math]::Max(0.1, $ReplyTimeoutSeconds))
-  while (-not $readTask.IsCompleted) {
-    Pump-Http
-    if ((Get-Date) -gt $deadline) { throw "control pipe timed out waiting for reply to $method" }
-    $null = $readTask.Wait(50)
-  }
-  $line = $readTask.GetAwaiter().GetResult()
-  if (-not $line) { throw "control pipe closed while waiting for reply to $method" }
-  $reply = $line | ConvertFrom-Json
-  if ($reply.error) { throw "control method $method failed: $($reply.error.code) - $($reply.error.message)" }
-  return $reply.result
-}
-
 $stdoutPath = Join-Path $outRoot "stdout.log"
 $stderrPath = Join-Path $outRoot "stderr.log"
 
@@ -265,12 +248,14 @@ try {
   }
   $results.Add("PASS  status -> started=$($status.started), windows=$($status.windows), engine=$($status.engine)")
 
-  $opened = Invoke-PipeRequest $writer $reader 3 "new_tab" @{ url = $smokeUrl }
+  $results.Add((Wait-FirstFrame $proc { param($until) Invoke-PipeRequest $writer $reader 3 "debug.windows" @{} $until }))
+
+  $opened = Invoke-PipeRequest $writer $reader 4 "new_tab" @{ url = $smokeUrl }
   if (-not $opened.tab) { throw "new_tab returned no tab id" }
   $loadDeadline = (Get-Date).AddSeconds(30)
   $loadedTab = $null
   $tabs = @()
-  $reqId = 4
+  $reqId = 5
   while ((Get-Date) -lt $loadDeadline) {
     Pump-Http
     if ($proc.HasExited) { throw "Ardia.exe exited early with code $($proc.ExitCode) while waiting for $smokeUrl to load" }
@@ -296,12 +281,11 @@ try {
   do {
     Pump-Http
     if ($proc.HasExited) { throw "Ardia.exe exited early with code $($proc.ExitCode) while waiting for uBlock Origin" }
-    $remaining = ($blockerDeadline - (Get-Date)).TotalSeconds
-    if ($remaining -le 0) { break }
+    if ((Get-Date) -ge $blockerDeadline) { break }
     $statusReqId = $reqId
     $reqId += 1
     try {
-      $blocker = (Invoke-PipeRequest $writer $reader $statusReqId "features.status" @{} $remaining).adBlocker
+      $blocker = (Invoke-PipeRequest $writer $reader $statusReqId "features.status" @{} $blockerDeadline).adBlocker
       $blockerNoAnswer = $false
     } catch {
       if ("$_" -match "control pipe timed out waiting for reply to features\.status") {

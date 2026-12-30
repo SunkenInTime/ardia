@@ -1135,3 +1135,53 @@ fn a_split_pane_moved_to_another_window_lands_where_it_was_dropped() {
         }
     }
 }
+
+#[test]
+fn background_moves_keep_the_shown_copy_at_every_drop_position_after_reload() {
+    let (w, windows) = world(2, Layout::Loose);
+    let start = reloaded(&w.state, w.now);
+    let ids = IdGen::with_launch("restored");
+    for (from, to) in [(&windows[0], &windows[1]), (&windows[1], &windows[0])] {
+        let target = &start.windows[to].tab_ids;
+        for tab in start.windows[from]
+            .tab_ids
+            .iter()
+            .filter(|id| listed(&start, id))
+        {
+            let copy = copy_in(&start, to, tab);
+            for before in target.iter().map(Some).chain([None]) {
+                let mut state = start.clone();
+                state
+                    .apply(Action::ActivateTab { tab: copy.clone() }, w.now + 1, &ids)
+                    .unwrap();
+                let mut expected = target.clone();
+                let slot = before
+                    .and_then(|id| target.iter().position(|t| t == id))
+                    .unwrap_or(target.len());
+                expected.insert(slot, tab.clone());
+                expected.retain(|id| id != &copy);
+                let at = expected.iter().position(|id| id == tab).unwrap();
+                expected[at] = copy.clone();
+                state
+                    .apply(
+                        Action::MoveTabsBehind {
+                            tabs: vec![tab.clone()],
+                            window: to.clone(),
+                            before: before.cloned(),
+                        },
+                        w.now + 2,
+                        &ids,
+                    )
+                    .unwrap();
+                check_invariants(&state);
+                assert_eq!(state.windows[to].active_tab(), Some(&copy));
+                assert_eq!(state.windows[to].tab_ids, expected);
+                assert_eq!(
+                    state.tabs[&copy].history_key().as_str(),
+                    start.tabs[tab].pin_key()
+                );
+                assert_eq!(rows(&state, from), rows(&state, to));
+            }
+        }
+    }
+}

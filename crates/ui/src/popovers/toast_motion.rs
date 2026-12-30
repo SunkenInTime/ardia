@@ -640,10 +640,7 @@ mod tests {
         assert_eq!(arrive(0.0).opacity, 0.0);
         assert_eq!(arrive(0.0).dy, -ARRIVE_DROP);
         assert_eq!(arrive(ARRIVE_FADE_MS).opacity, 1.0);
-        assert!(
-            arrive(ARRIVE_FADE_MS).dy > -4.0,
-            "near its slot by 100 ms, as Dia"
-        );
+        assert!(arrive(ARRIVE_FADE_MS).dy > -4.0, "near its slot by 100 ms");
         assert_eq!(arrive(ARRIVE_MS), Pose::REST);
         let mut previous = -ARRIVE_DROP;
         for ms in (0..=300).step_by(5) {

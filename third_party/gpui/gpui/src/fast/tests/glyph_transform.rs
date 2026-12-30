@@ -90,7 +90,7 @@ fn drawn(
         transformations,
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scene = &window.rendered_frame.scene;
         assert!(scene.subpixel_sprites.is_empty());
         (

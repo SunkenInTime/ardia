@@ -27,7 +27,7 @@ impl Render for ShiftingRows {
 
 fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) -> LayoutStats {
     cx.update_window(window, |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window.layout_stats()
     })
     .unwrap()

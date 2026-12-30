@@ -6,6 +6,7 @@ use gpui::RenderImage;
 use state::tabs::Tab;
 use state::{ProfileId, TabId};
 use theme::IconTheme;
+use ui::primitives::favicon::readers::{self, IconKey};
 use ui::primitives::favicon::{Favicon, PinnedFace, tab_favicon_of};
 
 use crate::coordinator::AppCoordinator;
@@ -21,13 +22,21 @@ impl AppCoordinator {
             if let Some(entry) = bridge.icons.get(url) {
                 return Some(Arc::clone(&entry.image));
             }
-            if profile.is_incognito() || bridge.icons.status(url, Instant::now()).is_some() {
+            if profile.is_incognito() {
+                return None;
+            }
+            if bridge.profiles.engine_of(profile).is_none() {
+                readers::track(IconKey::Profile(profile.clone()));
+            }
+            if bridge.icons.status(url, Instant::now()).is_some() {
                 return None;
             }
         }
         let (profile, url) = (profile.clone(), url.to_owned());
         self.post(move |coordinator| {
-            coordinator.request_icon(&profile, &url);
+            if coordinator.request_icon(&profile, &url) == IconRequest::Busy {
+                readers::defer(IconKey::Remote(url.into()));
+            }
         });
         None
     }
@@ -304,6 +313,7 @@ impl AppCoordinator {
     }
 
     fn icon_settled(&self, url: &str, entry: Option<IconEntry>) {
+        let changed = entry.is_some();
         let (settled, refresh, tabs) = {
             let mut bridge = self.bridge.lock();
             let refresh = bridge.icons.settle(url, entry, Instant::now());
@@ -325,15 +335,11 @@ impl AppCoordinator {
         {
             self.refresh_icon(&profile, url);
         }
-        self.refresh_favicon_windows();
-    }
-
-    pub(crate) fn refresh_favicon_windows(&self) {
-        self.touch(state::WindowId::new(ui::little_search::WINDOW_ID));
-        for window in self.store.snapshot().window_order.iter() {
-            self.touch(window.clone());
+        let mut changes = readers::retry_deferred(|key| matches!(key, IconKey::Remote(_)));
+        if changed {
+            changes.push(IconKey::Remote(url.to_owned().into()));
         }
-        self.wake();
+        self.icons_changed(changes);
     }
 }
 
@@ -406,22 +412,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn downloaded_icons_repaint_both_browser_and_little_search_once_per_batch() {
+    fn downloaded_icons_do_not_force_window_repaints() {
         let (app, _) = coordinator_with_tab("https://mail.example/");
-        let little = state::WindowId::new(ui::little_search::WINDOW_ID);
-        let state = app.store.snapshot();
-        assert!(!state.window_order.contains(&little));
         for name in ["a", "b"] {
             app.icon_settled(
                 &format!("https://{name}.example/icon.png"),
                 Some(entry(colourful)),
             );
         }
-        let repaint = app.pump().repaint;
-        assert_eq!(repaint.len(), state.window_order.len() + 1);
-        assert!(repaint.contains(&little));
-        assert!(state.window_order.iter().all(|id| repaint.contains(id)));
-        assert!(app.pump().repaint.is_empty());
+        app.icon_settled("https://failed.example/icon.png", None);
+        let report = app.pump();
+        assert!(report.repaint.is_empty());
+        assert_eq!(
+            report.icon_changes,
+            ["https://a.example/icon.png", "https://b.example/icon.png"]
+                .map(|url| IconKey::Remote(url.into()))
+        );
+        assert!(app.pump().icon_changes.is_empty());
     }
 
     #[test]
@@ -499,6 +506,46 @@ pub(crate) mod tests {
             matches!(app.icon_theme_for(tab), Some(IconTheme::Blur { .. })),
             "the tile draws the pinned site's icon, so its ring keeps that icon's theme"
         );
+    }
+
+    #[gpui::test]
+    fn remote_bookmark_favicon_retries_when_its_profile_opens(cx: &mut gpui::TestAppContext) {
+        use futures::{FutureExt as _, StreamExt as _};
+        use gpui::AppContext as _;
+
+        let page = "https://news.example/";
+        let icon = "https://news.example/icon.png";
+        let profile = ProfileId::default_profile();
+        let view = cx.new(|_| ());
+        for ready in [false, true] {
+            let (app, _) = coordinator_with_tab(page);
+            if ready {
+                app.bridge.lock().profiles.insert(
+                    profile.clone(),
+                    engine::EngineProfileId::from_raw(1).unwrap(),
+                );
+            }
+            for pending in [false, true] {
+                if pending {
+                    app.bridge.lock().icons.begin(icon, Instant::now());
+                }
+                view.update(cx, |_, cx| {
+                    let _reading = readers::begin(cx);
+                    ui::bookmarks_bar::bookmark_favicon(
+                        app.as_ref(),
+                        &profile,
+                        page,
+                        Some(icon),
+                        "News",
+                    );
+                });
+                let mut updates = cx.notifications(&view);
+                cx.update(|cx| readers::notify(&[IconKey::Profile(ProfileId::new("other"))], cx));
+                assert_eq!(updates.next().now_or_never(), None);
+                cx.update(|cx| readers::notify(&[IconKey::Profile(profile.clone())], cx));
+                assert_eq!(updates.next().now_or_never(), (!ready).then_some(Some(())));
+            }
+        }
     }
 
     #[gpui::test]

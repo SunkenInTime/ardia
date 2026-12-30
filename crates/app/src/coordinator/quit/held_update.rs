@@ -1,6 +1,25 @@
 use super::AppCoordinator;
+use crate::coordinator::pump::IN_NEXT_BROWSER_WINDOW;
 
 impl AppCoordinator {
+    pub(crate) fn tell_update_notice(&self, message: String) {
+        if !self.show_update_notice(message.clone()) {
+            log::info!("[updater] the failed update is told in the next browser window");
+            let channel = crate::updater::current_channel();
+            let offered = crate::updater::pending_update().map(|offer| offer.version);
+            IN_NEXT_BROWSER_WINDOW.set(Some(Box::new(move |app| {
+                let current = match (offered, crate::updater::pending_update()) {
+                    (Some(version), Some(offer)) => !offer.downloaded && offer.version == version,
+                    (None, None) => true,
+                    _ => false,
+                };
+                if current && channel == crate::updater::current_channel() {
+                    app.tell_update_notice(message);
+                }
+            })));
+        }
+    }
+
     pub(crate) fn drop_held_update_off_channel(&self, channel: ui::host::UpdateChannel) {
         self.drop_held_update_if(
             |_, held| held.channel() != channel,

@@ -4,7 +4,7 @@ import { Cancelled } from "../../src/browse/cdp/cancel.ts";
 import { ForbiddenCommand } from "../../src/browse/cdp/guard.ts";
 import { BrowseError, CdpError, CdpTimeout, ConnectionLost, Gated, OutcomeUnknown, Unreachable } from "../../src/browse/daemon-errors.ts";
 import { begin } from "../../src/browse/metrics.ts";
-import { type Conn, echo, frame, RawPeer, TEXT, until } from "./rawpeer.ts";
+import { type Conn, echo, expireAfter, frame, RawPeer, TEXT, until } from "./rawpeer.ts";
 
 setDefaultTimeout(60_000);
 const peers: RawPeer[] = [];
@@ -124,6 +124,14 @@ describe("Browser", () => {
   });
 });
 
+async function fillAttachSlots(browser: Browser): Promise<void> {
+  for (let index = 0; index < MAX_LATE_ATTACHES; index++) {
+    const error = await expireAfter(10, () => caught(claimedAttach(browser, "Target.attachToTarget", { targetId: `T${index}` }, { wait: 0.01 })));
+    expect(error).toBeInstanceOf(CdpTimeout);
+  }
+  expect(await browser.send("Test.echo")).toEqual({ echo: {} });
+}
+
 describe("claimed attaches (plugins#11)", () => {
   test("a late answer to an abandoned attach is detached on the session it was sent on", async () => {
     for (const giveUp of ["cancel", "timeout"]) {
@@ -149,21 +157,20 @@ describe("claimed attaches (plugins#11)", () => {
 
   test("attaches that never answer are bounded per connection", async () => {
     const [browser, peer] = await opened(attachesSilently);
-    for (let index = 0; index < MAX_LATE_ATTACHES; index++) {
-      expect(await caught(claimedAttach(browser, "Target.attachToTarget", { targetId: `T${index}` }, { wait: 0.01 }))).toBeInstanceOf(CdpTimeout);
-    }
-    expect(await browser.send("Test.echo")).toEqual({ echo: {} });
+    await fillAttachSlots(browser);
     const refused = (await caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "T16" }, { wait: 0.01 }))) as BrowseError;
     expect([refused.constructor, refused.code]).toEqual([BrowseError, "attaches_unanswered"]);
     expect(refused.message).toBe(
       "Target.attachToTarget wasn't sent: 16 DevTools attaches on this connection haven't been answered. Try again once Ardia " +
         "catches up, or `ardia browse close` this session to start its connection over",
     );
+    await browser.send("Test.echo");
     expect(peer.methods("Target.attachToTarget").length).toBe(16);
     const first = peer.methods("Target.attachToTarget")[0] as Record<string, any>;
     peer.conns[0]?.send({ id: first["id"], result: { sessionId: "S-late" } });
     await until(() => peer.methods("Target.detachFromTarget").length === 1);
-    expect(await caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "T17" }, { wait: 0.01 }))).toBeInstanceOf(CdpTimeout);
+    expect(await expireAfter(10, () => caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "T17" }, { wait: 0.01 })))).toBeInstanceOf(CdpTimeout);
+    await browser.send("Test.echo");
     expect(peer.methods("Target.attachToTarget").length).toBe(17);
     const unknown = (await caught(
       (async () => {
@@ -187,7 +194,7 @@ describe("claimed attaches (plugins#11)", () => {
       if (message["method"] !== "Target.attachToTarget") return echo(message, conn);
       if (message["params"]?.targetId === "fresh") return conn.send({ id: message["id"], result: { sessionId: "S-fresh" } });
     });
-    for (let index = 0; index < MAX_LATE_ATTACHES; index++) await caught(claimedAttach(browser, "Target.attachToTarget", { targetId: `T${index}` }, { wait: 0.01 }));
+    await fillAttachSlots(browser);
     const link = browser.link as NonNullable<typeof browser.link>;
     const first = peer.methods("Target.attachToTarget")[0] as Record<string, any>;
     const heldAtEvent: boolean[] = [];
@@ -203,14 +210,18 @@ describe("claimed attaches (plugins#11)", () => {
 
   test("concurrent attaches past the cap are refused before sending; a cancelled caller sends nothing", async () => {
     const [browser, peer] = await opened(attachesSilently);
-    const results = await Promise.all(Array.from({ length: 32 }, (_, index) => caught(claimedAttach(browser, "Target.attachToTarget", { targetId: `T${index}` }, { wait: 0.05 }))));
+    const results = await expireAfter(50, () =>
+      Promise.all(Array.from({ length: 32 }, (_, index) => caught(claimedAttach(browser, "Target.attachToTarget", { targetId: `T${index}` }, { wait: 0.05 })))),
+    );
     expect(results.filter((error) => error instanceof CdpTimeout).length).toBe(16);
     expect(results.filter((error) => (error as BrowseError).code === "attaches_unanswered").length).toBe(16);
+    await browser.send("Test.echo");
     expect(peer.methods("Target.attachToTarget").length).toBe(16);
     const aborted = new AbortController();
     aborted.abort();
     const fresh = await opened(attachesSilently);
     expect(await caught(claimedAttach(fresh[0], "Target.attachToTarget", { targetId: "T" }, { signal: aborted.signal }))).toBeInstanceOf(Cancelled);
+    await fresh[0].send("Test.echo");
     expect(fresh[1].methods("Target.attachToTarget")).toEqual([]);
     expect(fresh[0].link?.attaching.size).toBe(0);
   });

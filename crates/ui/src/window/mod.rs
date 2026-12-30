@@ -248,13 +248,17 @@ pub fn little_ardia_kind(child_popup: bool, cx: &App) -> gpui::WindowKind {
     )
 }
 
-pub const fn little_ardia_kind_on(
+pub fn little_ardia_kind_on(
     platform: state::shortcuts::Platform,
     wayland: bool,
     child_popup: bool,
 ) -> gpui::WindowKind {
     match platform {
-        state::shortcuts::Platform::Linux if wayland || child_popup => gpui::WindowKind::Floating,
+        state::shortcuts::Platform::Linux
+            if child_popup || (wayland && client_frame::desktop_shapes_windows()) =>
+        {
+            gpui::WindowKind::Floating
+        }
         _ => gpui::WindowKind::Normal,
     }
 }
@@ -360,8 +364,6 @@ mod tests {
             Floating,
             "an extension or page popup opened from Little Ardia on X11 is a dialog of the window in front, so it never opens behind Little Ardia"
         );
-        assert_eq!(little_ardia_kind_on(Linux, true, false), Floating);
-        assert_eq!(little_ardia_kind_on(Linux, true, true), Floating);
         for platform in [Mac, Windows] {
             for wayland in [false, true] {
                 for child_popup in [false, true] {

@@ -35,6 +35,7 @@ mod profile_moves;
 mod program_control;
 mod reader;
 mod recently_closed;
+mod report_details;
 mod restore_tags;
 mod route_shortcut_parity;
 mod selection_search;

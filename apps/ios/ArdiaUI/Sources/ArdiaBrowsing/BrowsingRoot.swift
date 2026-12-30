@@ -100,13 +100,14 @@ public struct BrowsingRoot: View {
     case .folded: geometry.foldedPageBottomSlot
     case .expanded: geometry.pageBottomSlot
     }
+    let endRoom = presentation == .hidden ? 0 : geometry.pageBottomSlot
     let tabs = drag.tabs(for: model.tabs, byUse: model.swipesByUse)
     let line = tabs.line(isPrivate: core.isPrivate, frozen: frozenOrder, scope: model.spaceScope, selectedId: core.id)
     let index = line.firstIndex { $0.id == core.id } ?? 0
     let shown = shownTab(line: line, index: index) ?? tab
     ZStack {
       StageBackdrop(transition: deckTransition, canvas: Color(rgb: SpaceInk.windowTintStops(for: model.spaceLook, dark: page.isPrivate || appScheme == .dark).0))
-      pageStack(tab: tab, line: line, index: index, geometry: geometry, safe: safe, bottomInset: bottomInset)
+      pageStack(tab: tab, line: line, index: index, geometry: geometry, safe: safe, bottomInset: bottomInset, endRoom: endRoom)
       ScrollEdgeAnchor(scrollView: tab.webView?.scrollView)
         .frame(width: geometry.row.width, height: geometry.control)
         .position(x: geometry.row.midX, y: geometry.row.midY)
@@ -223,11 +224,11 @@ public struct BrowsingRoot: View {
     .id(peek.id)
   }
 
-  private func pageStack(tab: WebTab, line: [CoreTab], index: Int, geometry: BarGeometry, safe: EdgeInsets, bottomInset: CGFloat) -> some View {
+  private func pageStack(tab: WebTab, line: [CoreTab], index: Int, geometry: BarGeometry, safe: EdgeInsets, bottomInset: CGFloat, endRoom: CGFloat) -> some View {
     PageStrip(pager: pager, line: line, index: index, corner: geometry.insets.displayCorner?.radius ?? 0) { core, isCurrent in
       let slotTab = isCurrent ? tab : session.existingTab(core.id)
       ZStack {
-        PageSlot(core: core, tab: slotTab, isCurrent: isCurrent, snapshots: session.snapshots, topInset: safe.top, bottomInset: bottomInset, heldInsets: HeldInsets.whileMoving(deck: deckTransition?.phase, pager: pager, safe: safe))
+        PageSlot(core: core, tab: slotTab, isCurrent: isCurrent, snapshots: session.snapshots, topInset: safe.top, bottomInset: bottomInset, endRoom: endRoom, heldInsets: HeldInsets.whileMoving(deck: deckTransition?.phase, pager: pager, safe: safe))
         if let slotTab {
           if #unavailable(iOS 26) {
             PageStatusBand(page: slotTab.state, height: safe.top)

@@ -27,7 +27,7 @@ pub fn prepare_sleep(tab: &TabId, destination: &str) -> bool {
 
 pub(super) fn let_go_of_tab(delegate: &PageDelegate) {
     cancel_history_save(delegate);
-    save_history_now(delegate);
+    form_state::save_on_close(delegate);
     private_lists::keep_as_it_closes(delegate, None);
     let tab = delegate.ivars().tab.take();
     if let Some(tab) = tab {

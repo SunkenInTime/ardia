@@ -38,6 +38,28 @@ struct AppModelTests {
     #expect(!model.isIncognito)
   }
 
+  @Test(arguments: Surface.allCases)
+  func `closing every tab shows the start page without opening search`(surface: Surface) {
+    let model = model()
+    if surface == .browsing { model.selectTab(id: model.tabs.tabs.first?.id) }
+    if surface == .deck { model.send(.openDeck) }
+    #expect(model.shell.surface == surface)
+    for tab in model.tabs.tabs { model.closeTab(id: tab.id) }
+    #expect(model.tabs.tabs.isEmpty)
+    #expect(model.shell.surface == .start)
+    #expect(!model.startOpensSearch)
+  }
+
+  @Test func `the start page opens search when Ardia starts with no tabs, and again after the session is forgotten`() throws {
+    let empty = AppModel(core: PreviewCoreServices(tabs: [], selectedId: nil))
+    #expect(empty.startOpensSearch)
+    let model = model()
+    #expect(!model.startOpensSearch)
+    _ = try core.apply(.closeAll, nowMs: 5)
+    model.forgetSession()
+    #expect(model.startOpensSearch)
+  }
+
   @Test func `a repeated open within ten seconds is dropped`() throws {
     let model = model()
     let url = try #require(URL(string: "https://example.com"))

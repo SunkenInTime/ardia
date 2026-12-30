@@ -469,7 +469,7 @@ content::WebContents* DesktopHostCore::OpenNewTab(
     std::unique_ptr<content::WebContents> isolated;
     if (!container.empty()) {
       isolated = ardia::NewContainerContents(browser->GetProfile(), container,
-                                             target);
+                                             target, true);
       if (!isolated) {
         if (error_out) {
           *error_out = "the container partition is unavailable";

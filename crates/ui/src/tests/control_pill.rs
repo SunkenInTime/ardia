@@ -46,7 +46,7 @@ fn control_pill_renders_app_icon_and_handles_stop_and_hide(cx: &mut TestAppConte
 
     let icon_drawn = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let at = icon.center().scale(window.scale_factor());
         let scene = window.rendered_scene().flatten_groups();
         scene
@@ -153,7 +153,7 @@ fn control_pill_disables_hide_button_while_fading_out(cx: &mut TestAppContext) {
 
     let live_disabled = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window
             .a11y_tree_for_tests()
             .expect("a11y tree")
@@ -179,7 +179,7 @@ fn control_pill_disables_hide_button_while_fading_out(cx: &mut TestAppContext) {
     });
     let fading_disabled = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window
             .a11y_tree_for_tests()
             .expect("a11y tree")

@@ -214,6 +214,7 @@ pub struct UpdateNotice {
     pub message: String,
     pub release_page: String,
     pub manager: Option<PackageManager>,
+    pub replaces_open: bool,
 }
 
 pub(crate) struct NoticeAction<'a> {
@@ -282,6 +283,7 @@ pub fn offer(
         message: format!("You have Ardia {shown_current}. {steps}"),
         release_page: release_page(version),
         manager: managed.then_some(manager),
+        replaces_open: false,
     }
 }
 
@@ -301,6 +303,28 @@ pub fn install_failed(version: &str, shown_version: &str, reason: &str) -> Updat
         message: format!("{why} You can install it from its release page."),
         release_page: release_page(version),
         manager: None,
+        replaces_open: true,
+    }
+}
+
+pub fn fetch_failed(failure: &crate::windows_updates::Failure, offered: bool) -> UpdateNotice {
+    let next = if offered {
+        "Choose Update to try again, or get it from the releases page."
+    } else {
+        "You can get it from the releases page."
+    };
+    UpdateNotice {
+        title: "Ardia couldn't get the update".to_owned(),
+        message: format!("{} {next}", failure.sentence()),
+        release_page: RELEASES_PAGE.to_owned(),
+        manager: None,
+        replaces_open: true,
+    }
+}
+
+impl crate::windows_updates::TellsClickFailure for crate::linux_updates::Backend {
+    fn tell_click_failed(&self, failure: &crate::windows_updates::Failure, offered: bool) {
+        show(fetch_failed(failure, offered));
     }
 }
 
@@ -314,7 +338,10 @@ pub(crate) static RELAUNCH: parking_lot::Mutex<Option<crate::relaunch::RelaunchT
     parking_lot::Mutex::new(None);
 
 thread_local! {
-    static NOTICE_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static NOTICE_OPEN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static NOTICES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static NOTICE_WINDOW: std::cell::Cell<Option<gpui::AnyWindowHandle>> =
+        const { std::cell::Cell::new(None) };
     pub(crate) static FOUND: std::cell::RefCell<Option<Found>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -533,8 +560,14 @@ pub fn present_notice(
     palette: impl FnOnce(gpui::WindowAppearance) -> ui::look::Palette + 'static,
     open_page: impl Fn(&str) -> Result<(), String> + 'static,
 ) -> bool {
+    if notice.replaces_open
+        && let Some(shown) = NOTICE_WINDOW.take()
+    {
+        NOTICE_OPEN.set(None);
+        let _ = shown.update(cx, |_, window, _| window.remove_window());
+    }
     present_with(notice, carried, open_page, |alert, mut answer| {
-        ui::alert::open_alert_with(
+        let shown = ui::alert::open_alert_with(
             cx,
             alert,
             palette,
@@ -542,9 +575,10 @@ pub fn present_notice(
                 answer(choice);
                 ui::alert::AfterChoice::Close
             },
-            |_| NOTICE_OPEN.with(|open| open.set(false)),
-        )
-        .map(|_| ())
+            |_| {},
+        )?;
+        NOTICE_WINDOW.set(Some(shown.into()));
+        Ok(())
     })
 }
 
@@ -554,16 +588,21 @@ pub(crate) fn present_with(
     open_page: impl Fn(&str) -> Result<(), String> + 'static,
     open: impl FnOnce(ui::alert::AlertSpec, Box<dyn FnMut(usize)>) -> anyhow::Result<()>,
 ) -> bool {
-    if NOTICE_OPEN.with(std::cell::Cell::get) {
+    if NOTICE_OPEN.get().is_some() {
         return true;
     }
     let action = notice.action();
     let url = action.url.to_owned();
     let count = action.count;
     let answering = carried.clone();
+    let this = NOTICES.get() + 1;
+    NOTICES.set(this);
     let answer = Box::new(move |choice: usize| {
+        if NOTICE_OPEN.get() != Some(this) {
+            return;
+        }
         let _counting = answering.enter();
-        NOTICE_OPEN.with(|open| open.set(false));
+        NOTICE_OPEN.set(None);
         match choice {
             0 => match open_page(&url) {
                 Ok(()) => telemetry::counts::count(count),
@@ -574,7 +613,7 @@ pub(crate) fn present_with(
     });
     match open(notice.alert(), answer) {
         Ok(()) => {
-            NOTICE_OPEN.with(|open| open.set(true));
+            NOTICE_OPEN.set(Some(this));
             if let Some(manager) = notice.manager {
                 let _counting = carried.enter();
                 telemetry::counts::count(manager.offer_field());
@@ -868,6 +907,41 @@ mod tests {
                 .message
                 .contains("stopped before it finished")
         );
+    }
+
+    #[gpui::test]
+    fn a_later_failure_replaces_the_open_alert_and_an_offer_does_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::windows_updates::Failure;
+        let show = |notice: UpdateNotice, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                present_notice(
+                    cx,
+                    notice,
+                    crate::counted::carried(),
+                    ui::alert::default_palette,
+                    |_| Ok(()),
+                )
+            });
+            cx.run_until_parked();
+            cx.windows()
+                .iter()
+                .filter_map(|window| window.downcast::<ui::alert::AlertView>())
+                .map(|alert| {
+                    alert
+                        .read_with(cx, |view, _| view.spec().detail.to_string())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = fetch_failed(&Failure::Unreachable("offline".to_owned()), true);
+        let second = fetch_failed(&Failure::Checksum, true);
+        let offered = managed(PackageManager::Rpm, RpmRepositories::NONE, "0.2.99");
+        assert_eq!(show(first.clone(), cx), [first.message]);
+        let latest = [second.message.clone()];
+        assert_eq!(show(second, cx), latest);
+        assert_eq!(show(offered, cx), latest);
     }
 
     #[test]

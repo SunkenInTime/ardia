@@ -15,7 +15,9 @@ on:
           - symbolicate
           - upstream
           - expiry
+          - advisories
           - merge
+          - appkit-cache
         default: shepherd
       dry_run:
         type: boolean
@@ -30,6 +32,8 @@ on:
     - cron: 23 * * * *
     - cron: 41 6 * * *
     - cron: 23 7 * * 1
+    - cron: 11 5 * * *
+    - cron: 17 3 * * *
   push:
     branches:
       - film-windows/**
@@ -230,6 +234,59 @@ jobs:
     concurrency:
       group: expiring-skips
       cancel-in-progress: true
+
+  advisories:
+    name: published advisories in Cargo.lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cargo-deny
+        with:
+          advisories-only: 'true'
+    permissions:
+      contents: read
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'advisories') || github.event.schedule == '11 5 * * *')
+    concurrency:
+      group: advisories
+      cancel-in-progress: true
+
+  warm-appkit-cache:
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'appkit-cache') || github.event.schedule == '17 3 * * *')
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: warm-appkit-cache
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-appkit
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          metal: 'true'
+          target: aarch64-apple-darwin
+      - name: AppKit keyboard and activation regressions
+        timeout-minutes: 15
+        env:
+          ARDIA_REQUIRE_KEYBOARD: '1'
+        run: |
+          scripts/ci/desktop.sh keyboard
+          cargo test --locked -p engine --test appkit_main_thread
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && !inputs.dry_run
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
 
   film:
     name: Film ${{ matrix.side }}

@@ -1,5 +1,7 @@
 # Sync verification
 
+For a history address move (#18674, #18690), `Clock::right_after` appends `!<moving device>` to the old stamp so the deletion beats the old record and leaves the next counter free for a visit.
+
 From the repository root, use Kani 0.68.0 with an isolated target. Keep unwinding assertions enabled.
 
 ```sh
@@ -43,3 +45,7 @@ scripts/dev/agent/run -- cargo test -p app --lib bookmark_merge
 ```
 
 The native suites enumerate short delivery histories, repeated and reordered chunks, gap closure by logs or snapshots, profile retirement, and boundary values for wide counters and clocks. They also exercise serialization and the complete clock, ordering and merge paths. The proofs exclude OS prompts, filesystem scheduling and network delivery.
+
+## Key lists
+
+`ScopeState` keeps the keys of `records` and `base` by prefix. Change those maps only through its writers (`put_record`, `drop_record`, `drop_records`, `put_base`, `drop_base`, `drop_bases`), because a direct write leaves a kept list stale. Only debug builds notice that. A new `ScopeState` can be filled directly (#19289).

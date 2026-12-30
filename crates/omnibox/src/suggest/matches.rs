@@ -300,14 +300,14 @@ impl Planes {
                 let bit = 1u64 << (at % 64);
                 mask &= mask - 1;
                 let page = pages.get(at)?;
-                let one_word = query.tokens.len() == 1;
+                let one_word = query.word_count == 1;
                 let most = match filter {
                     QueryFilter::Pairs { .. } if one_word => {
                         (if url & bit != 0 { URL_PREFIX } else { 0.0 })
                             + if title & bit != 0 { 40.0 } else { 0.0 }
                     }
                     QueryFilter::Pairs { .. } if !page.shown.has_space => {
-                        (query.tokens.len() as f64 * 15.0).max(40.0)
+                        (query.word_count as f64 * 15.0).max(40.0)
                     }
                     _ => f64::INFINITY,
                 };

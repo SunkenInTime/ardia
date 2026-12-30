@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Cancelled } from "../src/browse/cdp/cancel.ts";
 import { CdpLink, CommandTimeout, ConnectionLost, MAX_IN_FLIGHT } from "../src/browse/cdp/link.ts";
-import { type Conn, RawPeer } from "./m3/rawpeer.ts";
+import { type Conn, expireAfter, RawPeer, until } from "./m3/rawpeer.ts";
 
 setDefaultTimeout(30_000);
 const peers: RawPeer[] = [];
@@ -58,16 +58,15 @@ describe("the CDP link keeps a bounded number of commands in flight", () => {
     const aborted = Array.from({ length: 5 }, () => link.execute({ method: "Test.queuedAbort" }, 60, undefined, stop.signal).catch((error: unknown) => error));
     const timedOut = link.execute({ method: "Test.queuedTimeout" }, 0.05).catch((error: unknown) => error);
     const waiting = Array.from({ length: 5 }, () => link.execute({ method: "Test.queuedClose" }).catch((error: unknown) => error));
-    await Bun.sleep(50);
+    await until(() => on.methods("Test.never").length === MAX_IN_FLIGHT);
     expect(on.methods("Test.never").length).toBe(MAX_IN_FLIGHT);
     stop.abort();
     for (const error of await Promise.all(aborted)) expect(error).toBeInstanceOf(Cancelled);
     expect(await timedOut).toBeInstanceOf(CommandTimeout);
-    await Bun.sleep(30);
+    await link.close();
     expect(on.methods("Test.queuedAbort")).toEqual([]);
     expect(on.methods("Test.queuedTimeout")).toEqual([]);
     expect(on.methods("Test.queuedClose")).toEqual([]);
-    await link.close();
     for (const error of await Promise.all([...waiting, ...sent])) expect(error).toBeInstanceOf(ConnectionLost);
     expect(link.pending.size).toBe(0);
   });
@@ -75,7 +74,7 @@ describe("the CDP link keeps a bounded number of commands in flight", () => {
   test("a slot freed by a reply sends the oldest queued command next", async () => {
     const order: number[] = [];
     let release: (() => void) | null = null;
-    const { link } = await linkedTo((message, conn) => {
+    const { on, link } = await linkedTo((message, conn) => {
       if (message["method"] === "Test.block") {
         release = () => conn.send({ id: message["id"], result: {} });
         return;
@@ -85,11 +84,10 @@ describe("the CDP link keeps a bounded number of commands in flight", () => {
     });
     const blockers = Array.from({ length: MAX_IN_FLIGHT }, () => link.execute({ method: "Test.block" }));
     const queued = Array.from({ length: 10 }, (_, index) => link.execute({ method: "Test.after", params: { index } }));
-    await Bun.sleep(30);
+    await until(() => on.methods("Test.block").length === MAX_IN_FLIGHT);
     expect(order).toEqual([]);
     (release as unknown as () => void)();
     await Promise.all(queued.slice(0, 1));
-    await Bun.sleep(30);
     expect(order[0]).toBe(0);
     link.close();
     await Promise.allSettled([...blockers, ...queued]);
@@ -104,19 +102,20 @@ describe("the CDP link keeps a bounded number of commands in flight", () => {
     const aborted = link.execute({ method: "Test.abortAfterSend" }, 60, undefined, stop.signal).catch((error: unknown) => error);
     const timedOut = link.execute({ method: "Test.timeoutAfterSend" }, 0.05).catch((error: unknown) => error);
     const rest = Array.from({ length: MAX_IN_FLIGHT - 2 }, () => link.execute({ method: "Test.never" }).catch((error: unknown) => error));
-    await Bun.sleep(30);
+    await until(() => seen.length === MAX_IN_FLIGHT);
     expect(seen.length).toBe(MAX_IN_FLIGHT);
     stop.abort();
     expect(await aborted).toBeInstanceOf(Cancelled);
     const timeout = (await timedOut) as CommandTimeout;
     expect(timeout).toBeInstanceOf(CommandTimeout);
     expect(timeout.sent).toBe(true);
+    const probe = expireAfter(50, () => link.execute({ method: "Test.probe" }, 0.05));
+    await expect(probe).rejects.toMatchObject({ sent: false });
     const next = link.execute({ method: "Test.next" }).catch((error: unknown) => error);
-    await Bun.sleep(50);
-    expect(on.methods("Test.next")).toEqual([]);
     const first = seen.find((entry) => entry.method === "Test.abortAfterSend") as { id: number; conn: Conn };
     first.conn.send({ id: first.id, result: {} });
-    await Bun.sleep(50);
+    await until(() => on.methods("Test.next").length === 1);
+    expect(on.methods("Test.probe")).toEqual([]);
     expect(on.methods("Test.next").length).toBe(1);
     await link.close();
     expect(await next).toBeInstanceOf(ConnectionLost);
@@ -147,8 +146,7 @@ describe("the CDP link keeps a bounded number of commands in flight", () => {
       expect(link.attaching.size).toBe(0);
       const again = link.reserveAttach(1);
       expect(again).not.toBeNull();
-      link.execute({ method: "Target.attachToTarget", params: { targetId: "T", flatten: true } }, 0.01, again as number).catch(() => {});
-      await Bun.sleep(30);
+      await expect(link.execute({ method: "Target.attachToTarget", params: { targetId: "T", flatten: true } }, 0.01, again as number)).rejects.toBeInstanceOf(CommandTimeout);
     }
     await link.close();
     await Promise.all(full);
@@ -164,13 +162,13 @@ describe("the CDP link keeps a bounded number of commands in flight", () => {
     const noWait = link.executeNoWait({ method: "Test.noWait" }).then(() => {
       sentNoWait = true;
     });
-    await Bun.sleep(50);
+    await until(() => seen.length === MAX_IN_FLIGHT);
     expect(sentNoWait).toBe(false);
     expect(on.methods("Test.noWait")).toEqual([]);
     const first = seen[0] as { id: number; conn: Conn };
     first.conn.send({ id: first.id, result: {} });
     await noWait;
-    await Bun.sleep(20);
+    await until(() => on.methods("Test.noWait").length === 1);
     expect(on.methods("Test.noWait").length).toBe(1);
     await link.close();
     await Promise.all(full);

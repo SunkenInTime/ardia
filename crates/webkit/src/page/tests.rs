@@ -53,6 +53,38 @@ fn only_the_two_text_panel_items_ask_whether_a_panel_shows() {
 }
 
 #[test]
+fn a_new_default_moves_every_page_at_the_old_default_whatever_its_host() {
+    let pages = [
+        ("site tab at the default", 1.0),
+        ("site tab with its own zoom", 1.5),
+        ("page with no host", 1.0),
+        ("page just over the default", 1.0004),
+        ("page already at the new default", 1.25),
+        ("page below the default", 0.9),
+    ];
+    let moved: Vec<_> = pages
+        .iter()
+        .filter(|(_, zoom)| follows_default_zoom(*zoom, 1.0, 1.25))
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        moved,
+        [
+            "site tab at the default",
+            "page with no host",
+            "page just over the default"
+        ]
+    );
+}
+
+#[test]
+fn a_page_follows_only_the_default_it_was_showing() {
+    assert!(follows_default_zoom(1.25, 1.25, 1.5));
+    assert!(!follows_default_zoom(1.0, 1.25, 1.5));
+    assert!(!follows_default_zoom(1.25, 1.25, 1.2504));
+}
+
+#[test]
 fn paused_video_click_filter_matches_only_subject_highlight_overlay() {
     assert!(swallows_paused_video_click("VKCImageSubjectHighlightView"));
     assert!(!swallows_paused_video_click("VKCImageAnalysisOverlayView"));
@@ -92,6 +124,28 @@ fn store_identifiers_match_the_old_app() {
         ]
     );
     assert_ne!(store_identifier("/tmp/a", ""), store_identifier("", ""));
+}
+
+#[test]
+fn webkit_reports_the_middle_button_as_four_and_the_right_button_as_two() {
+    assert!(is_middle_button(4));
+    assert!(!is_middle_button(0));
+    assert!(!is_middle_button(1));
+    assert!(!is_middle_button(2));
+    assert!(!is_middle_button(8));
+    assert!(!is_middle_button(16));
+    assert_eq!(
+        disposition(false, false, is_middle_button(4), false),
+        Disposition::Background
+    );
+    assert_eq!(
+        disposition(false, true, is_middle_button(4), false),
+        Disposition::Foreground
+    );
+    assert_eq!(
+        disposition(false, false, is_middle_button(2), false),
+        Disposition::Foreground
+    );
 }
 
 #[test]

@@ -29,7 +29,7 @@ fn group_alpha_for(
 ) -> Option<f32> {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         window
             .rendered_scene()
@@ -43,7 +43,7 @@ fn group_alpha_for(
 fn any_faded_group(browser: &Browser, cx: &mut TestAppContext) -> Option<f32> {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window
             .rendered_scene()
             .groups

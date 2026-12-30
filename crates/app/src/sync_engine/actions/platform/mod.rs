@@ -7,7 +7,7 @@ use crate::sync_engine::{owner_check, recovery_kit};
 #[path = "windows.rs"]
 mod copy;
 #[cfg(not(windows))]
-#[path = "no_clipboard.rs"]
+#[path = "gpui_clipboard.rs"]
 mod copy;
 pub use copy::{copy_concealed, copy_file};
 

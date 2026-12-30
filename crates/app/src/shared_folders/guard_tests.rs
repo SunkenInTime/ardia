@@ -105,12 +105,7 @@ fn hold_sync_doc(dir: &Path) -> HeldFile {
 
 impl Mac {
     fn pump(&self) {
-        for _ in 0..12 {
-            self.app.poll_parked();
-            if self.app.pump().rounds == 0 && self.app.poll_parked() == 0 {
-                break;
-            }
-        }
+        crate::test_fixtures::settle(&self.app);
     }
 
     fn pump_until(&self, done: impl Fn(&Mac) -> bool) {
@@ -224,4 +219,54 @@ fn a_confirmed_removal_waiting_on_a_page_keeps_the_folder_until_the_group_goes()
         "leaving the page doesn't ask about the folder twice"
     );
     mac.app.begin_shutdown();
+}
+
+#[test]
+fn the_ardia_command_refuses_to_close_a_shared_tab_the_window_is_switching_to() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (mac, _) = mac("command-while-switching", false);
+    mac.pump_until(Mac::bound);
+    let act = |action| mac.app.dispatch_action(action).unwrap();
+    let page = mac.members[0].clone();
+    act(Action::ActivateTab { tab: page.clone() });
+    mac.pump();
+    let opened = act(Action::OpenWindow {
+        kind: WindowKind::Main,
+        profile: Some(ProfileId::new("default")),
+        url: Some("https://front.example/".into()),
+        frame: None,
+    });
+    let second = opened.window.unwrap();
+    mac.pump();
+    let state = mac.app.store.snapshot();
+    let front = state.active_tab(second.as_str()).unwrap().id.clone();
+    let mut tabs = state.tabs.values();
+    let copy = tabs.find(|t| t.window_id == second && t.pin_key() == page.as_str());
+    let tab = copy.expect("the other window shows the folder").id.clone();
+    let tasks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = tasks.clone();
+    mac.app
+        .attach_spawner(move |task| sink.borrow_mut().push(task));
+    mac.app
+        .dispatch_action(Action::ActivateTab { tab })
+        .unwrap();
+    assert_eq!(
+        mac.app
+            .store
+            .snapshot()
+            .active_tab(second.as_str())
+            .unwrap()
+            .id,
+        front
+    );
+    let params = serde_json::json!({ "command": "closeTab", "window": second.as_str() });
+    let problem = mac.app.answer_control("run", &params).unwrap_err();
+    assert_eq!(problem.code, "refused", "{}", problem.message);
+    mac.pump();
+    let state = mac.app.store.snapshot();
+    assert!(
+        state.tabs[&page].page.has_page(),
+        "the shared page stays open"
+    );
+    assert!(state.tabs.contains_key(&front));
 }

@@ -1416,7 +1416,7 @@ mod tests {
             });
             let (cached_drawn, cache_rows) = cx
                 .update_window(cached_win.into(), |_, w, cx| {
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     let rows: usize = w
                         .fast_layers
                         .row_paint
@@ -1432,7 +1432,7 @@ mod tests {
                 .unwrap();
             let plain_drawn = cx
                 .update_window(plain_win.into(), |_, w, cx| {
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     crate::fast::layers::verify::drawn(&w.rendered_frame.scene)
                 })
                 .unwrap();
@@ -1521,7 +1521,7 @@ mod tests {
             });
             let (cached_drawn, cached_desc) = cx
                 .update_window(cached_win.into(), |_, w, cx| {
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     (
                         crate::fast::layers::verify::drawn(&w.rendered_frame.scene),
                         w.rendered_frame.scene.describe(),
@@ -1530,7 +1530,7 @@ mod tests {
                 .unwrap();
             let (plain_drawn, plain_desc) = cx
                 .update_window(plain_win.into(), |_, w, cx| {
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     (
                         crate::fast::layers::verify::drawn(&w.rendered_frame.scene),
                         w.rendered_frame.scene.describe(),
@@ -1660,7 +1660,7 @@ mod tests {
             assert_eq!(plain_hits.get(), before_plain + 1);
             let (cached_drawn, cached_desc, cache_rows) = cx
                 .update_window(cached_win.into(), |_, w, cx| {
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     let rows: usize = w
                         .fast_layers
                         .row_paint
@@ -1677,7 +1677,7 @@ mod tests {
                 .unwrap();
             let (plain_drawn, plain_desc) = cx
                 .update_window(plain_win.into(), |_, w, cx| {
-                    w.draw(cx).clear(cx);
+                    w.draw(cx);
                     (
                         crate::fast::layers::verify::drawn(&w.rendered_frame.scene),
                         w.rendered_frame.scene.describe(),

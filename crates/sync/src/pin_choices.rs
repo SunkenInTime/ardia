@@ -10,13 +10,7 @@ use state::{BrowserState, ProfileId, TabId};
 use super::adapters::pinned::area::{anchors_of, area_keys, pinned_blocks};
 use super::adapters::pinned::{group_choice_key, home_window, order_choice_key, place_choice_key};
 
-pub fn writing_from_sync() -> bool {
-    state::sync_writes::writing_from_sync()
-}
-
-pub fn from_sync<T>(write: impl FnOnce() -> T) -> T {
-    state::sync_writes::from_sync(write)
-}
+pub use state::sync_writes::{from_sync, writing_from_sync};
 
 fn tab_key(tab: &Tab) -> String {
     tab.pin_key

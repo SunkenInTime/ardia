@@ -142,8 +142,12 @@ impl<P: Clone> PinHandoffs<P> {
     }
 
     pub fn pending_for(&self, window: &WindowId, s: &BrowserState) -> Option<u64> {
+        self.waiting_in(window, s).map(|request| request.token)
+    }
+
+    pub fn waiting_in(&self, window: &WindowId, s: &BrowserState) -> Option<&HandoffRequest> {
         let request = &self.latest_in.get(window)?.request;
-        self.still_wanted(request, s).then_some(request.token)
+        self.still_wanted(request, s).then_some(request)
     }
 
     pub fn note_selections(&mut self, revision: u64, s: &BrowserState) {

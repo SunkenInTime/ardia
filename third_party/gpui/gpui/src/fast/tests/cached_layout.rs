@@ -69,7 +69,7 @@ fn frames(retention: bool, initially_wrapped: bool, wrapped: bool) -> Vec<Vec<St
     let draw = |cx: &mut TestAppContext| {
         cx.update_window(window.into(), |_, window, cx| {
             window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             for record in &window.rendered_frame.retained.records {
                 if let (Some(layout), Some(rebuild)) = (&record.layout, &record.rebuild) {
                     assert_eq!(
@@ -162,7 +162,7 @@ fn a_view_that_switches_to_cached_paint_keeps_its_keyboard_focus() {
             cached: false,
         }
     });
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .unwrap();
     window
         .update(&mut cx, |host, _, cx| {
@@ -171,11 +171,11 @@ fn a_view_that_switches_to_cached_paint_keeps_its_keyboard_focus() {
         })
         .unwrap();
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
+        window.draw(cx);
         window.focus_next(cx);
         let focus = window.focused(cx).expect("a tab stop");
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(
             focus.is_rendered(window),
             "the focused control survived the redraw"

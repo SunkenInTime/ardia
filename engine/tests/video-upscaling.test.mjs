@@ -81,8 +81,23 @@ test("unplugging pauses upscaling on the next update and plugging back in resume
 test("power source changes recompute the gate and the diagnostic reports the same source", () => {
   assert.match(source, /state\.enabled && !OnBattery\(\) && !LowPower\(\)/);
   assert.match(source, /notify_register_dispatch\(\s*kIOPSNotifyAnyPowerSource,[^;]+dispatch_get_main_queue\(\),\s*\^\(int\)\s*\{[^]*?ReadPower\(\);\s*\}\);/);
-  assert.match(source, /void PowerAnswered\([^]*?VideoUpscalingInputsChanged\(\);\n\}/);
+  const answered = source.match(/void PowerAnswered\([^)]*\) \{[^]*?\n\}/)?.[0] ?? "";
+  assert.match(answered, /VideoUpscalingInputsChanged\(\);\n\}$/);
+  assert.doesNotMatch(answered, /OnUpscalingNotification|NeedsRefresh/);
+  assert.match(answered, /if \(asked_again\) \{\s*ReadPower\(\);\s*\}/);
   assert.match(source, /@"onBattery"\s*:\s*@\(OnBattery\(\)\)/);
+});
+
+test("window and power notifications retry uncertain reads on the UI thread until shutdown", () => {
+  const handler = source.match(/void OnUpscalingNotification\(\) \{[^]*?\n\}/)?.[0] ?? "";
+  assert.match(source, /usingBlock:\^\(NSNotification\*\) \{\s*OnUpscalingNotification\(\);\s*\}/);
+  assert.match(handler, /^void OnUpscalingNotification\(\) \{\s*if \(!content::BrowserThread::CurrentlyOn\(content::BrowserThread::UI\)\) \{\s*content::GetUIThreadTaskRunner\(\{\}\)->PostTask\(FROM_HERE,\s*base::BindOnce\(&OnUpscalingNotification\)\);\s*return;\s*\}/);
+  assert.match(handler, /if \(state\.stopped\) \{\s*return;\s*\}\s*if \(state\.power\.NeedsRefresh\(state\.power_source_token\.has_value\(\)\)\) \{\s*ReadPower\(\);\s*\}\s*VideoUpscalingInputsChanged\(\);/);
+});
+
+test("a missing power source leaves the battery reading unknown", () => {
+  const read = source.match(/std::optional<bool> ReadBatteryPower\(\) \{[^]*?\n\}/)?.[0] ?? "";
+  assert.match(read, /if \(!source\) \{\s*CFRelease\(info\);\s*return std::nullopt;/);
 });
 
 test("the battery is read on a worker only, never on the main thread", () => {

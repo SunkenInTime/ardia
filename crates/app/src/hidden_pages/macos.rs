@@ -6,6 +6,7 @@ use engine::{EngineTabId, EngineWindowId};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
+use objc2_app_kit::NSView;
 use objc2_foundation::NSRect;
 
 use crate::coordinator::AppCoordinator;
@@ -23,7 +24,7 @@ struct ShownSlots {
 
 thread_local! {
     static SHELVES: RefCell<HashMap<usize, ShelfEntry>> = RefCell::new(HashMap::new());
-    static PARKED: RefCell<HashMap<EngineTabId, (usize, Retained<AnyObject>)>> = RefCell::new(HashMap::new());
+    static PARKED: RefCell<HashMap<EngineTabId, (usize, Retained<NSView>)>> = RefCell::new(HashMap::new());
     static SHOWN: RefCell<HashMap<usize, ShownSlots>> = RefCell::new(HashMap::new());
 }
 
@@ -246,7 +247,7 @@ fn shelf_in(host: *mut c_void) -> Option<Retained<AnyObject>> {
 }
 
 pub fn park(host: *mut c_void, tab: EngineTabId, page: *mut c_void, shown_first: bool) {
-    let page = page.cast::<AnyObject>();
+    let page = page.cast::<NSView>();
     if page.is_null() || host.is_null() {
         return;
     }
@@ -275,6 +276,7 @@ pub fn park(host: *mut c_void, tab: EngineTabId, page: *mut c_void, shown_first:
         }
         let _: () = msg_send![&*shelf, addSubview: &*kept];
     }
+    gpui_macos::fit_page_layers(&kept);
     let previous = PARKED.with(|parked| parked.borrow_mut().insert(tab, (host as usize, kept)));
     if let Some((old_host, old_page)) = previous
         && !std::ptr::eq(Retained::as_ptr(&old_page), page)
@@ -291,7 +293,7 @@ pub fn park(host: *mut c_void, tab: EngineTabId, page: *mut c_void, shown_first:
 }
 
 pub fn release_closed(still_bound: impl Fn(EngineTabId) -> bool) {
-    let gone: Vec<(usize, Retained<AnyObject>)> = PARKED.with(|parked| {
+    let gone: Vec<(usize, Retained<NSView>)> = PARKED.with(|parked| {
         let mut parked = parked.borrow_mut();
         let closed: Vec<EngineTabId> = parked
             .keys()
