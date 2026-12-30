@@ -163,3 +163,7 @@ impl Shell {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "platform_tests.rs"]
+mod tests;
