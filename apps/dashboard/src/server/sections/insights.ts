@@ -1,6 +1,6 @@
 import type { CohortOutcomeId, CorrelationMetricId, SegmentId } from "../../lib/correlations";
 import { RANGE_LABEL, windowFor, type RangeKey } from "../../lib/range";
-import { compareVersions } from "../../lib/versions";
+import { selectStableVersions } from "../../lib/versions";
 import { num, query, recentQueryStats, str } from "../clickhouse";
 import { floorDay } from "../series";
 import { OTEL_APP_SOURCE, OTEL_MAC, OTEL_SITE, otelDateSpan, otelLogs } from "../sql";
@@ -209,26 +209,25 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
     });
   }
 
-  if (health && health.versions.length > 0) {
-    const stableVersions = health.versions.filter((v) => !v.nightly && /^0\.\d+\.\d+$/.test(v.version) && v.launches >= 30).sort((a, b) => compareVersions(b.version, a.version));
-    const latest = stableVersions[0];
-    const prev = stableVersions[1];
-    if (latest && latest.uncleanRate !== null) {
-      const cleanSession = Math.max(0, 1 - latest.uncleanRate);
-      const crashesPer100 = latest.totalLaunches > 0 ? (100 * latest.crashes) / latest.totalLaunches : 0;
-      const diff = prev?.uncleanRate != null ? (latest.uncleanRate - prev.uncleanRate) * 100 : null;
-      const worse = diff !== null && diff >= 1.5;
-      insights.push({
-        id: `stability-${latest.version}`,
-        category: "Stability",
-        tone: worse ? "critical" : cleanSession >= 0.99 ? "positive" : "warning",
-        headline: worse ? `Unclean exits climbed +${diff.toFixed(1)} pts on ${latest.version}` : `${latest.version} has ${(cleanSession * 100).toFixed(1)}% clean sessions`,
-        metric: `${crashesPer100.toFixed(2)} crashes / 100 launches`,
-        detail: `${latest.crashes.toLocaleString("en-US")} native crash reports across ${latest.totalLaunches.toLocaleString("en-US")} recorded launches (${(latest.uncleanRate * 100).toFixed(1)}% unclean across ${latest.launches.toLocaleString("en-US")} measured exits${prev && prev.uncleanRate !== null ? `; prev ${prev.version}: ${(prev.uncleanRate * 100).toFixed(1)}%` : ""}).`,
-        evidence: `${latest.users.toLocaleString("en-US")} opted-in users on ${latest.version}`,
-        to: "/health",
-      });
-    }
+  const stableVersions = health ? selectStableVersions(health.versions, health.publishedVersions) : [];
+  const latestStable = stableVersions[0] ?? null;
+  const prevStable = stableVersions[1] ?? null;
+
+  if (latestStable && latestStable.uncleanRate !== null) {
+    const cleanSession = Math.max(0, 1 - latestStable.uncleanRate);
+    const crashesPer100 = latestStable.totalLaunches > 0 ? (100 * latestStable.crashes) / latestStable.totalLaunches : 0;
+    const diff = prevStable?.uncleanRate != null ? (latestStable.uncleanRate - prevStable.uncleanRate) * 100 : null;
+    const worse = diff !== null && diff >= 1.5;
+    insights.push({
+      id: `stability-${latestStable.version}`,
+      category: "Stability",
+      tone: worse ? "critical" : cleanSession >= 0.99 ? "positive" : "warning",
+      headline: worse ? `Unclean exits climbed +${diff.toFixed(1)} pts on ${latestStable.version}` : `${latestStable.version} has ${(cleanSession * 100).toFixed(1)}% clean sessions`,
+      metric: `${crashesPer100.toFixed(2)} crashes / 100 launches`,
+      detail: `${latestStable.crashes.toLocaleString("en-US")} native crash reports across ${latestStable.totalLaunches.toLocaleString("en-US")} recorded launches (${(latestStable.uncleanRate * 100).toFixed(1)}% unclean across ${latestStable.launches.toLocaleString("en-US")} measured exits${prevStable && prevStable.uncleanRate !== null ? `; prev ${prevStable.version}: ${(prevStable.uncleanRate * 100).toFixed(1)}%` : ""}).`,
+      evidence: `${latestStable.users.toLocaleString("en-US")} opted-in users on ${latestStable.version}`,
+      to: "/health",
+    });
   }
 
   const topFreeze = freezes?.signatures[0];
@@ -278,8 +277,6 @@ export async function executiveInsights(range: RangeKey, signal?: AbortSignal) {
   const d7Size = d7Pool.reduce((s, c) => s + c.size, 0);
   const d7Rate = d7Size ? d7Pool.reduce((s, c) => s + c.d7!, 0) / d7Size : null;
 
-  const latestStable = health?.versions.filter((v) => !v.nightly && /^0\.\d+\.\d+$/.test(v.version) && v.launches >= 30).sort((a, b) => compareVersions(b.version, a.version))[0] ?? null;
-  const prevStable = health?.versions.filter((v) => !v.nightly && /^0\.\d+\.\d+$/.test(v.version) && v.launches >= 30).sort((a, b) => compareVersions(b.version, a.version))[1] ?? null;
   const cleanExitRate = latestStable && latestStable.uncleanRate !== null ? Math.max(0, 1 - latestStable.uncleanRate) : null;
   const prevCleanExitRate = prevStable && prevStable.uncleanRate !== null ? Math.max(0, 1 - prevStable.uncleanRate) : null;
   const crashesPer100Launches = latestStable && latestStable.totalLaunches > 0 ? (100 * latestStable.crashes) / latestStable.totalLaunches : null;

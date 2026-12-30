@@ -53,7 +53,7 @@ pub(super) fn shoot_the_full_screen_edge_sidebar_dismissed() {
             2000,
         );
         if address_bar == "sidebar" {
-            let button = bounds_of(&mut shot, "arc-sidebar-toggle").center();
+            let button = bounds_of(&mut shot, "side-toggle").center();
             shot.pointer(button);
             mouse(
                 &mut shot,

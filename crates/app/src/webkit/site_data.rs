@@ -3146,6 +3146,46 @@ mod tests {
     }
 
     #[test]
+    fn a_google_login_refused_at_write_time_adds_none_of_its_cookies() {
+        for revoked in [false, true] {
+            let h = Harness::new(&format!("google-login-refused-{revoked}"));
+            let origin = "https://mail.google.com";
+            let shared = domain_cookie(".google.com", "SID", "first");
+            h.set_cookies(vec![shared.clone()]);
+            h.ledger(|p| p.cookies = cookie_base(from_ref(&shared)));
+            let switched = vec![
+                domain_cookie(".google.com", "SID", "second"),
+                domain_cookie("accounts.google.com", "LSID", "second"),
+            ];
+            read_ok(WebKitRead {
+                cookies: switched.clone(),
+                ..Default::default()
+            });
+            h.touch_webkit("google.com", Some(origin));
+            h.commit(&h.tab, origin);
+            h.restore(&h.tab, origin);
+            h.accept(&[]);
+            let fg = h.attach_fg();
+            let mut carry = h.carry("google.com", Chromium, None);
+            assert!(pending(&mut carry));
+            let writer = fg.borrow_mut().pop().unwrap();
+            if revoked {
+                h.app.leave_webkit_site(&h.tab);
+                h.restore(&h.tab, origin);
+            }
+            block_on(writer);
+            block_on(carry);
+            let (sent, base) = if revoked {
+                (0, cookie_base(from_ref(&shared)))
+            } else {
+                (2, cookie_base(&switched))
+            };
+            assert_eq!(h.devtools_calls("Network.setCookie"), sent);
+            h.ledger(|p| assert_eq!(p.cookies, base));
+        }
+    }
+
+    #[test]
     fn webkit_expiry_clamp_same_value_does_not_overwrite_chromium_cookie() {
         let mut chromium = login_cookie("login", "fixture");
         chromium.expires = 2_000_000_000.0;

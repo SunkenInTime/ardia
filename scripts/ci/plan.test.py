@@ -402,7 +402,7 @@ console.log(JSON.stringify(process.argv.slice(2).map(path => plan([path])[proces
             "engine/prebuilt/linux-x64.tsv",
             "engine/prebuilt/prebuilt-engines-windows.tsv",
             "README.md",
-            "spec/dia-spec.md",
+            "spec/config.md",
             ".agents/guides/desktop.md",
             "apps/ios/Ardia/App.swift",
             "apps/site/src/pages/index.astro",
@@ -424,7 +424,7 @@ console.log(JSON.stringify(process.argv.slice(2).map(path => plan([path])[proces
         self.assertFalse(mac_plus_docs["run_linux_portable"] or mac_plus_docs["run_linux_clippy"] or mac_plus_docs["run_windows_tests"])
         self.assertEqual(mac_plus_docs["crates"], ["app", "app-host"])
 
-        win_plus_docs = planner.plan(packages, ["crates/app/src/windows/view.rs", "README.md", "spec/dia-spec.md"])
+        win_plus_docs = planner.plan(packages, ["crates/app/src/windows/view.rs", "README.md", "spec/config.md"])
         self.assertTrue(win_plus_docs["run_windows_tests"] and win_plus_docs["run_windows_lint"] and win_plus_docs["run_lint"])
         self.assertFalse(win_plus_docs["run_linux_portable"] or win_plus_docs["run_linux_clippy"] or win_plus_docs["run_macos"])
 

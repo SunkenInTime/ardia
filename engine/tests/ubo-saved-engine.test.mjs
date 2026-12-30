@@ -16,7 +16,14 @@ async function sources(t) {
   built ??= patchedUblock(UBO_SCRIPT).then(({ ext, remove }) => {
     const read = (name) => readFileSync(new URL(`js/${name}`, ext), "utf8");
     try {
-      return { storage: read("storage.js"), start: read("start.js"), vapi: read("vapi-background.js") };
+      return {
+        assets: read("assets.js"),
+        background: read("background.js"),
+        diff: read("diff-updater.js"),
+        storage: read("storage.js"),
+        start: read("start.js"),
+        vapi: read("vapi-background.js"),
+      };
     } finally {
       remove();
     }
@@ -143,6 +150,9 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
       let id;
       return {
         off: () => time.clear(id),
+        on(ms, ...args) {
+          id = time.set(() => run(...args), ms);
+        },
         offon({ sec }) {
           time.clear(id);
           id = time.set(run, sec * 1000);
@@ -161,6 +171,7 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
       storage: { set() {} },
     },
     io: {
+      hasPendingUpdates: () => false,
       get: async (assetKey) => ({ assetKey, content: texts[assetKey] }),
       toCache: async (key, value) => {
         disk[key] = plain(value);
@@ -192,7 +203,7 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
     µb.readyToFilter = true;
   };`;
   vm.runInContext(`${block(source.storage, "const loadedListKeys = [];")}\n${block(source.storage, "µb.selfieManager = { load, create, destroy };")}\n${functions}`, context);
-  return { µb, disk, network, extended, time, recompiled };
+  return { µb, disk, network, extended, time, recompiled, context };
 }
 
 async function nextStart(source, disk, options = {}) {
@@ -355,4 +366,182 @@ test("a changed compiledMagic compiles every list again, with or without an upda
     assert.deepEqual(next.recompiled.toSorted(), CHOSEN.toSorted());
     assert.deepEqual(next.network.active.toSorted(), CHOSEN.map((key) => `1\n${key} saved text`).toSorted());
   }
+});
+
+async function updatingProfile(source, disk, replies) {
+  const { context, µb, time, network } = await nextStart(source, disk);
+  assert.equal(µb.usedSaved, true);
+  const settings = ["autoUpdateDelayAfterLaunch", "autoUpdateAssetFetchPeriod", "autoUpdatePeriod", "selfieDelayInSeconds"];
+  for (const key of settings) µb.hiddenSettings[key] = Number(new RegExp(`${key}: (\\d+),`).exec(source.background)[1]);
+  µb.hiddenSettings.userResourcesLocation = "unset";
+  µb.assetsJsonPath = "assets.json";
+  const snapshot = network.toSelfie.bind(network);
+  network.toSelfie = () => ({ ...snapshot(), data: new Uint8Array(12_900_000) });
+  const writes = [];
+  const requests = [];
+  const cache = {
+    "assetSourceRegistry:assets.json": {},
+    assetCacheRegistry: {},
+  };
+  for (const key of Object.keys(disk)) {
+    cache.assetCacheRegistry[key] = { writeTime: 1 };
+    cache[`cache/${key}`] = disk[key];
+  }
+  for (const key of lists) {
+    cache["assetSourceRegistry:assets.json"][key] = { content: "filters", contentURL: [`https://example.org/${key}`], hasRemoteURL: true, updateAfter: 0 };
+    cache.assetCacheRegistry[key] = { writeTime: 1, resourceTime: 10 };
+    cache[`cache/${key}`] = texts[key];
+    cache[`cache/compiled/${key}`] = `1\n${texts[key]}`;
+    cache.assetCacheRegistry[`compiled/${key}`] = { writeTime: 1 };
+  }
+  Object.assign(context, {
+    i18n$: String,
+    orphanizeString: String,
+    Blob,
+    Date: class extends Date {
+      static now = time.now;
+    },
+    cacheStorage: {
+      get: async (key) => vm.runInContext(`(${JSON.stringify({ [key]: cache[key] })})`, context),
+      set: async (bin) => {
+        Object.assign(cache, bin);
+        writes.push(...Object.keys(bin).filter((key) => key.startsWith("cache/")));
+      },
+      remove: async (keys) => keys.forEach((key) => delete cache[key]),
+    },
+    fetchList: async (url) => {
+      requests.push(time.now());
+      return replies[url.slice("https://example.org/".length)];
+    },
+  });
+  context.vAPI.storage.get = async () => ({ "user-filters": "" });
+  context.vAPI.webextFlavor = { soup: new Set() };
+  vm.runInContext(`
+    ${source.assets.replace(/^import .*$/gm, "").replace("export default assets;", "io = assets;")}
+    ${shippedFunction(source.storage, "µb.getCompiledFilterList = async function(assetKey) {")}
+    ${block(source.storage, "const launchTimer = vAPI.defer.create(")}
+    ${shippedFunction(source.storage, "µb.assetObserver = function(")}
+    io.fetchFilterList = fetchList;
+    io.addObserver(µb.assetObserver.bind(µb));
+    µb.scheduleAssetUpdater({ auto: true, updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000 });
+  `, context);
+  return { time, writes, requests, cache, µb, context, network };
+}
+
+test("three warm profiles check unchanged lists at launch and an hour later without rewriting cached lists or engines", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const { disk } = await nextStart(source, {});
+  const replies = Object.fromEntries(lists.map((key) => [key, { content: texts[key], resourceTime: 10 }]));
+  const profiles = await Promise.all([1, 2, 3].map(() => updatingProfile(source, disk, replies)));
+  await Promise.all(profiles.map(({ time }) => time.runTo(4_300_000)));
+  for (const { requests, writes, cache } of profiles) {
+    assert.deepEqual(requests, [660000, 665000, 4270000, 4275000]);
+    assert.deepEqual(writes, []);
+    for (const key of lists) assert.ok(cache.assetCacheRegistry[key].writeTime >= 4_270_000);
+  }
+});
+
+test("only the final engine is saved across all pairs of changed, identical, stale and failed downloads", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const { disk } = await nextStart(source, {});
+  const outcomes = {
+    changed: (key) => ({ content: texts[key] + " new", resourceTime: 10 }),
+    identical: (key) => ({ content: texts[key], resourceTime: 10 }),
+    stale: (key) => ({ content: texts[key] + " old", resourceTime: 9 }),
+    failed: () => ({ content: "", statusCode: 0 }),
+  };
+  for (const first of Object.keys(outcomes)) {
+    for (const second of Object.keys(outcomes)) {
+      const pair = [first, second];
+      const replies = Object.fromEntries(lists.map((key, i) => [key, outcomes[pair[i]](key)]));
+      const { time, writes, cache } = await updatingProfile(source, disk, replies);
+      const changed = lists.filter((_, i) => pair[i] === "changed");
+      await time.runTo(669_999);
+      assert.deepEqual(writes.filter((key) => key.startsWith("cache/selfie/")), [], pair.join());
+      if (changed.length) assert.equal(cache[`cache/${KEYS[0]}`], undefined, "a restart must not trust the old engine");
+      await time.runTo(680_000);
+      const expected = changed.flatMap((key) => [key, `compiled/${key}`]);
+      if (changed.length) {
+        expected.push(...KEYS);
+        const saved = cache[`cache/${KEYS[2]}`];
+        assert.equal(saved.data.byteLength, 12_900_000);
+        assert.deepEqual(plain(saved.active).sort(), lists.map((key) => `1\n${changed.includes(key) ? replies[key].content : texts[key]}`).sort());
+      }
+      assert.deepEqual(writes.toSorted(), expected.map((key) => `cache/${key}`).sort(), pair.join());
+    }
+  }
+});
+
+test("identical bytes still repair missing lists and missing cached content", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const { disk } = await nextStart(source, {});
+  const replies = Object.fromEntries(lists.map((key) => [key, { content: texts[key], resourceTime: 10 }]));
+  const { cache, µb, time, writes } = await updatingProfile(source, disk, replies);
+  µb.ardiaBuiltFrom.missing.push(lists[0]);
+  delete cache[`cache/${lists[1]}`];
+  await time.runTo(680_000);
+  for (const key of lists) assert.ok(writes.includes(`cache/${key}`));
+  assert.deepEqual(plain(cache[`cache/${KEYS[0]}`].builtFrom.missing), []);
+});
+
+test("an unchanged validated diff repairs only a selected list missing from the saved engine", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const key = lists[0];
+  const checksum = Buffer.from(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(texts[key]))).toString("hex");
+  const patch = `diff name:${key} checksum:${checksum} lines:3\nd1 1\na1 1\n${texts[key]}`;
+  for (const missing of [false, true]) {
+    const { disk } = await nextStart(source, {}, { arrives: missing ? { [key]: { fails: true } } : {} });
+    const { cache, context, time, network, writes, requests } = await updatingProfile(source, disk, {});
+    assert.equal(network.active.includes(key), !missing);
+    for (const list of lists) cache["assetSourceRegistry:assets.json"][list].updateAfter = 7;
+    Object.assign(cache.assetCacheRegistry[key], { diffPath: "1970.1.1.1.diff", diffExpires: 0, diffName: key });
+    if (missing) delete cache[`cache/compiled/${key}`];
+    const done = Promise.withResolvers();
+    context.Worker = class {
+      postMessage = vm.runInNewContext(`${source.diff}\ndata => onmessage({ data })`, {
+        AbortController,
+        TextEncoder,
+        URL,
+        crypto,
+        Date: context.Date,
+        clearTimeout: time.clear,
+        setTimeout: time.set,
+        fetch: async (url) => ({ ok: true, url: url.href, text: async () => patch }),
+        postMessage: (data) => queueMicrotask(() => this.onmessage({ data })),
+      });
+      terminate = done.resolve;
+    };
+    await time.runTo(660_000);
+    await done.promise;
+    await time.runTo(680_000);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(plain(cache[`cache/${KEYS[0]}`].builtFrom.missing), []);
+    if (missing) {
+      assert.ok(network.active.includes(`1\n${texts[key]}`));
+      assert.ok(cache[`cache/${KEYS[2]}`].active.includes(`1\n${texts[key]}`));
+      assert.deepEqual(writes.toSorted(), [key, `compiled/${key}`, ...KEYS].map((name) => `cache/${name}`).sort());
+    } else {
+      assert.deepEqual(writes, []);
+    }
+  }
+});
+
+test("a queued save alarm at startup leaves a valid engine untouched", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const { disk } = await nextStart(source, {});
+  const { µb, context, time } = await nextStart(source, disk);
+  assert.equal(µb.usedSaved, true);
+  const writes = [];
+  context.io.toCache = async (key) => writes.push(key);
+  µb.alarmQueue = ["createSelfie"];
+  const queue = source.start.match(/while \( µb\.alarmQueue\.length !== 0 \) \{[\s\S]*?^    \}/m);
+  assert.ok(queue);
+  vm.runInContext(`const selfieIsValid = true;\n${queue[0]}`, context);
+  await time.runTo(120_000);
+  assert.deepEqual(writes, []);
 });

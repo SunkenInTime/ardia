@@ -91,19 +91,19 @@ fn put_address_in_sidebar(browser: &Browser, cx: &mut TestAppContext) {
     browser.redraw(cx);
     assert_eq!(
         browser.state().effective_layout(browser.window.as_str()),
-        EffectiveLayout::ArcSidebar
+        EffectiveLayout::FieldSidebar
     );
 }
 
 fn full_screen_video_with_peek(
     cx: &mut TestAppContext,
     hidden: bool,
-    arc: bool,
+    with_field: bool,
 ) -> (Browser, Point<Pixels>) {
     let browser = Browser::open(cx);
     browser.new_tab(cx, "https://www.youtube.com/watch?v=video");
     browser.redraw(cx);
-    if arc {
+    if with_field {
         put_address_in_sidebar(&browser, cx);
     }
     if hidden {
@@ -122,7 +122,7 @@ fn assert_live_frame(browser: &Browser, cx: &mut TestAppContext, full: bool) {
 }
 
 #[gpui::test]
-fn live_frame_keeps_arc_clear_of_lights_during_restore(cx: &mut TestAppContext) {
+fn live_frame_keeps_sidebar_controls_clear_of_lights_during_restore(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let _platform = DrawnPlatform::on(cx, Platform::Mac);
     let browser = Browser::open(cx);
@@ -146,23 +146,23 @@ fn live_frame_keeps_arc_clear_of_lights_during_restore(cx: &mut TestAppContext) 
     browser.redraw(cx);
     assert_live_frame(&browser, cx, false);
     let header = browser.drawn(cx, "sidebar-header");
-    let toggle = browser.drawn(cx, "arc-sidebar-toggle");
+    let toggle = browser.drawn(cx, "side-toggle");
     assert!((toggle.center().x - header.left() - px(TOOLS_TOGGLE_X)).abs() < px(1.0));
     assert!(toggle.left() >= header.left() + px(crate::sidebar::header::mac_lights_end()));
 }
 
 #[gpui::test]
-fn live_frame_reclaims_the_arc_lights_gap_over_full_screen_video(cx: &mut TestAppContext) {
+fn live_frame_reclaims_the_sidebar_lights_gap_over_full_screen_video(cx: &mut TestAppContext) {
     let _platform = DrawnPlatform::on(cx, Platform::Mac);
     let (browser, _) = full_screen_video_with_peek(cx, true, true);
     assert_live_frame(&browser, cx, true);
     let header = browser.drawn(cx, "sidebar-header");
-    let toggle = browser.drawn(cx, "arc-sidebar-toggle");
+    let toggle = browser.drawn(cx, "side-toggle");
     assert!((toggle.center().x - header.left() - px(FULL_SCREEN_TOGGLE_X)).abs() < px(1.0));
 }
 
 #[gpui::test]
-fn live_frame_centres_the_dia_profile_over_full_screen_video(cx: &mut TestAppContext) {
+fn live_frame_centres_the_toolbar_profile_over_full_screen_video(cx: &mut TestAppContext) {
     let _platform = DrawnPlatform::on(cx, Platform::Mac);
     let browser = Browser::open(cx);
     browser.create_profile(cx, "Work", None);
@@ -281,11 +281,11 @@ fn the_hide_button_closes_the_sidebar_slid_out_over_a_full_screen_video_drawn_as
 ) {
     draw_as(Some(platform));
     let (browser, edge) = full_screen_video_with_peek(cx, true, true);
-    let button = browser.drawn(cx, "arc-sidebar-toggle");
+    let button = browser.drawn(cx, "side-toggle");
     let sidebar = browser.drawn(cx, "peek-sidebar");
     assert!(sidebar.contains(&button.center()));
     move_to(&browser, cx, button.center());
-    browser.click(cx, "arc-sidebar-toggle");
+    browser.click(cx, "side-toggle");
     browser.redraw(cx);
     assert_dismissed(&browser, cx, true, "the hide button");
     let nudged = button.center() + point(px(3.), px(2.));
@@ -330,7 +330,7 @@ fn the_hide_button_closes_the_sidebar_slid_out_over_a_full_screen_video_on_windo
 }
 
 #[gpui::test]
-fn command_s_closes_the_arc_sidebar_slid_out_over_a_full_screen_video(cx: &mut TestAppContext) {
+fn command_s_closes_the_field_sidebar_slid_out_over_a_full_screen_video(cx: &mut TestAppContext) {
     let (browser, edge) = full_screen_video_with_peek(cx, true, true);
     browser.keys(cx, "cmd-s");
     browser.redraw(cx);

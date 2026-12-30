@@ -76,6 +76,10 @@ jobs:
         if: inputs.mode == 'ci' && matrix.cpu == 'x64'
         shell: pwsh
         run: scripts/build/windows/verify-authenticode.test.ps1
+      - name: Test update verifier builds
+        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
+        shell: pwsh
+        run: scripts/build/windows/update-verify.test.ps1
       - name: Windows engine inputs
         if: inputs.mode == 'ci' && matrix.cpu == 'x64'
         shell: pwsh

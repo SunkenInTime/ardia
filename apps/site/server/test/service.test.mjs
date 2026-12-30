@@ -119,6 +119,15 @@ test("keys: missing, site and mismatched keys are refused", async () => {
   assert.equal((await post(`${url}/api/feedback/${id}/complete`, "", { token: upload_token, key: CLI_INGEST_KEY, type: null })).status, 200);
 });
 
+function unusedReportId(first, second) {
+  return ["FB-2222", "FB-2223", "FB-2224"].find((id) => id !== first && id !== second);
+}
+
+test("the missing report stays distinct when the service issues FB-2222", () => {
+  assert.equal(unusedReportId("FB-2222", "FB-2223"), "FB-2224");
+  assert.equal(unusedReportId("FB-2223", "FB-2222"), "FB-2224");
+});
+
 test("bad requests get clear errors", async () => {
   const { url } = await localService();
   const invalid = await post(`${url}/api/feedback`, report({ title: "" }));
@@ -139,7 +148,8 @@ test("bad requests get clear errors", async () => {
   assert.equal((await put(file, `${upload_token}x`, "hello")).status, 401);
   assert.equal((await put(`${url}/api/feedback/${id}/files/crash-2.ips`, upload_token, "hello")).status, 404);
   assert.equal((await put(`${url}/api/feedback/${id}/files/..%2Freport.json`, upload_token, "hello")).status, 404);
-  assert.equal((await put(`${url}/api/feedback/FB-2222/files/crash-1.ips`, upload_token, "hello")).status, 401);
+  const missingId = unusedReportId(id, other.id);
+  assert.equal((await put(`${url}/api/feedback/${missingId}/files/crash-1.ips`, upload_token, "hello")).status, 401);
   assert.equal((await put(file, upload_token, "hello!")).status, 413);
   assert.equal((await put(file, upload_token, "hell")).status, 400);
   assert.equal((await put(file, upload_token, "hello")).status, 200);

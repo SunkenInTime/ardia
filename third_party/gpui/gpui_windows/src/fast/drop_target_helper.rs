@@ -295,6 +295,7 @@ mod tests {
 
     #[test]
     fn lazy_drop_target_helper_initializes_on_demand_and_shares_instance() {
+        crate::fast::winrt_factory::keep_factories_loaded();
         unsafe { OleInitialize(None).unwrap() };
         let helper = new_cold_helper();
         let cloned = helper.clone();
@@ -313,6 +314,7 @@ mod tests {
 
     #[test]
     fn drag_lifecycle_across_two_windows_and_repeated_drags() {
+        crate::fast::winrt_factory::keep_factories_loaded();
         unsafe { OleInitialize(None).unwrap() };
         let prewarm = spawn_com_server_prewarm().unwrap();
         prewarm.join().unwrap();

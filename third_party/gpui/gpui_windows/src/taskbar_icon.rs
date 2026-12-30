@@ -203,6 +203,7 @@ mod tests {
 
     impl AppWindow {
         fn new() -> Self {
+            crate::fast::winrt_factory::keep_factories_loaded();
             unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
                 .ok()
                 .ok();

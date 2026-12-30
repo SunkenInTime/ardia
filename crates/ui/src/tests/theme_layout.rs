@@ -50,11 +50,11 @@ fn a_themes_layout_moves_the_sidebar_field_to_the_bottom_or_hides_it(cx: &mut Te
     let browser = Browser::open(cx);
     browser.patch(cx, SettingsPatch::new().set("addressBar", "sidebar"));
     browser.redraw(cx);
-    let top = browser.drawn(cx, "arc-address");
+    let top = browser.drawn(cx, "side-address");
     {
         let _look = wear(serde_json::json!({"layout": {"addressField": "bottom"}}));
         browser.redraw(cx);
-        let bottom = browser.drawn(cx, "arc-address");
+        let bottom = browser.drawn(cx, "side-address");
         let sidebar = browser.drawn(cx, "sidebar");
         assert!(
             bottom.top() > top.top() + gpui::px(200.0)
@@ -65,7 +65,7 @@ fn a_themes_layout_moves_the_sidebar_field_to_the_bottom_or_hides_it(cx: &mut Te
     let _look = wear(serde_json::json!({"layout": {"hide": ["addressField"]}}));
     browser.redraw(cx);
     assert!(
-        browser.bounds(cx, "arc-address").is_none(),
+        browser.bounds(cx, "side-address").is_none(),
         "the hidden field still shows"
     );
 }

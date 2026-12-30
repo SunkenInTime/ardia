@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/sync_engine/actions/platform/gpui_clipboard.rs",
+  "stubs": {
+    "copy_file": "tracked:#19355"
+  }
+}

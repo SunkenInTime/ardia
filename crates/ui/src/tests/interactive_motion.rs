@@ -733,17 +733,17 @@ fn every_vertical_sidebar_shows_as_fast_as_it_hides_and_turns_back_mid_slide(
     let layouts = [
         (
             SettingsPatch::new().set("addressBar", "sidebar"),
-            EffectiveLayout::ArcSidebar,
+            EffectiveLayout::FieldSidebar,
         ),
         (
             SettingsPatch::new().set("minimalismMode", true),
-            EffectiveLayout::ArcSidebar,
+            EffectiveLayout::FieldSidebar,
         ),
         (
             SettingsPatch::new()
                 .set("minimalismMode", true)
                 .set("sidebarSide", "right"),
-            EffectiveLayout::ArcSidebar,
+            EffectiveLayout::FieldSidebar,
         ),
         (
             SettingsPatch::new().set("addressBar", "toolbar"),
