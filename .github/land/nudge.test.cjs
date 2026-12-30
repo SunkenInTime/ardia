@@ -77,7 +77,7 @@ test("a missing or unreadable generatedAt counts as stale", async () => {
   }
 });
 
-test("a generatedAt that scripts/dev/land can't read counts as stale, and one it can is read the way land reads it", async () => {
+test("a generatedAt that scripts/dev/agent/land can't read counts as stale, and one it can is read the way land reads it", async () => {
   for (const boardGeneratedAt of ["2026-12-04T11:59Z", "2026-12-04 11:59:00Z", "2026-12-04"]) {
     const github = fakeGithub();
     assert.equal((await nudgeWith(boardGeneratedAt, github)).action, "dispatched", boardGeneratedAt);

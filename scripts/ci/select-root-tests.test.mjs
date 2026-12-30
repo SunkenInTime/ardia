@@ -566,7 +566,7 @@ test("a hung test is named in a run of listed files too (#19050)", (t) => {
   assert.match(stderr, /Failed files: stuck\.test\.mjs/);
 });
 
-test("a test file that hangs is stopped and named", (t) => {
+test("a test file that hangs is stopped and named", async (t) => {
   const { cwd, status, stderr } = hangingRun(t, "hangs", 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("ends", () => {}); test("hangs", () => { writeFileSync("ready", ""); return new Promise(() => setInterval(() => {}, 1000)); });');
   assert.equal(status, 1);
   assert.match(stderr, /FAIL hangs\.test\.mjs .*signal=SIGKILL/);
@@ -574,7 +574,8 @@ test("a test file that hangs is stopped and named", (t) => {
   assert.match(stderr, /Still running: "hangs" \(1 finished\)/);
   assert.match(stderr, /\n  \d+ \S+ \S*node .*hangs\.test\.mjs\n    \d+ \S+ \S*node .*hangs\.test\.mjs\n/);
   assert.match(stderr, /Failed files: hangs\.test\.mjs/);
-  assert.equal(isAlive(Number(readFileSync(join(cwd, "pid"), "utf8"))), false, "the hung test itself is stopped too");
+  const pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
+  await t.waitFor(() => assert.equal(isAlive(pid), false, "the hung test itself is stopped too"), { timeout: STUCK });
 });
 
 test("a test file that hangs while it loads says so and shows the command it waits for", (t) => {
@@ -597,13 +598,13 @@ test("a hung test is named with its group when an earlier test with the same nam
   assert.match(stderr, /Still running: "Android > opens" \(1 finished\)/);
 });
 
-test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", (t) => {
+test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", async (t) => {
   const { cwd, status, stderr } = hangingRun(t, "leaves", 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 603 & echo $! >pid; (while kill -0 $PPID; do sleep 0.02; done 2>/dev/null; : > ready) &"], { stdio: "inherit" }); });');
   const left = Number(readFileSync(join(cwd, "pid"), "utf8"));
   t.after(() => isAlive(left) && process.kill(left, "SIGKILL"));
   assert.equal(status, 1, stderr);
   assert.match(stderr, /leaves\.test\.mjs didn't finish within 0\.1 s, so it was stopped/);
-  assert.equal(isAlive(left), false, "a process whose launcher has exited is stopped too");
+  await t.waitFor(() => assert.equal(isAlive(left), false, "a process whose launcher has exited is stopped too"), { timeout: STUCK });
 });
 
 test("a root test failure with an open issue names that issue", () => {

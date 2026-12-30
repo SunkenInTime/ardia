@@ -1606,7 +1606,7 @@ test("media hidden in comments, pre/code blocks, picture sources, badges and pag
 test("test-only, doc-only, CI-only and engine changes need no visual proof", () => {
   const changes = [
     ["crates/ui/src/tests/a11y_labels.rs", "crates/ui/src/onboarding/tests.rs", "crates/ui/src/sidebar/row_test.rs"],
-    ["crates/state/src/tabs.rs", "scripts/dev/land", "engine/chromium/ardia/core.cc", ".github/land/gate.cjs", "README.md"],
+    ["crates/state/src/tabs.rs", "scripts/dev/agent/land", "engine/chromium/ardia/core.cc", ".github/land/gate.cjs", "README.md"],
     ["apps/site/src/content/release-notes/1.2.0.md", "apps/site/src/data/release.json", "apps/site/src/data/bench.json", "apps/site/src/pages/llms.txt.ts", "apps/site/src/data/paint.test.ts"],
     ["crates/ui/src/settings/whats_sent.json", "crates/theme/src/tests/tokens.rs"],
   ];
@@ -2808,4 +2808,18 @@ test("an all-skipped labeled run never hides an earlier failed, running, or draf
   const anchorVerdict = evalGate({ contexts: onlySkippedAnchor, suites: [skippedSuite(50, gate.ANCHOR_WORKFLOW)] });
   assert.equal(anchorVerdict.state, "failure");
   assert.match(anchorVerdict.reasons.join("\n"), /CI didn't run/);
+});
+
+test("every scripts path named in land hints exists in the repository", () => {
+  const repo = path.resolve(__dirname, "..", "..");
+  const sources = fs.readdirSync(__dirname).filter((file) => file.endsWith(".cjs") && !file.endsWith(".test.cjs"));
+  let checked = 0;
+  for (const file of sources) {
+    const text = fs.readFileSync(path.join(__dirname, file), "utf8");
+    for (const match of text.matchAll(/`((?:scripts\/)[A-Za-z0-9._/-]+)/g)) {
+      checked += 1;
+      assert.ok(fs.existsSync(path.join(repo, match[1])), `${file} names missing ${match[1]}`);
+    }
+  }
+  assert.ok(checked >= 3, `expected at least 3 land script hints, found ${checked}`);
 });

@@ -173,9 +173,6 @@
   "crates/app/src/plugins/v3/manager.rs": {
     "productionLines": 674
   },
-  "crates/app/src/policy.rs": {
-    "productionLines": 628
-  },
   "crates/app/src/program_control.rs": {
     "productionLines": 755,
     "structBools": {
