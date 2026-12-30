@@ -81,7 +81,8 @@ fn files_object(paths: &[PathBuf]) -> Result<IDataObject> {
 
 fn text_object(text: &str) -> Result<IDataObject> {
     let data: IDataObject = unsafe { SHCreateDataObject(None, None, None) }?;
-    add_text(&data, CF_UNICODETEXT.0, text)?;
+    let text = text.replace('\0', " ").replace("\r\n", "\n");
+    add_text(&data, CF_UNICODETEXT.0, &text.replace('\n', "\r\n"))?;
     Ok(data)
 }
 
@@ -165,7 +166,7 @@ mod tests {
                 };
                 assert_eq!(short(&found), short(&files));
 
-                let data = Handed::Text("https://a.test/ü".into())
+                let data = Handed::Text("https://a.test/ü\nnext\r\nlast".into())
                     .data_object()
                     .unwrap();
                 let mut medium = held(&data, CF_UNICODETEXT.0).unwrap();
@@ -177,7 +178,7 @@ mod tests {
                     text
                 };
                 unsafe { ReleaseStgMedium(&mut medium) };
-                assert_eq!(text, "https://a.test/ü");
+                assert_eq!(text, "https://a.test/ü\r\nnext\r\nlast");
                 let gone = folder.join("gone.txt");
                 assert!(Handed::Files(vec![gone]).data_object().is_err());
             }
