@@ -1131,7 +1131,7 @@ mod global_element_id_tests {
                 cx.update_window(window, |_, window, cx| {
                     window.refresh();
                     let started = std::time::Instant::now();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     started.elapsed()
                 })
                 .unwrap()
@@ -1247,7 +1247,7 @@ mod a11y_rect_tests {
         cx.update(|window, _| window.activate_a11y_for_tests());
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
 
             let update = window.a11y_tree_for_tests().unwrap();
             let (_, node) = update

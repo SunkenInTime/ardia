@@ -322,17 +322,26 @@ fn pump(ctx: &PluginCtx, id: u64, stream: &'static str, mut reader: Box<dyn Read
     }
 }
 
-pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result<Value, String> {
+struct Running {
+    proc: Arc<Proc>,
+    stdout: Box<dyn Read + Send>,
+    stderr: Option<Box<dyn Read + Send>>,
+}
+
+fn launch(
+    ctx: &PluginCtx,
+    table: &Table,
+    slot: ProcessSlot,
+    request: Request,
+    lookup: impl FnOnce() -> String,
+) -> Result<Running, String> {
     if !ctx.alive() {
         return Err(STOPPED.into());
     }
-    let Some(slot) = table.claim_slot() else {
-        return Err(format!(
-            "a plugin runs at most {MAX_PROCESSES} processes at once"
-        ));
-    };
-    let request = request(ctx, args)?;
-    let path = search_path();
+    let path = lookup();
+    if !ctx.alive() {
+        return Err(STOPPED.into());
+    }
     let program = resolve_program(&request.command, &path, request.cwd.as_deref())
         .ok_or_else(|| format!("{} wasn't found on PATH", request.command))?;
     let mut env = vec![("PATH".to_owned(), path)];
@@ -385,9 +394,23 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         return Err(STOPPED.into());
     }
     telemetry::plugins_v3::note(Event::ProcessSpawned);
+    Ok(Running {
+        proc,
+        stdout: spawned.stdout,
+        stderr: spawned.stderr,
+    })
+}
+
+fn monitor(ctx: &Arc<PluginCtx>, table: &Table, running: Running) {
+    let Running {
+        proc,
+        stdout,
+        stderr,
+    } = running;
+    let id = proc.id;
     let (drained, draining) = std::sync::mpsc::channel();
     let mut readers = 0;
-    for (stream, reader) in [("stdout", Some(spawned.stdout)), ("stderr", spawned.stderr)] {
+    for (stream, reader) in [("stdout", Some(stdout)), ("stderr", stderr)] {
         let Some(reader) = reader else {
             continue;
         };
@@ -399,35 +422,24 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         readers += usize::from(pumped);
     }
     drop(drained);
-    let waiter_table = Arc::clone(table);
-    let waited = Arc::clone(&proc);
-    let started = ctx.spawn_thread("wait", move |ctx| {
-        let (code, signal) = waited.tree.wait();
-        waited.mark_ended();
-        let deadline = Instant::now() + DRAIN_AFTER_EXIT;
-        for _ in 0..readers {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if draining.recv_timeout(left).is_err() {
-                break;
-            }
+    let (code, signal) = proc.tree.wait();
+    proc.mark_ended();
+    let deadline = Instant::now() + DRAIN_AFTER_EXIT;
+    for _ in 0..readers {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if draining.recv_timeout(left).is_err() {
+            break;
         }
-        waited.tree.kill();
-        waiter_table.live.lock().remove(&waited.id);
-        ctx.processes.ended(waited.id);
-        ctx.emit_waiting(
-            MODULE,
-            "exit",
-            &json!({ "id": waited.id, "code": code, "signal": signal }),
-            &|| true,
-        );
-    });
-    if !started {
-        proc.tree.kill();
-        table.live.lock().remove(&id);
-        ctx.processes.ended(id);
-        return Err(STOPPED.into());
     }
-    Ok(json!({ "id": id, "pid": pid }))
+    proc.tree.kill();
+    table.live.lock().remove(&id);
+    ctx.processes.ended(id);
+    ctx.emit_waiting(
+        MODULE,
+        "exit",
+        &json!({ "id": id, "code": code, "signal": signal }),
+        &|| true,
+    );
 }
 
 fn close_stdin_of(table: &Table, args: &[Value]) -> Result<Value, String> {
@@ -452,6 +464,13 @@ fn find(table: &Table, args: &[Value]) -> Result<Arc<Proc>, String> {
 }
 
 pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
+    module_with_path(ctx, search_path)
+}
+
+pub(crate) fn module_with_path(
+    ctx: &Arc<PluginCtx>,
+    lookup: impl Fn() -> String + Clone + Send + Sync + 'static,
+) -> HostModule {
     let table = Arc::new(Table::new(
         Arc::clone(&ctx.next_process_id),
         Arc::clone(&ctx.running_processes),
@@ -483,9 +502,33 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     "{ cwd?: string; env?: Record<string, string>; pty?: boolean; cols?: number; rows?: number }",
                 )
                 .returns("{ id: number; pid: number }"),
-            move |args, responder| match spawn(&spawn_ctx, &spawn_table, &args) {
-                Ok(value) => responder.resolve(value),
-                Err(message) => responder.reject(message),
+            move |args, responder| {
+                if !spawn_ctx.alive() {
+                    return responder.reject(STOPPED);
+                }
+                let Some(slot) = spawn_table.claim_slot() else {
+                    return responder.reject(format!(
+                        "a plugin runs at most {MAX_PROCESSES} processes at once"
+                    ));
+                };
+                let request = match request(&spawn_ctx, &args) {
+                    Ok(request) => request,
+                    Err(message) => return responder.reject(message),
+                };
+                let table = Arc::clone(&spawn_table);
+                let lookup = lookup.clone();
+                spawn_ctx.spawn_thread("wait", move |ctx| {
+                    match launch(&ctx, &table, slot, request, lookup) {
+                        Ok(running) => {
+                            responder.resolve(json!({
+                                "id": running.proc.id,
+                                "pid": running.proc.pid,
+                            }));
+                            monitor(&ctx, &table, running);
+                        }
+                        Err(message) => responder.reject(message),
+                    }
+                });
             },
         )
         .async_fn(

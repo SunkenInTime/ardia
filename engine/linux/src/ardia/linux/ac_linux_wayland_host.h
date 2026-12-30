@@ -26,6 +26,7 @@ struct WaylandHooks {
   void (*page_focused)(void* page_surface) = nullptr;
   void (*page_gone)(void* page_surface) = nullptr;
   void (*page_committed)(void* page_surface, uint64_t seq) = nullptr;
+  uint64_t (*pointer_target)(uint64_t, float*, float*) = nullptr;
   void (*pointer_lock)(void* page_surface, bool locked) = nullptr;
 };
 

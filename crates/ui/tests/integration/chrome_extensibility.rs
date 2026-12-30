@@ -3579,7 +3579,7 @@ export default function Panel(props: { tabId: string }) {
     let (has_clip_on_glass, border_above_clip, glass_in_dock_when_on, debug_info) = cx
         .update_window(opened.handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let dock_scaled = dock_bounds.scale(scale);
             let scene = window.rendered_scene();
@@ -3648,7 +3648,7 @@ export default function Panel(props: { tabId: string }) {
     let (has_clip_off_glass, glass_in_dock_when_off) = cx
         .update_window(opened.handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let dock_scaled = dock_bounds.scale(scale);
             let scene = window.rendered_scene();
@@ -4019,7 +4019,7 @@ fn plugin_glass_and_high_priority_deferred_stay_below_omnibox_across_slots(
     );
     opened.visual(cx).update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scene = window.rendered_scene();
         let scale = window.scale_factor();
         let probe = Bounds {
@@ -4049,7 +4049,7 @@ fn plugin_glass_and_high_priority_deferred_stay_below_omnibox_across_slots(
 
     opened.visual(cx).update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scene = window.rendered_scene();
         let scale = window.scale_factor();
         let probe = Bounds {

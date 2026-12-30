@@ -632,7 +632,7 @@ pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
 }
 
 pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
-    if matches!(action, SyncAction::Stop { .. }) {
+    if matches!(action, SyncAction::Stop { delete_data: false }) {
         let held = {
             let mut bridge = coordinator.bridge.lock();
             if bridge.sync_engine.is_none() && !bridge.sync_init.closed && can_build(coordinator) {

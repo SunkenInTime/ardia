@@ -6,6 +6,7 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use gpui::RenderImage;
 
+use super::readers::{self, IconKey};
 use super::{
     BoundedLru, MAX_CACHED, MAX_DATA_URI, MAX_DECODED_BYTES, data_uri_raster, favicon_from_rgba,
 };
@@ -91,7 +92,9 @@ pub fn start_data_uri_decoder(
                         .collect::<Vec<_>>()
                 })
                 .await;
+            let mut changes = vec![IconKey::DecoderSpace];
             for (key, uri, icon) in results {
+                changes.push(IconKey::Inline(key));
                 DECODER.with_borrow_mut(|decoder| {
                     if let Some(decoder) = decoder {
                         decoder.pending.remove(&key);
@@ -103,7 +106,7 @@ pub fn start_data_uri_decoder(
                     ready(&uri, theme);
                 }
             }
-            cx.refresh();
+            cx.update(|cx| readers::notify(&changes, cx));
         }
     })
     .detach();
@@ -148,6 +151,7 @@ pub(super) fn lookup(uri: &str) -> Option<Option<Arc<RenderImage>>> {
     }) {
         return Some(hit);
     }
+    readers::track(IconKey::Inline(key));
     DECODER.with_borrow_mut(|decoder| {
         let Some(decoder) = decoder else { return };
         if decoder.pending.len() < MAX_PENDING
@@ -158,6 +162,8 @@ pub(super) fn lookup(uri: &str) -> Option<Option<Arc<RenderImage>>> {
                 .is_ok()
         {
             decoder.pending.insert(key);
+        } else if !decoder.pending.contains(&key) {
+            readers::track(IconKey::DecoderSpace);
         }
     });
     None
@@ -169,6 +175,52 @@ mod tests {
     use super::*;
     use state::ProfileId;
     use std::cell::Cell;
+
+    #[gpui::test]
+    fn inline_icon_completion_redraws_its_plugin_view_without_a_browser_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell_widgets::{WidgetPolicy, plugin_widgets};
+        use shell::{MemorySource, MountSpec, RuntimeConfig, ShellRuntime, ShellView};
+
+        let uri = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><circle cx='8' cy='8' r='6' fill='blue'/></svg>";
+        let source = MemorySource::new();
+        source.insert(
+            "icon.tsx",
+            r#"
+            import { Favicon } from "ardia/widgets";
+            export default function Icon(props: { icon: string }) {
+                return <Favicon url="https://plugin.example/" favicon={props.icon} />;
+            }
+        "#,
+        );
+        let widgets = plugin_widgets(&WidgetPolicy::default());
+        let runtime =
+            ShellRuntime::spawn(RuntimeConfig::memory(source).widgets(Arc::new(widgets))).unwrap();
+        let spec = MountSpec::new("icon.tsx").props(serde_json::json!({"icon": uri}));
+        let (view, visual) = cx.add_window_view(move |_, cx| ShellView::manual(runtime, spec, cx));
+        assert!(view.update(visual, |view, cx| {
+            view.flush(std::time::Duration::from_secs(30), cx)
+        }));
+        visual.run_until_parked();
+        assert!(view.read_with(visual, |view, _| view.snapshot().is_some()));
+        let before = view.read_with(visual, |view, _| view.metrics().gpui_renders);
+        let key = IconKey::Inline(data_key(uri));
+        prime_data_uri(uri);
+        assert!(cached_data_uri(uri).is_some());
+        cx.update(|cx| readers::notify(std::slice::from_ref(&key), cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).metrics().gpui_renders),
+            before + 1
+        );
+        cx.update(|cx| readers::notify(&[key], cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).metrics().gpui_renders),
+            before + 1
+        );
+    }
 
     #[gpui::test]
     fn inline_icons_replace_the_first_frame_fallback_and_deduplicate(

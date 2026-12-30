@@ -9,6 +9,10 @@ impl ShellBackend for Shell {
     const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = true;
     const QUIT_QUESTIONS_ARE_APP_WIDE: bool = false;
 
+    fn new_windows_take_the_keyboard() -> bool {
+        false
+    }
+
     fn install_identity(cx: &mut App) {
         cx.set_app_identity(WINDOWS_APP_ID, WINDOWS_APP_NAME);
     }

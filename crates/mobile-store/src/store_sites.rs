@@ -5,7 +5,7 @@ use omnibox::site_search::CustomSiteSearch;
 
 use crate::hidden_elements::{self, HiddenElement};
 use crate::reading_list::{self, MOST_READING_ITEMS, ReadingItem};
-use crate::settings::{self, adaptive_dark_sites_from, custom_site_searches_of};
+use crate::settings::{self, StoredSiteSearches, adaptive_dark_sites_from};
 use crate::{SettingKey, SettingValue, Store, StoreError, StoreResult};
 
 const NIGHT_SHADE_OFF: &str = "disabled";
@@ -91,8 +91,8 @@ impl Store {
 
     #[must_use]
     pub fn custom_site_searches(&self) -> Vec<CustomSiteSearch> {
-        custom_site_searches_of(text_of(&self.setting(SettingKey::CustomSiteSearches)))
-            .unwrap_or_default()
+        StoredSiteSearches::read(text_of(&self.setting(SettingKey::CustomSiteSearches)))
+            .map_or_default(|stored| stored.sites())
     }
 
     pub fn update_custom_site_searches<T>(
@@ -100,13 +100,15 @@ impl Store {
         change: impl FnOnce(&mut Vec<CustomSiteSearch>) -> T,
     ) -> StoreResult<T> {
         self.update_setting(SettingKey::CustomSiteSearches, |settings| {
-            let mut sites =
-                custom_site_searches_of(text_of(&settings.get(SettingKey::CustomSiteSearches)))
-                    .unwrap_or_default();
+            let stored =
+                StoredSiteSearches::read(text_of(&settings.get(SettingKey::CustomSiteSearches)))?;
+            let before = stored.sites();
+            let mut sites = before.clone();
             let out = change(&mut sites);
-            let raw =
-                serde_json::to_string(&sites).map_err(|_| StoreError::Invalid("site searches"))?;
-            Ok((Some(SettingValue::Text(raw)), out))
+            if sites == before {
+                return Ok((None, out));
+            }
+            Ok((Some(SettingValue::Text(stored.saving(&sites)?)), out))
         })
     }
 

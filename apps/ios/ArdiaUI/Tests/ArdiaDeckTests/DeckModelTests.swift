@@ -509,6 +509,38 @@ struct DeckModelTests {
     #expect(deck.tabs.map(\.title) == ["Tab 1", "Tab 2", "Tab 3", "Tab 4", "Tab 5"])
   }
 
+  @Test(arguments: [false, true])
+  func `flicking the last tab away goes back to the start page`(reduceMotion: Bool) throws {
+    app.send(.openDeck)
+    let geometry = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
+    _ = source.perform(.closeAllPrivate)
+    deck.refresh()
+    for tab in deck.tabs.reversed() {
+      #expect(app.shell.surface == .deck)
+      deck.throwAway(tab.id, geometry: geometry, reduceMotion: reduceMotion)
+    }
+    #expect(app.tabs.tabs.isEmpty)
+    #expect(app.shell.surface == .start)
+  }
+
+  @Test func `closing all tabs goes back to the start page and undo returns to Tabs`() {
+    app.send(.openDeck)
+    deck.confirm(.closeAll(count: 5, includesIncognito: true))
+    #expect(app.tabs.tabs.isEmpty)
+    #expect(app.shell.surface == .start)
+    deck.undoClose(refocus: nil)
+    #expect(app.shell.surface == .deck)
+    #expect(deck.tabs.count == 5)
+  }
+
+  @Test func `closing the last regular tab stays in Tabs while an incognito tab is open`() {
+    app.send(.openDeck)
+    for tab in deck.tabs { deck.close(tab.id) }
+    #expect(deck.tabs.isEmpty)
+    #expect(deck.hasIncognitoTabs)
+    #expect(app.shell.surface == .deck)
+  }
+
   @Test func `close all with incognito tabs asks first and counts both sides`() {
     deck.requestCloseAll()
     #expect(deck.confirmation == .closeAll(count: 6, includesIncognito: true))
@@ -1285,5 +1317,57 @@ struct DeckModelTests {
     #expect(deck.menuCoveredID == nil)
     #expect(deck.pressing["t3"]?.isAnimating == true)
     #expect(deck.pressing["t3"]?.target == 0)
+  }
+
+  @Test func `coming back to the deck leaves an open Incognito search's mode alone`() throws {
+    let controller = DeckController(app: app, source: source)
+    app.send(.openDeck)
+    app.openSearch(SearchSession(anchor: nil, incognito: true))
+    controller.enter()
+    #expect(controller.deck.side == .normal)
+    #expect(app.isIncognito)
+    let epoch = app.searchEpoch
+    app.receive(url: try #require(URL(string: "ardiarust://search")))
+    #expect(app.searchEpoch == epoch + 1)
+    #expect(app.shell.search == SearchSession(anchor: nil, incognito: false))
+    app.send(.closeSearch)
+    #expect(!app.isIncognito)
+  }
+
+  @Test(arguments: [("t3", false), ("p1", true)])
+  func `cancelling search after a fold returns to the side the deck now shows`(selected: String, incognito: Bool) {
+    let controller = DeckController(app: app, source: source)
+    app.selectTab(id: selected)
+    app.send(.openDeck)
+    controller.enter()
+    controller.deck.switchSide()
+    app.isIncognito = controller.deck.side.isIncognito
+    app.openSearch(SearchSession(anchor: .deckPlus, incognito: app.isIncognito))
+    controller.enter()
+    #expect(controller.deck.side.isIncognito == incognito)
+    #expect(app.isIncognito == !incognito)
+    app.send(.closeSearch)
+    #expect(app.isIncognito == incognito)
+  }
+
+  @Test(arguments: [("t3", false), ("p1", true)])
+  func `with no search open the mode follows the deck's side`(selected: String, incognito: Bool) {
+    let controller = DeckController(app: app, source: source)
+    app.selectTab(id: selected)
+    app.send(.openDeck)
+    app.isIncognito = !incognito
+    controller.enter()
+    #expect(controller.deck.side.isIncognito == incognito)
+    #expect(app.isIncognito == incognito)
+  }
+
+  @Test func `only the deck's Incognito switch sets the mode itself`() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/ArdiaDeck/Views/DeckRoot.swift").standardizedFileURL
+    var text = try String(contentsOf: root, encoding: .utf8)
+    let start = try #require(text.range(of: "func toggleSide() {"))
+    let end = try #require(text.range(of: "\n  }\n", range: start.upperBound..<text.endIndex))
+    text.removeSubrange(start.lowerBound..<end.upperBound)
+    #expect(text.contains(".onAppear { controller.enter() }"))
+    #expect(!text.contains("isIncognito"))
   }
 }

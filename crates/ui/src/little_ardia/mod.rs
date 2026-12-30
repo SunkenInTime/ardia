@@ -21,10 +21,13 @@ use crate::msg::{Emit, Msg};
 use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg, PanelRequest};
 use crate::primitives::icons::Icon;
-use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
+use crate::primitives::text_input::{
+    InputEvent, SelectionCopied, SubmitKind, TextInput, copy_text,
+};
 use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
+use crate::window::caption_buttons::{self, UtilityButtons, WindowFrame};
 use crate::window::chrome::{Chrome, ChromeUi};
 use crate::window::layout::{ChromeLayout, LayoutInput, chrome_layout, little_ardia_layout};
 use crate::window::native_views::NativeViews;
@@ -172,6 +175,19 @@ impl LittleArdiaWindowView {
                 })
             }),
             cx.subscribe_in(&panel.input, window, Self::on_panel_input),
+            cx.subscribe_in(
+                &panel.input,
+                window,
+                |this, _, _: &SelectionCopied, _, cx| {
+                    let page = this.state.active_tab(this.window_id.as_str());
+                    if this
+                        .panel
+                        .copies_page_url(page.map(|tab| tab.url.as_str()), cx)
+                    {
+                        this.panel.note_page_url_copied();
+                    }
+                },
+            ),
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
             cx.subscribe_in(&little_find.replace, window, Self::on_replace_input),
@@ -415,6 +431,7 @@ impl LittleArdiaWindowView {
     }
 
     fn show_panel(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_find_selection();
         let style =
             crate::omnibox::view::field_style(&self.look, crate::omnibox::Variant::Dropdown);
         let state = Arc::clone(&self.state);
@@ -706,16 +723,6 @@ impl LittleArdiaWindowView {
                 ctrl,
             }) => self.panel.enter(meta, alt, shift, ctrl, &engine, cx),
             PanelMsg::Go => self.panel.submit(Disposition::Current, &engine, cx),
-            PanelMsg::Copying => {
-                let page = state.active_tab(self.window_id.as_str());
-                if self
-                    .panel
-                    .copies_page_url(page.map(|tab| tab.url.as_str()), cx)
-                {
-                    self.panel.note_page_url_copied();
-                }
-                Outcome::Stay
-            }
             PanelMsg::AddMenu(_)
             | PanelMsg::SwitchTo(_)
             | PanelMsg::OpenFile
@@ -783,7 +790,7 @@ impl LittleArdiaWindowView {
             }
             Msg::NativeMenuClosed => cx.notify(),
             Msg::Command(id) => self.run_command(&id, window, cx),
-            Msg::CopyTabUrl { tab, markdown } => self.copy_tab_url(&tab, markdown, cx),
+            Msg::CopyTabUrl { tab, markdown } => self.copy_tab_url(&tab, markdown, window, cx),
             Msg::Find(find) | Msg::FindIn(_, find) => self.find(find, window, cx),
             Msg::Site(msg) => self.site_msg(msg, window, cx),
             Msg::Navigate { tab, input } => {
@@ -878,26 +885,26 @@ impl LittleArdiaWindowView {
                     self.use_selection_for_find(tab, window, cx);
                 }
             }
-            "littleArdia:copyLink" => self.copy_link(cx),
+            "littleArdia:copyLink" => self.copy_url(true, window, cx),
             "littleArdia:profileMenu" => {}
             "std:quit:"
             | "std:undo:"
             | "std:redo:"
             | "searchWithLittleArdia"
             | "toggleKeepOnTop" => self.host.run_app_command(self.window_id.clone(), id),
-            "copyUrl" => match self.panel.copy_highlighted_url(cx) {
-                Some(Ok(toast)) => {
-                    telemetry::counts::count("little_ardia_url_copies");
-                    self.host.dispatch(Action::PushToast {
-                        window: self.window_id.clone(),
-                        toast,
+            "copyUrl" => {
+                if let Some((text, toast)) = self.panel.highlighted_url_to_copy() {
+                    copy_text(text, self, window, cx, move |view, _, _| {
+                        telemetry::counts::count("little_ardia_url_copies");
+                        view.host.dispatch(Action::PushToast {
+                            window: view.window_id.clone(),
+                            toast: toast(),
+                        });
                     });
+                } else {
+                    self.copy_url(false, window, cx);
                 }
-                Some(Err(_)) => {}
-                None => {
-                    self.copy_url(cx);
-                }
-            },
+            }
             "reload" | "forceReload" => {
                 if let Some(tab) = tab {
                     self.host
@@ -1122,6 +1129,7 @@ impl LittleArdiaWindowView {
 
 impl Render for LittleArdiaWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         crate::sidebar::motion_clock::note_still(cx.reduce_motion());
         self.keyboard.follow(&self.focus, &self.host, window, cx);
         crate::profiled::profiled_root(profile::FrameSlot::Little, self.render_root(window, cx))
@@ -1243,8 +1251,8 @@ impl LittleArdiaWindowView {
             dock: 0.0,
             peek: 0.0,
             compact: false,
-            full_screen: false,
-            titled_by_desktop: crate::window::caption_buttons::titled_by_desktop(window),
+            full_screen: window.is_fullscreen(),
+            titled_by_desktop: caption_buttons::titled_by_desktop(window),
             page_full_screen: false,
             has_sidebar: false,
             address: crate::window::layout::AddressChrome::Field,
@@ -1394,23 +1402,19 @@ impl LittleArdiaWindowView {
                 panel_open: self.panel.is_open(),
             },
         )
-        .children(crate::window::caption_buttons::caption_buttons(
-            theme::layout::lights::LITTLE_ARDIA_CENTER,
-            &self.look.ink().p,
-            crate::window::caption_buttons::platform(),
-            crate::window::caption_buttons::maximized_for_buttons(
-                crate::window::caption_buttons::platform(),
-                window,
-            ),
-            crate::window::caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
-            {
+        .children(
+            utility_buttons(
+                layout.window_frame,
+                caption_buttons::maximized_for_buttons(caption_buttons::platform(), window),
+            )
+            .draw(width, &self.look.ink().p, {
                 let host = Arc::clone(&self.host);
                 let window_id = self.window_id.clone();
                 std::rc::Rc::new(move |_: &mut Window, _: &mut App| {
                     host.request_window_close(window_id.clone())
                 })
-            },
-        ));
+            }),
+        );
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let content = match &active {
             Some(tab) => web_slot(
@@ -1616,17 +1620,25 @@ pub fn fits_below_saved(fitted: [f32; 2], saved: [f64; 2]) -> bool {
         .any(|(fitted, saved)| f64::from(fitted.round()) < saved)
 }
 
-pub fn nav_left(frame: crate::window::caption_buttons::WindowFrame) -> f32 {
+fn utility_buttons(frame: WindowFrame, maximized: bool) -> UtilityButtons {
+    caption_buttons::caption_buttons(theme::layout::lights::LITTLE_ARDIA_CENTER, maximized, frame)
+}
+
+pub fn nav_left(frame: WindowFrame) -> f32 {
     let first = theme::layout::lights::LITTLE_ARDIA_CENTER;
-    let platform = crate::window::caption_buttons::platform();
-    let after_lights =
-        first[0] + 2.0 * TRAFFIC_LIGHT_PITCH + NAV_CENTER_PAST_ZOOM - SMALL_BAR_BUTTON / 2.0;
+    let platform = caption_buttons::platform();
     let gap = SMALL_BAR_GAP * 3.0;
     let after_buttons = if platform == state::shortcuts::Platform::Mac && !frame.full_screen {
         crate::primitives::theme_bridge::mac_traffic_lights_end(first[0], gap)
     } else {
-        crate::window::caption_buttons::utility_row_right(first, platform, frame) + gap
+        let buttons = utility_buttons(frame, false);
+        if buttons.trailing() > 0.0 {
+            return (buttons.leading() + gap).max(small_chrome::SMALL_INSET);
+        }
+        buttons.leading() + gap
     };
+    let after_lights =
+        first[0] + 2.0 * TRAFFIC_LIGHT_PITCH + NAV_CENTER_PAST_ZOOM - SMALL_BAR_BUTTON / 2.0;
     after_lights.max(after_buttons)
 }
 
@@ -1634,7 +1646,7 @@ pub fn nav_pitch() -> f32 {
     SMALL_BAR_BUTTON + SMALL_BAR_GAP
 }
 
-pub fn nav_center(frame: crate::window::caption_buttons::WindowFrame, slot: f32) -> f32 {
+pub fn nav_center(frame: WindowFrame, slot: f32) -> f32 {
     nav_left(frame) + slot * nav_pitch() + SMALL_BAR_BUTTON / 2.0
 }
 
@@ -1674,7 +1686,7 @@ fn nav_buttons(
     ]
 }
 
-pub fn field_left(frame: crate::window::caption_buttons::WindowFrame) -> f32 {
+pub fn field_left(frame: WindowFrame) -> f32 {
     nav_left(frame) + nav_pitch() + SMALL_BAR_BUTTON + SMALL_FIELD_GAP
 }
 
@@ -1762,7 +1774,7 @@ fn little_bar(
         .child(
             div()
                 .absolute()
-                .right(px(bar_trailing(c.layout.window_edge_radius)))
+                .right(px(bar_trailing(c.layout)))
                 .top(px(button_top))
                 .flex()
                 .gap(px(SMALL_BAR_GAP))

@@ -6437,7 +6437,7 @@ void ShellHostView::CreateTabIn(
     if (!contents) {
       std::unique_ptr<content::WebContents> isolated;
       if (!container.empty()) {
-        isolated = ardia::NewContainerContents(profile, container, url);
+        isolated = ardia::NewContainerContents(profile, container, url, true);
         if (!isolated) {
           app_operation_ = false;
           return std::move(done).Run(false, base::Value("Container partition unavailable"));

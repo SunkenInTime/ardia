@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/global_hotkey/linux/x11.rs",
+  "stubs": {
+    "X11::commit": "desktop-only:x11-grabs-and-ungrabs-each-key-immediately"
+  }
+}

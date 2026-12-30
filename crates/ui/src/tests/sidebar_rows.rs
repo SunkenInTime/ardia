@@ -438,7 +438,7 @@ fn retired_image_evicts_only_its_tile_and_keeps_panes_and_parts(cx: &mut TestApp
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(b.handle.into(), |_, window, cx| {
                 window.invalidate_view_cache(root.entity_id());
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 (
                     root.read(cx).pane_render_counts(cx),
                     window.scene_snapshot_epoch(),

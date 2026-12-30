@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+pub(super) use super::paths::WatchMode;
 use super::paths::{Root, paths_touch, stream_paths};
 
 impl Root {
@@ -10,12 +11,6 @@ impl Root {
     pub(super) fn can_step_down_after(&self, changed: &Path) -> bool {
         paths_touch(changed, &self.real) && self.can_step_down()
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WatchMode {
-    Recursive,
-    NonRecursive,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,16 +24,22 @@ pub(super) fn stream_mode(roots: &[Root], stream: &Path) -> WatchMode {
     let named = |path: &Path| {
         roots
             .iter()
-            .any(|root| root.name_only && root.watched == path)
+            .any(|root| root.mode == WatchMode::Names && root.watched == path)
     };
     if roots.iter().any(|root| {
-        root.real == root.stream
+        root.mode == WatchMode::Recursive
+            && root.real == root.stream
             && stream.starts_with(&root.real)
             && !(named(&root.watched) && root.real.is_dir())
     }) {
         WatchMode::Recursive
+    } else if roots
+        .iter()
+        .any(|root| root.mode == WatchMode::Entries && root.real == stream && root.stream == stream)
+    {
+        WatchMode::Entries
     } else {
-        WatchMode::NonRecursive
+        WatchMode::Names
     }
 }
 
@@ -69,7 +70,7 @@ pub(super) fn watches(roots: &[Root]) -> Vec<StreamWatch> {
         .into_iter()
         .map(|path| StreamWatch {
             path,
-            mode: WatchMode::NonRecursive,
+            mode: WatchMode::Names,
             is_root: false,
         });
     streams
@@ -77,7 +78,7 @@ pub(super) fn watches(roots: &[Root]) -> Vec<StreamWatch> {
         .map(|(path, mode)| StreamWatch {
             is_root: roots
                 .iter()
-                .any(|root| !root.name_only && root.stream == path),
+                .any(|root| root.mode != WatchMode::Names && root.stream == path),
             path,
             mode,
         })

@@ -48,12 +48,21 @@ impl MockUiHost {
         self.signal.emit(HostTopics::PAGE);
     }
 
+    pub fn hold_next_find_selection(&self) -> futures::channel::oneshot::Sender<Option<String>> {
+        let (answer, reply) = futures::channel::oneshot::channel();
+        self.recorded.lock().next_find_selection = Some(reply);
+        answer
+    }
+
     pub(super) fn selection_for_find_impl(
         &self,
         tab_id: TabId,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        let recorded = self.recorded.lock();
+        let mut recorded = self.recorded.lock();
+        if let Some(held) = recorded.next_find_selection.take() {
+            return held;
+        }
         let text = recorded.live_selections.get(&tab_id).cloned().or_else(|| {
             recorded
                 .selections

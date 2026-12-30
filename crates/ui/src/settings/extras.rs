@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, IntoElement, ParentElement, SharedString, Styled,
-    Subscription, Window, div, prelude::*,
+    AnyElement, Context, Entity, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    Window, div, prelude::*,
 };
 use state::model::TabPin;
 use state::omnibox::url::host_of;
@@ -31,7 +31,7 @@ use crate::primitives::controls::{ButtonKind, PopUp, PushButton, Toggle, spinner
 use crate::primitives::icons::{Icon, symbol_icon};
 use crate::primitives::list::{Row, group};
 use crate::primitives::shapes::{IconTile, IconTileSize};
-use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, copy_text};
 use crate::primitives::tokens::space;
 use crate::scale::px;
 use crate::settings::SettingsWindowView;
@@ -1722,9 +1722,11 @@ pub fn run(
         "remove" => removal::remove_plugin(view, argument.to_owned(), window, cx),
         "install" | "again" => install_official(view, argument.to_owned(), cx),
         "copy" => {
-            if cx.write_to_clipboard(ClipboardItem::new_string(argument.to_owned())) {
+            let argument = argument.to_owned();
+            copy_text(argument.clone(), view, window, cx, move |view, _, cx| {
                 let copied_at = motion_clock::now();
-                view.extras.copied = Some((argument.to_owned(), copied_at));
+                view.extras.copied = Some((argument, copied_at));
+                cx.notify();
                 cx.spawn(async move |this, cx| {
                     motion_clock::sleep_until(
                         cx.background_executor().clone(),
@@ -1734,7 +1736,7 @@ pub fn run(
                     let _ = this.update(cx, |_, cx| cx.notify());
                 })
                 .detach();
-            }
+            });
         }
         "manager" => {
             if let Some((profile, choice)) = argument.split_once(':')

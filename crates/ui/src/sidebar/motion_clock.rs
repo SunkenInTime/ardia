@@ -293,7 +293,7 @@ mod tests {
         let widths = |visual: &mut VisualTestContext| {
             visual.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scale = window.scale_factor();
                 let quads = &window.rendered_scene().quads;
                 [0., 8., 16.].map(|y| {

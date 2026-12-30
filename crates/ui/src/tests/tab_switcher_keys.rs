@@ -787,7 +787,7 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
     let (classic_glass_matches, themed_quad_matches, fallback_grain_area) =
         cx.in_window(browser.handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let scene = window.rendered_scene();
             let same_panel = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
@@ -857,7 +857,7 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
     browser.visual(cx).set_composites_visual_effects(true);
     let native_grain_regions = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene();
         scene
@@ -888,7 +888,7 @@ fn tab_switcher_background_follows_theme_and_becomes_liquid_glass_in_glass_mode(
 
     let glass_panel_regions = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene();
         scene
@@ -1364,7 +1364,7 @@ fn deck_cards_expose_pressable_button_nodes_in_accessibility_tree(cx: &mut TestA
     let tree = cx
         .in_window(browser.handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.a11y_tree_for_tests()
         })
         .expect("a11y tree active");

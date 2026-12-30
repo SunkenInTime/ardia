@@ -51,6 +51,7 @@ impl BrowserState {
             closed,
             settings,
             settings_meta,
+            settings_edits: _,
             last_profile_id,
             downloads: _,
             history: _,

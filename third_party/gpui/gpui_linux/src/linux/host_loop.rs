@@ -87,7 +87,8 @@ pub trait HostLoop {
         false
     }
 
-    fn write_clipboard_text(&self, _text: String) -> bool {
+    fn write_clipboard_text(&self, _text: String, done: Box<dyn FnOnce(bool)>) -> bool {
+        done(false);
         false
     }
 

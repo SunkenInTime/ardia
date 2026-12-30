@@ -172,6 +172,13 @@ fn session_on(page: &str) -> Value {
     serde_json::from_str(&state.session_json()).unwrap()
 }
 
+fn without_pages(mut session: Value) -> Value {
+    for tab in session["tabs"].as_array_mut().unwrap() {
+        tab["url"] = "".into();
+    }
+    session
+}
+
 fn in_part(mut session: Value) -> Value {
     session["tabs"]
         .as_array_mut()
@@ -205,9 +212,40 @@ fn a_set_aside_session_newer_than_the_copy_that_would_open_comes_back() {
     assert_eq!(shown, ["https://aside.example/"]);
 }
 
+#[test]
+fn an_empty_copy_doesnt_keep_the_set_aside_session_out() {
+    let (_folder, dir) = data_dir();
+    put_copy(&dir, 1, -30, &session_on("older").to_string());
+    put_aside_hours_ago(&dir, 10);
+    let empty = without_pages(session_on("empty"));
+    put_copy(&dir, 2, -5, &empty.to_string());
+    let opened = opened(&dir, UNFINISHED);
+    assert_eq!(opened.report.source, SessionSource::Primary);
+    let shown = addresses(&opened.store.snapshot());
+    assert_eq!(shown, ["https://aside.example/"]);
+}
+
+#[test]
+fn a_page_lost_during_hydration_does_not_keep_the_set_aside_session_out() {
+    let (_folder, dir) = data_dir();
+    let empty = without_pages(session_on("empty"));
+    put_copy(&dir, 1, -30, &empty.to_string());
+    put_aside_hours_ago(&dir, 10);
+    let mut lost = session_on("lost");
+    lost["tabs"][0]["profileId"] = json!("gone");
+    put_copy(&dir, 2, -5, &lost.to_string());
+    let opened = opened(&dir, UNFINISHED);
+    assert_eq!(opened.report.source, SessionSource::Primary);
+    assert_eq!(
+        addresses(&opened.store.snapshot()),
+        ["https://aside.example/"]
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Copied {
     No,
+    Empty,
     Whole,
     InPart,
     Damaged,
@@ -215,21 +253,25 @@ enum Copied {
 
 #[test]
 fn nothing_older_than_the_set_aside_session_opens_in_any_mix_of_two_copies() {
-    use Copied::{Damaged, InPart, No, Whole};
+    use Copied::{Damaged, Empty, InPart, No, Whole};
     const ASIDE: i64 = -10;
     const HOURS: [i64; 5] = [-40, -30, -5, -1, 3];
     let pages = ["copy1", "copy2"].map(session_on);
     let mut seen = [0; 3];
-    for index in 0..400 {
+    for index in 0..625 {
         let copy = |place: usize| {
-            let pick = index / [1, 20][place] % 20;
-            (HOURS[pick % 5], [No, Whole, InPart, Damaged][pick / 5])
+            let pick = index / [1, 25][place] % 25;
+            (
+                HOURS[pick % 5],
+                [No, Empty, Whole, InPart, Damaged][pick / 5],
+            )
         };
         let copies = [copy(0), copy(1)];
         let (_folder, dir) = data_dir();
         for (place, (hours, copied)) in copies.into_iter().enumerate() {
             let session = match copied {
                 No => continue,
+                Empty => without_pages(pages[place].clone()).to_string(),
                 Whole => pages[place].to_string(),
                 InPart => in_part(pages[place].clone()).to_string(),
                 Damaged => "{ cut".to_owned(),
@@ -242,19 +284,21 @@ fn nothing_older_than_the_set_aside_session_opens_in_any_mix_of_two_copies() {
         let case = format!("{copies:?}: {shown:?}");
         let proves = |place: usize| {
             let (hours, copied) = copies[place];
-            matches!(copied, Whole | InPart) && hours > ASIDE && hours <= 0
+            matches!(copied, Empty | Whole | InPart) && hours > ASIDE && hours <= 0
         };
         let first = |wanted: Copied| {
             let found = (0..2).filter(|place| copies[*place].1 == wanted);
             found.max_by_key(|place| (copies[*place].0, *place))
         };
-        let chosen = first(Whole).or_else(|| first(InPart));
+        let chosen = [Whole, InPart, Empty].into_iter().find_map(first);
         let known_newer = chosen.filter(|place| match copies[*place].0 {
             hours if hours <= 0 => proves(*place),
             _ => *place == 1 && proves(0),
         });
         let expected = known_newer.map_or("aside", |place| ["copy1", "copy2"][place]);
-        assert_eq!(shown, [format!("https://{expected}.example/")], "{case}");
+        let opens_empty = known_newer.is_some_and(|place| copies[place].1 == Empty);
+        let expected = (!opens_empty).then(|| format!("https://{expected}.example/"));
+        assert_eq!(shown, Vec::from_iter(expected), "{case}");
         seen[known_newer.unwrap_or(2)] += 1;
     }
     assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
@@ -298,9 +342,19 @@ fn a_copy_dated_in_the_future_never_beats_what_the_guard_took() {
     assert_eq!(rescued.report.source, SessionSource::Primary);
 }
 
-fn starts_until_one_is_empty(unfinished_before: u32, old_one_aside: bool) -> Vec<SessionSource> {
+fn starts_until_one_is_empty(
+    unfinished_before: u32,
+    old_one_aside: bool,
+    empty_copy: bool,
+) -> Vec<SessionSource> {
     let (_folder, dir) = data_dir();
     put_a_copy(&dir);
+    if empty_copy {
+        let at = now_ms() - 3_600_000;
+        let empty = format!(r#"{{"backupAt":{at},"session":{{"version":12,"tabs":[]}}}}"#);
+        dir.write_atomic("session-backup-2.json", empty.as_bytes())
+            .unwrap();
+    }
     if old_one_aside {
         put_an_old_session_aside(&dir);
     }
@@ -334,14 +388,19 @@ fn starts_until_one_is_empty(unfinished_before: u32, old_one_aside: bool) -> Vec
 
 #[test]
 fn a_copy_is_saved_at_once_so_the_guard_can_end_a_crash_loop() {
-    for old_one_aside in [false, true] {
-        for (unfinished_before, expected) in [(0, 5), (1, 4)] {
-            let starts = starts_until_one_is_empty(unfinished_before, old_one_aside);
-            let case = format!("{unfinished_before} before, old {old_one_aside}: {starts:?}");
-            assert!(matches!(starts[0], SessionSource::Backup { .. }), "{case}");
-            assert_eq!(starts.last(), Some(&SessionSource::Fresh), "{case}");
-            assert_eq!(starts.len(), expected, "{case}");
-        }
+    for case in 0..8 {
+        let (old_one_aside, empty_copy) = (case & 1 > 0, case & 2 > 0);
+        let (unfinished_before, expected) = if case & 4 > 0 { (1, 4) } else { (0, 5) };
+        let starts = starts_until_one_is_empty(unfinished_before, old_one_aside, empty_copy);
+        let case = format!(
+            "{unfinished_before} before, old {old_one_aside}, empty {empty_copy}: {starts:?}"
+        );
+        assert!(
+            matches!(&starts[0], SessionSource::Backup { name, .. } if name == COPY),
+            "{case}"
+        );
+        assert_eq!(starts.last(), Some(&SessionSource::Fresh), "{case}");
+        assert_eq!(starts.len(), expected, "{case}");
     }
 }
 

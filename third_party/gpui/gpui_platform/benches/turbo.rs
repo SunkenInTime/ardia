@@ -378,7 +378,7 @@ fn bench_scroll_uniform_list() {
     };
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         if let Some(renderer) = headless.as_mut() {
             renderer
                 .render_scene(window.rendered_scene(), device_size)
@@ -389,7 +389,7 @@ fn bench_scroll_uniform_list() {
     for _ in 0..10 {
         let _ = cx.update_window(window.into(), |_, window, cx| {
             window.dispatch_event(scroll_event(240.0, 360.0, px(-24.0)), cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
 
@@ -415,7 +415,7 @@ fn bench_scroll_uniform_list() {
         let mut a1 = a0;
         let _ = cx.update_window(window.into(), |_, window, cx| {
             window.dispatch_event(scroll_event(240.0, 360.0, dy), cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             t1 = Instant::now();
             a1 = snap_allocs();
             if step % 4 == 0
@@ -472,7 +472,7 @@ fn bench_scroll_div_rounded() {
     };
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         if let Some(renderer) = headless.as_mut() {
             renderer
                 .render_scene(window.rendered_scene(), device_size)
@@ -483,7 +483,7 @@ fn bench_scroll_div_rounded() {
     for _ in 0..12 {
         let _ = cx.update_window(window.into(), |_, window, cx| {
             window.dispatch_event(scroll_event(240.0, 360.0, px(-18.0)), cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
 
@@ -509,7 +509,7 @@ fn bench_scroll_div_rounded() {
         let mut a1 = a0;
         let _ = cx.update_window(window.into(), |_, window, cx| {
             window.dispatch_event(scroll_event(240.0, 360.0, dy), cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             t1 = Instant::now();
             a1 = snap_allocs();
             if step % 4 == 0
@@ -572,7 +572,7 @@ fn bench_dashboard_retained(changing: usize, label: &str) {
         height: DevicePixels(1800),
     };
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         if let Some(renderer) = headless.as_mut() {
             renderer
                 .render_scene(window.rendered_scene(), device_size)
@@ -604,7 +604,7 @@ fn bench_dashboard_retained(changing: usize, label: &str) {
             }
         });
         let _ = cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             t1 = Instant::now();
             a1 = snap_allocs();
             if frame % 4 == 0
@@ -703,7 +703,7 @@ fn bench_image_ram_lifecycle() {
         })
         .expect("open gallery");
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("draw gallery");
     let peak_live_mb = (snap_allocs().live_bytes - baseline).max(0) as f64 / (1024.0 * 1024.0);
@@ -715,7 +715,7 @@ fn bench_image_ram_lifecycle() {
     });
     for _ in 0..4 {
         let _ = cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     let after_drop_live_mb =

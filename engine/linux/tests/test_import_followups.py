@@ -94,6 +94,23 @@ class KeyringTests(ImportFixture):
         self.assertIn('undecryptable', [w['code'] for w in wrong['result']['warnings']])
 
 class TabTests(ImportFixture):
+    def test_incomplete_session_scan_never_picks_an_older_file(self):
+        default = self.chrome_profile()
+        (default / 'Last Session').write_bytes(snss_v3())
+        self.assertEqual(len(self.read('chrome', 'Default', ['tabs'])['result']['tabs']), 2)
+        for folder in ('Sessions', 'Sessions_Encrypted'):
+            directory = default / folder
+            directory.mkdir()
+            for count in range(3):
+                if count:
+                    (directory / f'Session_{count}').write_bytes(snss_v3())
+                for index in range(count + 3):
+                    with self.subTest(folder=folder, count=count, index=index):
+                        result = self.json('scan', directory, index, 'read', *self.env_args(), 'chrome', 'Default', 'tabs')['result']
+                        self.assertEqual(result['failed'], ['tabs'])
+                        self.assertEqual(result['warnings'][0]['code'], 'unreadable')
+                        self.assertEqual(result['tabs'], [])
+
     def test_chromium_cleartext_and_encrypted_sessions(self):
         default = self.chrome_profile('Default')
         sessions = default / 'Sessions'

@@ -294,6 +294,71 @@ void TestGenerations() {
   assert(!Publishes(7, 0));
 }
 
+void TestRenameRetries() {
+  for (const uint32_t lock :
+       {kErrorAccessDenied, kErrorSharingViolation, kErrorLockViolation}) {
+    for (int blocked = 0; blocked <= kRenameAttempts; ++blocked) {
+      int attempts = 0;
+      int waits = 0;
+      const RenameResult result = RenameWhenFree(
+          [] { return true; },
+          [&] { return ++attempts <= blocked ? lock : 0u; },
+          [&](uint32_t ms) {
+            assert(ms == 100);
+            ++waits;
+            assert(waits == attempts);
+          },
+          [] { assert(false); });
+      if (blocked == kRenameAttempts) {
+        assert(result == RenameResult::kFailed);
+        assert(attempts == 20);
+        assert(waits == 19);
+      } else {
+        assert(result == RenameResult::kDone);
+        assert(attempts == blocked + 1);
+        assert(waits == blocked);
+      }
+    }
+  }
+  for (const uint32_t error : {2u, 3u, 183u}) {
+    int attempts = 0;
+    const RenameResult result = RenameWhenFree(
+        [] { return true; },
+        [&] {
+          ++attempts;
+          return error;
+        },
+        [](uint32_t) { assert(false); }, [] { assert(false); });
+    assert(result == RenameResult::kFailed);
+    assert(attempts == 1);
+  }
+}
+
+void TestStopDuringRename() {
+  for (int stop = 0; stop < kRenameAttempts; ++stop) {
+    int attempts = 0;
+    int waits = 0;
+    int disposals = 0;
+    uint64_t live = stop == 0 ? 0 : 7;
+    const RenameResult result = RenameWhenFree(
+        [&] { return Publishes(live, 7); },
+        [&] {
+          ++attempts;
+          return kErrorSharingViolation;
+        },
+        [&](uint32_t) {
+          if (++waits == stop) {
+            live = 0;
+          }
+        },
+        [&] { ++disposals; });
+    assert(result == RenameResult::kStopped);
+    assert(attempts == stop);
+    assert(waits == stop);
+    assert(disposals == 1);
+  }
+}
+
 }
 
 int main() {
@@ -305,6 +370,8 @@ int main() {
   TestFolderAccessList();
   TestFileStaysOwnerOnly();
   TestGenerations();
+  TestRenameRetries();
+  TestStopDuringRename();
   std::cout << "cli_control_file_policy_test: all assertions passed\n";
   return 0;
 }

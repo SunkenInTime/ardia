@@ -158,16 +158,15 @@ public final class LiveNotifications: NSObject {
       showDownloads(model)
     case .openTab(let url):
       guard let page = try? model.core.validateExternalUrl(url, source: .sync), page.kind == .web else { return }
-      model.isIncognito = false
-      model.send(.dismissAll)
+      model.send(.dismissForNavigation)
       if let open = model.tabs.tabs.first(where: { !$0.isPrivate && $0.url == page.url }) {
         model.selectTab(id: open.id)
       } else {
         model.openPage(page)
       }
     case .showTabs:
-      model.isIncognito = false
       model.send(.dismissAll)
+      model.isIncognito = false
       model.send(.openDeck)
     }
   }

@@ -1376,6 +1376,10 @@ impl AnimChannel {
         }
     }
 
+    fn is_settled(&self) -> bool {
+        (self.current - self.target).abs() <= 0.01 && self.velocity.abs() <= 0.05
+    }
+
     fn set_target(&mut self, next: f32) {
         if (self.target - next).abs() > 0.001 {
             self.start = self.current;
@@ -1392,7 +1396,7 @@ impl AnimChannel {
         stiffness: f32,
         damping: f32,
     ) -> bool {
-        if (self.current - self.target).abs() <= 0.01 && self.velocity.abs() <= 0.05 {
+        if self.is_settled() {
             self.current = self.target;
             self.velocity = 0.0;
             return false;
@@ -1413,7 +1417,7 @@ impl AnimChannel {
                     self.current += self.velocity * step;
                     remaining -= step;
                 }
-                if (self.current - self.target).abs() <= 0.01 && self.velocity.abs() <= 0.05 {
+                if self.is_settled() {
                     self.current = self.target;
                     self.velocity = 0.0;
                     false
@@ -1502,6 +1506,7 @@ impl AnimatedState {
             channel.elapsed = 0.0;
             return (Some(target), false);
         }
+        let dt = if channel.is_settled() { 0.0 } else { dt };
         channel.set_target(target);
         let moving = channel.step(
             dt,
@@ -1671,6 +1676,7 @@ fn register_widgets(
     viewport: TabViewportWidget,
     webview: WebViewWidget,
 ) -> Result<(), String> {
+    registry.render_scope = Some(|cx| Box::new(crate::primitives::favicon::readers::begin(cx)));
     registry.register("NativeSlot", Arc::new(NativeSlotWidget))?;
     registry.register(
         "TabThumbnail",
@@ -1988,6 +1994,65 @@ mod tests {
         );
         assert_eq!(snapped, Some(80.0));
         assert!(!moving);
+    }
+
+    #[test]
+    fn animated_channels_start_at_rest_without_spending_idle_time() {
+        for easing in [
+            EasingKind::EaseOut,
+            EasingKind::Linear,
+            EasingKind::EaseInOut,
+            EasingKind::Spring,
+        ] {
+            for duration_secs in [0.6, 0.1, 0.05] {
+                let spec = AnimSpec {
+                    easing,
+                    duration_secs,
+                    stiffness: 320.0,
+                    damping: 28.0,
+                    reduce_motion: false,
+                };
+                for idle in [5.0, 0.1, 0.016, 0.0] {
+                    let mut slot = None;
+                    let mut update = |target, dt| {
+                        AnimatedState::update_channel(&mut slot, Some(target), dt, spec)
+                    };
+                    assert_eq!(update(0.0, 0.0), (Some(0.0), false));
+                    for (from, to) in [(0.0, 100.0), (100.0, 0.0)] {
+                        assert_eq!(
+                            update(to, idle),
+                            (Some(from), true),
+                            "{easing:?}, {duration_secs}s, idle {idle}s"
+                        );
+                        let (value, moving) = update(to, 0.016);
+                        assert!(moving && value.is_some_and(|v| v > 0.0 && v < 100.0));
+                        for _ in 0..120 {
+                            if !update(to, 0.016).1 {
+                                break;
+                            }
+                        }
+                        assert_eq!(update(to, 0.0), (Some(to), false));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn animated_channels_keep_advancing_when_retargeted_each_frame() {
+        let spec = AnimSpec {
+            easing: EasingKind::Linear,
+            duration_secs: 0.1,
+            stiffness: 320.0,
+            damping: 28.0,
+            reduce_motion: false,
+        };
+        let mut slot = Some(AnimChannel::new(0.0));
+        let mut frame = |target| AnimatedState::update_channel(&mut slot, Some(target), 0.05, spec);
+        assert_eq!(frame(10.0), (Some(0.0), true));
+        assert_eq!(frame(20.0), (Some(10.0), true));
+        assert_eq!(frame(30.0), (Some(20.0), true));
+        assert_eq!(frame(30.0), (Some(30.0), false));
     }
 
     #[test]
