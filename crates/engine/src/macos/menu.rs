@@ -353,7 +353,7 @@ fn bookmark_lists(bookmarks: &MenuBookmarks) -> Vec<MenuItem> {
     items
 }
 
-pub fn dia_menu_bar(context: &MenuContext) -> MenuBar {
+pub fn app_menu_bar(context: &MenuContext) -> MenuBar {
     let app = if context.app_name.is_empty() {
         "Ardia"
     } else {
@@ -1072,7 +1072,7 @@ mod tests {
 
     #[test]
     fn the_bar_has_dias_ten_menus_in_order() {
-        let bar = dia_menu_bar(&context());
+        let bar = app_menu_bar(&context());
         assert_eq!(
             bar.titles(),
             [
@@ -1097,7 +1097,7 @@ mod tests {
 
     #[test]
     fn only_the_edit_menu_is_left_for_appkit_to_customize() {
-        let bar = dia_menu_bar(&context());
+        let bar = app_menu_bar(&context());
         let edits: Vec<&Menu> = bar
             .menus
             .iter()
@@ -1138,7 +1138,7 @@ mod tests {
 
     #[test]
     fn shortcuts_never_point_two_ways() {
-        let bar = dia_menu_bar(&context());
+        let bar = app_menu_bar(&context());
         assert_eq!(bar.shortcut_conflicts(), Vec::<String>::new());
         let commands = bar.commands();
         let find = |id: &str| commands.iter().find(|c| c.command == id).copied().unwrap();
@@ -1158,7 +1158,7 @@ mod tests {
 
     #[test]
     fn view_browser_layout_shows_the_tab_layout_toggle_with_its_shortcut() {
-        let bar = dia_menu_bar(&context());
+        let bar = app_menu_bar(&context());
         let view = &bar.menus[3];
         let layout = view
             .items
@@ -1184,7 +1184,7 @@ mod tests {
     #[test]
     fn video_tour_shows_only_when_the_build_has_one() {
         let hidden = |video_tour: bool| {
-            let bar = dia_menu_bar(&MenuContext {
+            let bar = app_menu_bar(&MenuContext {
                 video_tour,
                 ..context()
             });
@@ -1200,7 +1200,7 @@ mod tests {
 
     #[test]
     fn dynamic_lists_fill_their_menus() {
-        let bar = dia_menu_bar(&context());
+        let bar = app_menu_bar(&context());
         let commands = bar.commands();
         for profile in context().profiles {
             let rows: Vec<_> = commands
@@ -1250,7 +1250,7 @@ mod tests {
                 .iter()
                 .any(|c| c.command == "openExtension" && c.title == "uBlock")
         );
-        let single = dia_menu_bar(&MenuContext {
+        let single = app_menu_bar(&MenuContext {
             profiles: vec![context().profiles[0].clone()],
             ..context()
         });
@@ -1263,7 +1263,7 @@ mod tests {
 
     #[test]
     fn paste_and_match_style_asks_the_page_before_plain_text() {
-        let bar = dia_menu_bar(&context()).to_json().unwrap();
+        let bar = app_menu_bar(&context()).to_json().unwrap();
         let edit = bar["menus"]
             .as_array()
             .unwrap()
@@ -1296,7 +1296,7 @@ mod tests {
             serde_json::to_value(sep()).unwrap(),
             json!({"kind": "separator"})
         );
-        let bar = dia_menu_bar(&context()).to_json().unwrap();
+        let bar = app_menu_bar(&context()).to_json().unwrap();
         assert_eq!(bar["menus"].as_array().unwrap().len(), 10);
     }
 }

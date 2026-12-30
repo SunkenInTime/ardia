@@ -198,7 +198,7 @@ ZYPAK = {'type': 'git', 'url': 'https://github.com/refi64/zypak', 'tag': 'v2025.
 ZYPAK_PATCH = PACKAGING / 'flathub/zypak-bus-wait.patch'
 FLATPAK_SUMMARY = 'Browse with tabs in a sidebar'
 FLATPAK_DESCRIPTION = (
-    "Ardia is a web browser with Dia's polish and Arc's sidebar, built on Chromium with Helium's privacy patches and uBlock "
+    "Ardia is a web browser with sidebar tabs, built on Chromium with Helium's privacy patches and uBlock "
     'Origin. It needs no account.',
     'Tabs live in a sidebar with spaces, pinned tabs and folders. Split View puts pages side by side, Little Ardia opens '
     'links from other apps in a small window, and the command bar finds tabs, history and bookmarks.',
@@ -516,7 +516,7 @@ def build_deb(root, destination, version, fast=False, cpu='x64'):
             'Priority: optional',
             'Homepage: https://ardia.dev',
             'Description: The Ardia web browser',
-            ' Dia\'s polish and Arc\'s sidebar on Chromium with Helium\'s patches.',
+            ' Sidebar tabs and split view on Chromium with Helium\'s patches.',
             '',
         ]))
         (control / 'md5sums').write_text(deb_md5sums(tree))
@@ -590,7 +590,7 @@ AutoReqProv: yes
 Provides: webclient
 
 %description
-Dia's polish and Arc's sidebar on Chromium with Helium's patches.
+Sidebar tabs and split view on Chromium with Helium's patches.
 
 %install
 cp -a '{tree}/.' %{{buildroot}}/

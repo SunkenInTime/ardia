@@ -368,10 +368,10 @@ pub(super) fn film_the_selected_row_pill_through_a_held_space_swipe() {
     ui::sidebar::motion_clock::run_freely();
 }
 
-pub(super) fn shoot_a_scrolled_arc_sidebar_with_its_field_hidden() {
+pub(super) fn shoot_a_scrolled_field_sidebar_with_its_field_hidden() {
     for (name, minimalism) in [
-        ("arc-scrolled-minimalism", true),
-        ("arc-scrolled-theme-hidden-field", false),
+        ("side-scrolled-minimalism", true),
+        ("side-scrolled-theme-hidden-field", false),
     ] {
         let _look = (!minimalism).then(HiddenFieldLook::wear);
         let mut shot = Shot::open(|host, window| {
@@ -419,7 +419,7 @@ pub(super) fn shoot_the_sidebar_field_revealing_a_path() {
                 from_sync: false,
             });
         });
-        let field = bounds_of(&mut shot, "arc-address");
+        let field = bounds_of(&mut shot, "side-address");
         shot.pointer(field.center());
         bounds_of(&mut shot, "url-trail-shown");
         let bottom = f32::from(field.bottom()) + 8.0;

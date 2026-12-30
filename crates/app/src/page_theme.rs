@@ -540,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn a_uniform_picture_at_the_top_gives_its_colour_as_discord_does_in_dia() {
+    fn a_uniform_picture_at_the_top_gives_its_colour() {
         let frame = strip(400, 40, 200.0, |_, _| [0x03, 0x04, 0x1f]);
         assert_eq!(
             top_band_picture_color(&frame),
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn the_discord_hero_as_measured_gives_the_colour_dia_shows() {
+    fn the_discord_hero_samples_give_the_expected_colour() {
         let wide = five_points([0x000002, 0x01010f, 0x02021e, 0x050632, 0x090a3a]);
         assert_eq!(
             top_band_picture_color(&wide),

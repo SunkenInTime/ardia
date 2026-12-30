@@ -26,6 +26,46 @@ export const sendsDailyCount = (version: string) => compareVersions(version, DAI
 export const newestFirst = (a: string, b: string) => compareVersions(b, a);
 
 const RELEASE_VERSION = /^\d+\.\d+\.\d+(-nightly\.\d+)?$/;
+const STABLE_VERSION = /^\d+\.\d+\.\d+$/;
+
+export const MIN_STABLE_LAUNCHES = 30;
+export const MIN_STABLE_USERS = 10;
+
+export const isReleaseVersion = (version: string) => RELEASE_VERSION.test(version);
+
+export const isStableRelease = (version: string) => STABLE_VERSION.test(version);
+
+export function isPublishedVersion(version: string, published?: ReadonlySet<string> | readonly string[] | null): boolean {
+  if (!published) return true;
+  if ("has" in published) return published.size === 0 || published.has(version);
+  return published.length === 0 || published.includes(version);
+}
+
+export function isEligibleStableVersion(
+  version: string,
+  users: number,
+  published?: ReadonlySet<string> | readonly string[] | null,
+): boolean {
+  if (!isStableRelease(version)) return false;
+  if (published) {
+    if ("has" in published) {
+      if (published.size > 0) return published.has(version);
+    } else if (published.length > 0) {
+      return published.includes(version);
+    }
+  }
+  return users >= MIN_STABLE_USERS;
+}
+
+export function selectStableVersions<T extends { version: string; nightly: boolean; launches: number; users: number }>(
+  versions: readonly T[],
+  published?: ReadonlySet<string> | readonly string[] | null,
+): T[] {
+  const publishedSet: ReadonlySet<string> | null = published ? ("has" in published ? published : new Set(published)) : null;
+  return versions
+    .filter((v) => !v.nightly && v.launches >= MIN_STABLE_LAUNCHES && isEligibleStableVersion(v.version, v.users, publishedSet))
+    .sort((a, b) => compareVersions(b.version, a.version));
+}
 
 export function newestVersion(versions: unknown): string {
   if (!Array.isArray(versions)) return "";

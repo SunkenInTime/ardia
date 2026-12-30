@@ -181,7 +181,7 @@ impl SyncHost {
         answer
     }
 
-    fn answer_unless_quitting<T>(
+    pub fn answer_unless_quitting<T>(
         &self,
         receiver: &std::sync::mpsc::Receiver<T>,
         timeout: Duration,

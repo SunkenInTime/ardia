@@ -53,7 +53,7 @@ struct Bar {
 
 const SIDEBAR: Bar = Bar {
     setting: "sidebar",
-    field: "arc-address",
+    field: "side-address",
     copy: "field-copy",
     site_controls: "field-site-trailing",
     field_left: (16.0, 16.0),
@@ -390,7 +390,7 @@ fn hover_field_and_find(
         .unwrap_or_else(|| panic!("{field} missing"));
     let hover_at = if field == SIDEBAR.field && target != field {
         browser
-            .bounds(cx, "arc-address-actions")
+            .bounds(cx, "side-address-actions")
             .unwrap_or(field_bounds)
             .center()
     } else {
@@ -784,7 +784,7 @@ fn escape_while_pointer_rests_on_search_bar_never_bounces(cx: &mut TestAppContex
     browser.new_tab(cx, "https://x.com/home");
     browser.redraw(cx);
 
-    let (_, btn_center) = hover_field_and_find(&browser, cx, "arc-address", "field-site-trailing");
+    let (_, btn_center) = hover_field_and_find(&browser, cx, "side-address", "field-site-trailing");
     let mut visual = browser.visual(cx);
     visual.simulate_click(btn_center, Modifiers::none());
     visual.run_until_parked();
@@ -794,7 +794,7 @@ fn escape_while_pointer_rests_on_search_bar_never_bounces(cx: &mut TestAppContex
         browser: &browser,
         spec: FlickerSpec {
             name: "escape dismisses without bounce",
-            field_selector: "arc-address",
+            field_selector: "side-address",
             watched_selectors: watched.to_vec(),
             glass_field: false,
             button_selector: None,

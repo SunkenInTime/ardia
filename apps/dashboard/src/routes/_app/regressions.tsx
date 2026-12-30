@@ -12,17 +12,16 @@ import { formatExact, formatMs } from "@/lib/format";
 import { getRegressions } from "@/lib/people-api";
 import { THRESHOLDS } from "@/lib/thresholds";
 import { cn } from "@/lib/utils";
+import { isReleaseVersion } from "@/lib/versions";
 
 type RegressionSearch = { channel?: "stable"; latest?: string; previous?: string };
-
-const VERSION = /^0\.\d+\.\d+(-nightly\.\d+)?$/;
 
 export const Route = createFileRoute("/_app/regressions")({
   validateSearch: (search: Record<string, unknown>): RegressionSearch => {
     const out: RegressionSearch = {};
     if (search.channel === "stable") out.channel = "stable";
-    if (typeof search.latest === "string" && VERSION.test(search.latest)) out.latest = search.latest;
-    if (typeof search.previous === "string" && VERSION.test(search.previous)) out.previous = search.previous;
+    if (typeof search.latest === "string" && isReleaseVersion(search.latest)) out.latest = search.latest;
+    if (typeof search.previous === "string" && isReleaseVersion(search.previous)) out.previous = search.previous;
     return out;
   },
   head: () => ({ meta: [{ title: "Regressions · Ardia" }] }),

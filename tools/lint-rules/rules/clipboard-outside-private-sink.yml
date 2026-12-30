@@ -20,7 +20,7 @@ rule:
   all:
     - any:
         - kind: call_expression
-          regex: ^self\s*\.platform\s*\.(read_from|write_to)_(clipboard|clipboard_async|primary)\(
+          regex: ^self\s*\.platform\s*\.(read_from|write_to|write_concealed_to)_(clipboard|clipboard_async|primary)\(
           not:
             inside:
               stopBy: end

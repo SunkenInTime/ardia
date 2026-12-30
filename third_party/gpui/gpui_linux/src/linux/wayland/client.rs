@@ -2962,6 +2962,14 @@ impl WaylandConnection {
         focused
     }
 
+    pub(crate) fn write_concealed_to_clipboard(&self, text: String, copied: Box<dyn FnOnce(bool)>) {
+        let host = self.0.borrow().host.as_ref().map(|host| host.host.clone());
+        match host {
+            Some(host) => host.write_concealed_clipboard_text(text, copied),
+            None => copied(false),
+        }
+    }
+
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
         self.0.borrow_mut().clipboard.read_primary()
     }

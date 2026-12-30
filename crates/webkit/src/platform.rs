@@ -69,6 +69,7 @@ pub mod page {
 pub mod site_data {
     mod cookies;
     mod drm_storage;
+    mod google_login;
     mod ledger;
     mod merge;
     mod platform;
