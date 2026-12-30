@@ -850,7 +850,7 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
         None,
         EmptyFieldButtons::default(),
     ) {
-        trailing.push(row);
+        trailing.insert(if always { trailing.len() } else { 0 }, row);
     }
     out.push(field_actions_container(
         c,

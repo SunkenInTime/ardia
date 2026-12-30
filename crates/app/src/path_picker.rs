@@ -85,7 +85,11 @@ pub(crate) async fn write_picked(path: PathBuf, text: String) -> Result<PathBuf,
     if let Some(earlier) = earlier {
         let _ = earlier.await;
     }
+    #[cfg(test)]
+    let wait = slow_file_tests::on_schedule(&path);
     crate::counted::prepare_in_background(None, "ardia-picked-write", move || {
+        #[cfg(test)]
+        wait()?;
         let _written = written;
         std::fs::write(&path, text).map_err(|problem| problem.to_string())?;
         Ok(path)
@@ -98,7 +102,11 @@ pub(crate) async fn read_picked<T: Send + 'static>(
     path: PathBuf,
     parse: fn(&str) -> Result<T, String>,
 ) -> Result<T, String> {
+    #[cfg(test)]
+    let wait = slow_file_tests::on_schedule(&path);
     crate::counted::prepare_in_background(None, "ardia-picked-read", move || {
+        #[cfg(test)]
+        wait()?;
         let text = std::fs::read_to_string(&path).map_err(|problem| problem.to_string())?;
         parse(&text)
     })

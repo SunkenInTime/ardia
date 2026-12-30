@@ -51,7 +51,7 @@ test("each thing that holds a PR is named", () => {
 });
 
 test("green without auto-merge is a reason only once the repository allows auto-merge", () => {
-  assert.match(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team })[0], /scripts\/dev\/land 7/);
+  assert.match(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team })[0], /scripts\/dev\/agent\/land 7/);
   assert.deepEqual(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team, autoMergeAllowed: false }), []);
 });
 

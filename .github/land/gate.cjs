@@ -1161,7 +1161,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (uiSignOff.fail) failures.push(uiSignOff.fail);
   if (uiSignOff.wait) waits.push(uiSignOff.wait);
   if (names.has(HOLD)) failures.push(`On hold: remove the \`${HOLD}\` label to land`);
-  if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/dev/land <pr>\`) once it's done`);
+  if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/dev/agent/land <pr>\`) once it's done`);
   if (names.has(DENOUNCED)) failures.push("The author is denounced");
   if (names.has(UNVOUCHED)) failures.push("An unvouched author's PR lands only by a maintainer's hand");
   else if (!names.has(TRUSTED) && !names.has(DENOUNCED)) waits.push("Vouch hasn't labelled the author yet");

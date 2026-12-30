@@ -52,7 +52,6 @@ class RegistryTests(unittest.TestCase):
             names = {path.name for path in sources(platform)}
             self.assertIn("ac_local_storage.cc", names)
             self.assertIn("ac_passwords_page.cc", names)
-            self.assertIn("ac_extension_grants.cc", names)
         self.assertIn("ac_registrable_domains", DISPATCH.service_names(service_sources("linux")))
 
     def test_dispatch_registry_reads_the_sources_listed_before_it(self):
@@ -64,6 +63,7 @@ class RegistryTests(unittest.TestCase):
         mac = DISPATCH.service_names(service_sources("mac"))
         self.assertEqual(linux, mac)
         self.assertGreaterEqual(len(linux), 66)
+        self.assertIn("ac_extension_grants_get", linux)
         self.assertIn("ac_passwords_reveal", linux)
         self.assertIn("ac_downloads_settings", linux)
         self.assertIn("ac_tabs_last_tab_policy", linux)
