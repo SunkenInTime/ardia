@@ -407,10 +407,19 @@ impl UiState {
                 }
                 if self.isolated_clipboard {
                     self.clipboard = Some(text);
-                } else if !cx.write_to_clipboard(ClipboardItem::new_string(text)) {
-                    return reply.reject("the clipboard can't be written right now");
+                    reply.resolve(Value::Null);
+                } else {
+                    cx.write_to_clipboard_with_result(
+                        ClipboardItem::new_string(text),
+                        Box::new(move |written| {
+                            if written {
+                                reply.resolve(Value::Null);
+                            } else {
+                                reply.reject("the clipboard can't be written right now");
+                            }
+                        }),
+                    );
                 }
-                reply.resolve(Value::Null);
             }
             UiOp::Release { owner } => {
                 self.release(&owner, cx);

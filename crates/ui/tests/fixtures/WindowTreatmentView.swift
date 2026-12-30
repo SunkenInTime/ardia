@@ -18,7 +18,7 @@ final class WindowTreatmentView: NSView {
       guard custom != oldValue else { return }
       if custom?.appearance != oldValue?.appearance { appearance = custom?.forcedAppearance }
       if custom?.colors != oldValue?.colors { themeLayer.setColors(custom?.colors ?? []) }
-      themeLayer.angle = custom?.angle ?? ArcGradientLayer.defaultAngle
+      themeLayer.angle = custom?.angle ?? ThemeGradientLayer.defaultAngle
       updateState()
       updateAppearance()
       updateTint()
@@ -29,7 +29,7 @@ final class WindowTreatmentView: NSView {
   private let overlay = NSView()
   private let baseTint = CALayer()
   private let gradient = CAGradientLayer()
-  private let themeLayer = ArcGradientLayer()
+  private let themeLayer = ThemeGradientLayer()
   private let grain = GrainLayer()
   private lazy var activity = WindowActivity { [weak self] in self?.updateGrain() }
 

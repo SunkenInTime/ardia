@@ -21,7 +21,6 @@ inline constexpr int64_t kStaleStagingSeconds = 3600;
 
 bool ValidFolderPath(std::string_view path);
 bool DirectoryExists(const std::string& path);
-bool HasSyncData(const std::string& folder);
 
 struct FolderFacts {
   bool exists = false;
@@ -29,7 +28,7 @@ struct FolderFacts {
   bool has_sync_data = false;
 };
 
-FolderFacts InspectFolder(const std::string& path);
+std::optional<FolderFacts> InspectFolder(const std::string& path);
 
 struct SyncFile {
   std::string id;
@@ -64,7 +63,8 @@ class Vault {
   VaultError CreateChain() const;
   VaultError Write(std::string_view scope, const Bytes& payload, std::string* id) const;
   VaultError WriteAs(std::string_view scope, const Bytes& payload, const std::string& id) const;
-  Listing Read(std::string_view scope, const std::vector<std::string>& known, int64_t now_seconds) const;
+  std::optional<Listing> Read(std::string_view scope, const std::vector<std::string>& known,
+                              int64_t now_seconds) const;
   void Remove(std::string_view scope, const std::vector<std::string>& ids) const;
   VaultError DeleteChain() const;
 

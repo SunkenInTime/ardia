@@ -53,6 +53,13 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.confirm_close.is_some()
+            || self.host.pin_dialog_open(&self.window_id)
+            || self.host.extension_install(&self.window_id).is_some()
+            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+        {
+            return;
+        }
         self.panels_replace_the_popup(window, cx, |view, window, cx| {
             view.open_find_on(tab, FindMsg::OpenWith(query), window, cx)
         });

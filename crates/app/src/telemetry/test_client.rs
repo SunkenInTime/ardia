@@ -1,8 +1,13 @@
 use std::sync::Arc;
 
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 
 pub(crate) use telemetry::test_client::*;
+
+pub(crate) fn count_field(counts: &Map<String, Value>, name: &str) -> u64 {
+    counts.get(name).and_then(Value::as_u64).unwrap_or(0)
+}
+
 #[test]
 fn launches_say_which_engine_the_app_was_built_against_only_by_the_known_names() {
     for known in ["exact", "nearest", "local", "unknown"] {

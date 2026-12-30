@@ -64,7 +64,7 @@ fn move_to(window: &mut Window, cx: &mut crate::App, position: Point<Pixels>) {
         .to_platform_input(),
         cx,
     );
-    window.draw(cx).clear(cx);
+    window.draw(cx);
 }
 
 fn run(cx: &mut TestAppContext, press: bool) -> usize {
@@ -77,7 +77,7 @@ fn run(cx: &mut TestAppContext, press: bool) -> usize {
         }
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         move_to(window, cx, point(px(10.), px(10.)));
         if press {
             window.dispatch_event(
@@ -91,7 +91,7 @@ fn run(cx: &mut TestAppContext, press: bool) -> usize {
                 .to_platform_input(),
                 cx,
             );
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         }
     })
     .unwrap();

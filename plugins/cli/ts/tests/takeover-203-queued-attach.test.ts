@@ -3,7 +3,7 @@ import { Browser, claimedAttach, MAX_LATE_ATTACHES } from "../src/browse/cdp/bro
 import { Cancelled } from "../src/browse/cdp/cancel.ts";
 import { MAX_IN_FLIGHT } from "../src/browse/cdp/link.ts";
 import { BrowseError, CdpTimeout, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
-import { type Conn, RawPeer, until } from "./m3/rawpeer.ts";
+import { type Conn, expireAfter, RawPeer, until } from "./m3/rawpeer.ts";
 
 setDefaultTimeout(30_000);
 const browsers: Browser[] = [];
@@ -41,7 +41,6 @@ describe("an attach still queued behind the in-flight cap is withdrawn when its 
     const { browser, peer, seen } = await full();
     const stop = new AbortController();
     const cancelled = caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "A" }, { wait: 30, signal: stop.signal }));
-    await Bun.sleep(20);
     stop.abort();
     expect(await cancelled).toBeInstanceOf(Cancelled);
     expect(await caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "B" }, { wait: 0.05, signal: null }))).toBeInstanceOf(CdpTimeout);
@@ -50,17 +49,19 @@ describe("an attach still queued behind the in-flight cap is withdrawn when its 
     expect(unknownAllowed).not.toBeInstanceOf(OutcomeUnknown);
     expect(browser.link?.attaching.size).toBe(0);
     for (const entry of seen.slice(0, 3)) entry.conn.send({ id: entry.id, result: {} });
-    await Bun.sleep(80);
+    await browser.link?.executeNoWait({ method: "Test.after" });
+    await until(() => peer.methods("Test.after").length === 1);
     expect(peer.methods("Target.attachToTarget")).toEqual([]);
     expect(peer.methods("Target.detachFromTarget")).toEqual([]);
   });
 
   test("an attach that was already sent keeps its outcome-unknown report and late-answer detach", async () => {
-    const { browser, peer, seen } = await full();
+    const { browser, peer, seen, held } = await full();
     seen[0]?.conn.send({ id: seen[0].id, result: {} });
-    await Bun.sleep(30);
-    const late = await caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "D" }, { wait: 0.05, signal: null, unknown: true }));
+    await held[0];
+    const late = await expireAfter(50, () => caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "D" }, { wait: 0.05, signal: null, unknown: true })));
     expect(late).toBeInstanceOf(OutcomeUnknown);
+    await until(() => peer.methods("Target.attachToTarget").length === 1);
     const sent = peer.methods("Target.attachToTarget");
     expect(sent.length).toBe(1);
     seen.find((entry) => entry.method === "Target.attachToTarget")?.conn.send({ id: sent[0]?.["id"], result: { sessionId: "S-late" } });

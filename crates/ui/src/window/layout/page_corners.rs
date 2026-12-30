@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn the_card_curves_only_beside_a_docked_sidebar_in_a_frameless_window() {
-        for layout in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
+        for layout in [EffectiveLayout::Sidebar, EffectiveLayout::FieldSidebar] {
             for trailing in [false, true] {
                 let docked = laid(layout, 0.0, trailing, 1.0);
                 assert_eq!(

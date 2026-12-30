@@ -225,89 +225,32 @@ pub mod firefox {
         }
     }
 
-    struct Parts {
-        origin: Origin,
-        has_user: bool,
-        path: String,
-        has_query: bool,
-        has_fragment: bool,
-    }
-
-    fn parts(url: &str) -> Option<Parts> {
-        let (scheme, rest) = url.split_once("://")?;
-        let scheme = scheme.to_lowercase();
-        if scheme != "http" && scheme != "https" {
+    pub fn origin(url: &str) -> Option<Origin> {
+        let parsed = url::Url::parse(url).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.port() == Some(0) {
             return None;
         }
-        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let authority = &rest[..authority_end];
-        let host_port = authority.rsplit('@').next().unwrap_or(authority);
-        let (host, port): (&str, Option<&str>) = if host_port.starts_with('[') {
-            let close = host_port.find(']')?;
-            let address = &host_port[1..close];
-            if address.is_empty()
-                || !address
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-            {
-                return None;
-            }
-            let after = &host_port[close + 1..];
-            if !(after.is_empty() || after.starts_with(':')) {
-                return None;
-            }
-            (
-                &host_port[..=close],
-                (!after.is_empty()).then(|| &after[1..]),
-            )
-        } else if let Some(colon) = host_port.rfind(':') {
-            (&host_port[..colon], Some(&host_port[colon + 1..]))
-        } else {
-            (host_port, None)
-        };
-        if host.is_empty()
-            || !(host.starts_with('[')
-                || host
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)))
-        {
-            return None;
-        }
-        let mut number = None;
-        if let Some(port) = port {
-            if !(1..=5).contains(&port.len()) || !port.chars().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            let value: u32 = port.parse().ok()?;
-            if !(1..=65535).contains(&value) {
-                return None;
-            }
-            let default = if scheme == "https" { 443 } else { 80 };
-            number = (value != default).then_some(value as u16);
-        }
-        let tail = &rest[authority_end..];
-        let path_end = tail.find(['?', '#']).unwrap_or(tail.len());
-        Some(Parts {
-            origin: Origin {
-                scheme,
-                host: host.to_lowercase(),
-                port: number,
-            },
-            has_user: authority.contains('@'),
-            path: tail[..path_end].to_owned(),
-            has_query: tail[path_end..].starts_with('?'),
-            has_fragment: tail.contains('#'),
+        Some(Origin {
+            scheme: parsed.scheme().to_owned(),
+            host: parsed.host_str()?.to_owned(),
+            port: parsed.port(),
         })
     }
 
-    pub fn origin(url: &str) -> Option<Origin> {
-        parts(url).map(|p| p.origin)
-    }
-
     pub fn root_icon_key(url: &str) -> Option<String> {
-        let p = parts(url)?;
-        (!p.has_user && p.path == "/favicon.ico" && !p.has_query && !p.has_fragment)
-            .then(|| p.origin.root_key())
+        let (scheme, authority) = url.strip_suffix("/favicon.ico")?.split_once("://")?;
+        if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+            || authority.is_empty()
+            || authority
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| !port.ends_with(']') && !(1..=5).contains(&port.len()))
+            || !authority
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-_:[]".contains(c))
+        {
+            return None;
+        }
+        Some(origin(url)?.root_key())
     }
 
     fn word(bytes: &[u8], at: usize) -> usize {
@@ -684,11 +627,39 @@ mod tests {
         );
         assert!(firefox::root_icon_key("https://example.com/favicon.ico?x").is_none());
         assert!(firefox::root_icon_key("https://u@example.com/favicon.ico").is_none());
+        for url in [
+            "https:///favicon.ico",
+            "https://@example.com/favicon.ico",
+            "https://example.com:000080/favicon.ico",
+            "https://example.com/a/../favicon.ico",
+            r"https://example.com\favicon.ico",
+            r"https://example.com\@other.example/favicon.ico",
+            "https://example.com/favicon.ico#",
+            "https://example.com:0/favicon.ico",
+        ] {
+            assert!(firefox::root_icon_key(url).is_none(), "{url}");
+        }
+        assert_eq!(
+            firefox::root_icon_key("http://0177.0.0.1/favicon.ico").as_deref(),
+            Some("127.0.0.1")
+        );
         assert_eq!(
             firefox::origin("https://Example.com:443/a"),
             firefox::origin("https://example.com/b")
         );
         assert!(firefox::png_size(b"not a png at all, no").is_none());
+    }
+
+    #[test]
+    fn firefox_uses_the_page_origin_before_a_backslash() {
+        assert_eq!(
+            firefox::origin(r"https://evil.example\@github.com/x"),
+            firefox::origin("https://evil.example/")
+        );
+        assert_eq!(
+            firefox::origin(r"http://0177.0.0.1\path"),
+            firefox::origin("http://127.0.0.1/")
+        );
     }
 
     #[test]

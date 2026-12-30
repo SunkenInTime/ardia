@@ -4,6 +4,7 @@ mod common;
 mod chrome_extensibility;
 mod content_slots;
 mod fixed_bugs_ui_props;
+mod history_updates;
 mod plugin_pages;
 mod plugin_toolbar;
 mod viewport_devtools;

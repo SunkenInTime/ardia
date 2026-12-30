@@ -118,7 +118,7 @@ fn run(cx: &mut TestAppContext, two: &Two, tab: &TabId, name: &str) -> Run {
     for handle in [two.first.handle.into(), two.second] {
         let _ = cx.update_window(handle, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     cx.run_until_parked();
@@ -360,7 +360,7 @@ fn library_run(
     for handle in [two.first.handle.into(), two.second] {
         let _ = cx.update_window(handle, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     cx.run_until_parked();
@@ -556,7 +556,7 @@ fn a_background_tab_changing_rebuilds_only_its_own_row(cx: &mut TestAppContext) 
     for handle in [two.first.handle.into(), two.second] {
         let _ = cx.update_window(handle, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     cx.run_until_parked();
@@ -591,7 +591,7 @@ fn pinning_a_tab_still_rebuilds_the_other_rows(cx: &mut TestAppContext) {
     for handle in [two.first.handle.into(), two.second] {
         let _ = cx.update_window(handle, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     cx.run_until_parked();
@@ -627,7 +627,7 @@ fn a_peek_tab_s_favicon_redraws_its_source_row(cx: &mut TestAppContext) {
     for handle in [two.first.handle.into(), two.second] {
         let _ = cx.update_window(handle, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     cx.run_until_parked();
@@ -656,7 +656,7 @@ fn a_structural_change_skipped_for_another_window_still_rebuilds_rows_later(
     for handle in [two.first.handle.into(), two.second] {
         let _ = cx.update_window(handle, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     cx.run_until_parked();
@@ -688,7 +688,7 @@ fn a_redraw_after_a_skipped_change_still_leaves_the_next_tick_to_rebuild_rows(
     cx.run_until_parked();
     let _ = cx.update_window(two.first.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     cx.run_until_parked();
     let before = crate::sidebar::tab_row::rows_built();

@@ -111,7 +111,7 @@ fn ink_at_the_leading_edge(
 ) -> Vec<f32> {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let column = f32::from(edge) * scale + 0.5;
         let scaled = |at: Pixels, slack: f32| f32::from(at) * scale + slack;

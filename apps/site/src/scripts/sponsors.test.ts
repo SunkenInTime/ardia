@@ -82,6 +82,18 @@ test("liveDonors returns the list, an empty list after a hide, and null on any f
   assert.equal(await liveDonors("/api/sponsors", async () => new Response("<html>", { status: 200 })), null);
 });
 
+test("the community card reserves the empty roster and lets a wrapped label grow above the scroll row", () => {
+  const markup = readFileSync(new URL("../components/Sponsors.astro", import.meta.url), "utf8");
+  const rule = (selector: string) => markup.split(selector + " {")[1]?.split("}")[0] ?? "";
+  assert.match(rule(".community > .support"), /grid-template-rows: [^;]*auto\)?;/);
+  assert.match(rule(".support .donors:has(.names[hidden])"), /visibility: hidden/);
+  const donors = rule(".support .donors");
+  assert.doesNotMatch(donors, /contain:.*size/);
+  assert.match(donors, /grid-template-rows: auto minmax\(calc\(1lh \+ .+\), auto\)/);
+  assert.match(rule(".support .names"), /align-items: start/);
+  assert.match(rule(".support .names"), /overflow-x: auto/);
+});
+
 test("F1: the donor list is masked in replays and kept out of autocapture", () => {
   const markup = readFileSync(new URL("../components/Sponsors.astro", import.meta.url), "utf8");
   const list = markup.match(/<ul class="names"[^>]*>/)?.[0];

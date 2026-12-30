@@ -10,7 +10,7 @@ use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{
     NSArray, NSCopying, NSDate, NSDictionary, NSError, NSHTTPCookie, NSHTTPCookieDomain,
     NSHTTPCookieExpires, NSHTTPCookieName, NSHTTPCookiePath, NSHTTPCookieSameSiteLax,
@@ -760,6 +760,10 @@ fn reader_for(key: &ReaderKey, store: &WKWebsiteDataStore) {
     let view = unsafe {
         let configuration = WKWebViewConfiguration::new(mtm);
         configuration.setWebsiteDataStore(store);
+        let preferences = configuration.preferences();
+        if preferences.respondsToSelector(sel!(_setShouldAllowUserInstalledFonts:)) {
+            let _: () = msg_send![&*preferences, _setShouldAllowUserInstalledFonts: false];
+        }
         WKWebView::initWithFrame_configuration(
             WKWebView::alloc(mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)),

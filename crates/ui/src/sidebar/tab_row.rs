@@ -76,10 +76,10 @@ pub fn row_shell(
     id: ElementId,
     c: &Chrome,
     selected: bool,
-    secondary: bool,
+    partner: bool,
     indent: f32,
 ) -> gpui::Stateful<gpui::Div> {
-    row_base(id, c, selected, secondary, indent, true)
+    row_base(id, c, selected, partner, indent, true)
 }
 
 fn painted(
@@ -114,7 +114,7 @@ pub(crate) fn paint_row(
     lit: Option<bool>,
 ) -> gpui::Stateful<gpui::Div> {
     let lit_hover = fill.hover.filter(|_| hoverable && lit == Some(true));
-    row.when_some(fill.rest.or(lit_hover), |this, color| this.bg(color))
+    row.when_some(lit_hover.or(fill.rest), |this, color| this.bg(color))
         .when_some(fill.border, |this, hairline| {
             this.child(row_hairline(hairline))
         })
@@ -152,14 +152,14 @@ pub fn row_base(
     id: ElementId,
     c: &Chrome,
     selected: bool,
-    secondary: bool,
+    partner: bool,
     indent: f32,
     hoverable: bool,
 ) -> gpui::Stateful<gpui::Div> {
     painted(
         row_frame(id, indent),
         c,
-        row_look::row_fill(c, selected, secondary && !selected),
+        crate::sidebar::pinned_split::marked_row_fill(c, selected, partner),
         hoverable,
     )
 }
@@ -1019,7 +1019,6 @@ pub fn row_in_motion(c: &Chrome, key: &TabId) -> bool {
 pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     note_row_built();
     let active = c.is_active(&tab.id);
-    let selected = !active && c.is_selected(&tab.id);
     let renaming = c.renaming_tab(&tab.id);
     let indent = depth as f32 * sidebar::GROUP_INDENT;
     let title = SharedString::from(shown_title(c, tab));
@@ -1067,7 +1066,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     let defer_pick = c.layout.peek.is_some()
         || holds_selection(c, &tab.id)
         || crate::window::active_switch::picks_on_release(c, &tab.id);
-    let mut fill = row_look::row_fill(c, active, selected);
+    let mut fill = crate::sidebar::pinned_split::row_fill(c, &tab.id, active);
     if active
         && crate::sidebar::active_indicator::vertical_gliding_to(
             c.window.id.as_str(),
@@ -1792,11 +1791,14 @@ fn split_row_body(
                 .as_str(),
             key,
         );
+    let partner = tabs
+        .iter()
+        .any(|t| crate::sidebar::pinned_split::partners_active(c, &t.id));
     let row = row_shell(
         row_id("split", split.id.as_str()),
         c,
         paint_active,
-        false,
+        partner,
         0.0,
     )
     .debug_selector({
@@ -2133,7 +2135,6 @@ pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
                 window.refresh();
             }
         })
-        .child(drag::note_window_bounds(c))
         .children(at_list_end.then(|| list_end_gap(c)).flatten())
         .children(drag_motion::landing_ghost(c.window.id.as_str()))
         .when(drag::external_live(c), |this| this.child(frame_pump()))

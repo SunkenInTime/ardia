@@ -1,0 +1,10 @@
+id: webkit-action-button-number
+valid:
+  - "fn middle_pressed(action: &WKNavigationAction) -> bool { is_middle_button(unsafe { action.buttonNumber() }) }"
+  - "fn f(action: &WKNavigationAction) -> bool { middle_pressed(action) }"
+  - "fn f(action: &WKNavigationAction) -> bool { unsafe { action.modifierFlags() }.contains(NSEventModifierFlags::Shift) }"
+invalid:
+  - "fn f(action: &WKNavigationAction) -> bool { unsafe { action.buttonNumber() } == 2 }"
+  - "fn f(action: &WKNavigationAction) -> bool { let button = unsafe { action.buttonNumber() }; button == 4 }"
+  - "fn f(action: &WKNavigationAction) -> bool { is_middle_button(unsafe { action.buttonNumber() }) }"
+  - "fn middle_pressed(action: &WKNavigationAction) -> bool { (unsafe { action.buttonNumber() }) == 2 }"

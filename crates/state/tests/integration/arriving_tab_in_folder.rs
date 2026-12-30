@@ -187,7 +187,7 @@ fn a_little_ardia_page_lands_where_a_new_tab_does() {
                 .expect("a tab");
             assert_eq!(s.w.active(&s.win), page, "{case}");
             assert_eq!(s.index_of(&page), twin.index_of(&new), "{case}");
-            if place.in_an_ordinary_folder() && position == NewTabPosition::NextToCurrent {
+            if !s.folders.is_empty() && position == NewTabPosition::NextToCurrent {
                 s.assert_beside(&page, &case);
             } else {
                 assert!(s.w.state.group_of(page.as_str()).is_none(), "{case}");

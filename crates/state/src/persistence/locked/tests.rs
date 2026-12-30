@@ -1,4 +1,5 @@
 use super::*;
+use crate::launch_rescue::{self, GuardNote, RECOVERY_FOLDER};
 use crate::persistence::DataDir;
 use crate::persistence::session::{
     BACKUP_EVERY_MS, LoadOptions, Loaded, SESSION, SessionData, SessionSource, load,
@@ -11,6 +12,7 @@ mod unlisted;
 
 const NOW: i64 = 1_795_656_501_578;
 const BACKUP: &str = "session-backup-1.json";
+const NEWER_BACKUP: &str = "session-backup-2.json";
 const RECOVERY: &str = "session-recovery.json";
 
 type Release = Box<dyn FnOnce() + Send>;
@@ -180,6 +182,63 @@ fn backups_and_the_recovery_file_wait_out_a_lock_too() {
                 matches!(&loaded.report.source, SessionSource::Backup { name: opened, .. } if opened == name)
             );
             assert_eq!(locked.pauses.lock().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn a_rescued_session_keeps_the_tab_choice_of_the_backup_it_opened() {
+    let backup = |name: &str, unloaded: bool| {
+        let mut doc: serde_json::Value = serde_json::from_str(&backup(name)).unwrap();
+        doc["session"]["settings"]["restoreTabsUnloaded"] = unloaded.into();
+        doc.to_string()
+    };
+    let stamp = "20261222-081500";
+    let tried = json!({"setAside": stamp, "known": [stamp]}).to_string();
+    let note = GuardNote {
+        set_aside: false,
+        settled_before: false,
+    };
+    for older_choice in [true, false] {
+        let older = backup("older", older_choice);
+        let newer = backup("newer", !older_choice);
+        let files = [
+            (SESSION, "{ cut"),
+            (launch_rescue::TRIED, tried.as_str()),
+            (BACKUP, older.as_str()),
+            (NEWER_BACKUP, newer.as_str()),
+        ];
+        for lock in LOCKS {
+            for configured in [None, Some(false), Some(true)] {
+                let locked = locked(&files, NEWER_BACKUP, lock, PAUSES + 1);
+                let aside = locked.data.root().join(RECOVERY_FOLDER).join(stamp);
+                fs::create_dir_all(&aside).unwrap();
+                fs::write(aside.join(SESSION), "{ cut").unwrap();
+                let options = LoadOptions {
+                    restore_tabs_unloaded: configured,
+                    ..LoadOptions::default()
+                };
+                let opened = launch_rescue::open(locked.data.clone(), options, Some(note)).unwrap();
+                assert!(opened.tabs_unloaded);
+                let SessionSource::Backup { name, .. } = &opened.report.source else {
+                    panic!("{:?}", opened.report);
+                };
+                let state = opened.store.snapshot();
+                let saved = if name == BACKUP {
+                    older_choice
+                } else {
+                    !older_choice
+                };
+                assert_eq!(
+                    state.settings.restore_tabs_unloaded,
+                    configured.unwrap_or(saved),
+                    "{name}"
+                );
+                assert_eq!(name, BACKUP);
+                assert!(state.tabs.values().all(|tab| !tab.page.has_page()));
+                assert_eq!(locked.pauses.lock().len(), PAUSES);
+                locked.release.lock().take().unwrap()();
+            }
         }
     }
 }

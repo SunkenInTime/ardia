@@ -5,6 +5,7 @@ use engine::MockBrowserEngine;
 
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 use crate::instance::{deliver_queued_in, enqueue};
+use crate::test_fixtures::settle;
 
 fn files(queue: &Path) -> usize {
     std::fs::read_dir(queue).map_or(0, |found| found.count())
@@ -16,15 +17,6 @@ fn app(launch: &str) -> Arc<AppCoordinator> {
     ));
     let engine = Arc::new(MockBrowserEngine::started());
     AppCoordinator::new(store, engine, CoordinatorConfig::default())
-}
-
-fn settle(app: &AppCoordinator) {
-    for _ in 0..12 {
-        app.poll_parked();
-        if app.pump().rounds == 0 && app.poll_parked() == 0 {
-            break;
-        }
-    }
 }
 
 fn opened(app: &AppCoordinator, links: &[String]) -> Vec<bool> {

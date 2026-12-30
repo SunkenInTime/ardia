@@ -902,23 +902,29 @@ impl MockBrowserEngine {
     pub fn simulate_link_tab(
         &self,
         window: EngineWindowId,
-        opener: EngineTabId,
+        opener: impl Into<Option<EngineTabId>>,
         disposition: &str,
     ) -> EngineResult<EngineTabId> {
+        let opener = opener.into();
         let mut ignored = Vec::new();
         let tab = {
             let mut state = self.state.lock();
-            let profile = state
-                .tab(opener)?
-                .info
-                .profile
-                .ok_or_else(|| EngineError::bad_argument("the opener has no profile"))?;
+            let profile_source = match opener {
+                Some(tab) => tab,
+                None => state
+                    .window(window)?
+                    .active
+                    .ok_or_else(|| EngineError::bad_argument("the window has no active tab"))?,
+            };
+            let profile = state.tab(profile_source)?.info.profile.ok_or_else(|| {
+                EngineError::bad_argument("the opener or active tab has no profile")
+            })?;
             state.add_tab(window, "", profile, false, &mut ignored)
         };
         self.bus.publish(EngineEvent::TabInserted {
             window,
             tab,
-            opener: Some(opener),
+            opener,
             disposition: disposition.to_owned(),
         });
         Ok(tab)

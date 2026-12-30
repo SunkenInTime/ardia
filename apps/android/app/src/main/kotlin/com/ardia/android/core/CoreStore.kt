@@ -221,6 +221,9 @@ class CoreStore internal constructor(
         if (SettingKey.AUTO_ARCHIVE_INTERVAL !in explicit) {
             mapped[SettingKey.AUTO_ARCHIVE_INTERVAL] = SettingValue.Text("never")
         }
+        if (SettingKey.PAGE_SUMMARIES !in explicit) {
+            mapped[SettingKey.PAGE_SUMMARIES] = SettingValue.Bool(false)
+        }
         return mapped
     }
 
@@ -237,12 +240,16 @@ class CoreStore internal constructor(
     fun number(key: SettingKey): Double? = (setting(key) as? SettingValue.Number)?.v1
 
     fun set(key: SettingKey, value: SettingValue) {
-        try {
-            settings.set(key, value)
-            settingState.value = readSettings()
-        } catch (error: CoreException) {
-            Log.w(TAG, "settings.set ${key.name} failed: $error")
-        }
+        trySet(key, value)
+    }
+
+    fun trySet(key: SettingKey, value: SettingValue): Boolean = try {
+        settings.set(key, value)
+        settingState.value = readSettings()
+        true
+    } catch (error: CoreException) {
+        Log.w(TAG, "settings.set ${key.name} failed: $error")
+        false
     }
 
     fun setFlag(key: SettingKey, on: Boolean) = set(key, SettingValue.Bool(on))

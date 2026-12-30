@@ -168,7 +168,7 @@ pub(super) fn retained_frames(
             })
             .unwrap();
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let side = (64. * window.scale_factor()) as usize;
             let extent = gpui::size(
                 gpui::DevicePixels(side as i32),
@@ -427,7 +427,7 @@ pub(super) fn render_with(
     });
     window
         .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let side = (64. * window.scale_factor()) as usize;
             let size = gpui::size(
                 gpui::DevicePixels(side as i32),

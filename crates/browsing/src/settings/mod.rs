@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use omnibox::site_search::{CustomSiteSearch, custom_site_searches_from};
-
 use crate::adaptive_dark;
 use crate::archive::AutoArchiveInterval;
+
+mod site_searches;
+pub use site_searches::StoredSiteSearches;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingValue {
@@ -155,17 +156,9 @@ fn adaptive_dark_sites(raw: &str) -> bool {
     adaptive_dark_sites_from(raw).is_some()
 }
 
-#[must_use]
-pub fn custom_site_searches_of(raw: &str) -> Option<Vec<CustomSiteSearch>> {
-    if raw.len() > LONGEST_SITE_SEARCHES {
-        return None;
-    }
-    let sites: Vec<CustomSiteSearch> = serde_json::from_str(raw).ok()?;
-    (custom_site_searches_from(&sites) == sites).then_some(sites)
-}
-
 fn custom_site_searches(raw: &str) -> bool {
-    custom_site_searches_of(raw).is_some()
+    raw.len() <= LONGEST_SITE_SEARCHES
+        && serde_json::from_str::<Vec<&serde_json::value::RawValue>>(raw).is_ok()
 }
 
 #[must_use]
@@ -241,6 +234,13 @@ impl SettingKey {
     #[must_use]
     pub fn from_key(key: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|k| k.key() == key)
+    }
+
+    fn loaded(self, raw: &str) -> Option<SettingValue> {
+        match self {
+            Self::CustomSiteSearches => Some(SettingValue::Text(raw.to_owned())),
+            _ => self.parse(raw),
+        }
     }
 
     #[must_use]
@@ -338,7 +338,7 @@ impl Settings {
 
     pub fn insert_loaded(&mut self, key: &str, raw: &str) -> bool {
         if let Some(setting_key) = SettingKey::from_key(key)
-            && let Some(value) = setting_key.parse(raw)
+            && let Some(value) = setting_key.loaded(raw)
         {
             self.values.insert(setting_key, value);
             return true;

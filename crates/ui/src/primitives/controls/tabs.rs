@@ -114,6 +114,10 @@ impl TabControl {
         Self::backing(element, selected.then_some(p.pinned_selected_fill))
     }
 
+    pub(crate) fn partner_fill<E: Styled>(element: E, partner: bool, wash: Hsla) -> E {
+        Self::backing(element, partner.then_some(wash))
+    }
+
     pub(crate) fn chip(
         group: impl Into<SharedString>,
         height: f32,

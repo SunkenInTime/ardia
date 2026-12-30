@@ -295,6 +295,9 @@ export function runRequest(root: string, request: NotesRequest, pageUrl: string 
       if (text === null) return new Result({ site, approved: false }, `No notes for ${site}`);
       if (!approve(site, text)) return new Result({ site, approved: false }, `Left the notes for ${site} quarantined`);
       flock(folder, true, true);
+      const current = readNote(folder, site);
+      if (current === null) return new Result({ site, approved: false }, `No notes for ${site}`);
+      if (current !== text) return new Result({ site, approved: false }, `The notes for ${site} changed. Run \`ardia notes approve ${site}\` again to review them.`);
       writeState(folder, site, { status: "active", digest: digestOf(text), uses: [], approved: true });
       return new Result({ site, approved: true }, `✓ Approved the notes for ${site}`);
     } finally {

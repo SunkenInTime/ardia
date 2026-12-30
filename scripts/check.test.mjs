@@ -67,7 +67,8 @@ const metadata = {
     member("gpui", ["default", "font-kit"], [dependency("gpui_platform", { kind: "dev" })]),
     member("gpui_apple", ["default", "runtime_shaders"], [dependency("gpui")]),
     member("gpui_macos", ["default", "runtime_shaders"], [dependency("gpui"), dependency("gpui_apple", { target: 'cfg(target_os = "macos")' })]),
-    member("gpui_platform", ["default", "runtime_shaders", "x11"], [dependency("gpui"), dependency("gpui_macos", { target: 'cfg(target_os = "macos")' })]),
+    member("gpui_platform", ["default", "runtime_shaders", "x11"], [dependency("gpui"), dependency("gpui_macos", { target: 'cfg(target_os = "macos")' })], ["attached_linux", "attached_macos", "attached_windows"]),
+    member("test-features", ["focused-windows"], [], ["focused_attached_windows"]),
     member("gpui_linux", ["default"], [dependency("gpui", { target: 'cfg(target_os = "linux")' })]),
   ],
 };
@@ -80,7 +81,10 @@ function tool(name, body) {
 }
 tool("cargo", 'echo "cargo $*" >> "$FAKE_LOG"\nif [ -n "$ARDIA_GOLDENS" ]; then echo "pictures $ARDIA_GOLDENS $ARDIA_GOLDENS_OUT $FONTCONFIG_FILE for $*" >> "$FAKE_LOG"; fi\nif [ "$1" = metadata ]; then [ -z "$FAKE_METADATA_FAILS" ] || exit 101; cat "$FAKE_METADATA"; fi\nif [ "$1" = test ] && [ -n "$FAKE_BUILD" ]; then cat "$FAKE_BUILD"; fi\nif [ "$1" = fmt ]; then [ -z "$FAKE_FORMATTED" ] || cat "$FAKE_FORMATTED"; exit "${FAKE_FMT_EXIT:-0}"; fi\nexit 0');
 tool("rustfmt", 'echo "rustfmt $*" >> "$FAKE_LOG"\nif grep -q drift; then echo "Diff in <stdin>:1:"; fi\nexit 0');
+const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+tool("git", `unset SDKROOT DEVELOPER_DIR TOOLCHAINS\nexec ${JSON.stringify(realGit)} "$@"`);
 tool("uname", 'if [ "$1" = -s ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi');
+tool("xvfb-run", 'echo "display $GPUI_ATTACHED_REQUIRE_DISPLAY $*" >> "$FAKE_LOG"\nshift 3\nexec "$@"');
 tool("xcrun", 'echo "xcrun $*" >> "$FAKE_LOG"\nif [ -n "$FAKE_METAL" ]; then echo "Apple metal version 32023.922"; exit 0; fi\necho \'xcrun: error: unable to find utility "metal", not a developer tool or in PATH\' >&2\nexit 72');
 
 function hostEnv() {
@@ -93,6 +97,11 @@ let runs = 0;
 function run(args, { os = "Darwin", metal = false, env = {}, at = tree } = {}) {
   const log = join(root, `run-${++runs}.log`);
   writeFileSync(log, "");
+  const build = join(root, `build-${runs}.json`);
+  const crates = args[1]?.split(",") ?? [];
+  const tests = metadata.packages.filter((pkg) => crates.includes(pkg.name)).flatMap((pkg) => pkg.targets)
+    .filter((target) => target.kind.includes("test") && target.name !== "focused_attached_windows" && (target.name !== "attached_linux" || os === "Linux"));
+  writeFileSync(build, tests.map((target) => JSON.stringify({ target, executable: join(bin, target.name) })).join("\n"));
   const result = spawnSync(join(at, "scripts/check.sh"), args, {
     cwd: at,
     encoding: "utf8",
@@ -101,6 +110,7 @@ function run(args, { os = "Darwin", metal = false, env = {}, at = tree } = {}) {
       PATH: `${bin}:${process.env.PATH}`,
       GPUI_CHECKS_HERE: "1",
       FAKE_LOG: log,
+      FAKE_BUILD: build,
       FAKE_METADATA: metadataFile,
       FAKE_UNAME: os,
       FAKE_METAL: metal ? "1" : "",
@@ -163,11 +173,33 @@ test("the test step builds and runs with the same runtime shader features", () =
   assert.ok(tests.some((line) => line.endsWith(" --bins --test integration --test shots")), "a glob would also pick test-features' own tests");
   for (const other of [{ os: "Linux" }, { env: { CI: "1", RUNNER_TEMP: root } }]) {
     const lines = run(["--crates", "ui", "test"], other).cargo;
-    assert.ok(lines.some((line) => line.endsWith(" -p ui --bins --test *")), lines.join("\n"));
+    assert.ok(lines.some((line) => line.endsWith(" -p ui --bins --test integration --test shots")), lines.join("\n"));
   }
   const state = run(["--crates", "state", "test"]);
   assert.equal(state.status, 0, state.stderr);
   for (const line of state.cargo.filter((entry) => entry.startsWith("cargo test"))) assert.doesNotMatch(line, /--features/, line);
+});
+
+test("gpui_platform runs only the host's attached test and supplies Linux with x11 and a display (#19255)", () => {
+  for (const [os, target] of [["Linux", "attached_linux"], ["Darwin", "attached_macos"], ["MINGW64_NT", "attached_windows"]]) {
+    for (const env of [{}, { CI: "1" }]) {
+      const result = run(["--crates", "gpui_platform", "test"], { os, env });
+      const log = result.calls.join("\n");
+      assert.equal(result.status, 0, log + result.stderr);
+      assert.deepEqual(result.cargo.flatMap((line) => [...line.matchAll(/--test (\S+)/g)].map((match) => match[1])), [target], log);
+      for (const line of result.cargo) assert.equal(line.includes("--features gpui_platform/x11"), os === "Linux", line);
+      const displays = result.calls.filter((line) => line.startsWith("display "));
+      assert.equal(displays.length, os === "Linux" ? 1 : 0, log);
+      if (os === "Linux") assert.match(displays[0], /^display 1 -a -s -screen 0 1280x1024x24 -noreset cargo test .*--test attached_linux/);
+    }
+  }
+});
+
+test("a mixed selection keeps the built UI tests and leaves out the gated focused Windows harness", () => {
+  const result = run(["--crates", "ui,test-features", "test"], { os: "MINGW64_NT" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.cargo.some((line) => line.endsWith("--bins --test integration --test shots")), result.calls.join("\n"));
+  assert.doesNotMatch(result.cargo.join("\n"), /focused_attached_windows|--test \*/);
 });
 
 test("the test step compares ui's reference images in CI, where the shots harness refuses to draw nothing (#16503)", () => {

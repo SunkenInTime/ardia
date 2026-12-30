@@ -65,7 +65,11 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
         ),
         MenuEntry::Separator,
         item(state, Command::FindInPage, "magnifyingglass"),
-        item(state, Command::Print, "printer"),
+        item(state, Command::Print, "printer").enabled(
+            state.shown_page(window.id.as_str()).is_some_and(|page| {
+                crate::omnibox::page_commands::runs_on(Command::Print, &page.url)
+            }),
+        ),
         MenuEntry::Separator,
         item(state, Command::OpenSettings, "gearshape"),
         MenuEntry::submenu(

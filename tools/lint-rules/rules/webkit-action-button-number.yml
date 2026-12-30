@@ -1,0 +1,19 @@
+id: webkit-action-button-number
+language: rust
+severity: error
+message: "WKNavigationAction.buttonNumber uses 4 for middle and 2 for right. Use middle_pressed(action) to check for a middle click."
+note: "The macOS navigation handlers must share the WebKit button decoder (#6156)."
+files:
+  - crates/webkit/**/*.rs
+rule:
+  pattern: $ACTION.buttonNumber()
+  not:
+    inside:
+      stopBy: end
+      pattern: is_middle_button(unsafe { $ACTION.buttonNumber() })
+      inside:
+        kind: function_item
+        stopBy: end
+        has:
+          field: name
+          regex: ^middle_pressed$

@@ -85,8 +85,9 @@ mod tests {
     use super::*;
 
     fn board_with(entries: &[(&str, &str)]) -> *mut AnyObject {
+        let name = format!("dev.ardia.test.{}", uuid::Uuid::new_v4());
+        let board = board_named(&NSString::from_str(&name));
         unsafe {
-            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
             let _: isize = msg_send![board, clearContents];
             for (kind, value) in entries {
                 let _: bool = msg_send![

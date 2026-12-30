@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import "../lib/scratch-git.mjs";
-import { changedPaths, editsEngine, REPO, scope, suiteFiles, triggered } from "./linux-fixture-scope.mjs";
+import { REPO, scope, triggered } from "./linux-fixture-scope.mjs";
 
 const fake = new Map([
   ["engine/linux/tests/test_keys.py", "(REPO / 'crates/ui/src/keybindings.rs').read_text()"],
@@ -77,6 +77,30 @@ test("any other fixture input runs every Linux engine fixture", () => {
   assert.equal(scope(["spec/notes.md"], fake, fakeGlobs), null, "nothing to pick falls back to everything");
 });
 
+function probe(name) {
+  return `import os, pathlib, time, unittest
+
+class T(unittest.TestCase):
+    def test_probe(self):
+        events = pathlib.Path(os.environ["FIXTURE_PROBE"])
+        with events.open("a") as log:
+            print("start ${name}", file=log)
+        expected = int(os.environ["FIXTURE_MEET"])
+        deadline = time.monotonic() + 60
+        while events.read_text().count("start ") < expected:
+            if time.monotonic() >= deadline:
+                self.fail(f"waiting for {expected} probes: {events.read_text()}")
+            time.sleep(0.02)
+        with events.open("a") as log:
+            print("end ${name}", file=log)
+`;
+}
+
+function assertOverlap(events, names) {
+  assert.deepEqual(events.slice(0, names.length).sort(), names.map((name) => `start ${name}`));
+  assert.deepEqual(events.slice(names.length).sort(), names.map((name) => `end ${name}`));
+}
+
 function runner(t) {
   const root = mkdtempSync(join(tmpdir(), "linux-fixtures-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -93,30 +117,51 @@ function runner(t) {
   put("engine/patches/build/tests/test_fails.py", "import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.fail('boom')\n");
   put("engine/linux/tests/ok.test.mjs", "import test from 'node:test';\ntest('ok', () => {});\n");
   for (const name of ["a", "b", "c"]) {
-    put(`engine/linux/tests/test_alone_${name}.py`, "import os, pathlib, time, unittest\nLOCK = pathlib.Path(__file__).parent / 'running'\nclass T(unittest.TestCase):\n    def test_alone(self):\n        os.close(os.open(LOCK, os.O_CREAT | os.O_EXCL))\n        time.sleep(0.4)\n        LOCK.unlink()\n");
+    put(`engine/linux/tests/test_alone_${name}.py`, probe(name));
   }
-  return (...args) => spawnSync("bash", [join(root, "engine/scripts/linux-fixtures.sh"), "--jobs", "2", "--logs", join(root, "logs"), ...args], { encoding: "utf8" });
+  let runs = 0;
+  return (jobs, only) => {
+    const events = join(root, `events-${++runs}`);
+    const fd = openSync(events, "a");
+    try {
+      const run = spawnSync("bash", [join(root, "engine/scripts/linux-fixtures.sh"), "--jobs", String(jobs), "--logs", join(root, `logs-${runs}`), "--only", only], {
+        encoding: "utf8",
+        env: { ...process.env, FIXTURE_PROBE: events, FIXTURE_MEET: String(jobs) },
+        stdio: ["ignore", fd, "pipe"],
+      });
+      return { ...run, stdout: readFileSync(events, "utf8") };
+    } finally {
+      closeSync(fd);
+    }
+  };
 }
 
 test("linux-fixtures.sh --only runs just the listed modules, from the directory each suite runs in, and fails on any failure", (t) => {
   const run = runner(t);
-  const ok = run("--only", "engine/linux/tests/test_ok.py,engine/desktop/tests/test_desktop_ok.py,engine/linux/tests/ok.test.mjs");
+  const ok = run(2, "engine/linux/tests/test_ok.py,engine/desktop/tests/test_desktop_ok.py,engine/linux/tests/ok.test.mjs");
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /the 3 Linux engine fixture modules this change reaches passed/);
-  const failed = run("--only", "engine/linux/tests/test_ok.py,engine/patches/build/tests/test_fails.py");
+  const failed = run(2, "engine/linux/tests/test_ok.py,engine/patches/build/tests/test_fails.py");
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.match(failed.stdout, /^failed: engine-patches-build-tests-test_fails\.py$/m);
-  assert.equal(run("--only", "engine/linux/tests/missing.py").status, 64);
+  assert.equal(run(2, "engine/linux/tests/missing.py").status, 64);
 });
 
 test("linux-fixtures.sh --only never runs more modules at once than --jobs allows", (t) => {
   const run = runner(t);
-  const alone = ["a", "b", "c"].map((name) => `engine/linux/tests/test_alone_${name}.py`).join(",");
-  const serial = run("--jobs", "1", "--only", alone);
+  const names = ["a", "b", "c"];
+  const alone = names.map((name) => `engine/linux/tests/test_alone_${name}.py`).join(",");
+  const serial = run(1, alone);
   assert.equal(serial.status, 0, serial.stdout + serial.stderr);
+  assert.deepEqual(
+    serial.stdout.match(/^(?:start \w+|end \w+|ok)\b/gm),
+    names.flatMap((name) => [`start ${name}`, `end ${name}`, "ok"]),
+    "each module must report success before the next starts",
+  );
   assert.match(serial.stdout, /the 3 Linux engine fixture modules this change reaches passed/);
-  const together = run("--jobs", "3", "--only", alone);
-  assert.equal(together.status, 1, "the probe modules do collide when three run at once, so the serial pass above proves the limit");
+  const together = run(3, alone);
+  assert.equal(together.status, 0, together.stdout + together.stderr);
+  assertOverlap(together.stdout.match(/^(?:start|end) \w+$/gm), names);
 });
 
 function fullRunner(t) {
@@ -128,27 +173,33 @@ function fullRunner(t) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   };
-  const probe = (name, seconds, meets = "") => `import os, time, unittest\nclass T(unittest.TestCase):\n    def test_probe(self):\n        with open(os.environ["FIXTURE_PROBE"], "a") as log:\n            log.write(f"start ${name} {time.time()}\\n")\n        if "${meets}" and os.environ.get("FIXTURE_MEET") == "1":\n            deadline = time.monotonic() + 60\n            while "start ${meets} " not in open(os.environ["FIXTURE_PROBE"]).read():\n                self.assertLess(time.monotonic(), deadline, "${meets} never started beside ${name}")\n                time.sleep(0.02)\n        else:\n            time.sleep(${seconds})\n        with open(os.environ["FIXTURE_PROBE"], "a") as log:\n            log.write(f"end ${name} {time.time()}\\n")\n`;
-  put("engine/chromium/src/chrome/browser/ardia/tests/test_chromium.py", probe("chromium", 1.5, "module"));
-  put("engine/linux/tests/test_module.py", probe("module", 0.3));
+  put("engine/chromium/src/chrome/browser/ardia/tests/test_chromium.py", probe("chromium"));
+  put("engine/linux/tests/test_module.py", probe("module"));
   put("engine/linux/tests/test_broken.py", "import os, unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertNotEqual(os.environ.get('FIXTURE_BREAK'), '1')\n");
   put("engine/linux/tests/test_vanish.py", "import os, signal, subprocess, unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        if os.environ.get('FIXTURE_VANISH') == '1':\n            wrapper = int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(os.getppid())]).strip())\n            os.kill(wrapper, signal.SIGKILL)\n");
   put("engine/patches/build/tests/test_ok.py", "import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n");
   put("engine/desktop/tests/test_ok.py", "import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n");
   put("engine/linux/tests/bootstrap.test.mjs", "import test from 'node:test';\ntest('ok', () => {});\n");
+  writeFileSync(join(root, "xargs"), `#!/bin/sh
+echo "xargs $1 $2" >&2
+PATH="$ORIGINAL_PATH" exec xargs "$@"
+`, { mode: 0o755 });
   let runs = 0;
   return (jobs, env = {}) => {
-    const probe = join(root, `probe-${(runs += 1)}.log`);
+    const log = join(root, `probe-${++runs}.log`);
     const run = spawnSync("bash", [join(root, "engine/scripts/linux-fixtures.sh"), "--jobs", String(jobs), "--logs", join(root, `logs-${runs}`)], {
       encoding: "utf8",
-      env: { ...process.env, FIXTURE_PROBE: probe, FIXTURE_MEET: "", ...env },
+      env: {
+        ...process.env,
+        ORIGINAL_PATH: process.env.PATH,
+        PATH: `${root}:${process.env.PATH}`,
+        FIXTURE_PROBE: log,
+        FIXTURE_MEET: String(jobs),
+        ...env,
+      },
     });
-    const times = {};
-    for (const line of (run.status === null ? "" : readFileSync(probe, "utf8")).trim().split("\n").filter(Boolean)) {
-      const [edge, name, at] = line.split(" ");
-      times[`${name}.${edge}`] = Number(at);
-    }
-    return { ...run, times };
+    const events = run.status === 0 ? readFileSync(log, "utf8").trim().split("\n") : [];
+    return { ...run, events };
   };
 }
 
@@ -156,10 +207,11 @@ test("linux-fixtures.sh runs the Chromium suite and the ardiacore-linux modules 
   const run = fullRunner(t);
   const serial = run(1);
   assert.equal(serial.status, 0, serial.stdout + serial.stderr);
-  assert.ok(serial.times["module.start"] >= serial.times["chromium.end"], `--jobs 1 starts no module while the Chromium suite runs: ${JSON.stringify(serial.times)}`);
-  const together = run(2, { FIXTURE_MEET: "1" });
+  assert.match(serial.stderr, /^xargs -P 1$/m, "the full pool must allow only one worker even when probes start far apart");
+  assert.deepEqual(serial.events, ["start chromium", "end chromium", "start module", "end module"]);
+  const together = run(2);
   assert.equal(together.status, 0, together.stdout + together.stderr);
-  assert.ok(together.times["module.start"] < together.times["chromium.end"], `--jobs 2 runs a module beside the Chromium suite: ${JSON.stringify(together.times)}`);
+  assertOverlap(together.events, ["chromium", "module"]);
   for (const name of ["chromium-ardia-tests", "patches-build-tests", "ardiacore-desktop-tests", "ardiacore-linux-bootstrap"]) {
     assert.match(together.stdout, new RegExp(`^ok    \\d+s  ${name}$`, "m"));
   }
@@ -178,22 +230,14 @@ test("linux-fixtures.sh runs chromium-ardia-tests modules in parallel across the
     writeFileSync(join(root, path), text);
   };
   for (const name of ["a", "b"]) {
-    put(
-      `engine/chromium/src/chrome/browser/ardia/tests/test_${name}.py`,
-      "import pathlib, time, unittest\n"
-      + `MINE = pathlib.Path(__file__).parent / 'started_${name}'\n`
-      + `OTHER = pathlib.Path(__file__).parent / 'started_${name === "a" ? "b" : "a"}'\n`
-      + "class T(unittest.TestCase):\n"
-      + "    def test_parallel(self):\n"
-      + "        MINE.write_text('1')\n"
-      + "        deadline = time.monotonic() + 3.0\n"
-      + "        while not OTHER.exists() and time.monotonic() < deadline:\n"
-      + "            time.sleep(0.02)\n"
-      + "        self.assertTrue(OTHER.exists())\n",
-    );
+    put(`engine/chromium/src/chrome/browser/ardia/tests/test_${name}.py`, probe(name));
   }
-  const result = spawnSync("bash", [join(root, "engine/scripts/linux-fixtures.sh"), "--jobs", "2", "--logs", join(root, "logs")], { encoding: "utf8" });
+  const result = spawnSync("bash", [join(root, "engine/scripts/linux-fixtures.sh"), "--jobs", "2", "--logs", join(root, "logs")], {
+    encoding: "utf8",
+    env: { ...process.env, FIXTURE_PROBE: join(root, "events"), FIXTURE_MEET: "2" },
+  });
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assertOverlap(readFileSync(join(root, "events"), "utf8").trim().split("\n"), ["a", "b"]);
   assert.match(result.stdout, /^ok    \d+s  chromium-ardia-tests$/m);
   assert.match(result.stdout, /all Linux engine fixtures passed \(shard 1 of 1\)/);
 });

@@ -390,7 +390,7 @@ pub fn clear_engine_dock_tile_view() -> bool {
     false
 }
 
-pub fn show(_id: &str) {}
+pub fn show(_id: &str, _sliding: impl Fn() -> bool + Clone + Send + 'static) {}
 
 pub fn bundle_icon_png() -> Option<Vec<u8>> {
     None

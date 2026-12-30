@@ -106,6 +106,15 @@ class FormatTests(ImportFixture):
 
 
 class ReaderTests(ImportFixture):
+    def test_discovery_never_offers_a_partial_directory(self):
+        root = self.chrome_profile().parent
+        self.chrome_profile('Profile 1')
+        for index in range(5):
+            with self.subTest(index=index):
+                self.assertEqual(self.json('scan', root, index, 'discover', *self.env_args()), [])
+        complete = self.json('scan', root, -1, 'discover', *self.env_args())
+        self.assertEqual([p['id'] for p in complete[0]['profiles']], ['Default', 'Profile 1'])
+
     def build_chrome(self):
         default = self.chrome_profile('Default')
         work = self.chrome_profile('Profile 1')
@@ -364,6 +373,17 @@ class ReaderTests(ImportFixture):
         self.assertNotIn('zen', sources)
 
 class ScratchSweepTests(ImportFixture):
+    def test_sweep_leaves_incompletely_scanned_copies_alone(self):
+        old = self.temp / 'ardia-import-old111'
+        old.mkdir()
+        copy = old / 'copy-1'
+        copy.write_bytes(b'snapshot')
+        os.utime(old, (1000, 1000))
+        for directory in (self.temp, old):
+            with self.subTest(directory=directory):
+                self.assertEqual(self.run_binary('scan', directory, 3, 'sweep', self.temp, 5000, 3600).strip(), '0')
+                self.assertTrue(copy.is_file())
+
     def test_stale_import_copies_left_by_a_crash_are_removed(self):
         old = self.temp / 'ardia-import-old111'
         fresh = self.temp / 'ardia-import-new222'
