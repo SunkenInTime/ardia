@@ -250,7 +250,7 @@ impl ThemeLook {
             .iter()
             .map(|s| [s.color.r, s.color.g, s.color.b, s.color.a])
             .collect();
-        arc_area(&colors, self.angle(), x, y, width, height)
+        gradient_area(&colors, self.angle(), x, y, width, height)
     }
 
     pub fn accent(&self) -> RgbaColor {
@@ -268,14 +268,14 @@ impl ThemeLook {
         let alpha = if crate::theme_look::full_space_tint() {
             full_layer_alpha(self.intensity)
         } else {
-            arc_layer_alpha(self.intensity)
+            gradient_layer_alpha(self.intensity)
         };
         1.0 - clamp01(self.translucency) * (1.0 - alpha)
     }
 
     pub fn underlay_alpha(&self, dark: bool) -> f64 {
-        let arc = arc_layer_alpha(self.intensity).min(0.5);
-        clamp01(self.translucency) * if dark { 0.35 * arc } else { arc }
+        let alpha = gradient_layer_alpha(self.intensity).min(0.5);
+        clamp01(self.translucency) * if dark { 0.35 * alpha } else { alpha }
     }
 
     pub fn grain_alpha(&self) -> f64 {
@@ -436,7 +436,7 @@ fn direction(degrees: f64) -> (f64, f64) {
     (r.sin(), -r.cos())
 }
 
-pub fn arc_area(
+pub fn gradient_area(
     colors: &[[f64; 4]],
     angle: f64,
     x: f64,
@@ -490,7 +490,7 @@ fn unit_color([r, g, b]: [f64; 3]) -> RgbaColor {
     RgbaColor::new(clamp01(r) as f32, clamp01(g) as f32, clamp01(b) as f32, 1.0).quantized()
 }
 
-pub fn arc_layer_alpha(intensity: f64) -> f64 {
+pub fn gradient_layer_alpha(intensity: f64) -> f64 {
     0.2 + 0.55 * clamp01(intensity)
 }
 
@@ -830,11 +830,11 @@ impl WindowTreatment {
             } else {
                 VibrancyMaterial::HudWindow
             },
-            base_tint: tokens::dia(dark).window_background_base_tint,
+            base_tint: tokens::chrome(dark).window_background_base_tint,
             gradient: Some([top, bottom]),
             gradient_opacity: if dark { 0.5 } else { 0.75 },
             custom: None,
-            content_fill: tokens::dia(dark).window_content_rebrand_tint,
+            content_fill: tokens::chrome(dark).window_content_rebrand_tint,
         }
     }
 
@@ -855,7 +855,7 @@ impl WindowTreatment {
             gradient: None,
             gradient_opacity: if dark { 0.5 } else { 0.75 },
             custom: Some(backdrop),
-            content_fill: tokens::dia(dark).window_content_rebrand_tint,
+            content_fill: tokens::chrome(dark).window_content_rebrand_tint,
         }
     }
 
@@ -875,7 +875,7 @@ impl WindowTreatment {
                     ]
                 })
                 .collect();
-            let [r, g, b] = arc_area(
+            let [r, g, b] = gradient_area(
                 &colors,
                 f64::from(custom.angle),
                 f64::from(x.clamp(0.0, 1.0)),

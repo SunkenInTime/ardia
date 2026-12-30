@@ -402,7 +402,7 @@ fn conclude(
         write_meta(tx, IMPORT_MARKER, &written)?;
         remember_in(tx, Some(baseline.as_str()), stamp.as_deref())
     })?;
-    write_receipt(receipt, marker);
+    write_receipt(db, receipt, marker);
     Ok(())
 }
 
@@ -458,7 +458,7 @@ pub fn import(
     let receipt = scratch.join(IMPORTED_RECEIPT);
     if let Some(marker) = db.read(|conn| read_meta(conn, IMPORT_MARKER))? {
         if !matches!(entry(&receipt), Ok(Entry::File)) {
-            write_receipt(&receipt, &marker);
+            write_receipt(db, &receipt, &marker);
         }
         return recovery::revisit(db, source, scratch, now_ms);
     }
@@ -626,5 +626,39 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_receipt_waits_until_the_import_is_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("browser.db");
+        source_with_visits(&source, 3);
+        let db = Database::open(&dir.path().join("store.sqlite"), false, Arc::new(|_| {})).unwrap();
+        assert_eq!(visit_count(&db), 0);
+        let log = dir.path().join("store.sqlite-wal");
+        let aside = dir.path().join("wal-aside");
+        fs::rename(&log, &aside).unwrap();
+        fs::create_dir(&log).unwrap();
+        let scratch = dir.path().join("scratch");
+        let receipt = scratch.join(IMPORTED_RECEIPT);
+        let ImportOutcome::Imported(report) = import(&db, &source, &scratch, 5).unwrap() else {
+            panic!("expected the import to finish");
+        };
+        assert_eq!(report.visits, 3);
+        assert_eq!(visit_count(&db), 3);
+        assert!(!receipt.exists());
+        assert_eq!(
+            import(&db, &source, &scratch, 6).unwrap(),
+            ImportOutcome::AlreadyImported
+        );
+        assert!(!receipt.exists());
+        fs::remove_dir(&log).unwrap();
+        fs::rename(&aside, &log).unwrap();
+        assert_eq!(
+            import(&db, &source, &scratch, 7).unwrap(),
+            ImportOutcome::AlreadyImported
+        );
+        assert!(receipt.is_file());
     }
 }

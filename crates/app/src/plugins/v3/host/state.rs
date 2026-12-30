@@ -17,7 +17,7 @@ fn effective_layout_name(layout: EffectiveLayout) -> &'static str {
     match layout {
         EffectiveLayout::TopStrip => "topStrip",
         EffectiveLayout::Sidebar => "sidebar",
-        EffectiveLayout::ArcSidebar => "arcSidebar",
+        EffectiveLayout::FieldSidebar => "arcSidebar",
     }
 }
 

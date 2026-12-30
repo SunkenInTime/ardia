@@ -10,7 +10,7 @@ import { rangeSentence } from "@/lib/compare";
 import { formatAgo, formatExact, formatPercent } from "@/lib/format";
 import { THRESHOLDS } from "@/lib/thresholds";
 import { cn } from "@/lib/utils";
-import { compareVersions } from "@/lib/versions";
+import { compareVersions, isEligibleStableVersion, isPublishedVersion, isReleaseVersion } from "@/lib/versions";
 import type { SectionData } from "@/server/sections";
 
 export const Route = createFileRoute("/_app/health")({
@@ -45,7 +45,7 @@ function HealthPage() {
         description={`Unclean: share of launches whose previous session didn't end cleanly. Red marks a stable ${Math.round(THRESHOLDS.uncleanPoints * 100)}+ points above the one before it, or a nightly at ${Math.round(THRESHOLDS.uncleanNightly * 100)}%+, with ${THRESHOLDS.minLaunches}+ launches.`}
       >
         <Loaded query={health} skeleton={<TableSkeleton rows={10} columns={7} />}>
-          {(h) => <Versions rows={h.versions} />}
+          {(h) => <Versions rows={h.versions} published={h.publishedVersions} />}
         </Loaded>
       </Panel>
       <Panel source="app" title="Crash signatures" description="Grouped by exception type and the first frames of ours (in-app, innermost first; unresolved addresses shown as module +?). JS errors are grouped by message. Click a row for its stack.">
@@ -89,20 +89,24 @@ function Summary({ h }: { h: Health }) {
   );
 }
 
-function flagged(rows: Version[]) {
+function flagged(rows: Version[], published: readonly string[]) {
   const out = new Set<string>();
-  const stable = rows.filter((r) => !r.nightly && r.launches >= THRESHOLDS.minLaunches).sort((a, b) => compareVersions(a.version, b.version));
+  const stable = rows
+    .filter((r) => !r.nightly && isEligibleStableVersion(r.version, r.users, published) && r.launches >= THRESHOLDS.minLaunches)
+    .sort((a, b) => compareVersions(a.version, b.version));
   for (let i = 1; i < stable.length; i++) {
     const a = stable[i]!;
     const b = stable[i - 1]!;
     if ((a.uncleanRate ?? 0) - (b.uncleanRate ?? 0) >= THRESHOLDS.uncleanPoints) out.add(a.version);
   }
-  for (const r of rows) if (r.nightly && r.launches >= THRESHOLDS.minLaunches && (r.uncleanRate ?? 0) >= THRESHOLDS.uncleanNightly) out.add(r.version);
+  for (const r of rows) {
+    if (r.nightly && isPublishedVersion(r.version, published) && r.launches >= THRESHOLDS.minLaunches && (r.uncleanRate ?? 0) >= THRESHOLDS.uncleanNightly) out.add(r.version);
+  }
   return out;
 }
 
-function Versions({ rows }: { rows: Version[] }) {
-  const bad = flagged(rows);
+function Versions({ rows, published }: { rows: Version[]; published: readonly string[] }) {
+  const bad = flagged(rows, published);
   const maxRate = Math.max(...rows.filter((r) => r.launches >= 5).map((r) => r.uncleanRate ?? 0), 0.01);
   return (
     <DataTable
@@ -148,7 +152,15 @@ function Versions({ rows }: { rows: Version[] }) {
 }
 
 function Signatures({ h }: { h: Health }) {
-  const newest = (nightly: boolean) => h.versions.filter((v) => v.nightly === nightly && v.users > 0).sort((a, b) => compareVersions(b.version, a.version))[0]?.version;
+  const newest = (nightly: boolean) =>
+    h.versions
+      .filter(
+        (v) =>
+          v.nightly === nightly &&
+          v.users > 0 &&
+          (nightly ? isReleaseVersion(v.version) && isPublishedVersion(v.version, h.publishedVersions) : isEligibleStableVersion(v.version, v.users, h.publishedVersions)),
+      )
+      .sort((a, b) => compareVersions(b.version, a.version))[0]?.version;
   const latest = new Set([newest(false), newest(true)].filter(Boolean));
   return (
     <DataTable

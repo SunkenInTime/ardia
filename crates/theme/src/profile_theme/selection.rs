@@ -5,9 +5,9 @@ use super::{
 
 pub(super) fn tab_selected(dark: bool, adaptive_ink: bool, backdrops: &[RgbaColor]) -> RgbaColor {
     if !dark {
-        return visible_selection(tokens::ARC_SELECTED_FILL_LIGHT, RgbaColor::BLACK, backdrops);
+        return visible_selection(tokens::SELECTED_FILL_LIGHT, RgbaColor::BLACK, backdrops);
     }
-    let fill = tokens::ARC_SELECTED_FILL_DARK;
+    let fill = tokens::SELECTED_FILL_DARK;
     if !adaptive_ink {
         return fill;
     }
@@ -127,7 +127,7 @@ mod tests {
         for end in [0x767676, 0xb0b0b0] {
             let tints = [RgbaColor::BLACK, RgbaColor::hex(end)];
             let sidebar = adaptive_dark_window(&tints).sidebar_ink();
-            assert_eq!(sidebar.roles.tab_selected, tokens::ARC_SELECTED_FILL_DARK);
+            assert_eq!(sidebar.roles.tab_selected, tokens::SELECTED_FILL_DARK);
         }
     }
 
@@ -138,7 +138,7 @@ mod tests {
             let window = adaptive_dark_window(&[tint]);
             assert_eq!(
                 window.roles.tab_selected,
-                tokens::ARC_SELECTED_FILL_DARK,
+                tokens::SELECTED_FILL_DARK,
                 "{rgb:x}"
             );
             assert_eq!(window.row_selected_text, RgbaColor::WHITE, "{rgb:x}");

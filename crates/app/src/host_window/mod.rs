@@ -1,12 +1,13 @@
 #[cfg(test)]
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ::platform::{
     CallerApp, FrameOpError, HostCapabilities, HostWindowHandle, LogicalRect, WindowGeometry,
     WindowRole,
 };
-use state::WindowId;
+use state::{BrowserState, WindowId};
 
 use crate::coordinator::AppCoordinator;
 
@@ -249,6 +250,14 @@ pub fn is_visible(coordinator: &AppCoordinator, window: &WindowId) -> bool {
 
 pub fn is_shown_on_screen(coordinator: &AppCoordinator, window: &WindowId) -> bool {
     with_bridge(|bridge| bridge.is_shown_on_screen(coordinator, window))
+}
+
+pub const SLIDE_RECHECK: Duration = Duration::from_millis(100);
+
+pub fn slides_on_screen(coordinator: &AppCoordinator, state: &BrowserState) -> bool {
+    state.window_order.iter().any(|window| {
+        ui::sidebar::pager::paging(window.as_str()) && is_shown_on_screen(coordinator, window)
+    })
 }
 
 pub fn set_frame(

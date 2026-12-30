@@ -66,7 +66,7 @@ object PageSwipe {
 }
 
 object PullToRefreshRules {
-    const val TRIGGER_DP = 64f
+    const val TRIGGER_DP = 78f
     const val LIMIT_DP = 130f
     const val DOMINANCE = 1.2f
     const val HOLD_DP = 56f
