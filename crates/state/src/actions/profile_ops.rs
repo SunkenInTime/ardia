@@ -231,7 +231,15 @@ impl Tx<'_> {
                 .changes
                 .note(Topics::HISTORY | Topics::BOOKMARKS, false);
         }
+        let windows = self
+            .s
+            .closed
+            .windows
+            .iter()
+            .filter_map(|w| w.without_profile(id).or_else(|| w.parked_pins_only(self.s)))
+            .collect();
         let closed = self.closed_mut();
+        closed.windows = windows;
         closed.tabs.retain(|c| c.tab.profile_id != *id);
         closed.cleaned_tabs.retain(|c| c.tab.profile_id != *id);
         closed.left_histories.retain_rows(|c| c.profile_id != *id);
@@ -241,11 +249,6 @@ impl Tx<'_> {
         closed
             .deleted_groups
             .retain(|c| c.tabs.iter().all(|t| t.profile_id != *id));
-        closed.windows = closed
-            .windows
-            .iter()
-            .filter_map(|c| c.without_profile(id))
-            .collect();
         let settings = Arc::make_mut(&mut self.s.settings);
         settings.default_profile_id = fallback.to_string();
         settings
@@ -315,12 +318,9 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(super) fn write_settings(
-        &mut self,
-        patch: &SettingsPatch,
-        from_sync: bool,
-        inferring: bool,
-    ) {
+    pub(super) fn write_settings(&mut self, patch: &SettingsPatch, source: settings_ops::Source) {
+        let from_sync = source == settings_ops::Source::Sync;
+        let inferring = source == settings_ops::Source::Inferred;
         let patch_len = patch.0.len();
         let known = |value: &serde_json::Value| {
             value.as_str().is_some_and(|id| {
@@ -367,6 +367,17 @@ impl Tx<'_> {
                 ));
             }
             let (was_zoom, page_zoom) = (self.s.settings.page_zoom(), settings.page_zoom());
+            if source != settings_ops::Source::Config {
+                let before = &self.s.settings;
+                let was = &self.s.settings_meta;
+                for key in &applied.keys {
+                    if before.get(key) != settings.get(key)
+                        || was.choice_revision(key) != meta.choice_revision(key)
+                    {
+                        self.s.settings_edits.note(key);
+                    }
+                }
+            }
             self.s.settings = Arc::new(settings);
             self.s.settings_meta = Arc::new(meta);
             self.out.changes.note(Topics::SETTINGS, false);

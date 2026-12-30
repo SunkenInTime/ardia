@@ -52,7 +52,7 @@ fn a_subtree_built_again_reading_the_same_takes_the_list_it_had() {
         cx.update_window(window.into(), |_, window, cx| {
             // Every reader built again, reading what it read before.
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window
                 .rendered_frame
                 .retained

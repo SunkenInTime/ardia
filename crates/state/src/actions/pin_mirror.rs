@@ -7,6 +7,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+mod candidates;
 pub(super) mod dropped_copies;
 mod kept_pages;
 
@@ -313,12 +314,14 @@ pub(super) fn pinned_section(s: &BrowserState, w: &BrowserWindow, profile: &Prof
     with_splits(s, w, section_of(s, w, profile))
 }
 
-pub(super) fn sidebar_signature(
+pub(super) fn batch_signatures(
     s: &BrowserState,
     w: &BrowserWindow,
     profile: &ProfileId,
-) -> String {
-    signature(&sidebar(pinned_section(s, w, profile)))
+) -> (String, String) {
+    let section = pinned_section(s, w, profile);
+    let tiles = tiles_sig(&top_app_items(&section));
+    (signature(&sidebar(section)), tiles)
 }
 
 pub(crate) fn pin_home(tab: &Tab) -> &str {
@@ -636,12 +639,13 @@ pub(crate) fn union(sections: &[Section], same_pages: bool) -> Section {
                 anchor = spec.items.iter().position(|i| i.tab.pin_key() == key);
                 continue;
             }
+            let home = pin_home(&item.tab);
             if same_pages
                 && item.group.is_none()
                 && !paired.contains(key.as_str())
                 && earlier
                     .iter()
-                    .any(|home| same_page(home, pin_home(&item.tab)))
+                    .any(|other| same_page(other, home) && same_address(other, home))
             {
                 continue;
             }
@@ -1201,26 +1205,7 @@ impl Tx<'_> {
         if !pins_may_differ(self.s, prev) {
             return;
         }
-        let mut order: Vec<WindowId> = Vec::new();
-        let mut seen_windows: HashSet<&WindowId> = HashSet::new();
-        for id in self.s.focus_order.iter().chain(self.s.window_order.iter()) {
-            if is_regular(self.s.windows.get(id)) && seen_windows.insert(id) {
-                order.push(id.clone());
-            }
-        }
-        let mut by_profile: IndexMap<ProfileId, Vec<WindowId>> = IndexMap::new();
-        for id in &order {
-            let w = &self.s.windows[id];
-            let mut seen: HashSet<&ProfileId> = HashSet::new();
-            for t in w.tab_ids.iter().filter_map(|t| self.s.tabs.get(t)) {
-                if !t.profile_id.is_incognito() && seen.insert(&t.profile_id) {
-                    by_profile
-                        .entry(t.profile_id.clone())
-                        .or_default()
-                        .push(id.clone());
-                }
-            }
-        }
+        let by_profile = candidates::by_profile(self.s);
         let mut restores = Vec::new();
         for (profile, ids) in &by_profile {
             for id in ids {

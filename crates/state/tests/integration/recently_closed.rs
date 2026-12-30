@@ -441,6 +441,55 @@ fn closing_a_pin_on_the_same_page_twice_keeps_the_older_entry_and_its_history() 
 }
 
 #[test]
+fn restoring_a_pinned_visit_keeps_its_own_zoom_and_mute_together() {
+    for kind in [TabPin::Row, TabPin::TILE] {
+        for later_url in ["https://page.example/#later", "https://other.example/"] {
+            for (first, later) in [(1.5, 0.75), (1.0, 1.5), (0.75, 1.0)] {
+                for close_again in [false, true] {
+                    let mut w = World::new();
+                    let window = w.open();
+                    let pin = w.open_tab(&window, PIN_HOME);
+                    w.set_pin(&pin, Some(kind.clone()));
+                    w.open_tab(&window, "https://front.example/");
+                    for (url, zoom, muted, close) in [
+                        (PIN_PAGE, first, true, true),
+                        (later_url, later, false, close_again),
+                    ] {
+                        w.act(Action::ActivateTab { tab: pin.clone() });
+                        go_to(&mut w, &pin, url);
+                        w.act(Action::SetZoom {
+                            tab: pin.clone(),
+                            zoom,
+                        });
+                        w.act(Action::SetMuted {
+                            tab: pin.clone(),
+                            muted,
+                        });
+                        if close {
+                            w.close(&[&pin]);
+                        }
+                    }
+                    let older = &w.state.closed.tabs[0];
+                    assert_eq!(older.tab.zoom, first);
+                    w.act(Action::RestoreClosed {
+                        id: older.id.clone(),
+                        window: None,
+                    });
+                    let back = &w.state.tabs[&pin];
+                    let expected = if close_again {
+                        (PIN_PAGE, first, true)
+                    } else {
+                        (later_url, later, false)
+                    };
+                    assert_eq!((back.url.as_str(), back.zoom, back.muted), expected);
+                    check_invariants(&w.state);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn closing_a_pinned_split_in_two_windows_at_once_lists_the_page_of_each() {
     for reversed in [false, true] {
         let mut w = World::new();

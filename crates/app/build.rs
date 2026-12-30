@@ -155,7 +155,44 @@ fn dev_dylib_rpaths() {
     }
 }
 
+fn build_launcher() {
+    let dir = "src/plugins/programs/os";
+    for source in [
+        "dispatch.rs",
+        "cmd.rs",
+        "../../os_fs/version_file.rs",
+        "../../os_fs/busy.rs",
+    ] {
+        println!("cargo:rerun-if-changed={dir}/{source}");
+    }
+    let mut compiler = Command::new(env::var_os("RUSTC").unwrap());
+    if let Ok(linker) = env::var("RUSTC_LINKER") {
+        compiler.arg(format!("-Clinker={linker}"));
+    }
+    let status = compiler
+        .args([
+            "--edition=2024",
+            "-Copt-level=s",
+            "-Cpanic=abort",
+            "-Ctarget-feature=+crt-static",
+            "--target",
+        ])
+        .arg(env::var_os("TARGET").unwrap())
+        .arg(format!("{dir}/dispatch.rs"))
+        .arg("-o")
+        .arg(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("launcher.exe"))
+        .status()
+        .expect("compile the Windows program launcher");
+    assert!(
+        status.success(),
+        "couldn't build the Windows program launcher"
+    );
+}
+
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        build_launcher();
+    }
     println!("cargo:rustc-check-cfg=cfg(translate_shim)");
     println!("cargo:rustc-check-cfg=cfg(popover_shim)");
     println!("cargo:rerun-if-changed=swift/translate");

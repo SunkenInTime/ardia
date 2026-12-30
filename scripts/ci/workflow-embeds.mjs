@@ -3,35 +3,8 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { requirePackage } from "../lib/packages.cjs";
-
-const YAML = requirePackage("yaml");
 
 export const REPO = fileURLToPath(new URL("../../", import.meta.url));
-export const workflow = (name) => readFileSync(join(REPO, ".github/workflows", name), "utf8").replace(/\r\n/g, "\n");
-
-function listAfter(lines, start) {
-  const indent = lines[start + 1].match(/^ */)[0];
-  const items = [];
-  for (let at = start + 1; at < lines.length && lines[at].startsWith(`${indent}- `); at++) {
-    items.push(JSON.parse(lines[at].slice(indent.length + 2)));
-  }
-  return items;
-}
-
-export function triggerPaths(text, event) {
-  const lines = text.split("\n");
-  const eventAt = lines.indexOf(`  ${event}:`);
-  assert.ok(eventAt >= 0, `the workflow runs on ${event}`);
-  const pathsAt = lines.findIndex((line, at) => at > eventAt && /^    paths:/.test(line));
-  assert.ok(pathsAt > eventAt, `${event} has a paths filter`);
-  return listAfter(lines, pathsAt);
-}
-
-export function changeFilters(text) {
-  const filter = YAML.parse(text).jobs.changes.steps.find((step) => step.id === "filter");
-  return filter.env?.FILTERS ? JSON.parse(filter.env.FILTERS) : YAML.parse(filter.with.filters);
-}
 
 export const globPattern = (glob) =>
   new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*").replace(/\u0001/g, "(?:.*/)?")}$`);

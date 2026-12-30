@@ -998,6 +998,7 @@ pub struct BarView {
 
 impl RenderOnce for BarView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::resume(window.current_view());
         let ctx = self.ctx.clone();
         let ink = self.ink;
         let p = ctx.p;
@@ -1929,6 +1930,7 @@ pub const LAYER_COMMANDS: &[&str] = &[
 
 impl RenderOnce for LayerView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::resume(window.current_view());
         let ctx = self.ctx.clone();
         if let Some(Popover::Custom(name)) = self.popover.as_ref()
             && let Some(command) = name.strip_prefix("command:")

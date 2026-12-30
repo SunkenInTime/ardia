@@ -12,11 +12,11 @@
 #include "ardia/win/webui/webui_host_internal.h"
 #include "ardia/win/webui/webui_host_view.h"
 #include "ardia/win/webui/webui_windows.h"
-#include "base/base64.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
+#include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -30,10 +30,6 @@
 #include "extensions/browser/extension_util.h"
 #include "extensions/common/extension.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
-#include "ui/gfx/codec/png_codec.h"
-#include "ui/gfx/image/image.h"
-#include "ui/gfx/image/image_skia.h"
-#include "ui/gfx/image/image_skia_rep.h"
 
 namespace ardia {
 
@@ -134,15 +130,6 @@ const extensions::Extension* EnabledExtension(content::BrowserContext* context,
     return nullptr;
   }
   return extension;
-}
-
-std::string PngDataUrl(const gfx::Image& image) {
-  if (image.IsEmpty()) {
-    return "";
-  }
-  const gfx::ImageSkiaRep& rep = image.ToImageSkia()->GetRepresentation(2.0f);
-  const auto png = gfx::PNGCodec::EncodeBGRASkBitmap(rep.GetBitmap(), false);
-  return png ? "data:image/png;base64," + base::Base64Encode(*png) : "";
 }
 
 double ShellZoom(content::WebContents* shell) {
@@ -391,10 +378,6 @@ std::optional<base::DictValue> ExtensionActionStatesOf(
     if (!action) {
       continue;
     }
-    gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
-    if (icon.IsEmpty()) {
-      icon = action->GetDeclarativeIcon(tab_id);
-    }
     ext::ActionFacts facts;
     facts.title = action->GetTitle(tab_id);
     facts.badge = action->GetDisplayBadgeText(tab_id);
@@ -402,7 +385,7 @@ std::optional<base::DictValue> ExtensionActionStatesOf(
     facts.badge_text_color = action->GetBadgeTextColor(tab_id);
     facts.popup = action->GetPopupUrl(tab_id).spec();
     facts.enabled = action->GetIsVisible(tab_id);
-    facts.icon = PngDataUrl(icon);
+    facts.icon = ardia::ExtensionActionIcon(context, action, tab_id);
     states.Set(id.GetString(), ext::ActionState(facts));
   }
   return states;

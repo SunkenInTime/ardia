@@ -6,6 +6,8 @@ pub trait GlobalShortcut {
     fn register(&mut self, role: HotKeyRole, chord: Chord) -> Option<Self::Handle>;
 
     fn unregister(&mut self, role: HotKeyRole, handle: Self::Handle);
+
+    fn commit(&mut self);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,10 +86,12 @@ impl<H: Copy + PartialEq> Registry<H> {
                 self.release(adapter, role);
             }
         }
-        HotKeyRole::ALL.map(|role| {
+        let claims = HotKeyRole::ALL.map(|role| {
             self.claim(adapter, role, role.chord(keys), background)
                 .map(|(chord, claim)| (role, chord, claim))
-        })
+        });
+        adapter.commit();
+        claims
     }
 
     pub fn rebuild<A: GlobalShortcut<Handle = H>>(
@@ -231,6 +235,8 @@ mod model {
 
     impl GlobalShortcut for Os {
         type Handle = usize;
+
+        fn commit(&mut self) {}
 
         fn register(&mut self, role: HotKeyRole, chord: Chord) -> Option<usize> {
             self.calls += 1;

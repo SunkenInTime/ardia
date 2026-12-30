@@ -156,7 +156,7 @@ function once(command, file, limit, words) {
   return new Promise((done) => {
     const out = openSync(file, "w");
     const began = performance.now();
-    const child = spawn(command[0], command.slice(1), { stdio: ["ignore", out, out], detached: !WINDOWS, windowsHide: true });
+    const child = spawn(command[0], command.slice(1), { stdio: ["ignore", out, out], detached: !WINDOWS });
     closeSync(out);
     active.add(child.pid);
     let late = false;

@@ -1,9 +1,13 @@
 use crate::{
     AnyView, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Render, Styled as _, TestAppContext,
-    VisualTestContext, Window, div, point, px, rgb, size,
+    MouseButton, ParentElement as _, Pixels, Render, SpriteAnimationId, Styled as _,
+    TestAppContext, TimedTransformation, Transformation, VisualTestContext, Window, div, point, px,
+    rgb, size, svg,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+const GLYPH: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="8" height="16"/></svg>"#;
 
 struct Tile {
     draws: Rc<Cell<usize>>,
@@ -22,6 +26,19 @@ impl Render for Tile {
                 .w(px(300.))
                 .h(px(50.))
                 .bg(rgb(self.color))
+                .child(
+                    svg()
+                        .data(GLYPH)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size(px(16.))
+                        .text_color(crate::red())
+                        .with_timed_transformation(TimedTransformation::rotation(
+                            Duration::from_secs(1),
+                            Transformation::default(),
+                        )),
+                )
                 .child(
                     crate::canvas(
                         |_, _, _| (),
@@ -93,8 +110,18 @@ fn a_stationary_clip_reveals_original_geometry_and_retargets_input(cx: &mut Test
                 view.width = px(width);
                 cx.notify();
             });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
+            assert_eq!(window.pending_frame_demand().scene_animation, width > 0.);
+            window
+                .rendered_frame
+                .scene
+                .advance_animations(Duration::from_millis(250));
             let frame = &window.rendered_frame;
+            let glyph = frame
+                .scene
+                .monochrome_sprites
+                .iter()
+                .find(|sprite| sprite.animation != SpriteAnimationId::NONE);
             let color = crate::Background::from(rgb(tile.read(cx).color));
             let quad = frame
                 .scene
@@ -102,11 +129,15 @@ fn a_stationary_clip_reveals_original_geometry_and_retargets_input(cx: &mut Test
                 .iter()
                 .find(|quad| quad.background == color);
             if width == 0. {
+                assert!(glyph.is_none());
                 assert!(frame.scene.liquid_glass_regions.is_empty());
                 assert!(quad.is_none_or(|quad| quad.content_mask.bounds.is_empty()));
             } else {
                 let expected =
                     Bounds::new(point(px(10.), px(10.)), size(px(width.min(210.)), px(50.)));
+                let glyph = glyph.expect("the revealed glyph keeps its animation");
+                assert_eq!(glyph.content_mask.bounds, window.cover_bounds(expected));
+                assert!((glyph.transformation.rotation_scale[1][0] - 1.).abs() < 1e-5);
                 let regions = &frame.scene.liquid_glass_regions;
                 assert_eq!(regions.len(), 1);
                 assert_eq!(regions[0].visible_bounds(), window.cover_bounds(expected));
@@ -196,7 +227,7 @@ fn deferred_content_without_its_own_mask_stays_inside_the_stationary_clip(cx: &m
         popover: popover.clone(),
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let clip = Bounds::new(point(px(10.), px(10.)), size(px(37.), px(50.)));
         let color = crate::Background::from(rgb(0x118844));
         let quad = window

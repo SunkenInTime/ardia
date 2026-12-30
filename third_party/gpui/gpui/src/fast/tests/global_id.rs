@@ -24,7 +24,7 @@ impl Render for Rows {
 }
 
 fn draw_frame(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window, |_, window, cx| window.draw(cx))
         .unwrap();
 }
 
@@ -77,7 +77,7 @@ fn inspector_only_tracks_its_open_window(cx: &mut TestAppContext) {
             let root = root.downcast::<InspectorTestRoot>().expect("test root");
             let child_widths = root.read(cx).child.read(cx).child_widths.clone();
             window.toggle_inspector(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(child_widths.borrow().as_slice(), &[px(10.); 3]);
             let path = window
                 .rendered_frame
@@ -129,7 +129,7 @@ fn inspector_only_tracks_its_open_window(cx: &mut TestAppContext) {
                     .active_element_id(),
                 Some(&selected_id)
             );
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.with_inspector_state::<DivInspectorState, _>(
                 Some(&selected_id),
                 cx,
@@ -143,7 +143,7 @@ fn inspector_only_tracks_its_open_window(cx: &mut TestAppContext) {
                 },
             );
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(
                 child_widths.borrow().as_slice(),
                 &[px(10.), px(25.), px(10.)]
@@ -192,8 +192,8 @@ impl Render for InspectorTestView {
 
 fn assert_closed_inspector(window: AnyWindowHandle, cx: &mut TestAppContext) {
     cx.update_window(window, |root, window, cx| {
-        window.draw(cx).clear(cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
+        window.draw(cx);
         let root = root.downcast::<InspectorTestRoot>().expect("test root");
         assert_eq!(
             root.read(cx)

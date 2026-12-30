@@ -59,7 +59,7 @@ pub struct WindowsWindowState {
     pub pending_surrogate: Cell<Option<u16>>,
     pub last_reported_modifiers: Cell<Option<Modifiers>>,
     pub last_reported_capslock: Cell<Option<Capslock>>,
-    pub hovered: Cell<bool>,
+    pub(crate) mouse_tracking: Cell<Option<MouseArea>>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
     pub(crate) fast_teardown: crate::fast::teardown::Teardown,
     pub direct_manipulation: DirectManipulationHandler,
@@ -96,6 +96,12 @@ pub struct WindowsWindowState {
     pub exited: Cell<bool>,
     pub exit_after_capture: Cell<bool>,
     pub releasing_capture_for_mouse_up: Cell<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MouseArea {
+    Client,
+    NonClient,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -161,7 +167,6 @@ impl WindowsWindowState {
         let pending_surrogate = None;
         let last_reported_modifiers = None;
         let last_reported_capslock = None;
-        let hovered = false;
         let click_state = ClickState::new();
         let nc_button_pressed = None;
         let fullscreen = None;
@@ -191,7 +196,7 @@ impl WindowsWindowState {
             pending_surrogate: Cell::new(pending_surrogate),
             last_reported_modifiers: Cell::new(last_reported_modifiers),
             last_reported_capslock: Cell::new(last_reported_capslock),
-            hovered: Cell::new(hovered),
+            mouse_tracking: Cell::new(None),
             last_visibility: Cell::new(None),
             fast_teardown: crate::fast::teardown::Teardown::default(),
             renderer: RefCell::new(renderer),
@@ -446,7 +451,8 @@ pub(crate) struct Callbacks {
     pub(crate) display_changed: Cell<Option<Box<dyn FnMut()>>>,
     pub(crate) should_close: Cell<Option<Box<dyn FnMut() -> bool>>>,
     pub(crate) close: Cell<Option<Box<dyn FnOnce()>>>,
-    pub(crate) hit_test_window_control: Cell<Option<Box<dyn FnMut() -> Option<WindowControlArea>>>>,
+    pub(crate) hit_test_window_control:
+        Cell<Option<Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>>>,
     pub(crate) appearance_changed: Cell<Option<Box<dyn FnMut()>>>,
 }
 
@@ -763,6 +769,10 @@ impl PlatformWindow for WindowsWindow {
         self.state.bounds()
     }
 
+    fn cross_window_bounds(&self) -> (Bounds<Pixels>, f32) {
+        (self.bounds(), self.scale_factor())
+    }
+
     fn is_maximized(&self) -> bool {
         self.state.is_maximized()
     }
@@ -1034,7 +1044,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn is_hovered(&self) -> bool {
-        self.state.hovered.get()
+        self.state.mouse_tracking.get().is_some()
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
@@ -1243,7 +1253,10 @@ impl PlatformWindow for WindowsWindow {
         self.state.callbacks.close.set(Some(callback));
     }
 
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(
+        &self,
+        callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
+    ) {
         self.0
             .state
             .callbacks

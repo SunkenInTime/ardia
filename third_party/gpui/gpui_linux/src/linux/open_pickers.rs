@@ -1,5 +1,10 @@
 use std::{cell::Cell, rc::Rc};
 
+pub(crate) type Picker = (
+    futures::future::BoxFuture<'static, Option<ashpd::WindowIdentifier>>,
+    Option<OpenPicker>,
+);
+
 #[derive(Clone, Default)]
 pub(crate) struct OpenPickers(Rc<Cell<bool>>);
 

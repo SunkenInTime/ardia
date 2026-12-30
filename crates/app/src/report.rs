@@ -11,8 +11,8 @@ use ui::report::identity::anonymous_identity;
 use ui::report::state::{
     APP_INGEST_KEY, AttachmentKey, Created, FEEDBACK_URL, FailedStage, INGEST_KEY_HEADER,
     RECORD_FAILED, RECORDING_SAVE_FAILED, RETRY_DELAYS_MS, Recorded, RecordingState, ReportCommand,
-    ReportView, Sent, SentReport, TraceState, UploadState, failure_class, failure_message,
-    issue_number_of, report_path, restart_reason, upload_urls_from,
+    ReportView, Sent, SentReport, TraceState, UploadState, asked_by, failure_class,
+    failure_message, issue_number_of, report_path, upload_urls_from,
 };
 use ui::report::{
     PayloadContext, ReportFile, ReportKind, TRACE_MAX_SECONDS, build_payload, clamp_contact,
@@ -22,6 +22,7 @@ use ui::report::{
 use crate::live::now_ms;
 use crate::net::{NetError, Reply, Transport};
 
+mod details;
 mod window;
 
 pub const ENDPOINT_ENV: &str = "ARDIA_FEEDBACK_URL";
@@ -187,6 +188,7 @@ impl Uploader<'_> {
                         .iter()
                         .map(|f| (f.name.clone(), f.bytes))
                         .collect::<BTreeMap<_, _>>(),
+                    asked: asked_by(payload),
                     id,
                 }
             }
@@ -384,6 +386,7 @@ pub struct ReportHub {
     draft_restored: AtomicBool,
     draft_saver: Mutex<DraftSaver>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    details: details::Details,
 }
 
 #[derive(Default)]
@@ -453,6 +456,7 @@ impl ReportHub {
             draft_restored: AtomicBool::new(false),
             draft_saver: Mutex::new(DraftSaver::default()),
             workers: Mutex::new(Vec::new()),
+            details: Default::default(),
         })
     }
 
@@ -740,11 +744,13 @@ impl ReportHub {
     fn context(
         &self,
         view: &ReportView,
+        upload: &UploadState,
         install_id: &str,
         files: Vec<ReportFile>,
     ) -> PayloadContext {
         let mut diagnostics = Map::new();
         diagnostics.insert("kind".into(), Value::from(view.draft.kind.value()));
+        self.add_details(view, upload, &mut diagnostics);
         PayloadContext {
             install_id: install_id.to_owned(),
             session_id: None,
@@ -766,26 +772,13 @@ impl ReportHub {
         value.get("installId")?.as_str().map(str::to_owned)
     }
 
-    pub fn preview_payload(&self) -> String {
-        let view = self.view();
-        let id = self
-            .identity
-            .lock()
-            .clone()
-            .unwrap_or_else(|| "<anonymous id, made when you send>".into());
-        serde_json::to_string_pretty(&build_payload(
-            &view.draft,
-            &self.context(&view, &id, self.files()),
-        ))
-        .unwrap_or_default()
-    }
-
     pub fn command(self: &Arc<Self>, command: ReportCommand) {
         match command {
             ReportCommand::Open { window, source } => {
                 if matches!(self.view().recording, RecordingState::Recording { .. }) {
                     return;
                 }
+                self.read_details();
                 let restored = self.restore_draft_once();
                 if self.view().sent.is_some() {
                     self.reset();
@@ -1189,6 +1182,7 @@ impl ReportHub {
         self.set(|v| {
             if let Some(failed) = v.claim_send() {
                 *self.send_cancelled.lock() = Arc::clone(&cancelled);
+                self.details.keep_sending(None);
                 claimed = Some((failed, v.clone()));
             }
         });
@@ -1205,7 +1199,7 @@ impl ReportHub {
                 let _counting = carried.enter();
                 let is_cancelled = || cancelled.load(Ordering::Acquire);
                 let files = hub.files_of(&view);
-                let restart = restart_reason(&failed, &files);
+                let (mut context, restart) = hub.context_to_send(&view, &failed, "", files.clone());
                 let resume = match (&failed, restart) {
                     (UploadState::Failed { created, .. }, None) => created.clone(),
                     _ => None,
@@ -1224,7 +1218,13 @@ impl ReportHub {
                     }
                     identity.clone().unwrap_or_default()
                 };
-                let payload = build_payload(&view.draft, &hub.context(&view, &id, files.clone()));
+                context.install_id.clone_from(&id);
+                let payload = build_payload(&view.draft, &context);
+                hub.set(|_| {
+                    if !is_cancelled() {
+                        hub.details.keep_sending(Some(payload.clone()));
+                    }
+                });
                 let uploader = Uploader {
                     transport: transport.as_ref(),
                     endpoint: endpoint(),
@@ -1366,6 +1366,10 @@ impl crate::coordinator::AppCoordinator {
                     coordinator: self.weak(),
                 })),
             );
+            let engine = self.weak();
+            hub.details.read_engine_with(Arc::new(move || {
+                engine.upgrade()?.engine()?.chromium_version().ok()
+            }));
             let asking = self.weak();
             hub.ask_before_stopping_with(Arc::new(move |window, answer| {
                 let Some(coordinator) = asking.upgrade() else {
@@ -2379,6 +2383,54 @@ mod tests {
             "the draft still comes back, as in the old app, without its missing recording"
         );
         assert!(later.view().recording.recorded().is_none());
+    }
+
+    #[test]
+    fn send_posts_the_diagnostics_that_preview_shows() {
+        let store = Arc::new(crate::test_fixtures::fresh_store(
+            state::ids::IdGen::with_launch("report-details"),
+        ));
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("window")
+            .window
+            .expect("id");
+        let stub = StubTransport::new(Box::new(|method, url, _| {
+            if method == "POST" && url.ends_with("/feedback") {
+                reply(201, json!({"id": "FB-32", "upload_token": "tok"}))
+            } else {
+                reply(200, json!({"id": "FB-32"}))
+            }
+        }));
+        let hub = ReportHub::new(
+            Some(stub.clone() as Arc<dyn Transport>),
+            Some(store),
+            None,
+            None,
+        );
+        hub.command(ReportCommand::Open {
+            window,
+            source: ReportSource::Menu,
+        });
+        hub.command(ReportCommand::SetPreview(true));
+        let text = hub.view().payload_preview.clone().expect("preview");
+        let shown = serde_json::from_str::<Value>(&text).expect("json")["diagnostics"].clone();
+        assert!(shown["system"].is_object(), "no system info in {shown}");
+        hub.command(ReportCommand::SetTitle("Black video".into()));
+        hub.command(ReportCommand::SetDescription(
+            "Sound plays over a black picture.".into(),
+        ));
+        hub.command(ReportCommand::Send);
+        hub.settle();
+        assert!(hub.view().sent.is_some());
+        let body = stub.calls.lock()[0].3.clone().expect("body");
+        let sent: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(sent["diagnostics"], shown);
     }
 
     #[test]

@@ -266,7 +266,7 @@ impl Render for BrowserMiddleClickObserver {
 }
 
 #[gpui::test]
-fn disabled_arc_reload_and_history_buttons_do_not_leak_right_click_to_sidebar_header(
+fn disabled_sidebar_reload_and_history_buttons_do_not_leak_right_click_to_sidebar_header(
     cx: &mut TestAppContext,
 ) {
     cx.update(crate::bind_global_keybindings);
@@ -298,10 +298,12 @@ fn disabled_arc_reload_and_history_buttons_do_not_leak_right_click_to_sidebar_he
     visual.refresh().unwrap();
     visual.run_until_parked();
 
-    for selector in ["arc-back", "arc-forward", "arc-reload"] {
+    for selector in ["side-back", "side-forward", "side-reload"] {
         let at = visual
             .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} must be visible in wide Arc sidebar"))
+            .unwrap_or_else(|| {
+                panic!("{selector} must be visible in wide sidebar with address field")
+            })
             .center();
         for button in [MouseButton::Right, MouseButton::Middle] {
             visual.simulate_mouse_down(at, button, Modifiers::none());
@@ -321,7 +323,7 @@ fn disabled_arc_reload_and_history_buttons_do_not_leak_right_click_to_sidebar_he
         );
     }
 
-    let back_bounds = visual.debug_bounds("arc-back").expect("arc-back");
+    let back_bounds = visual.debug_bounds("side-back").expect("side-back");
     let probe = gpui::point(back_bounds.origin.x - gpui::px(8.0), back_bounds.center().y);
     visual.simulate_mouse_down(probe, MouseButton::Middle, Modifiers::none());
     visual.simulate_mouse_up(probe, MouseButton::Middle, Modifiers::none());
@@ -680,6 +682,7 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
                 y: 0.0,
                 w: 400.0,
                 h: 400.0,
+                scale: 1.0,
             },
         );
         strip_drag::note_bounds(
@@ -689,6 +692,7 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
                 y: 0.0,
                 w: 500.0,
                 h: 400.0,
+                scale: 1.0,
             },
         );
         strip_drag::moved(&front, &tab, (200.0, 50.0));
@@ -754,10 +758,10 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
             for sel in [
                 "profile-indicator",
                 "profile-indicator-icon",
-                "arc-address-incognito",
+                "side-address-incognito",
                 "url-incognito",
                 "auto-hide-incognito",
-                "arc-hidden-incognito",
+                "side-hidden-incognito",
             ] {
                 for _ in 0..window.debug_bounds_count(sel) {
                     selectors.push(sel);
@@ -902,20 +906,20 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     let (selectors, ax_count) = cues(cx);
     assert_eq!(
         selectors,
-        vec!["arc-address-incognito"],
-        "arc sidebar without minimalism should show arc-address-incognito"
+        vec!["side-address-incognito"],
+        "sidebar with address field without minimalism should show side-address-incognito"
     );
-    assert_eq!(ax_count, 1, "arc sidebar AX count");
+    assert_eq!(ax_count, 1, "sidebar with address field AX count");
 
     {
         let _look = wear(serde_json::json!({"layout": {"addressField": "bottom"}}));
         let (selectors, ax_count) = cues(cx);
         assert_eq!(
             selectors,
-            vec!["arc-address-incognito"],
-            "arc footer address field should own arc-address-incognito"
+            vec!["side-address-incognito"],
+            "sidebar footer address field should own side-address-incognito"
         );
-        assert_eq!(ax_count, 1, "arc footer address field AX count");
+        assert_eq!(ax_count, 1, "sidebar footer address field AX count");
     }
 
     {
@@ -926,20 +930,23 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
             assert_eq!(
                 selectors.len(),
                 1,
-                "arc hidden address field ({side}): {selectors:?}"
+                "sidebar hidden address field ({side}): {selectors:?}"
             );
             assert!(
                 matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
-                "arc hidden address field ({side}) falls back to header indicator: {selectors:?}"
+                "sidebar hidden address field ({side}) falls back to header indicator: {selectors:?}"
             );
-            assert_eq!(ax_count, 1, "arc hidden address field ({side}) AX count");
-            let toggle = browser.drawn(cx, "arc-sidebar-toggle");
+            assert_eq!(
+                ax_count, 1,
+                "sidebar hidden address field ({side}) AX count"
+            );
+            let toggle = browser.drawn(cx, "side-toggle");
             let indicator = browser.drawn(cx, selectors[0]);
             assert!(
                 indicator.left() >= toggle.right(),
                 "header indicator ({side}) {indicator:?} must not overlap sidebar toggle {toggle:?}"
             );
-            for nav in ["arc-back", "arc-forward", "arc-reload"] {
+            for nav in ["side-back", "side-forward", "side-reload"] {
                 if let Some(button) = browser.bounds(cx, nav) {
                     assert!(
                         indicator.right() <= button.left(),
@@ -971,22 +978,22 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
 
     browser.patch(cx, SettingsPatch::new().set("minimalismMode", true));
     let (selectors, ax_count) = cues(cx);
-    assert_eq!(selectors.len(), 1, "arc minimalism: {selectors:?}");
+    assert_eq!(selectors.len(), 1, "sidebar minimalism: {selectors:?}");
     assert!(
         matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
-        "arc sidebar with minimalism should fall back to header indicator: {selectors:?}"
+        "sidebar with address field with minimalism should fall back to header indicator: {selectors:?}"
     );
-    assert_eq!(ax_count, 1, "arc minimalism AX count");
+    assert_eq!(ax_count, 1, "sidebar minimalism AX count");
 
     browser.patch(cx, SettingsPatch::new().set("minimalismMode", false));
     browser.toggle_sidebar(cx);
     let (selectors, ax_count) = cues(cx);
     assert_eq!(
         selectors,
-        vec!["arc-hidden-incognito"],
-        "hidden arc sidebar with peek closed must still show incognito cue"
+        vec!["side-hidden-incognito"],
+        "hidden sidebar with address field with peek closed must still show incognito cue"
     );
-    assert_eq!(ax_count, 1, "hidden arc sidebar AX count");
+    assert_eq!(ax_count, 1, "hidden sidebar with address field AX count");
     cx.run_until_parked();
     assert!(
         !browser.host.measured_page_holes().is_empty(),
@@ -1000,10 +1007,13 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
             let (selectors, ax_count) = cues(cx);
             assert_eq!(
                 selectors,
-                vec!["arc-hidden-incognito"],
-                "a {side} Arc sidebar sliding away at {dock} hands the incognito cue to the floating pill from the slide's first frame"
+                vec!["side-hidden-incognito"],
+                "a {side} sidebar with address field sliding away at {dock} hands the incognito cue to the floating pill from the slide's first frame"
             );
-            assert_eq!(ax_count, 1, "{side} Arc sidebar sliding away AX count");
+            assert_eq!(
+                ax_count, 1,
+                "{side} sidebar with address field sliding away AX count"
+            );
         }
         browser.toggle_sidebar(cx);
         for dock in [0.75, 1.0] {
@@ -1011,10 +1021,13 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
             let (selectors, ax_count) = cues(cx);
             assert_eq!(
                 selectors,
-                vec!["arc-address-incognito"],
-                "a {side} Arc sidebar docking at {dock} carries the incognito cue in its address field"
+                vec!["side-address-incognito"],
+                "a {side} sidebar with address field docking at {dock} carries the incognito cue in its address field"
             );
-            assert_eq!(ax_count, 1, "{side} Arc sidebar docking AX count");
+            assert_eq!(
+                ax_count, 1,
+                "{side} sidebar with address field docking AX count"
+            );
         }
         browser.toggle_sidebar(cx);
         browser.update(cx, |view, _, _| view.snap_dock(0.0));
@@ -1028,22 +1041,22 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     let (selectors, ax_count) = cues(cx);
     assert_eq!(
         selectors,
-        vec!["arc-hidden-incognito"],
-        "intermediate left Arc peek must keep floating incognito cue on screen while sidebar edge is offscreen"
+        vec!["side-hidden-incognito"],
+        "intermediate left sidebar peek must keep floating incognito cue on screen while sidebar edge is offscreen"
     );
-    assert_eq!(ax_count, 1, "intermediate left Arc peek AX count");
+    assert_eq!(ax_count, 1, "intermediate left sidebar peek AX count");
     browser.update(cx, |view, _, _| view.peek.snap(1.0));
     let (selectors, ax_count) = cues(cx);
     assert_eq!(
         selectors,
-        vec!["arc-address-incognito"],
-        "fully open left Arc peek hands incognito cue to sidebar address field"
+        vec!["side-address-incognito"],
+        "fully open left sidebar peek hands incognito cue to sidebar address field"
     );
-    assert_eq!(ax_count, 1, "full left Arc peek AX count");
-    let peek_badge = browser.drawn(cx, "arc-address-incognito");
+    assert_eq!(ax_count, 1, "full left sidebar peek AX count");
+    let peek_badge = browser.drawn(cx, "side-address-incognito");
     assert!(
         f32::from(peek_badge.left()) >= 0.0,
-        "handed-off arc-address-incognito {peek_badge:?} must be fully on screen"
+        "handed-off side-address-incognito {peek_badge:?} must be fully on screen"
     );
     browser.update(cx, |view, window, cx| {
         view.handle(crate::msg::Msg::EdgeHover(false), window, cx);
@@ -1054,10 +1067,13 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     let (selectors, ax_count) = cues(cx);
     assert_eq!(
         selectors,
-        vec!["arc-hidden-incognito"],
-        "hidden arc sidebar with bookmarks bar must still show incognito cue"
+        vec!["side-hidden-incognito"],
+        "hidden sidebar with address field with bookmarks bar must still show incognito cue"
     );
-    assert_eq!(ax_count, 1, "hidden arc sidebar + bookmarks bar AX count");
+    assert_eq!(
+        ax_count, 1,
+        "hidden sidebar with address field + bookmarks bar AX count"
+    );
     browser.patch(cx, SettingsPatch::new().set("bookmarksBar", "never"));
 
     let custom_tab = browser.new_tab(cx, "https://one.example/");
@@ -1121,7 +1137,7 @@ fn omnibox_tab_to_search_hint_stays_visible_beside_remove_button(cx: &mut TestAp
         let _ = crate::primitives::fade_label::take_painted_labels();
         cx.in_window(window, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         crate::primitives::fade_label::take_painted_labels()
             .into_iter()
@@ -1171,8 +1187,8 @@ fn reload_stays_in_a_180pt_sidebar_with_the_sidebar_button_hidden(cx: &mut TestA
             .set("sidebarWidth", 180)
             .set("showSidebarButton", false),
     );
-    assert!(browser.bounds(cx, "arc-sidebar-toggle").is_none());
-    for selector in ["arc-back", "arc-forward", "arc-reload"] {
+    assert!(browser.bounds(cx, "side-toggle").is_none());
+    for selector in ["side-back", "side-forward", "side-reload"] {
         assert!(
             browser.bounds(cx, selector).is_some(),
             "{selector} must stay in a 180pt sidebar without the sidebar button"
@@ -1190,8 +1206,8 @@ fn the_sidebar_button_keeps_a_full_plate_clear_of_back_at_190pt(cx: &mut TestApp
             .set("addressBar", "sidebar")
             .set("sidebarWidth", 190),
     );
-    let toggle = browser.drawn(cx, "arc-sidebar-toggle");
-    let back = browser.drawn(cx, "arc-back");
+    let toggle = browser.drawn(cx, "side-toggle");
+    let back = browser.drawn(cx, "side-back");
     assert_eq!(
         toggle.size.width,
         px(crate::sidebar::header::TOOLS_PLATE),
@@ -1235,7 +1251,7 @@ fn the_incognito_icon_stays_in_a_160pt_sidebar_when_a_theme_hides_the_address_fi
             .set("sidebarWidth", f64::from(theme::layout::SIDEBAR_MIN_WIDTH)),
     );
     browser.redraw(cx);
-    let toggle = browser.drawn(cx, "arc-sidebar-toggle");
+    let toggle = browser.drawn(cx, "side-toggle");
     let sidebar = browser.drawn(cx, "sidebar");
     let indicator = browser
         .bounds(cx, "profile-indicator-icon")
@@ -1280,20 +1296,20 @@ fn reload_stays_visible_and_clickable_at_minimum_sidebar_width(cx: &mut TestAppC
                 .bounds(cx, container_sel)
                 .unwrap_or_else(|| panic!("{case}: {container_sel} renders"));
             let reload = browser
-                .bounds(cx, "arc-reload")
-                .unwrap_or_else(|| panic!("{case}: arc-reload must remain visible"));
+                .bounds(cx, "side-reload")
+                .unwrap_or_else(|| panic!("{case}: side-reload must remain visible"));
             assert!(
                 reload.size.width >= px(28.0) && reload.size.height >= px(28.0),
-                "{case}: arc-reload {reload:?} is too small to click"
+                "{case}: side-reload {reload:?} is too small to click"
             );
             assert!(
                 reload.left() >= sidebar.left() && reload.right() <= sidebar.right(),
-                "{case}: arc-reload {reload:?} stays inside {sidebar:?}"
+                "{case}: side-reload {reload:?} stays inside {sidebar:?}"
             );
             for other_sel in [
-                "arc-sidebar-toggle",
-                "arc-back",
-                "arc-forward",
+                "side-toggle",
+                "side-back",
+                "side-forward",
                 "app-menu",
                 "caption-minimize",
                 "caption-maximize",
@@ -1309,7 +1325,7 @@ fn reload_stays_visible_and_clickable_at_minimum_sidebar_width(cx: &mut TestAppC
                         || other.bottom() <= reload.top() + px(0.01);
                     assert!(
                         horizontal_apart || vertical_apart,
-                        "{case}: arc-reload {reload:?} overlaps {other_sel} {other:?}"
+                        "{case}: side-reload {reload:?} overlaps {other_sel} {other:?}"
                     );
                 }
             }
@@ -1337,15 +1353,15 @@ fn reload_stays_visible_and_clickable_at_minimum_sidebar_width(cx: &mut TestAppC
             let sidebar = browser.drawn(cx, "sidebar");
             assert!(
                 reload.left() >= sidebar.left() + px(77.75),
-                "{case}: arc-reload {reload:?} clears macOS traffic lights in {sidebar:?}"
+                "{case}: side-reload {reload:?} clears macOS traffic lights in {sidebar:?}"
             );
             if width == min_w && show_toggle {
                 let before = count_reloads(&browser, &tab);
-                browser.click(cx, "arc-reload");
+                browser.click(cx, "side-reload");
                 assert_eq!(
                     count_reloads(&browser, &tab),
                     before + 1,
-                    "{case}: clicking arc-reload dispatches reload"
+                    "{case}: clicking side-reload dispatches reload"
                 );
             }
         }
@@ -1367,11 +1383,11 @@ fn reload_stays_visible_and_clickable_at_minimum_sidebar_width(cx: &mut TestAppC
     browser.redraw(cx);
     let _ = assert_header_clear(&browser, cx, "peek-sidebar", "floating 160pt");
     let before = count_reloads(&browser, &tab);
-    browser.click(cx, "arc-reload");
+    browser.click(cx, "side-reload");
     assert_eq!(
         count_reloads(&browser, &tab),
         before + 1,
-        "floating 160pt: clicking arc-reload dispatches reload"
+        "floating 160pt: clicking side-reload dispatches reload"
     );
 
     browser.patch(

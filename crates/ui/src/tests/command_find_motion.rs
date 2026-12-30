@@ -26,7 +26,7 @@ impl Outline {
 fn outline(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> Option<Outline> {
     let (quads, scale) = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         (window.painted_quads(), window.scale_factor())
     });
     let drawn: Bounds<Pixels> = browser.visual(cx).debug_bounds(selector)?;

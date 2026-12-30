@@ -585,6 +585,57 @@ fn the_search_bars_own_shortcut_opens_and_closes_it(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn a_linux_restart_waits_for_front_tabs_before_onboarding(cx: &mut gpui::TestAppContext) {
+    use super::{Shell, ShellEffect, ShellMode, UtilityWindowKind};
+    use state::{Action, windows::WindowKind};
+
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for kind in [UtilityWindowKind::Intro, UtilityWindowKind::Onboarding] {
+        for close_front in [false, true] {
+            let (app, engine) = crate::coordinator::tests::unstarted_app_with(
+                "restore-onboarding",
+                crate::CoordinatorConfig::default(),
+            );
+            let mut shell = Shell::new(app.clone(), ShellMode::Standalone);
+            app.show_windows_before_tabs();
+            app.open_the_front_window_last();
+            let open = |url: &str| {
+                app.dispatch_action(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some(url.to_owned()),
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .unwrap()
+            };
+            let behind = open("https://behind.example/");
+            let front = open("https://front.example/");
+            app.take_effects();
+            app.effect(ShellEffect::OpenUtility(kind));
+            app.start();
+            assert!(cx.update(|cx| shell.apply_effects(cx)));
+            assert!(app.gpui_window(&behind).is_some());
+            assert!(app.gpui_window(&front).is_some());
+            assert!(engine.live_tabs().is_empty());
+            assert_eq!(shell.onboarding_waits, Some(kind));
+            assert!(!shell.utility.contains_key(&kind));
+            if close_front {
+                app.dispatch_action(Action::CloseWindow { window: front })
+                    .unwrap();
+            }
+            app.pump();
+            cx.update(|cx| shell.apply_effects(cx));
+            assert!(!engine.live_tabs().is_empty());
+            assert_eq!(shell.onboarding_waits, None);
+            assert!(shell.utility.contains_key(&kind));
+        }
+    }
+}
+
+#[gpui::test]
 fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 

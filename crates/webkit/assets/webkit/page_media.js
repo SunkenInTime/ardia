@@ -294,36 +294,4 @@
     },
     true,
   ]);
-})();(() => {
-  const isTop = window === window.top;
-  const apply = Reflect.apply;
-  const { isFinite } = Number;
-  const dispatch = EventTarget.prototype.dispatchEvent;
-  const Custom = CustomEvent;
-  const { stringify } = JSON;
-  const doc = document;
-  const send = (kind, data) => {
-    try {
-      apply(dispatch, doc, [new Custom("ardia:app-badge", { detail: stringify(data) })]);
-    } catch (e) {}
-  };
-  const guard = (fn) =>
-    function () {
-      try {
-        return apply(fn, this, arguments);
-      } catch (e) {}
-    };
-  const asNative = (native, call) => {
-    const { getPrototypeOf: protoOf, setPrototypeOf: setProtoOf } = Reflect;
-    const disguised = new Proxy(native, {
-      apply: (target, self, args) => call(target, self, args),
-      setPrototypeOf(target, next) {
-        for (let link = next; link !== null; link = protoOf(link))
-          if (link === disguised || link === target) throw new TypeError("Cyclic __proto__ value");
-        return setProtoOf(target, next);
-      },
-    });
-    return disguised;
-  };
-  ARDIA_APP_BADGE
 })();

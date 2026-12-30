@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { requirePackage } from "../lib/packages.cjs";
 
-const YAML = requirePackage("yaml");
-const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const SCRIPT = join(REPO, "scripts/ci/linux-sticky.sh");
-const steps = (file) => Object.values(YAML.parse(readFileSync(join(REPO, ".github/workflows", file), "utf8")).jobs).flatMap((job) => job.steps ?? []);
+const SCRIPT = fileURLToPath(new URL("./linux-sticky.sh", import.meta.url));
 
 const HOLDERS = {
   "an open file": 'exec 9>"$DISK/log"; echo ready; read -r _',

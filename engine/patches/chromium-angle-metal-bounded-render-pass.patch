@@ -1,0 +1,89 @@
+SPDX-License-Identifier: BSD-3-Clause
+ANGLE queues a render pass's commands in memory until the pass ends, and checks whether to flush only when a new pass,
+blit or compute step starts. A page that keeps drawing into one pass grew that queue until the GPU process aborted out
+of memory. A pass whose queued commands reach 16 MB is now flushed where it would be reused, as glFlush would.
+
+--- a/third_party/angle/src/libANGLE/renderer/metal/ContextMtl.h
++++ b/third_party/angle/src/libANGLE/renderer/metal/ContextMtl.h
+@@ -345,6 +345,7 @@ class ContextMtl : public ContextImpl, public mtl::Context
+     void endEncoding(bool forceSaveRenderPassContent);
+ 
+     void flushCommandBuffer(mtl::CommandBufferFinishOperation operation);
++    void flushIfRenderPassTooLarge();
+     void present(const gl::Context *context, id<CAMetalDrawable> presentationDrawable);
+     angle::Result finishCommandBuffer();
+     angle::Result checkCommandBufferError();
+--- a/third_party/angle/src/libANGLE/renderer/metal/ContextMtl.mm
++++ b/third_party/angle/src/libANGLE/renderer/metal/ContextMtl.mm
+@@ -1841,6 +1841,15 @@ void ContextMtl::flushCommandBufferIfNeeded()
+     }
+ }
+ 
++void ContextMtl::flushIfRenderPassTooLarge()
++{
++    if (mRenderEncoder.valid() &&
++        mRenderEncoder.commandStreamSize() >= mtl::kMaxRenderPassCommandStreamSize)
++    {
++        flushCommandBuffer(mtl::NoWait);
++    }
++}
++
+ void ContextMtl::present(const gl::Context *context, id<CAMetalDrawable> presentationDrawable)
+ {
+     ensureCommandBufferReady();
+@@ -1898,6 +1907,7 @@ mtl::RenderCommandEncoder *ContextMtl::getRenderCommandEncoder()
+ 
+ mtl::RenderCommandEncoder *ContextMtl::getRenderPassCommandEncoder(const mtl::RenderPassDesc &desc)
+ {
++    flushIfRenderPassTooLarge();
+     if (hasStartedRenderPass(desc))
+     {
+         return &mRenderEncoder;
+@@ -2446,6 +2456,7 @@ angle::Result ContextMtl::setupDraw(const gl::Context *context,
+                                     bool xfbPass,
+                                     bool *isNoOp)
+ {
++    flushIfRenderPassTooLarge();
+     ANGLE_TRY(setupDrawImpl(context, firstVertex, vertexOrIndexCount, instances, indexTypeOrNone,
+                             indices, xfbPass, isNoOp));
+     if (*isNoOp)
+--- a/third_party/angle/src/libANGLE/renderer/metal/FrameBufferMtl.mm
++++ b/third_party/angle/src/libANGLE/renderer/metal/FrameBufferMtl.mm
+@@ -952,6 +952,7 @@ angle::Result FramebufferMtl::ensureRenderPassStarted(const gl::Context *context
+                                                       mtl::RenderCommandEncoder **encoderOut)
+ {
+     ContextMtl *contextMtl = mtl::GetImpl(context);
++    contextMtl->flushIfRenderPassTooLarge();
+ 
+     mtl::RenderCommandEncoder *encoder = contextMtl->getRenderCommandEncoder();
+     if (encoder && encoder->getSerial() == mStartedRenderEncoderSerial)
+--- a/third_party/angle/src/libANGLE/renderer/metal/mtl_command_buffer.h
++++ b/third_party/angle/src/libANGLE/renderer/metal/mtl_command_buffer.h
+@@ -368,6 +368,8 @@ class IntermediateCommandStream
+ 
+     inline bool good() const { return mReadPtr < mBuffer.size(); }
+ 
++    inline size_t size() const { return mBuffer.size(); }
++
+   private:
+     std::vector<uint8_t> mBuffer;
+     size_t mReadPtr = 0;
+@@ -603,6 +605,7 @@ class RenderCommandEncoder final : public CommandEncoder
+ 
+     const RenderPassDesc &renderPassDesc() const { return mRenderPassDesc; }
+     bool hasDrawCalls() const { return mHasDrawCalls; }
++    size_t commandStreamSize() const { return mCommands.size(); }
+ 
+     uint64_t getSerial() const { return mSerial; }
+ 
+--- a/third_party/angle/src/libANGLE/renderer/metal/mtl_common.h
++++ b/third_party/angle/src/libANGLE/renderer/metal/mtl_common.h
+@@ -129,6 +129,8 @@ constexpr const size_t kMaximumResidentMemorySizeInBytes = 400 * 1024 * 1024;
+ // any one time and this value was determined through experimentation.
+ constexpr uint32_t kMaxRenderPassesPerCommandBuffer = 16;
+ 
++constexpr size_t kMaxRenderPassCommandStreamSize = 16 * 1024 * 1024;
++
+ constexpr uint32_t kVertexAttribBufferStrideAlignment = 4;
+ // Alignment requirement for offset passed to setVertex|FragmentBuffer
+ #if TARGET_OS_OSX || TARGET_OS_MACCATALYST

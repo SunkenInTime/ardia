@@ -1094,6 +1094,108 @@ fn settings_profile_contrast_and_download_policy_behave_correctly(cx: &mut TestA
 }
 
 #[gpui::test]
+fn shortcut_clear_buttons_leave_the_keys_in_place_and_uncovered(cx: &mut TestAppContext) {
+    fn check(s: &mut Win<'_, SettingsWindowView>, field: &'static str, clear: &'static str) {
+        let bounds = s.bounds(field).expect("shortcut field");
+        let key_right = |s: &mut Win<'_, SettingsWindowView>| {
+            let button = s.bounds(clear);
+            s.update(|_, window, _| {
+                let scale = window.scale_factor();
+                let area = bounds.scale(scale);
+                let button = button.map(|button| button.scale(scale));
+                let right = window
+                    .painted_quads()
+                    .into_iter()
+                    .map(|quad| quad.bounds)
+                    .filter(|b| area.contains(&b.center()) && b.size.height == area.size.height)
+                    .filter(|b| Some(*b) != button)
+                    .map(|b| b.right())
+                    .max()
+                    .expect("painted keycap");
+                px(right.0 / scale)
+            })
+        };
+        let before = key_right(s);
+        let hover = |s: &mut Win<'_, SettingsWindowView>, at| {
+            let mut visual = VisualTestContext::from_window(s.handle.into(), s.cx);
+            visual.simulate_mouse_move(at, None, Modifiers::none());
+            visual.run_until_parked();
+            let button = s.bounds(clear).expect("remove button");
+            assert!(
+                button.left() - before >= px(crate::primitives::tokens::space::XS),
+                "{clear} at {button:?} leaves too little space after the key ending at {before:?}"
+            );
+            assert_eq!(key_right(s), before, "{field} shifted on hover at {at:?}");
+            button.center()
+        };
+        let remove = hover(s, bounds.center());
+        hover(s, remove);
+    }
+
+    let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+    s.dispatch(Action::UpdateSettings {
+        patch: state::settings::SettingsPatch::new().set(
+            "mouseShortcuts",
+            serde_json::json!({"newTab":["mouse:middle"]}),
+        ),
+        from_sync: false,
+    });
+    s.click("shortcuts-search");
+    s.typed("new tab");
+    check(&mut s, "shortcut:newTab", "shortcut-clear:newTab");
+    check(
+        &mut s,
+        "shortcut-mouse:newTab",
+        "shortcut-mouse-clear:newTab",
+    );
+
+    let mut s = Win::settings_on(cx, "settings-pane:Tabs");
+    s.reveal("tabs.autoHideTabs");
+    check(
+        &mut s,
+        "tabs-shortcut:toggleSidebar",
+        "tabs-shortcut-clear:toggleSidebar",
+    );
+}
+
+#[gpui::test]
+fn the_longest_shortcuts_fit_their_row_in_every_settings_window(cx: &mut TestAppContext) {
+    let fields = [
+        "shortcut:newWindow",
+        "shortcut:newTab",
+        "shortcut-mouse:newTab",
+    ];
+    let [wide, height] = crate::settings::SETTINGS_SIZE;
+    let [narrow, _] = crate::settings::SETTINGS_MIN_SIZE;
+    let widths = [wide, narrow].map(|width| {
+        let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+        s.bind("newWindow", "⌃⌥⇧⌘⌫");
+        s.bind("newTab", "⌥⇧⌘⌦");
+        s.dispatch(Action::UpdateSettings {
+            patch: state::settings::SettingsPatch::new().set(
+                "mouseShortcuts",
+                serde_json::json!({"newTab":["mouse:middle"]}),
+            ),
+            from_sync: false,
+        });
+        s.cx.simulate_window_resize(s.handle.into(), gpui::size(px(width), px(height)));
+        s.click("shortcuts-search");
+        s.typed("new");
+        let list = s.bounds("shortcuts-search").expect("the list's left edge");
+        let card = s.bounds("settings-card").expect("the settings card");
+        fields.map(|field| {
+            let at = s.bounds(field).expect(field);
+            assert!(
+                at.left() >= list.left() && at.right() <= card.right(),
+                "{width}: {field} {at:?} runs out of {card:?}"
+            );
+            at.size.width
+        })
+    });
+    assert_eq!(widths[0], widths[1], "the narrow window squeezes the keys");
+}
+
+#[gpui::test]
 fn shortcut_recorder_captures_keyboard_mouse_and_ignores_other_windows(cx: &mut TestAppContext) {
     fn record_new_tab(cx: &mut TestAppContext) -> Win<'_, SettingsWindowView> {
         let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
@@ -1374,6 +1476,42 @@ fn settings_slash_leaves_both_shortcut_capture_modes_in_charge(cx: &mut TestAppC
         s.keys("escape");
         assert!(s.has("settings-search-hint"));
     }
+}
+
+#[gpui::test]
+fn recording_a_shortcut_ends_search_by_keys(cx: &mut TestAppContext) {
+    for (keys, expected) in [("escape", "⌘T"), ("cmd-shift-y", "⇧⌘Y")] {
+        let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+        s.replace_field("shortcuts-search", "new tab");
+        s.click("shortcuts-key-search");
+        assert!(s.read(|v| v.key_searching));
+
+        s.click("shortcut:newTab");
+        assert!(s.read(|v| v.recording().is_some() && !v.key_searching));
+
+        s.keys(keys);
+        assert!(s.read(|v| v.recording().is_none() && !v.key_searching));
+        assert_eq!(
+            s.primary_shortcut("newTab"),
+            Shortcut::parse_glyphs(expected)
+        );
+        s.replace_field("shortcuts-search", "new window");
+        assert!(s.read(|v| v.shortcut_query == "new window"));
+    }
+}
+
+#[gpui::test]
+fn closing_the_shortcut_filter_ends_search_by_keys(cx: &mut TestAppContext) {
+    let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+    s.click("shortcuts-key-search");
+    s.click("popup:shortcutFilter");
+    assert!(s.read(|v| v.key_searching));
+
+    s.click("popup-item:shortcutFilter:0");
+    assert!(!s.has("popup-menu:shortcutFilter"));
+    assert!(s.read(|v| !v.key_searching));
+    s.replace_field("shortcuts-search", "new tab");
+    assert!(s.read(|v| v.shortcut_query == "new tab"));
 }
 
 #[gpui::test]
@@ -2494,6 +2632,42 @@ fn onboarding_imports_watch_only_their_own_run_and_keep_completed_results(cx: &m
 
 fn opened_kind<V: 'static>(w: &mut Win<'_, V>) -> gpui::WindowKind {
     VisualTestContext::from_window(w.handle.into(), w.cx).window_kind()
+}
+
+#[test]
+fn little_ardia_only_needs_a_wayland_parent_for_tiling_or_a_child_popup() {
+    use crate::window::{client_frame::run_on_desktop, little_ardia_kind_on};
+    use gpui::WindowKind::{Floating, Normal};
+    use state::shortcuts::Platform::Linux;
+
+    for (desktop, expected) in [
+        ("GNOME", Normal),
+        ("ubuntu:GNOME", Normal),
+        ("KDE", Normal),
+        ("Hyprland", Floating),
+        ("sway:wlroots", Floating),
+        ("Regolith:GNOME", Floating),
+        ("", Normal),
+    ] {
+        run_on_desktop(desktop);
+        assert_eq!(
+            little_ardia_kind_on(Linux, true, false),
+            expected,
+            "{desktop}"
+        );
+        assert_eq!(
+            little_ardia_kind_on(Linux, false, false),
+            Normal,
+            "{desktop}"
+        );
+        for wayland in [false, true] {
+            assert_eq!(
+                little_ardia_kind_on(Linux, wayland, true),
+                Floating,
+                "{desktop}"
+            );
+        }
+    }
 }
 
 #[gpui::test]

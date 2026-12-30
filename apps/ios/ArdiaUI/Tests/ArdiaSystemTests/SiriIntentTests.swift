@@ -167,6 +167,53 @@ struct IntentActionTests {
     #expect(model.isIncognito)
   }
 
+  @Test func aNewTabThatFailsToSaveKeepsThePagesMode() async throws {
+    let (integration, model) = try integration()
+    model.selectTab(id: "priv")
+    model.openSearch(SearchSession(anchor: nil, incognito: false))
+    let page = try #require(URL(string: "https://docs.example/"))
+    await model.core.close()
+    _ = try integration.createTab(url: page, isPrivate: false)
+    #expect(model.selectedTab?.id == "priv")
+    #expect(model.isIncognito)
+  }
+
+  @Test func aFailedNewTabDoesNotReturnAnExistingTabWithTheSameAddress() async throws {
+    let (integration, model) = try integration(selected: "pub")
+    let page = try #require(URL(string: publicTab.url))
+    await model.core.close()
+    let opened = try integration.createTab(url: page, isPrivate: false)
+    #expect(opened == nil)
+  }
+
+  @Test func failedShortcutSelectionsLeaveTheCurrentPageAlone() async throws {
+    let other = CoreTab(id: "other", url: "https://other.example/", title: "Other", isPrivate: false, lastActiveMs: 1)
+    let (integration, model) = try integration(selected: "pub", extra: [other])
+    let tab = try #require(integration.openTabEntity(id: other.id))
+    let page = try #require(URL(string: "https://docs.example/"))
+    integration.installBookmarks { _ in [BookmarkWalkNode(id: "keep", title: "Docs", url: page.absoluteString)] }
+    var loads = 0
+    model.selectedTabLoader = { _ in loads += 1; return true }
+    await model.core.close()
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    #expect(throws: IntentFailure.pageNotLoaded) { try integration.load(page, inTab: tab) }
+    #expect(!model.isIncognito)
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    await #expect(throws: IntentFailure.pageNotLoaded) { try await integration.open(bookmarkID: "keep", inTab: tab) }
+    #expect(!model.isIncognito)
+    #expect(model.selectedTab?.id == "pub")
+    #expect(loads == 0)
+  }
+
+  @Test func anIncognitoTabThatFailsToOpenLeavesTheStartPageInIncognito() async throws {
+    let (integration, model) = try integration()
+    let page = try #require(URL(string: "https://docs.example/"))
+    await model.core.close()
+    _ = try integration.createTab(url: page, isPrivate: true)
+    #expect(model.shell.surface == .start)
+    #expect(model.isIncognito)
+  }
+
   @Test func bookmarksOpenFromTheCatalogNotFromTheirEntity() async throws {
     let (integration, model) = try integration()
     integration.installBookmarks { _ in

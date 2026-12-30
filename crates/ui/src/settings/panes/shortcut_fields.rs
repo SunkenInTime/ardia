@@ -1,4 +1,5 @@
 use super::*;
+use crate::primitives::controls::KeyCap;
 
 pub(super) fn shortcut_label(id: &str, title: &SharedString) -> SharedString {
     if menu_path_id(id) != id {
@@ -151,7 +152,8 @@ pub(super) fn shortcut_key_fields(
                 } else {
                     SharedString::from(entry.shown.clone())
                 };
-                crate::primitives::controls::KeyCap::new(text, &p)
+                KeyCap::new(text, &p)
+                    .with_clear_space()
                     .empty(empty)
                     .editing(recording)
                     .hovered(hovered)
@@ -180,7 +182,7 @@ pub(super) fn shortcut_key_fields(
                 .flex_col()
                 .items_stretch()
                 .group(hover_key.clone())
-                .child(crate::primitives::controls::KeyCap::new(title, &p))
+                .child(KeyCap::new(title, &p).with_clear_space())
                 .child(
                     clear_button(
                         view,

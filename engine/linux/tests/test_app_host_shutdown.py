@@ -176,8 +176,11 @@ bool (*g_ardia_hidden_from_extensions)(const BrowserWindowInterface*) = nullptr;
 bool (*g_ardia_allows_hidden_navigate)(const BrowserWindowInterface*) = nullptr;
 namespace content { class WebContents; }
 int (*g_ardia_linux_tab_shown)(content::WebContents*) = nullptr;
-bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*, bool) = nullptr;
-bool PresentsEveryPage(BrowserWindowInterface*, bool) { return true; }
+void (*g_ardia_linux_drag_ended)(BrowserWindowInterface*) = nullptr;
+bool host_hooks = false;
+namespace ardia::desktop {
+void UninstallDesktopHostHooks() { host_hooks = false; }
+}
 
 struct Stoppable { void Stop() {} void StopAll() {} void Clear() {} };
 template <class T> struct WeakFactory {
@@ -257,11 +260,12 @@ int main() {
     LaunchedWithRemoteDebugging();
     LinuxAppHost host;
     assert(live_keep_alives == 2);
-    g_ardia_linux_present_companion = &PresentsEveryPage;
+    host_hooks = true;
+    g_ardia_linux_drag_ended = [](BrowserWindowInterface*) {};
     ardia::SetCliVisibleHoldObserver(&ardia::WatchHolds);
     host.StopLibrary();
     assert(app_stops == 1 && host.library_stopped_ && host.quit_committed_);
-    assert(!g_ardia_linux_present_companion);
+    assert(!host_hooks && !g_ardia_linux_drag_ended);
     assert(!ardia::cli_hold_observer);
     assert(extension_install_prompt_uninstalls == 1);
     assert(extension_side_panel_uninstalls == 1);
@@ -275,13 +279,14 @@ int main() {
   {
     LaunchedWithRemoteDebugging();
     LinuxAppHost host;
-    g_ardia_linux_present_companion = &PresentsEveryPage;
+    host_hooks = true;
+    g_ardia_linux_drag_ended = [](BrowserWindowInterface*) {};
     ardia::SetCliVisibleHoldObserver(&ardia::WatchHolds);
     host.FailStart("library missing");
     assert(extension_install_prompt_uninstalls == 2);
     assert(extension_side_panel_uninstalls == 2);
     assert(extension_request_uninstalls == 2);
-    assert(!g_ardia_linux_present_companion);
+    assert(!host_hooks && !g_ardia_linux_drag_ended);
     assert(!ardia::cli_hold_observer);
     assert(!host.keep_alive_ && !remote_debugging_keep_alive && live_keep_alives == 0);
   }

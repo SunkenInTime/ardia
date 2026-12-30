@@ -2,10 +2,54 @@ pub(crate) mod search_engines;
 
 use serde_json::Value;
 use state::downloads::engine_profile_of_folder;
+use state::{ProfileId, WindowId};
 
 use crate::coordinator::AppCoordinator;
 
 impl AppCoordinator {
+    pub(crate) fn close_extension_views(&self, profile: &ProfileId, extension_id: &str) {
+        let state = self.store.snapshot();
+        let folder = crate::reconcile::canonical_profile_folder(&state, profile);
+        self.close_matching_extension_views(|owner, id| {
+            id == extension_id
+                && crate::reconcile::canonical_profile_folder(&state, owner) == folder
+        });
+    }
+
+    pub(crate) fn close_profile_extension_views(&self, profile: &ProfileId) {
+        if !self.on_main_thread() {
+            let profile = profile.clone();
+            self.post(move |app| app.close_profile_extension_views(&profile));
+            return;
+        }
+        self.close_matching_extension_views(|owner, _| owner == profile);
+    }
+
+    fn close_matching_extension_views(&self, matches: impl Fn(&ProfileId, &str) -> bool) {
+        let open = self
+            .bridge
+            .lock()
+            .popups
+            .iter()
+            .filter(|(_, popup)| matches(&popup.profile, &popup.extension_id))
+            .map(|(window, _)| window.clone())
+            .collect::<Vec<_>>();
+        for window in open {
+            self.close_popup(&window);
+        }
+        let panels: Vec<WindowId> = self
+            .bridge
+            .lock()
+            .side_panels
+            .iter()
+            .filter(|(_, panel)| matches(&panel.profile, &panel.extension_id))
+            .map(|(window, _)| window.clone())
+            .collect();
+        for window in panels {
+            self.shut_side_panel(&window);
+        }
+    }
+
     pub(crate) fn extensions_changed(&self, profile_filter: Option<&str>) {
         self.refresh_toolbar_extensions(profile_filter);
         self.refresh_extension_settings(profile_filter);

@@ -154,6 +154,10 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.active_window(), headless => None)
     }
 
+    pub(crate) fn trim_memory(&self) {
+        dispatch!(self, connection => connection.trim_memory(), headless => ())
+    }
+
     pub(crate) fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
         dispatch!(self, connection => connection.window_stack(), headless => None)
     }
@@ -186,6 +190,10 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.write_to_clipboard(item), headless => false)
     }
 
+    pub(crate) fn write_concealed_to_clipboard(&self, text: String, copied: Box<dyn FnOnce(bool)>) {
+        dispatch!(self, connection => connection.write_concealed_to_clipboard(text, copied), headless => copied(false))
+    }
+
     pub(crate) fn read_from_primary(&self) -> Option<ClipboardItem> {
         dispatch!(self, connection => connection.read_from_primary(), headless => None)
     }
@@ -195,21 +203,11 @@ impl DisplayConnection {
     }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
-    pub(crate) fn window_identifier(
-        &self,
-    ) -> futures::future::BoxFuture<'static, Option<ashpd::WindowIdentifier>> {
-        dispatch!(
-            self,
-            connection => Box::pin(connection.window_identifier()),
-            headless => Box::pin(std::future::ready(None))
-        )
-    }
-
-    #[cfg(any(feature = "wayland", feature = "x11"))]
     pub(crate) fn open_picker(
         &self,
-    ) -> Result<Option<super::open_pickers::OpenPicker>, super::open_pickers::PickerIsOpen> {
-        dispatch!(self, connection => connection.open_picker(), headless => Ok(None))
+        parent: Option<AnyWindowHandle>,
+    ) -> Result<super::open_pickers::Picker, super::open_pickers::PickerIsOpen> {
+        dispatch!(self, connection => connection.open_picker(parent), headless => Ok((Box::pin(std::future::ready(None)), None)))
     }
 
     #[cfg(feature = "screen-capture")]

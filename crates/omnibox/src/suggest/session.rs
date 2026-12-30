@@ -354,7 +354,7 @@ pub(super) fn scores<'a>(
     let Some(cache) = cache.filter(|_| q.len() <= MAX_QUERY_BYTES) else {
         return Box::new(hits);
     };
-    let scores = match cache.lookup(q, parsed.tokens.len() == 1) {
+    let scores = match cache.lookup(q, parsed.word_count == 1) {
         Some((true, prev)) => {
             return Box::new((0..prev.len()).filter_map(move |i| prev.get(i).copied()));
         }

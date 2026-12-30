@@ -54,20 +54,21 @@ function endAlone(pid) {
   }
 }
 
-export async function endCiStatusWatchers(scratch, patience = 10_000) {
+export async function endCiStatusWatchers(scratch, patience = 10_000, { now = Date.now, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
   const folder = checkedScratchFolder(scratch);
   if (onWindows) return;
   const groups = new Set();
-  for (const deadline = Date.now() + patience; ; ) {
+  let signalled = false;
+  for (const deadline = now() + patience; ; signalled = true) {
     const rows = processes();
     const ownGroup = rows.find(({ pid }) => pid === process.pid).pgid;
     const watchers = watchersIn(folder, rows, runningBefore.get(folder));
     for (const { pid, pgid } of watchers) if (pid === pgid && pgid !== ownGroup) groups.add(pgid);
     const left = rows.filter((row) => (watchers.includes(row) || groups.has(row.pgid)) && !row.args.endsWith("<defunct>"));
     if (left.length === 0) return;
-    if (Date.now() > deadline) throw new Error(`ci-status watchers still run in ${folder}:\n${left.map(({ pid, args }) => `${pid} ${args}`).join("\n")}`);
+    if (signalled && now() > deadline) throw new Error(`ci-status watchers still run in ${folder}:\n${left.map(({ pid, args }) => `${pid} ${args}`).join("\n")}`);
     for (const pgid of new Set(left.map((row) => row.pgid).filter((pgid) => groups.has(pgid)))) killGroup(pgid);
     for (const { pid, pgid } of left) if (!groups.has(pgid)) endAlone(pid);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await wait(20);
   }
 }

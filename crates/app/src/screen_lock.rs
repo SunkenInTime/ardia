@@ -7,9 +7,9 @@ use ui::omnibox::key_loss::{BarKeyLoss, open_bars};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 
-pub fn install(coordinator: &Arc<AppCoordinator>) {
+pub fn install(cx: &App, coordinator: &Arc<AppCoordinator>) {
     let weak = Arc::downgrade(coordinator);
-    crate::platform::observe_screen_lock(move || {
+    crate::platform::observe_screen_lock(cx, move || {
         if let Some(coordinator) = weak.upgrade() {
             coordinator.effect(ShellEffect::ScreenLocked);
         }

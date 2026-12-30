@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use engine::macos::menu::{Menu, MenuContext, MenuItem, dia_menu_bar};
+use engine::macos::menu::{Menu, MenuContext, MenuItem, app_menu_bar};
 
 use super::MenuLayout;
 use crate::settings::shortcut_rows::listed_per_variant;
@@ -42,7 +42,7 @@ pub(super) fn build_menu_paths() -> MenuLayout {
         }
         path.pop();
     }
-    let bar = dia_menu_bar(&MenuContext {
+    let bar = app_menu_bar(&MenuContext {
         app_name: "Ardia".to_owned(),
         ..MenuContext::default()
     });
@@ -69,7 +69,7 @@ pub(super) fn build_menu_paths() -> MenuLayout {
                     *at += 1;
                 }
                 MenuItem::Submenu(menu) => standards(&menu.items, positions, at),
-                MenuItem::Separator => {}
+                MenuItem::Held(_) | MenuItem::Separator => {}
             }
         }
     }

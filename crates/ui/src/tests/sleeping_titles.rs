@@ -24,7 +24,7 @@ fn inspect_region(
     let _ = take_painted_labels();
     let bars = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene().flatten_groups();
         let left = f32::from(region.origin.x);

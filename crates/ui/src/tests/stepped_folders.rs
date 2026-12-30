@@ -42,7 +42,7 @@ fn drawn<T>(
     cx.run_until_parked();
     cx.in_window(window, |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         read(window.rendered_scene(), window.scale_factor())
     })
 }
