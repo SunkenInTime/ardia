@@ -117,7 +117,6 @@ impl AppCoordinator {
                 telemetry::counts::count("quit_asks_not_installed");
                 log::error!("a quit from the system won't ask first: {problem}");
             }
-            self.start_blocker_before_windows();
             self.boot_session();
         }
         self.pump();

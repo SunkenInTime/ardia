@@ -454,6 +454,7 @@ pub fn hosted_coordinator(
         let coordinator = coordinator.clone();
         let config = config.clone();
         Box::new(move || {
+            coordinator.start_blocker_before_windows();
             let store = coordinator.store().clone();
             crate::telemetry::start(
                 &config.data_dir,
@@ -544,6 +545,7 @@ fn run_standalone(
     crate::auto_clean_up::start(&coordinator);
     telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.take_launch(&config.switches, config.open_urls.clone());
+    coordinator.start_blocker_before_windows();
     coordinator.start_plugins(&config.data_dir, config.scratch, plugins);
     coordinator.start_user_scripts(&config.data_dir);
     ipc::start_ipc(&config, &coordinator);

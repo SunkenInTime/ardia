@@ -2129,11 +2129,48 @@ mod tests {
     }
 
     #[test]
+    fn early_blocker_only_resolves_a_regular_launch_with_a_running_engine_and_extension() {
+        for started in [false, true] {
+            for private in [false, true] {
+                for bundled in [false, true] {
+                    let engine = if started {
+                        engine::MockBrowserEngine::started()
+                    } else {
+                        engine::MockBrowserEngine::new()
+                    };
+                    let store = Arc::new(crate::test_fixtures::fresh_store(
+                        state::ids::IdGen::with_launch("blocker-launch"),
+                    ));
+                    let profile = store.snapshot().new_window_profile();
+                    let config = crate::CoordinatorConfig {
+                        launch_window: private.then_some(crate::launch_open::LaunchWindow::Private),
+                        ..Default::default()
+                    };
+                    let app = AppCoordinator::new(store, Arc::new(engine), config);
+                    app.set_content_blocker_extension(bundled.then(|| "blocker-fixture".into()));
+                    app.start_blocker_before_windows();
+                    assert_eq!(
+                        app.engine_profile(&profile).is_some(),
+                        started && !private && bundled,
+                        "started={started}, private={private}, bundled={bundled}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_first_windows_blocker_is_asked_for_before_that_window_opens() {
         use engine::mock::MockCall;
         use engine::{BrowserEngine, MockBrowserEngine};
 
-        for launch in ["window left open", "last window closed", "no window yet"] {
+        for launch in [
+            "window left open",
+            "last window closed",
+            "missing profile",
+            "deleted profile",
+            "no window yet",
+        ] {
             let engine = Arc::new(MockBrowserEngine::started());
             let store = Arc::new(crate::test_fixtures::fresh_store(
                 state::ids::IdGen::with_launch("early-blocker"),
@@ -2152,15 +2189,38 @@ mod tests {
                     .unwrap()
                     .window
                     .unwrap();
-                if launch == "last window closed" {
+                if launch != "window left open" {
                     app.dispatch_quietly(state::Action::CloseWindow { window });
                     assert!(crate::last_window::closed_window_waits(&app.shown_state()));
                 }
+            }
+            if matches!(launch, "missing profile" | "deleted profile") {
+                let work = app
+                    .dispatch_action(state::Action::CreateProfile {
+                        name: "Work".into(),
+                        color: None,
+                        icon: None,
+                    })
+                    .unwrap()
+                    .profile
+                    .unwrap();
+                app.store()
+                    .edit(|state| {
+                        let mut next = state.clone();
+                        next.last_profile_id = Some(work.clone());
+                        let closed = Arc::make_mut(&mut next.closed).windows.last_mut()?;
+                        closed.window.profile_id =
+                            (launch == "deleted profile").then(|| ProfileId::from("gone"));
+                        Some((next, ()))
+                    })
+                    .unwrap();
+                assert_eq!(app.shown_state().new_window_profile(), work);
             }
             app.start_blocker_before_windows();
             assert!(!app.is_started());
             assert!(app.bridge.lock().gpui_requested.is_empty());
             let default = engine.default_profile().unwrap();
+            assert_eq!(engine.component_loads_asked(default), 1, "{launch}");
             assert!(
                 engine.calls().iter().any(|call| matches!(
                     call,

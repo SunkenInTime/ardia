@@ -1927,30 +1927,6 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn start_blocker_before_windows(&self) {
-        if !self.engine().is_some_and(|engine| engine.is_started()) {
-            return;
-        }
-        let state = self.shown_state();
-        let open = primary_browser_window(&state)
-            .and_then(|window| state.window(window.as_str()))
-            .map(|window| &window.profile_id);
-        let closed = state
-            .closed
-            .windows
-            .last()
-            .filter(|closed| closed.last_window)
-            .and_then(|closed| closed.window.profile_id.as_ref())
-            .filter(|profile| state.profiles.contains_key(*profile));
-        let profile = open
-            .or(closed)
-            .cloned()
-            .unwrap_or_else(|| state.new_window_profile());
-        if !profile.is_incognito() {
-            self.resolve_profile(&profile);
-        }
-    }
-
     pub(crate) fn resolve_profile(&self, profile: &ProfileId) -> Option<EngineProfileId> {
         let state = self.store().snapshot();
         if !profile.is_incognito() {

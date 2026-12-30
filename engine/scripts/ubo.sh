@@ -1417,15 +1417,15 @@ ext = sys.argv[1]
 
 
 def modules(entry):
-    found, pending = [], [entry]
+    found, pending = set(), [entry]
     while pending:
         rel = pending.pop()
         if rel in found:
             continue
-        found.append(rel)
+        found.add(rel)
         with open(os.path.join(ext, rel), encoding="utf-8") as handle:
             source = handle.read()
-        for name in re.findall(r"""^\s*(?:import|export)\b[^;'"]*?['"](\.{1,2}/[^'"]+)['"]""", source, re.M):
+        for name in re.findall(r"""^\s*(?:import|export)\b(?!\s*\()[^;'"]*?['"](\.{1,2}/[^'"]+)['"]""", source, re.M):
             pending.append(posixpath.normpath(posixpath.join(posixpath.dirname(rel), name)))
     return found
 
