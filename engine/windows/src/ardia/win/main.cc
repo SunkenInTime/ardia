@@ -354,14 +354,14 @@ void DecideTestGate(base::CommandLine* command_line) {
 
 bool ChromiumOpensWebApp(const base::CommandLine& command_line) {
   return !IsBackgroundLaunch() &&
-         (command_line.HasSwitch(switches::kAppId) ||
-          command_line.HasSwitch(switches::kUninstallAppId));
+         (!command_line.GetSwitchValueASCII(switches::kAppId).empty() ||
+          !command_line.GetSwitchValueASCII(switches::kUninstallAppId).empty());
 }
 
 void AddLaunchSwitches(base::CommandLine* command_line) {
   if (ChromiumOpensWebApp(*command_line)) {
     command_line->RemoveSwitch(switches::kNoStartupWindow);
-  } else {
+  } else if (!command_line->HasSwitch(switches::kNoStartupWindow)) {
     command_line->AppendSwitch(switches::kNoStartupWindow);
   }
   command_line->AppendSwitch(switches::kNoFirstRun);
