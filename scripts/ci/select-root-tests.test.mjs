@@ -4,7 +4,6 @@ import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sta
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
@@ -557,11 +556,6 @@ function hangingRun(t, name, source, run = ["--run"]) {
   return { cwd, ...spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), ...run], { cwd, env, encoding: "utf8", timeout: STUCK }) };
 }
 
-async function stops(pid) {
-  for (const end = Date.now() + STUCK; isAlive(pid) && Date.now() < end;) await sleep(20);
-  return !isAlive(pid);
-}
-
 test("a hung test is named in a run of listed files too (#19050)", (t) => {
   const { status, stderr } = hangingRun(t, "stuck", `import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("stuck", () => { spawnSync("sh", ["-c", ${JSON.stringify(untilExec("sleep 604"))}]); });`, ["--files", "stuck.test.mjs"]);
   assert.equal(status, 1);
@@ -579,7 +573,8 @@ test("a test file that hangs is stopped and named", async (t) => {
   assert.match(stderr, /Still running: "hangs" \(1 finished\)/);
   assert.match(stderr, /\n  \d+ \S+ \S*node .*hangs\.test\.mjs\n    \d+ \S+ \S*node .*hangs\.test\.mjs\n/);
   assert.match(stderr, /Failed files: hangs\.test\.mjs/);
-  assert.ok(await stops(Number(readFileSync(join(cwd, "pid"), "utf8"))), "the hung test itself is stopped too");
+  const pid = Number(readFileSync(join(cwd, "pid"), "utf8"));
+  await t.waitFor(() => assert.equal(isAlive(pid), false, "the hung test itself is stopped too"), { timeout: STUCK });
 });
 
 test("a test file that hangs while it loads says so and shows the command it waits for", (t) => {
@@ -608,7 +603,7 @@ test("a file whose test ends but leaves a process holding its output fails, and 
   t.after(() => isAlive(left) && process.kill(left, "SIGKILL"));
   assert.equal(status, 1, stderr);
   assert.match(stderr, /leaves\.test\.mjs didn't finish within 0\.1 s, so it was stopped/);
-  assert.ok(await stops(left), "a process whose launcher has exited is stopped too");
+  await t.waitFor(() => assert.equal(isAlive(left), false, "a process whose launcher has exited is stopped too"), { timeout: STUCK });
 });
 
 test("a root test failure with an open issue names that issue", () => {
