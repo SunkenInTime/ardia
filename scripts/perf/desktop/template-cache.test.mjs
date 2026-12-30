@@ -124,7 +124,7 @@ test("xbench's templates carry their own check (a restored page) and extra key p
   const cache = join(dir, "cache");
   const made = join(dir, "made");
   mkdirSync(join(made, "home"), { recursive: true });
-  const xkey = templateKey({ identity: { ...identity, ubo: "none" }, bundleSha: "none", pagePort: 9462, recipe: "xbench-dia", harness: 1, launchTab: "on", window: "40,80", screen: 1117, env: "none" });
+  const xkey = templateKey({ identity: { ...identity, ubo: "none" }, bundleSha: "none", pagePort: 9462, recipe: "xbench-rival", harness: 1, launchTab: "on", window: "40,80", screen: 1117, env: "none" });
   assert.deepEqual(keyProblems(xkey), []);
   assert.notEqual(keyId(xkey), keyId({ ...xkey, window: "0,0" }));
   const validate = (record) => (record?.pages?.length ? [] : ["it restores no page"]);

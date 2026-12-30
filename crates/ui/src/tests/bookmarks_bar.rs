@@ -1046,7 +1046,7 @@ fn a_sidebar_field_split_hangs_the_dialog_under_the_field_for_every_pane(cx: &mu
             .set("addressBarAction", "bookmark"),
         "address field in the sidebar",
     );
-    let field = browser.drawn(cx, "arc-address");
+    let field = browser.drawn(cx, "side-address");
     for (tab, dialog) in &placed {
         let below = dialog.top() - field.bottom();
         assert!(
@@ -1077,11 +1077,11 @@ fn star_opens_the_dialog_under_the_field(
     cx: &mut TestAppContext,
     case: &str,
 ) -> gpui::Bounds<gpui::Pixels> {
-    point_at(browser, cx, "arc-address-actions");
+    point_at(browser, cx, "side-address-actions");
     browser.click(cx, "field-bookmark");
     browser.redraw(cx);
     let field = browser
-        .bounds(cx, "arc-address")
+        .bounds(cx, "side-address")
         .unwrap_or_else(|| panic!("{case}: the field"));
     let dialog = browser
         .bounds(cx, "bookmark-dialog")

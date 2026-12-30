@@ -118,7 +118,7 @@ fn tab_swipes_count_by_surface_and_a_swipe_past_the_last_tab_counts_an_end(
 
     use_address_bar(&browser, cx, "sidebar");
     let _ = taken(&sharing);
-    swipe(&browser, cx, "arc-address", -40.0);
+    swipe(&browser, cx, "side-address", -40.0);
     assert_eq!(browser.active(), order[1], "the field swipe steps forward");
     let field = taken(&sharing);
     assert_eq!(field("tab_swipes_in_sidebar_field"), 1);

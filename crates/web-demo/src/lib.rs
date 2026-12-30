@@ -42,7 +42,7 @@ pub fn start() {
         host.store().on_commit(move |state| {
             let Some(canvas) = canvas() else { return };
             let center = match state.effective_layout(id.as_str()) {
-                EffectiveLayout::ArcSidebar => theme::layout::lights::ARC_CENTER,
+                EffectiveLayout::FieldSidebar => theme::layout::lights::FIELD_CENTER,
                 EffectiveLayout::TopStrip => theme::layout::lights::TOP_STRIP_CENTER,
                 EffectiveLayout::Sidebar => theme::layout::lights::center(
                     state.page_frame_inset_in(id.as_str(), false),

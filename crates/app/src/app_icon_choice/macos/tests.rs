@@ -76,6 +76,17 @@ fn dock_pixels_are_cached_as_premultiplied_rgba() {
 }
 
 #[test]
+fn the_dock_image_has_two_pixels_per_point_so_appkit_never_scales_it_up() {
+    let pixels = super::dock_pixels(super::artwork("plum").unwrap()).unwrap();
+    let side = super::CGImage::width(Some(&pixels));
+    assert_eq!(side, super::DOCK_ICON_PIXELS as usize);
+    let size = super::icon_image(&pixels, super::DOCK_ICON_POINTS).size();
+    assert_eq!((size.width, size.height), (256.0, 256.0));
+    let finder = super::image_of("plum").unwrap().size();
+    assert_eq!((finder.width, finder.height), (512.0, 512.0));
+}
+
+#[test]
 fn the_decoder_keeps_a_real_icns_and_rejects_a_bare_header() {
     let real = generic_application_icon();
     assert!(bundle::icns_decodes(&real));

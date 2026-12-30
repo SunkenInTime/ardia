@@ -18,6 +18,7 @@ pub use cookies::*;
 pub use drm_storage::{
     DrmStorageKind, classify_drm_storage, foreign_webkit_drm_entries, plan_origin_storage_carry,
 };
+pub use google_login::{follows_google_session, hold_back};
 pub use ledger::*;
 pub use merge::{
     CarryCause, Merged, SiteReach, SourceWins, merge_into, merge_site_cookies, merge_site_storage,

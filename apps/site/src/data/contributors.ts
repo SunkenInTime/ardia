@@ -10,7 +10,7 @@ export interface Contributor {
 const PAGE_SIZE = 100;
 const MAX_PAGES = 5;
 const MIN_SHOWN = 3;
-const AVATAR_PX = 112;
+export const CONTRIBUTOR_AVATAR_PX = 32;
 const FETCH_ATTEMPTS = 3;
 
 interface GithubContributor {
@@ -25,7 +25,7 @@ const isPerson = (c: GithubContributor) => c.type === "User" && typeof c.login =
 
 function sizedAvatar(url: string) {
   const sized = new URL(url);
-  sized.searchParams.set("s", String(AVATAR_PX));
+  sized.searchParams.set("s", String(CONTRIBUTOR_AVATAR_PX * 2));
   return sized.href;
 }
 
@@ -83,4 +83,3 @@ async function fetchContributors(): Promise<Contributor[]> {
 const fetched = await fetchContributors();
 
 export const CONTRIBUTORS: readonly Contributor[] = fetched.length >= MIN_SHOWN ? fetched : [];
-export const CONTRIBUTOR_AVATAR_PX = AVATAR_PX / 2;

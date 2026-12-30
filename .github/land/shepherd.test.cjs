@@ -1340,7 +1340,7 @@ const unqueued = (number, overrides = {}) => ({ ...node({ number, labels: ["vouc
 const readNumbers = (github) => github.queries.flatMap(({ query }) => [...query.matchAll(/p(\d+): pullRequest\(/g)].map(([, number]) => Number(number))).sort((a, b) => a - b);
 
 async function shepherdOnce(nodes, last, { now = NOW, ...options } = {}) {
-  const github = fakeGithub({ pages: [nodes], state: last || null, ...options });
+  const github = fakeGithub({ pages: [nodes], state: last || null, runs: { 77: { event: "push" } }, ...options });
   const board = await shepherd.run({ github, context, core, now, appToken: "" });
   return { board, github, read: readNumbers(github) };
 }

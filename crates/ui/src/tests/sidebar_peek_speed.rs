@@ -56,7 +56,7 @@ fn wait_for_hide(browser: &Browser, cx: &mut TestAppContext) -> Duration {
     waited
 }
 
-fn hidden_arc_sidebar(cx: &mut TestAppContext) -> Browser {
+fn hidden_field_sidebar(cx: &mut TestAppContext) -> Browser {
     let browser = Browser::open(cx);
     browser.patch(cx, SettingsPatch::new().set("addressBar", "sidebar"));
     browser.keys(cx, "cmd-s");
@@ -64,26 +64,26 @@ fn hidden_arc_sidebar(cx: &mut TestAppContext) -> Browser {
     browser.redraw(cx);
     assert_eq!(
         browser.state().effective_layout(browser.window.as_str()),
-        EffectiveLayout::ArcSidebar
+        EffectiveLayout::FieldSidebar
     );
     browser
 }
 
 #[gpui::test]
-fn arc_peek_keeps_native_chrome_with_the_toggle_on_every_frame(cx: &mut TestAppContext) {
+fn field_sidebar_peek_keeps_native_chrome_with_the_toggle_on_every_frame(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let _platform = super::support::DrawnPlatform::on(cx, state::platform::Platform::Mac);
     for side in ["left", "right"] {
-        check_arc_peek(cx, side);
+        check_field_sidebar_peek(cx, side);
     }
 }
 
-fn check_arc_peek(cx: &mut TestAppContext, side: &str) {
+fn check_field_sidebar_peek(cx: &mut TestAppContext, side: &str) {
     use super::support::{InWindow, MacGlass, near};
     use crate::window::caption_buttons::{LIGHT, LIGHT_PITCH};
     use theme::layout::lights;
 
-    let browser = hidden_arc_sidebar(cx);
+    let browser = hidden_field_sidebar(cx);
     browser.visual(cx).composite_mac_glass(true);
     crate::look::note_liquid_glass_available(true);
     browser.patch(
@@ -114,7 +114,7 @@ fn check_arc_peek(cx: &mut TestAppContext, side: &str) {
                 "missing native panel at {x}"
             );
             let (origin, alpha) = scene.traffic_lights.expect("lights belong to this scene");
-            let center = x + lights::ARC_CENTER[0];
+            let center = x + lights::FIELD_CENTER[0];
             let width = f32::from(window.viewport_size().width);
             if center <= -lights::REACH || center >= width + lights::REACH {
                 assert!(f32::from(origin.x) < -lights::REACH);
@@ -125,7 +125,7 @@ fn check_arc_peek(cx: &mut TestAppContext, side: &str) {
             if x + crate::sidebar::header::TOOLS_TOGGLE_X >= width {
                 return;
             }
-            let toggle = window.debug_bounds("arc-sidebar-toggle").expect("toggle");
+            let toggle = window.debug_bounds("side-toggle").expect("toggle");
             let green_end = f32::from(origin.x) + 2. * LIGHT_PITCH + LIGHT;
             let gap = f32::from(toggle.left()) - green_end;
             assert!(gap > 0., "green overlaps the toggle at {x}");
@@ -140,7 +140,7 @@ fn check_arc_peek(cx: &mut TestAppContext, side: &str) {
 #[gpui::test]
 fn the_floating_sidebar_hides_at_the_speed_and_curve_it_reveals(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
-    let browser = hidden_arc_sidebar(cx);
+    let browser = hidden_field_sidebar(cx);
     hover_edge(&browser, cx, true);
     assert_eq!(peek(&browser, cx).1, 1.0, "the edge reveals the sidebar");
     let reveal = samples(&browser, cx);
@@ -167,7 +167,7 @@ fn the_floating_sidebar_hides_at_the_speed_and_curve_it_reveals(cx: &mut TestApp
 #[gpui::test]
 fn reentering_the_edge_mid_hide_turns_the_sidebar_back_from_where_it_is(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
-    let browser = hidden_arc_sidebar(cx);
+    let browser = hidden_field_sidebar(cx);
     hover_edge(&browser, cx, true);
     samples(&browser, cx);
     hover_edge(&browser, cx, false);

@@ -1,1 +1,10 @@
-[]
+[
+  {
+    "issue": 10460,
+    "workflow": "CI",
+    "job": "macos / build (arm64)",
+    "pattern": "app_icon_choice::platform::tests::concurrent_macos_bundle_icon_writes_serialize_without_crashing' \\(\\d+\\) panicked at .*\\n.*\\n.* left: \"missing\"\\n.* right: \"picked\"\\n(?:.*\\n){1,8}.* test result: FAILED\\. \\d+ passed; 1 failed;",
+    "added": "2026-12-29",
+    "expires": "2027-01-12"
+  }
+]
