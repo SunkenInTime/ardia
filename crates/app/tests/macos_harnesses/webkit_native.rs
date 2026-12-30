@@ -4573,13 +4573,13 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         };
         page::set_zoom(&tab, 1.5);
         run.check(
-            "two tabs on one site can show different zooms before the default changes",
-            site_loaded && rendering(&site_tab, 1.0) && rendering(&tab, 1.5),
+            "a site's new zoom reaches its other tab before the default changes",
+            site_loaded && rendering(&site_tab, 1.5) && rendering(&tab, 1.5),
         );
         page::set_default_zoom(1.25);
         run.check(
-            "a page on a site with a saved zoom follows and reports the new default",
-            rendering(&site_tab, 1.25) && reported_default(&site_seen),
+            "a page on a site with a saved zoom neither adopts nor reports the new default",
+            rendering(&site_tab, 1.5) && !reported_default(&site_seen),
         );
         run.check(
             "a page without a host follows and reports the new default",
@@ -4597,7 +4597,12 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 && rendering(&fresh_tab, 1.5),
         );
         page::close(&fresh_tab);
+        page::set_zoom(&tab, 1.25);
         page::set_default_zoom(1.0);
+        run.check(
+            "both pages on a site back at the default zoom follow the next default",
+            rendering(&site_tab, 1.0) && rendering(&tab, 1.0),
+        );
         page::set_zoom(&tab, 1.0);
         page::close(&site_tab);
         page::close(&blank_tab);
