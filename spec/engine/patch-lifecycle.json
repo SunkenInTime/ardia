@@ -222,6 +222,7 @@
     "chromium-widget-presentation-callback.patch": {"class": "permanent-core", "area": "automation", "why": "Screenshots wait for a presented frame"},
     "chromium-win-app-in-browser-process.patch": {"class": "permanent-core", "area": "layer", "why": "Links Ardia's Windows layer; its app start half goes in phase 4"},
     "chromium-win-app-message-pump.patch": {"class": "retire-phase-4", "group": "in-process-app", "why": "Offers window messages on Chromium's UI pump to the in-process app", "gate": "The shell runs its own message loop"},
+    "chromium-win-app-shortcuts-start-ardia.patch": {"class": "permanent-core", "area": "branding", "why": "Shortcuts of installed web apps start Ardia.exe"},
     "chromium-win-app-user-model-id.patch": {"class": "permanent-core", "area": "branding", "why": "One AppUserModelID for windows, toasts and shortcuts"},
     "chromium-win-autoplay-policy.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "Autoplay blocking on Windows"},
     "chromium-win-cancelled-sign-out.patch": {"class": "retire-phase-4", "group": "browser-view", "why": "WM_ENDSESSION handling of Chromium's top-level window", "gate": "The shell's own windows handle WM_ENDSESSION"},
