@@ -252,7 +252,9 @@ fn an_undone_pull_lists_the_keys_it_put_back() {
     state.put_record("pin:t:2", record(2));
     state.drop_record("pin:t:1");
     assert_eq!(state.records_with("pin:").len(), 1);
+    let during = state.inputs(String::new());
     before.put_back(&mut state);
+    assert_ne!(state.inputs(String::new()), during);
     let found = state.records_with("pin:");
     assert_eq!(found, [(&"pin:t:1".to_owned(), &record(1))]);
 }

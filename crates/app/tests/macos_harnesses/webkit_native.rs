@@ -308,6 +308,7 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
     const HELPERS_STORE_NOTHING: &str = "helpers-store-nothing";
     const EVERY_HELPER_DIES: &str = "every-helper-dies";
     const HELPERS_WAIT: &str = "helpers-wait";
+    const A_HELPER_WAITS: &str = "a-helper-waits";
 
     fn die_on_the_first_list() -> ! {
         let mut out = std::io::stdout();
@@ -347,10 +348,13 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             let _ = claim_every_list();
             std::process::exit(0);
         }
-        if base.join(HELPERS_WAIT).exists() {
-            let _ = std::fs::write(base.join("helper-started"), "");
-        }
-        while base.join(HELPERS_WAIT).exists() {
+        let wait = base.join(HELPERS_WAIT);
+        while let Ok(text) = std::fs::read_to_string(&wait) {
+            if let Ok(more @ 1..) = text.parse::<u32>() {
+                let _ = std::fs::write(&wait, (more - 1).to_string());
+                break;
+            }
+            let _ = std::fs::write(base.join(A_HELPER_WAITS), "");
             std::thread::sleep(Duration::from_millis(20));
         }
         if base.join(EVERY_HELPER_DIES).exists() {
@@ -433,6 +437,78 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             let rules = content_rules::state();
             rules["loading"].is_null() && rules["key"] != after["key"]
         });
+    }
+
+    fn a_note_in_somebodys_filters_compiles_no_list(run: &mut Run, _base: &str) {
+        let use_filters = |digest: &str, patterns: &[&str]| {
+            let network: Vec<Value> = patterns.iter().map(|pattern| block(pattern)).collect();
+            let filters = serde_json::json!({ "digest": digest, "network": network });
+            if let Ok(filters) = serde_json::from_value(filters) {
+                content_rules::use_user_filters(filters);
+            }
+        };
+        let before = content_rules::state();
+        use_filters("nativenote-1", &["good-eight"]);
+        let compiled = wait(20, || {
+            let rules = content_rules::state();
+            rules["loading"].is_null() && rules["key"] != before["key"]
+        });
+        let first = content_rules::state();
+        let unchanged = |now: &Value| {
+            now["loading"].is_null()
+                && ["key", "lists", "helperLists", "error"]
+                    .iter()
+                    .all(|field| now[field] == first[field])
+        };
+        use_filters("nativenote-2", &["good-eight"]);
+        let compiled_again = wait(2, || !unchanged(&content_rules::state()));
+        run.check(
+            "a note in somebody's own filters compiles no list",
+            compiled && !compiled_again,
+        );
+        let waiting = tell_helpers(HELPERS_WAIT, "1");
+        let searching = waiting.with_file_name(A_HELPER_WAITS);
+        let _ = std::fs::remove_file(&searching);
+        use_filters("nativenote-3", &["good-eight", "(refused"]);
+        let started = wait(10, || searching.exists());
+        use_filters("nativenote-4", &["good-eight", "(refused"]);
+        let _ = std::fs::remove_file(&waiting);
+        let rejected = waiting.with_file_name("user-filters-rejected.json");
+        let told = wait(20, || {
+            content_rules::state()["loading"].is_null()
+                && std::fs::read_to_string(&rejected).is_ok_and(|text| {
+                    text.contains("nativenote-4")
+                        && text.contains("(refused")
+                        && !text.contains("good-")
+                })
+        });
+        let after = content_rules::state();
+        run.check(
+            "a note typed during the search for a refused filter still leaves only that filter out",
+            started && told && after["key"] == first["key"] && after["lists"] == first["lists"],
+        );
+        use_filters("nativenote-5", &["good-eight", "(refused"]);
+        run.check(
+            "a later note tries the refused filter once more and leaves it out again",
+            wait(20, || {
+                let now = content_rules::state();
+                now["loading"].is_null()
+                    && now["key"] == first["key"]
+                    && now["error"].is_string()
+                    && std::fs::read_to_string(&rejected)
+                        .is_ok_and(|text| text.contains("nativenote-5"))
+            }),
+        );
+        use_filters("nativenote-6", &["good-eight"]);
+        run.check(
+            "without the refused filter the rules in use stay and its message goes",
+            wait(5, || {
+                let now = content_rules::state();
+                now["key"] == first["key"] && now["error"].is_null()
+            }),
+        );
+        content_rules::use_user_filters(Default::default());
+        let _ = wait(10, || content_rules::state()["loading"].is_null());
     }
 
     fn helpers_that_keep_dying_leave_the_next_start_free_to_compile(run: &mut Run, _base: &str) {
@@ -3991,6 +4067,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         a_dead_helper_costs_no_filter(base),
         of_two_edits_in_a_row_the_later_one_counts(base),
         a_list_that_does_not_load_costs_no_filter(base),
+        a_note_in_somebodys_filters_compiles_no_list(base),
         helpers_that_keep_dying_leave_the_next_start_free_to_compile(base),
         quitting_while_the_helper_works_counts_as_no_crash(base),
         a_page_left_on_screen_leaves_its_reopened_tab_alone(base),
@@ -4204,7 +4281,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             );
         page::load(&typed_closed_tab, &format!("{base}/typed-closed"));
         page::close(&typed_closed_tab);
-        let started = wait(20, || pause.with_file_name("helper-started").exists());
+        let started = wait(20, || pause.with_file_name(A_HELPER_WAITS).exists());
         let compiling = content_rules::state();
         let _ = std::fs::remove_file(pause);
         run.check(

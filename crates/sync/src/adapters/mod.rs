@@ -42,6 +42,7 @@ pub fn record_id<'a>(prefix: &str, key: &'a str) -> &'a str {
 #[derive(Default)]
 pub struct AdapterMemory {
     slots: HashMap<String, Box<dyn Any + Send>>,
+    changes: u64,
 }
 
 impl AdapterMemory {
@@ -56,8 +57,30 @@ impl AdapterMemory {
         entry.downcast_mut::<T>().expect("the slot holds this type")
     }
 
+    pub fn read<T: Any + Send + Default>(&mut self, name: &str) -> &T {
+        self.slot(name)
+    }
+
+    pub fn update<T: Any + Send + Default + Clone + PartialEq, R>(
+        &mut self,
+        name: &str,
+        edit: impl FnOnce(&mut T) -> R,
+    ) -> R {
+        let slot = self.slot::<T>(name);
+        let before = slot.clone();
+        let out = edit(slot);
+        let changed = *slot != before;
+        self.changes += u64::from(changed);
+        out
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
     pub fn clear(&mut self) {
         self.slots.clear();
+        self.changes += 1;
     }
 }
 
@@ -324,6 +347,10 @@ impl<A: Adapter> Adapter for InTodaysNames<A> {
         self.0.extracts_only_from()
     }
 
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        self.0.settles_from(cx)
+    }
+
     fn adopt_remote_on_join(&self) -> bool {
         self.0.adopt_remote_on_join()
     }
@@ -385,6 +412,10 @@ impl Adapter for UntilJoined {
         self.adapter.extracts_only_from()
     }
 
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        self.adapter.settles_from(cx)
+    }
+
     fn adopt_remote_on_join(&self) -> bool {
         self.adapter.adopt_remote_on_join()
     }
@@ -436,6 +467,10 @@ impl Adapter for FromSession {
 
     fn extracts_only_from(&self) -> Option<u64> {
         self.0.extracts_only_from()
+    }
+
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        self.0.settles_from(cx)
     }
 
     fn adopt_remote_on_join(&self) -> bool {
@@ -509,6 +544,10 @@ impl Adapter for Refreshing {
 
     fn extracts_only_from(&self) -> Option<u64> {
         self.adapter.extracts_only_from()
+    }
+
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        self.adapter.settles_from(cx)
     }
 
     fn adopt_remote_on_join(&self) -> bool {

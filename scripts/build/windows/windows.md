@@ -386,6 +386,9 @@ The bullets below that name the React Native app describe what it did, for an up
   `chromium-win-relaunch-to-app.patch` gives that to `//ardia/win`, which sends the topic `relaunch` with the web and
   file addresses on it. The app treats them as links from another app (`onOpenURLs`: a Little Ardia window or a tab,
   as Settings says) and a launch with none as `reopen` (the last window comes forward).
+- The GPUI host passes a nonempty `--app-id` or `--uninstall-app-id` to Chromium whether Ardia is starting or
+  already running. This lets Start menu shortcuts open installed apps and Windows Settings uninstall them.
+  A hidden test instance keeps startup windows suppressed.
 - A first launch opens the addresses it was started with, which is how a link from another app arrives when Ardia is
   the default browser and isn't running: the engine starts with `--no-startup-window`, so Chromium opens none itself.
   `ArdiaWindowsHost.launchArguments` reads the process's own command line (Chromium's `--single-argument` form, which

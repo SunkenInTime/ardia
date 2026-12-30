@@ -1,5 +1,6 @@
 use super::*;
 use crate::BrowserState;
+use crate::actions::Action;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Saved {
@@ -277,7 +278,7 @@ fn rejected_pages_and_pins_do_not_displace_a_newer_empty_copy() {
 
 #[test]
 fn the_pages_counted_for_recovery_survive_window_and_profile_repairs() {
-    for case in 0..1024 {
+    for case in 0..4096 {
         let url = ["", "chrome://newtab/", "about:blank", "https://kept.test/"][case % 4];
         let mut doc = whole(&[url]);
         if case & 4 != 0 {
@@ -309,13 +310,24 @@ fn the_pages_counted_for_recovery_survive_window_and_profile_repairs() {
             }]);
         }
         doc["groups"].as_array_mut().unwrap().push(group);
+        let closed_window = case & 1024 != 0;
+        let marked = case & 2048 != 0;
+        if closed_window {
+            doc["closedWindows"] = json!([{
+                "id": "cw1", "closedAt": 2, "lastWindow": marked, "window": {"profileId": "default"},
+                "tabs": [{"url": page("waiting"), "title": "", "profileId": "default"}]
+            }]);
+        }
         let (data, _) = session_from_doc(doc.as_object().unwrap().clone(), LoadOptions::default());
         let counted = data.holds_pages();
+        let waiting = data.window_to_reopen().is_some();
         let state = BrowserState::from_session(data, NOW);
+        let reopens = closed_window && marked && state.main_window_for(None).is_none();
+        assert_eq!(waiting, reopens, "case {case}: {doc}");
         let recovered = state.tabs.values().any(|tab| {
             state.in_pinned_container(tab.id.as_str()) || !crate::tabs::is_new_tab_url(&tab.url)
         });
-        assert_eq!(counted, recovered, "case {case}: {doc}");
+        assert_eq!(counted, recovered || reopens, "case {case}: {doc}");
     }
 }
 
@@ -403,6 +415,233 @@ fn recovering_older_pages_keeps_newer_control_denials_independently() {
     assert_eq!(data.settings_meta.chosen_at[apple], 2.0);
     assert_eq!(data.settings_meta.choice_revision(apple), 4);
     assert_eq!(data.settings_meta.chosen_at["pageFrame"], 1.0);
+}
+
+fn after(state: BrowserState, actions: Vec<Action>) -> BrowserState {
+    static LAUNCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let launch = LAUNCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ids = crate::ids::IdGen::with_launch(format!("last{launch}"));
+    actions.into_iter().fold(state, |state, action| {
+        state.reduce(action, NOW, &ids).unwrap().0
+    })
+}
+
+fn close(window: &WindowId) -> Action {
+    Action::CloseWindow {
+        window: window.clone(),
+    }
+}
+
+fn open_a_window_with(name: &str) -> Action {
+    Action::OpenWindow {
+        kind: crate::windows::WindowKind::Main,
+        profile: None,
+        url: Some(page(name)),
+        frame: None,
+    }
+}
+
+fn with_its_last_window_closed(doc: &Value) -> BrowserState {
+    let (data, _) = session_from_doc(doc.as_object().unwrap().clone(), LoadOptions::default());
+    let first = WindowId::new("w1");
+    let state = after(
+        BrowserState::from_session(data, NOW),
+        vec![open_a_window_with("earlier")],
+    );
+    let earlier = state.windows.keys().find(|id| **id != first).cloned();
+    let close_tab = Action::CloseTabs {
+        tabs: vec![TabId::new("t2")],
+        last_closes_window: false,
+    };
+    let steps = vec![close(&earlier.unwrap()), close_tab, close(&first)];
+    let state = after(state, steps);
+    let marks: Vec<bool> = state.closed.windows.iter().map(|w| w.last_window).collect();
+    assert_eq!(marks, [false, true]);
+    assert!(state.windows.is_empty() && state.closed.tabs.len() == 1);
+    state
+}
+
+fn two_tabs() -> Value {
+    whole(&[&page("kept"), &page("closed-before")])
+}
+
+fn copy_in_form(state: &BrowserState, tables: bool) -> Value {
+    let mut state = state.clone();
+    std::sync::Arc::make_mut(&mut state.persisted).row_tables = tables;
+    let copy: Value = serde_json::from_str(&state.session_json()).unwrap();
+    assert_eq!(copy["tabs"].is_object(), tables);
+    copy
+}
+
+#[track_caller]
+fn started_from(copies: &[&Value], opened: &str, options: LoadOptions) -> BrowserState {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = DataDir::new(folder.path());
+    for (at, copy) in copies.iter().enumerate() {
+        let name = format!("{DAILY_BACKUP}{}.json", at + 1);
+        put_backup(&dir, &name, NOW - (copies.len() - at) as i64, copy);
+    }
+    let loaded = load(&dir, options, NOW, |data| BrowserState::hydrate(data, NOW));
+    let source = loaded.report.source;
+    assert!(
+        matches!(&source, SessionSource::Backup { name, .. } if name == opened),
+        "{source:?} opened, not {opened}; {} lost, newest copy: {}",
+        loaded.report.dropped_rows,
+        copies[copies.len() - 1]
+    );
+    assert!(loaded.value.closed.tabs.is_empty());
+    loaded.value
+}
+
+fn open_pages(state: &BrowserState) -> Vec<&str> {
+    let mut pages: Vec<&str> = state.tabs.values().map(|tab| tab.url.as_str()).collect();
+    pages.sort_unstable();
+    pages
+}
+
+#[test]
+fn a_copy_made_after_the_last_window_closed_brings_only_that_window_back() {
+    let older = whole(&[&page("older")]);
+    let closed = with_its_last_window_closed(&two_tabs());
+    for tables in [false, true] {
+        let copy = copy_in_form(&closed, tables);
+        let options = LoadOptions::default();
+        let started = started_from(&[&older, &copy], "session-backup-2.json", options);
+        assert_eq!(started.closed.windows.len(), 1, "tables {tables}");
+        let started = after(started, vec![Action::OpenLastWindowOrNew]);
+        assert_eq!(open_pages(&started), [page("kept")], "tables {tables}");
+        assert!(started.closed.windows.is_empty(), "tables {tables}");
+    }
+}
+
+#[test]
+fn the_window_closed_last_stays_out_once_another_one_is_open() {
+    let closed = with_its_last_window_closed(&two_tabs());
+    let copied = after(closed, vec![open_a_window_with("another")]);
+    assert!(copied.closed.windows.last().unwrap().last_window);
+    for tables in [false, true] {
+        let copy = copy_in_form(&copied, tables);
+        let options = LoadOptions::default();
+        let started = started_from(&[&copy], "session-backup-1.json", options);
+        assert!(started.closed.windows.is_empty(), "tables {tables}");
+        assert_eq!(open_pages(&started), [page("another")], "tables {tables}");
+    }
+}
+
+#[test]
+fn the_window_closed_last_brings_its_pinned_folder_back_with_it() {
+    let mut doc = whole(&[&page("kept"), &page("closed-before"), &page("filed")]);
+    doc["groups"] = json!([{
+        "id": "g1", "name": "Keep", "windowId": "w1", "profileId": "default",
+        "tabIds": ["t3"], "pinned": true
+    }]);
+    let older = whole(&[&page("older")]);
+    let copy = copy_in_form(&with_its_last_window_closed(&doc), false);
+    let options = LoadOptions::default();
+    let started = started_from(&[&older, &copy], "session-backup-2.json", options);
+    let started = after(started, vec![Action::OpenLastWindowOrNew]);
+    assert_eq!(open_pages(&started), [page("filed"), page("kept")]);
+    for tab in started.tabs.values() {
+        let filed = started.in_pinned_container(tab.id.as_str());
+        assert_eq!(filed, tab.url == page("filed"), "{}", tab.url);
+    }
+    let names: Vec<&str> = started.groups.values().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Keep"]);
+}
+
+#[test]
+fn a_last_window_with_only_a_new_tab_counts_as_empty() {
+    let mut copy = copy_in_form(&with_its_last_window_closed(&two_tabs()), false);
+    copy["closedWindows"][1]["tabs"][0]["url"] = json!("chrome://newtab/");
+    let older = whole(&[&page("older")]);
+    let options = LoadOptions::default();
+    let started = started_from(&[&older, &copy], "session-backup-1.json", options);
+    assert_eq!(open_pages(&started), [page("older")]);
+}
+
+#[test]
+fn a_damaged_closed_window_never_costs_the_copy_its_place() {
+    let older = whole(&[&page("older")]);
+    let waiting = copy_in_form(&with_its_last_window_closed(&two_tabs()), false);
+    let mut pins = whole(&[]);
+    pins["windows"] = json!([]);
+    pins["windowOrder"] = json!([]);
+    pins["parkedPins"]["default"] = json!({
+        "tabs": [{"id": "p1", "url": page("pinned"), "title": "", "profileId": "default"}],
+        "groups": []
+    });
+    let open = whole(&[&page("open")]);
+    for (mut newer, reopened) in [(waiting, 1), (pins, 0), (open, 0)] {
+        for damaged in [false, true] {
+            if damaged {
+                let row = json!({"id": "cw9", "lastWindow": true, "tabs": [5]});
+                newer["closedWindows"].as_array_mut().unwrap().push(row);
+            }
+            let options = LoadOptions::default();
+            let started = started_from(&[&older, &newer], "session-backup-2.json", options);
+            assert_eq!(started.closed.windows.len(), reopened, "{newer}");
+        }
+    }
+}
+
+#[test]
+fn the_window_closed_last_comes_back_even_if_its_profile_is_gone() {
+    let older = whole(&[&page("older")]);
+    let waiting = copy_in_form(&with_its_last_window_closed(&two_tabs()), false);
+    for (window, tab) in [("gone", "default"), ("default", "gone"), ("gone", "gone")] {
+        let mut copy = waiting.clone();
+        copy["closedWindows"][1]["window"]["profileId"] = json!(window);
+        copy["closedWindows"][1]["tabs"][0]["profileId"] = json!(tab);
+        let options = LoadOptions::default();
+        let started = started_from(&[&older, &copy], "session-backup-2.json", options);
+        let started = after(started, vec![Action::OpenLastWindowOrNew]);
+        assert_eq!(open_pages(&started), [page("kept")], "{window}, {tab}");
+        let mut owners = started.tabs.values().map(|tab| tab.profile_id.as_str());
+        assert!(owners.all(|owner| owner == "default"), "{window}, {tab}");
+    }
+}
+
+#[test]
+fn starting_fresh_lists_the_last_window_like_an_open_one() {
+    let waiting = copy_in_form(&with_its_last_window_closed(&two_tabs()), false);
+    let open = whole(&[&page("kept")]);
+    for copy in [waiting, open] {
+        let fresh = LoadOptions {
+            restore_session: Some(false),
+            ..LoadOptions::default()
+        };
+        let started = started_from(&[&copy], "session-backup-1.json", fresh);
+        assert!(started.windows.is_empty());
+        let closed = &started.closed.windows;
+        assert!(closed.iter().all(|w| !w.last_window));
+        let tabs = closed.iter().flat_map(|w| &w.tabs);
+        let listed: Vec<&str> = tabs.map(|tab| tab.snapshot.url.as_str()).collect();
+        assert_eq!(listed, [page("kept")]);
+        let started = after(started, vec![Action::OpenLastWindowOrNew]);
+        let pages = open_pages(&started);
+        assert!(pages.into_iter().all(crate::tabs::is_new_tab_url));
+    }
+}
+
+#[test]
+fn a_copy_opened_for_its_last_window_keeps_a_newer_denial() {
+    let mut older = whole(&[&page("older")]);
+    let mut waiting = copy_in_form(&with_its_last_window_closed(&two_tabs()), false);
+    for copy in [&mut older, &mut waiting] {
+        copy["settings"]["cliControl"] = json!(true);
+    }
+    let mut newer = whole(&[""]);
+    newer["settings"]["cliControl"] = json!(false);
+    newer["settingsMeta"] = json!({
+        "chosen": ["cliControl"], "chosenAt": {"cliControl": 3}, "choiceRevisions": {"cliControl": 2}
+    });
+    let options = LoadOptions::default();
+    let copies = [&older, &waiting, &newer];
+    let started = started_from(&copies, "session-backup-2.json", options);
+    assert!(!started.settings.cli_control);
+    assert_eq!(started.settings_meta.choice_revision("cliControl"), 2);
+    let started = after(started, vec![Action::OpenLastWindowOrNew]);
+    assert_eq!(open_pages(&started), [page("kept")]);
 }
 
 #[test]

@@ -911,6 +911,7 @@ mod tests {
                 tab_freezing: true,
             },
             remote_debugging_port: None,
+            opened_by: None,
             open_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
             switches: Vec::new(),
             framework: None,

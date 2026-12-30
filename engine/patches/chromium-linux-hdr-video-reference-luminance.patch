@@ -1,0 +1,31 @@
+On Linux, a full screen HDR video no longer crashes the graphics process under KWin on Wayland. Viz passes a video's own
+metadata through only where Chromium knows the compositor tone maps with it, and it allows just KWin, recognised by its
+org_kde_kwin_appmenu_manager global. It then passes the video's colour space, usually limited range YUV, to
+HDRMetadata::GetWaylandReferenceLuminance(). ColorSpace::ToSkColorSpace() returns null for every space that isn't valid
+full range RGB, and the result was dereferenced.
+The conversion to full range RGB is the backport: the ui/gfx/hdr_metadata.cc change in Chromium 9cbe1b1d796e ("[Wayland]
+Pass full screen HDR video metadata through to the compositor", relanded). Only the transfer function is read. The rest
+of that commit is already in the pinned Chromium.
+The null check is Ardia's own and isn't in Chromium. GetAsFullRangeRGB() returns an invalid space unchanged, so one
+whose transfer is still PQ or HLG would still give null. It now gets the default reference white. This case was found by
+reading the source and hasn't been reproduced.
+
+--- a/ui/gfx/hdr_metadata.cc
++++ b/ui/gfx/hdr_metadata.cc
+@@ -236,10 +236,12 @@
+
+   if (color_space.GetTransferID() == ColorSpace::TransferID::PQ ||
+       color_space.GetTransferID() == ColorSpace::TransferID::HLG) {
+-    auto sk_color_space = color_space.ToSkColorSpace();
+-    skcms_TransferFunction transfer_fn;
+-    sk_color_space->transferFn(&transfer_fn);
+-    return transfer_fn.a;
++    auto sk_color_space = color_space.GetAsFullRangeRGB().ToSkColorSpace();
++    if (sk_color_space) {
++      skcms_TransferFunction transfer_fn;
++      sk_color_space->transferFn(&transfer_fn);
++      return transfer_fn.a;
++    }
+   }
+
+   return ColorSpace::kDefaultSDRWhiteLevel;

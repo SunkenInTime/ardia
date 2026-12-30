@@ -1695,6 +1695,20 @@
       "detected": false
     },
     {
+      "id": "windows-second-launch:openedBy",
+      "source": "other-app",
+      "guard": "Windows GPUI app: the Ardia.exe a link starts names its parent process (NoteLinkSender) by file name and file description and hands both to the running Ardia on its command line. Another program can claim any name there, so the name only picks an Air Traffic rule, fills the list of recent apps and reaches approved link.opening hooks as the source they document; the link itself passes admit_incoming_url like every other link. A parent that started after its child is a reused process id and names no app, and neither do Ardia itself and the programs that open links for others (AppThatSent). An empty name is no sender (url_sender).",
+      "checks": [
+        "engine/windows/src/ardia/win/link_sender.cc#NoteLinkSender",
+        "engine/windows/src/ardia/win/link_sender_policy.h#AppThatSent",
+        "engine/windows/tests/link_sender_policy_test.cc#AppThatSent",
+        "crates/engine/src/bridge_event.rs#fn url_sender(",
+        "crates/engine/src/desktop.rs#a_relaunch_names_the_app_its_links_came_from",
+        "crates/app/src/links.rs#pub fn admit_incoming_url("
+      ],
+      "detected": false
+    },
+    {
       "id": "windows-webui-relaunch:openUrls",
       "source": "other-app",
       "guard": "Windows WebUI host (--ardia-shell=webui): a second launch of Ardia hands its command-line arguments to the running browser (WebUIRelaunched); WebUIRelaunchUrls keeps only arguments that parse as valid URLs (a relative file path is fixed up against the caller's folder first) whose scheme is http, https or file, each at most 32 KiB and at most 64 of them (RelaunchUrlAccepted); the registry queues them and delivers them only as ArdiaShell onOpenURLs to the most recently active browser window that is not private, not a utility window, not closing, and whose live shell document called ArdiaShell.listenForOpenURLs for its current renderer generation (DeliverOpenUrls, OpenUrlsListening); engine/windows/tests/webui_window_policy_test.cc runs the hostile corpus through the scheme and size rules",
@@ -3839,6 +3853,18 @@
       "guard": "The macOS app reads the arguments of its own direct children (proc_listpids by parent, rechecked by parent pid and start time) through sysctl KERN_PROCARGS2: argv_of keeps only argv[0..argc] from the NUL-separated buffer and drops the executable path and the environment, so a path or an environment value can never read as a switch; a short, truncated or malformed buffer, a zero or negative argc, or a failed read gives nothing and isn't cached, so the next tick reads that child again. gpu_access::reading_of matches whole switches after argv[0] and takes a GPU helper only with --type=gpu-process and a numeric --gpu-recent-crash-count; the result only shows a notice and counts numbers",
       "checks": [
         "crates/app/src/child_cpu/mod.rs#pub fn argv_of",
+        "crates/app/src/gpu_access.rs#pub fn reading_of"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native:windows-child-process-arguments",
+      "source": "native",
+      "guard": "The Windows app reads the command line of the processes the Toolhelp snapshot lists as its own direct children, through NtQueryInformationProcess(ProcessCommandLineInformation) on a query-only handle: command_line_of refuses more than 128 KiB, a failed read and a length past the end of the buffer. arguments_of splits it with CommandLineToArgvW, so a quoted path that contains a switch stays one argument, and a failed split gives nothing. is_gpu_command and gpu_access::reading_of match whole switches after argv[0], and a GPU helper needs --type=gpu-process and a numeric --gpu-recent-crash-count; the result only shows a notice, counts numbers and picks the process whose end is watched",
+      "checks": [
+        "crates/app/src/child_cpu/windows.rs#fn command_line_of",
+        "crates/app/src/child_cpu/windows.rs#a_path_with_spaces_or_a_switch_in_it_stays_one_argument",
+        "crates/app/src/child_cpu/mod.rs#pub fn is_gpu_command",
         "crates/app/src/gpu_access.rs#pub fn reading_of"
       ],
       "detected": false

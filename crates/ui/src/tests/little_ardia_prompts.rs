@@ -520,6 +520,11 @@ fn little_ardia_runs_pinned_and_unpinned_extensions_on_its_own_tab(cx: &mut Test
         .debug_bounds("toolbar-extensions")
         .expect("overflow menu");
     assert!(field.right() <= menu.left());
+    let host = visual.debug_bounds("small-page-host").expect("the site");
+    assert!(
+        host.right() <= field.right() && field.size.width >= px(100.0),
+        "the smallest window still names its site: {field:?} {host:?}"
+    );
 }
 
 #[gpui::test]

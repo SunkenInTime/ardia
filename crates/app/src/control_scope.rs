@@ -50,7 +50,6 @@ mod tests {
         "ipc/unix/folder.rs bind_privately::STAGED",
         "launch_journey.rs JOURNEY",
         "library_actions.rs DOWNLOAD_FLOWS",
-        "link_sources.rs SENDERS",
         "linux_update_kind.rs RELAUNCH",
         "live/mod.rs HUB",
         "meadow/mod.rs EVENTS",

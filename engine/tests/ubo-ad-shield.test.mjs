@@ -15,7 +15,7 @@ const SCRIPTS = {
   ardiacore: new URL("../scripts/ubo.sh", import.meta.url),
   gpui: new URL("../../crates/app/resources/ubo.sh", import.meta.url),
 };
-const UBO_PATCHES = { ardiacore: "58", gpui: "58" };
+const UBO_PATCHES = { ardiacore: "59", gpui: "59" };
 const BAIT_CLASSES = ["advert-sidebar", "adrectangle"];
 const BAIT_STYLE = "display:block;position:absolute;left:-9999px;top:-9999px;width:300px;height:250px;visibility:visible";
 
@@ -283,6 +283,13 @@ test("both ubo.sh copies patch the pinned uBlock Origin into valid scripts", { t
     }
     try {
       for (const file of ["start.js", "storage.js", "biditrie.js", "hntrie.js", "static-net-filtering.js", "s14e-serializer.js"]) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(`js/${file}`, built.ext))]);
+      const head = readFileSync(new URL("background.html", built.ext), "utf8").split("</head>")[0];
+      const preloads = [...head.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map(([, href]) => href);
+      for (const module of ["js/start.js", "js/storage.js", "js/static-filtering-parser.js", "lib/csstree/css-tree.js"]) {
+        assert.ok(preloads.includes(module), `${name}: preload ${module} before the background script runs`);
+      }
+      assert.ok(!preloads.includes("js/static-dnr-filtering.js"), `${name}: leave the on-demand DNR import lazy`);
+      assert.equal(new Set(preloads).size, preloads.length, `${name}: preload shared dependencies once`);
       const start = readFileSync(new URL("js/start.js", built.ext), "utf8");
       assert.ok(!start.includes("needEmergencyUpdate") && !start.includes("updateDelay: 2000") && !start.includes("fetchDelay"), `${name}: no 2s update at launch`);
       assert.equal(start.split("updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000").length, 3, name);

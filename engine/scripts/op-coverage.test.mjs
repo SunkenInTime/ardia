@@ -1005,6 +1005,26 @@ test("every engine service the app calls is defined in the engine", () => {
   validateNamedServices(named, defined, SERVICES_NOT_WRITTEN_YET);
 });
 
+function desktopRouteServices(header) {
+  const code = stripComments(header);
+  const table = /std::array<Route,\s*(\d+)>\s+kRoutes\s*=\s*\{/;
+  const rows = braceBlock(code, table, "desktop kRoutes");
+  const services = [...rows.matchAll(/\{\s*"[\w.]+"\s*,\s*"(ac_\w+)"\s*,\s*"\w*"\s*\}/g)].map((match) => match[1]);
+  assert.equal(services.length, Number(table.exec(code)[1]), "every desktop route must be readable");
+  return services;
+}
+
+test("Windows builds every service in the desktop route table, including wrapped rows", () => {
+  const wrapped = `std::array<Route, 1> kRoutes = {{
+    {"permissions.removeExternalAppAllowance",
+     "ac_external_apps_remove", "null"},
+  }};`;
+  assert.deepEqual(desktopRouteServices(wrapped), ["ac_external_apps_remove"]);
+  const routes = desktopRouteServices(read("engine/desktop/src/ardia/desktop/generated/ac_desktop_routes.h"));
+  const built = new Set(windowsServices(join(ROOT, SERVICE_LAYER), join(ROOT, WINDOWS_OVERLAY)));
+  assert.deepEqual(routes.filter((name) => !built.has(`service.${name}`)), [], "desktop routes missing from the Windows call table");
+});
+
 test("Windows counts only the services its own build compiles", () => {
   const scratch = mkdtempSync(join(tmpdir(), "ardia-op-coverage-"));
   try {

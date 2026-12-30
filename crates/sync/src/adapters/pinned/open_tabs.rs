@@ -14,6 +14,8 @@ use state::tabs::Tab;
 use state::windows::WindowKind;
 use state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 
+use super::settled::{self, settles_from};
+use super::told_pages::{Pages, forget_pages, with_pages};
 use super::{home_window, keys_in_use, main_windows, new_group_id, new_tab_id, pinned_members};
 use crate::adapters::{CycleContext, PROFILE_OPEN_TABS};
 use crate::profile_scope;
@@ -23,6 +25,7 @@ pub const OPEN_TAB: &str = "otab:t:";
 pub const OPEN_GROUP: &str = "otab:g:";
 pub const OPEN_TABS_ON: &str = "otab:on";
 const MINUTE: i64 = 60_000;
+pub(super) const NOTHING_MISSING: &str = "no open tab is missing";
 const TABS_RETIRE: &str = "tabsRetire";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,29 +206,6 @@ pub fn regular_chain(all: &Groups, tab: &str) -> Vec<Arc<TabGroup>> {
     chain.into_iter().filter(|g| !g.pinned).collect()
 }
 
-#[derive(Default)]
-pub struct Pages {
-    pub seen: HashMap<String, String>,
-    pub from_sync: HashMap<String, HashSet<String>>,
-}
-
-#[derive(Default)]
-struct AllPages(HashMap<String, Pages>);
-
-fn with_pages<T>(cx: &CycleContext, profile: &ProfileId, f: impl FnOnce(&mut Pages) -> T) -> T {
-    let mut memory = cx.memory.lock();
-    let all = memory.slot::<AllPages>("open-tab-pages");
-    f(all.0.entry(profile.as_str().to_owned()).or_default())
-}
-
-fn forget_pages(cx: &CycleContext, profile: &ProfileId) {
-    let mut memory = cx.memory.lock();
-    memory
-        .slot::<AllPages>("open-tab-pages")
-        .0
-        .remove(profile.as_str());
-}
-
 pub fn mode(cx: &CycleContext, profile: &ProfileId) -> Mode {
     let syncs = cx
         .host
@@ -256,7 +236,7 @@ fn scope_of(cx: &CycleContext, profile: &ProfileId) -> Option<String> {
         .map(|l| profile_scope(&l.sync_id))
 }
 
-fn flag(cx: &CycleContext, profile: &ProfileId) -> Option<String> {
+pub(super) fn flag(cx: &CycleContext, profile: &ProfileId) -> Option<String> {
     let sync_id = cx
         .doc
         .lock()
@@ -357,9 +337,10 @@ fn adopt_matching_tabs(
     profile: &ProfileId,
     state: &ScopeState,
     missing: &[(String, OpenTabValue)],
-) {
+) -> bool {
     cx.host
-        .update_state(|s| (adopted_tabs(s, profile, state, missing), ()));
+        .update_state(|s| (adopted_tabs(s, profile, state, missing), ()))
+        .is_some()
 }
 
 fn adopted_tabs(
@@ -445,6 +426,10 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
             if switched_later(state, false, flag.as_deref()) {
                 return;
             }
+            let inputs = settled::read_from(cx, profile, state).map(|from| state.inputs(from));
+            if state.is_settled(NOTHING_MISSING, &inputs) {
+                return;
+            }
             let s = cx.host.state();
             let held = local_open_tabs(&s, profile).held;
             let mut done = Vec::new();
@@ -468,9 +453,10 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
             let closed: HashSet<String> = closes(cx, profile).into_iter().collect();
             let missing = orphans(&s, profile, state, &closed);
             if missing.is_empty() {
+                state.note_settled(NOTHING_MISSING, inputs);
                 return;
             }
-            adopt_matching_tabs(cx, profile, state, &missing);
+            let adopted = adopt_matching_tabs(cx, profile, state, &missing);
             let after = cx.host.state();
             let mut away = closed;
             away.extend(cleaned_up_here(&after, profile));
@@ -479,6 +465,7 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
                 .map(|(k, _)| format!("{OPEN_TAB}{k}"))
                 .collect();
             if keys.is_empty() {
+                state.note_settled(NOTHING_MISSING, inputs.filter(|_| adopted));
                 return;
             }
             telemetry::counts::count("sync_open_tabs_wakes");
@@ -814,6 +801,14 @@ impl OpenTabsAdapter {
 impl Adapter for OpenTabsAdapter {
     fn prefix(&self) -> &str {
         OPEN_TABS
+    }
+
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        let from = match self.mode {
+            Mode::Retire => settled::read_from(&self.cx, &self.profile, cx.state()),
+            _ => settles_from(&self.cx, &self.profile, OPEN_TAB, cx),
+        };
+        from.map(|from| format!("{from} {:?} {:?}", self.mode, self.flag))
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {

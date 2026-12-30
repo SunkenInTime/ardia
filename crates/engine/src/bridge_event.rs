@@ -116,7 +116,7 @@ fn pointer(event: &Value) -> Option<[f64; 2]> {
     Some([x.as_f64()?, y.as_f64()?])
 }
 
-fn url_sender(event: &Value) -> Option<crate::events::UrlSender> {
+pub(crate) fn url_sender(event: &Value) -> Option<crate::events::UrlSender> {
     let text = |field: &str| {
         event
             .get(field)

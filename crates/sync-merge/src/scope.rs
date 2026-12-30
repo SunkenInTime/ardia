@@ -17,12 +17,14 @@ mod extraction;
 mod interrupted;
 mod key_lists;
 mod parts;
+mod settled;
 mod superseded;
 mod turns;
 mod waits;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
+pub use settled::Inputs;
 pub use turns::put_back;
 pub use waits::{holds_back, note_file_health, note_saved_waits, pull_settled, restore_saved};
 
@@ -154,6 +156,7 @@ pub struct ScopeRuntime {
     clock: waits::ClockWatch,
     record_keys: key_lists::KeyLists,
     base_keys: key_lists::KeyLists,
+    settled: settled::Settled,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -304,6 +307,7 @@ impl ScopeState {
     }
 
     fn count_base_write(&mut self, key: &str, keys_changed: bool) {
+        self.runtime.settled.count_write();
         if keys_changed {
             self.runtime.base_keys.forget_of(key);
         }
@@ -869,6 +873,9 @@ pub trait Adapter {
     fn extracts_only_from(&self) -> Option<u64> {
         None
     }
+    fn settles_from(&self, _cx: &ExtractContext) -> Option<String> {
+        None
+    }
     fn adopt_remote_on_join(&self) -> bool {
         false
     }
@@ -1239,6 +1246,14 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
             });
         }
     }
+    let inputs = state.inputs_of(adapter, now);
+    if state.is_settled(&prefix, &inputs) {
+        return Some(Found {
+            changes: Vec::new(),
+            settle: None,
+            source: None,
+        });
+    }
     let first = {
         let mut cx = ExtractContext::new(state, now);
         if let Some((applied, key)) = &state.runtime.single_apply
@@ -1335,6 +1350,9 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
             value: Value::Null,
             json: "null".into(),
         });
+    }
+    if changes.is_empty() && state.inputs_of(adapter, now) == inputs {
+        state.note_settled(&prefix, inputs);
     }
     Some(Found {
         changes,

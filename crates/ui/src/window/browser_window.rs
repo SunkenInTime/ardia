@@ -5299,6 +5299,7 @@ impl Render for BrowserWindowView {
         crate::sidebar::drag::note_frame();
         if !cx.has_active_drag() {
             crate::sidebar::drag::outside_drag_ended(&self.window_id);
+            crate::content::toolbar_extensions::forget_drag(&self.window_id);
         }
         let glows = crate::ntp::GlowPass::begin();
         let root = self.render_root(window, cx);

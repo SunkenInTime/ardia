@@ -9,6 +9,7 @@ mod old_key_tests;
 mod open_copies;
 pub mod open_tabs;
 mod removed_pins;
+mod settled;
 mod shared_key;
 #[cfg(test)]
 mod shared_key_tests;
@@ -121,8 +122,9 @@ pub(super) fn note_folds(
     }
     cx.memory
         .lock()
-        .slot::<NotedFolds>(&folds_slot(profile))
-        .extend(folds);
+        .update(&folds_slot(profile), |noted: &mut NotedFolds| {
+            noted.extend(folds)
+        });
 }
 
 fn kept_folds(state: &ScopeState) -> IndexMap<String, String> {
@@ -150,7 +152,7 @@ pub(super) fn recorded_folds(
         .filter_map(|(k, keeper)| k.strip_prefix(prefix).map(|g| (g.to_owned(), keeper)))
         .collect();
     let mut memory = cx.memory.lock();
-    for (k, keeper) in memory.slot::<NotedFolds>(&folds_slot(profile)).iter() {
+    for (k, keeper) in memory.read::<NotedFolds>(&folds_slot(profile)).iter() {
         let Some(g) = k.strip_prefix(prefix) else {
             continue;
         };
@@ -167,7 +169,10 @@ pub(super) fn recorded_folds(
 }
 
 fn keep_folds(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
-    let noted = std::mem::take(cx.memory.lock().slot::<NotedFolds>(&folds_slot(profile)));
+    let noted = cx
+        .memory
+        .lock()
+        .update(&folds_slot(profile), std::mem::take::<NotedFolds>);
     let mut folds = kept_folds(state);
     for (k, keeper) in noted {
         match keeper {
@@ -437,12 +442,16 @@ fn unpin(s: &mut BrowserState, gone: &IndexSet<String>) {
     s.groups = Arc::new(state::groups::leave_groups(&s.groups, &gone));
 }
 
+fn random_id() -> String {
+    state::ids::fixed_id().unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
+}
+
 pub fn new_tab_id() -> state::TabId {
-    state::TabId::new(format!("tab-{}", uuid::Uuid::new_v4().simple()))
+    state::TabId::new(format!("tab-{}", random_id()))
 }
 
 pub fn new_group_id() -> state::GroupId {
-    state::GroupId::new(format!("g-{}", uuid::Uuid::new_v4().simple()))
+    state::GroupId::new(format!("g-{}", random_id()))
 }
 
 pub struct PinnedAdapter {
@@ -453,6 +462,10 @@ pub struct PinnedAdapter {
 impl Adapter for PinnedAdapter {
     fn prefix(&self) -> &str {
         "pin"
+    }
+
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        settled::settles_from(&self.cx, &self.profile, PIN_TAB, cx)
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {

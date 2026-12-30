@@ -574,7 +574,11 @@ the data dir (`air-traffic.json`, version 2: an ordered `rules` list and a `fall
 - **Versions.** Version 2 added `groupKey`; a version 1 file reads unchanged, its rules naming no group. A build from
   before a version reads a newer file as no rules, since downgrades aren't supported.
 - **Source apps.** The app (bundle id, name) of the last 20 distinct apps that sent a link is kept in
-  `link-sources.json` for the app picker, on this Mac only and never sent.
+  `link-sources.json` for the app picker, on this computer only and never sent. On Windows the id is the program's file
+  name (`slack.exe`) and the name its file description: the `Ardia.exe` a link starts looks up the program that started
+  it (`engine/windows/src/ardia/win/link_sender.cc`) and hands both to the running Ardia. A link opened through
+  Windows itself (Explorer, `rundll32`, Search) names no app. Linux names none yet
+  ([#13148](https://github.com/ardia-browser/ardia/issues/13148)).
 - **Try a Link** (`preview` in `crates/ui/src/settings/automations/landing.rs`) routes the link with the same
   `route_link` the real decision uses, then checks the `link.opening` hooks from hooks.json: it names the rule, hook,
   Everything Else or usual routing that would take the link and where it would open, tab group included. A

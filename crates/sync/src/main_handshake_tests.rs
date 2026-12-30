@@ -1,7 +1,7 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 use std::thread::{self, ThreadId};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use engine::SecretValue;
 use parking_lot::Mutex;
@@ -186,36 +186,31 @@ fn a_sync_setting_without_a_thread_is_saved_by_the_sync_loop_as_it_ends() {
     only.engine.turn_on(&pstr(folder.path())).unwrap();
     only.cycles(1);
     let (entered, inside) = mpsc::channel();
-    let (gave_up, never_quit) = mpsc::channel();
-    let quitting = Arc::downgrade(&only.engine);
+    let (report, stopped) = mpsc::channel();
+    let schedule = only.engine.schedule.clone();
+    let wake = only.engine.wake.clone();
+    let limit = Duration::from_secs(60);
     let entered = Mutex::new(Some(entered));
     only.engine.hooks.lock().cycle_began = Some(Arc::new(move |_| {
         let Some(entered) = entered.lock().take() else {
             return;
         };
+        let mut schedule = schedule.lock();
         entered.send(()).unwrap();
-        let limit = Instant::now() + Duration::from_secs(60);
-        while quitting
-            .upgrade()
-            .is_some_and(|engine| !engine.schedule.lock().stop)
-        {
-            if Instant::now() > limit {
-                let _ = gave_up.send(());
-                return;
-            }
-            thread::sleep(Duration::from_millis(1));
-        }
+        let _ = wake.wait_while_for(&mut schedule, |schedule| !schedule.stop, limit);
+        let _ = report.send(schedule.stop);
     }));
     assert!(only.engine.sync_now());
     only.engine.start_loop();
-    inside.recv_timeout(Duration::from_secs(60)).unwrap();
+    inside.recv_timeout(limit).unwrap();
     assert!(only.engine.doc.try_lock().is_none());
     only.engine.hooks.lock().settings_thread_refused = true;
     only.engine.queue_type_synced("history", false);
-    assert!(only.engine.shutdown_within(Duration::from_secs(60)));
-    assert!(
-        never_quit.try_recv().is_err(),
-        "the setting waited for the cycle, so the quit never began while it ran"
+    assert!(only.engine.shutdown_within(limit));
+    assert_eq!(
+        stopped.try_recv(),
+        Ok(true),
+        "the cycle must observe shutdown while it holds the document lock"
     );
     assert_eq!(history_synced(&only.engine), Some(false));
 }

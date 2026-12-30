@@ -443,21 +443,26 @@ impl Tx<'_> {
         if reused.is_empty() {
             return;
         }
+        let panes = reused
+            .iter()
+            .filter(|id| self.s.split_of(id.as_str()).is_some());
+        let keys: HashSet<_> = panes
+            .filter_map(|id| self.s.tabs.get(id))
+            .map(|t| (&t.profile_id, t.pin_key()))
+            .collect();
+        let origins = self.s.splits.values().flat_map(|s| s.origins.keys());
+        let mirrors: Vec<_> = origins
+            .filter_map(|id| self.s.tabs.get(id))
+            .filter(|t| keys.contains(&(&t.profile_id, t.pin_key())))
+            .filter(|t| !reused.contains(&t.id) && self.s.in_pinned_container(t.id.as_str()))
+            .map(|t| t.id.clone())
+            .collect();
+        self.clear_split_origins_for(&mirrors);
         let left = groups::leave_groups(&self.s.groups, reused);
         if left != *self.s.groups {
             self.set_groups(left);
         }
-        let touched: Vec<Arc<SplitView>> = self
-            .s
-            .splits
-            .values()
-            .filter(|s| s.tab_ids().iter().any(|t| reused.contains(t)))
-            .cloned()
-            .collect();
-        for split in touched {
-            let rest = split.without_panes(reused);
-            self.replace_split(&split.id, (rest.pane_count() >= 2).then_some(rest));
-        }
+        self.detach_from_splits(reused);
     }
 
     fn place_layout_groups(

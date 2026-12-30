@@ -6,7 +6,9 @@ use super::{
 };
 use std::cell::Cell;
 
-use content_rules::{CHECK_PREFIX, compile_guard::MOST_UNFINISHED_ATTEMPTS, packer::NetworkRule};
+use content_rules::{
+    CHECK_PREFIX, compile_guard::MOST_UNFINISHED_ATTEMPTS, packer::NetworkRule, rule_key,
+};
 
 fn reject_user(digest: String, error: String, rules: Vec<String>) {
     let rejected = RejectedUserFilters {
@@ -89,14 +91,6 @@ pub(super) fn isolate_uncompiled(rules: Vec<NetworkRule>, error: String, wanted:
         finish_loading(wanted, None);
         return;
     };
-    let digest = with(|b| b.user.digest.clone());
-    let earlier: Vec<String> = with(|b| {
-        b.rejected_user
-            .as_ref()
-            .filter(|r| r.digest == digest)
-            .and_then(|r| r.rules.clone())
-            .unwrap_or_default()
-    });
     let rules = Rc::new(rules);
     let left_alone = wanted.clone();
     let give_up = Box::new(move |failure: Failure| {
@@ -108,6 +102,11 @@ pub(super) fn isolate_uncompiled(rules: Vec<NetworkRule>, error: String, wanted:
     let searched = wanted.clone();
     let finish: Finish = Rc::new(move |search: &Bisect, checks: usize| {
         app_compile_ended(&searched);
+        let in_use = with(|b| rule_key::user_rules(&b.user, b.rejected_user.as_ref()));
+        if in_use != *finish_rules {
+            finish_loading(searched.clone(), None);
+            return;
+        }
         let found: Vec<String> = search
             .rejected()
             .into_iter()
@@ -123,13 +122,16 @@ pub(super) fn isolate_uncompiled(rules: Vec<NetworkRule>, error: String, wanted:
             dropped.len(),
             finish_rules.len()
         );
-        if with(|b| b.user.digest != digest) {
-            finish_loading(searched.clone(), None);
-            return;
-        }
-        let mut all = earlier.clone();
+        let (digest, mut all) = with(|b| {
+            let earlier = b
+                .rejected_user
+                .as_ref()
+                .filter(|r| r.digest == b.user.digest)
+                .and_then(|r| r.rules.clone());
+            (b.user.digest.clone(), earlier.unwrap_or_default())
+        });
         all.extend(dropped);
-        reject_user(digest.clone(), error.clone(), all);
+        reject_user(digest, error.clone(), all);
         with(|b| {
             b.last_error = Some(
                 user_filters::rejection_message(&b.user, b.rejected_user.as_ref())
