@@ -165,6 +165,41 @@ struct HydrationHoldTests {
     #expect(model.selectedTab?.id == "restored")
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func `Tabs comes back after a relaunch only when there are tabs`(slowCore: Bool, hasTabs: Bool) {
+    let core = OpeningCore(tabs: hasTabs ? [restoredTab] : [])
+    if !slowCore { core.finishOpening() }
+    let model = model(core)
+    model.restore(ShellRestoration(surface: .deck, sheet: nil, onboardingStep: nil))
+    #expect(model.shell.surface == (hasTabs && !slowCore ? .deck : .start))
+    model.handle(.resync)
+    if slowCore {
+      model.stopAwaitingHydration()
+      #expect(!model.startOpensSearch)
+    }
+    core.finishOpening()
+    model.handle(.resync)
+    #expect(model.shell.surface == (hasTabs ? .deck : .start))
+    #expect(model.startOpensSearch == !hasTabs)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func `Tabs opened with no tabs stays when the core reports there are still none`(afterStartup: Bool, restoredDeck: Bool) throws {
+    let core = OpeningCore()
+    if afterStartup { core.finishOpening() }
+    let model = model(core)
+    if restoredDeck { model.restore(ShellRestoration(surface: .deck, sheet: nil, onboardingStep: nil)) }
+    if afterStartup { model.handle(.resync) }
+    model.send(.openDeck)
+    let opened = try core.base.apply(.open(url: restoredTab.url, isPrivate: false, fromAnotherApp: false), nowMs: 1)
+    _ = try core.base.apply(.close(id: try #require(opened.selectedId)), nowMs: 2)
+    core.finishOpening()
+    model.handle(.resync)
+    #expect(model.tabs.revision == core.tabsRevision)
+    #expect(model.tabs.tabs.isEmpty)
+    #expect(model.shell.surface == .deck)
+  }
+
   @Test func `an empty core releases the hold on resync and shows the start page`() {
     let core = OpeningCore()
     let model = model(core)
@@ -173,6 +208,18 @@ struct HydrationHoldTests {
     model.handle(.resync)
     #expect(!model.awaitingHydration)
     #expect(model.shell.surface == .start)
+  }
+
+  @Test func `opening and leaving Tabs before the core loads supersedes a saved deck`() {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let model = model(core)
+    model.restore(ShellRestoration(surface: .deck, sheet: nil, onboardingStep: nil))
+    model.send(.openDeck)
+    model.send(.closeDeck(selectedHasPage: false))
+    core.finishOpening()
+    model.handle(.resync)
+    #expect(model.shell.surface == .browsing)
+    #expect(model.selectedTab == restoredTab)
   }
 
   @Test func `the hydration wait running out shows the start page`() {

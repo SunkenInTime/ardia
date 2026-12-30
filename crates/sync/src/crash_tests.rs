@@ -192,6 +192,36 @@ impl KeyStore for LockableKeys {
 }
 
 #[test]
+fn deleting_sync_data_recovers_from_a_transient_keyring_failure() {
+    for says_nothing in [true, false] {
+        let (folder, dir) = (tmp(), tmp());
+        let locked = Arc::new(AtomicBool::new(false));
+        let keys = Box::new(LockableKeys {
+            keys: FileKeyStore::new(dir.path()),
+            locked: locked.clone(),
+            says_nothing,
+            prompts: Arc::default(),
+        });
+        let engine = engine_on(
+            dir.path(),
+            fresh_store("transient"),
+            Arc::new(RealFs),
+            keys,
+            "A",
+        );
+        engine.turn_on(&pstr(folder.path())).unwrap();
+        cycles(&engine, 2);
+        let key = key_path(dir.path(), &engine);
+        locked.store(true, Ordering::Release);
+        engine.hooks.lock().retired =
+            Some(Arc::new(move || locked.store(false, Ordering::Release)));
+        engine.stop_checked(true).unwrap();
+        assert!(!key.exists());
+        assert!(!super::vault::has_sync_data(folder.path()).unwrap());
+    }
+}
+
+#[test]
 fn removing_sync_waits_for_a_locked_keyring() {
     for delete_data in [false, true] {
         let (folder, dir) = (tmp(), tmp());

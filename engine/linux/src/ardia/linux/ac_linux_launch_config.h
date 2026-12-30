@@ -16,6 +16,7 @@ class CommandLine;
 namespace ardiacore {
 
 inline constexpr char kPrivateClipboardSwitch[] = "ardia-private-clipboard";
+inline constexpr char kWaylandFellBackSwitch[] = "ardia-wayland-fell-back";
 
 struct LinuxPackageInfo {
   LinuxPackageInfo();
@@ -46,6 +47,7 @@ struct LinuxDesktopEnvironment {
 
 void CaptureLinuxLaunchArgs();
 void InitializeLinuxLaunchConfig();
+void CarryLinuxLaunchAcrossRestart(base::CommandLine* command_line);
 void StartLinuxAppInItsOwnProfile();
 
 void MergeLinuxFeatures(base::CommandLine* command_line,

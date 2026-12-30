@@ -126,10 +126,6 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
-    pub const fn copies_recovery_words(self) -> bool {
-        matches!(self.0, Platform::Mac | Platform::Windows)
-    }
-
     pub const fn offers_the_safe_choice_as_cancel(self) -> bool {
         matches!(self.0, Platform::Linux)
     }
@@ -352,7 +348,6 @@ mod tests {
         assert!(mac.capabilities.updater_explains_not_set_up());
         assert!(!mac.capabilities.password_app_pairs_by_command());
         assert!(mac.capabilities.sync_uses_icloud_drive());
-        assert!(mac.capabilities.copies_recovery_words());
         assert!(!mac.capabilities.offers_the_safe_choice_as_cancel());
         assert!(mac.capabilities.file_names_ignore_case());
         assert!(mac.capabilities.answers_file_panels());
@@ -411,7 +406,6 @@ mod tests {
         assert!(!windows.capabilities.updater_explains_not_set_up());
         assert!(!windows.capabilities.password_app_pairs_by_command());
         assert!(!windows.capabilities.sync_uses_icloud_drive());
-        assert!(windows.capabilities.copies_recovery_words());
         assert!(!windows.capabilities.offers_the_safe_choice_as_cancel());
         assert!(windows.capabilities.file_names_ignore_case());
         assert!(!windows.capabilities.answers_file_panels());
@@ -471,7 +465,6 @@ mod tests {
         assert!(!linux.capabilities.updater_explains_not_set_up());
         assert!(linux.capabilities.password_app_pairs_by_command());
         assert!(!linux.capabilities.sync_uses_icloud_drive());
-        assert!(!linux.capabilities.copies_recovery_words());
         assert!(linux.capabilities.offers_the_safe_choice_as_cancel());
         assert!(!linux.capabilities.file_names_ignore_case());
         assert!(!linux.capabilities.answers_file_panels());

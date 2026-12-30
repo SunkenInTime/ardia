@@ -20,6 +20,35 @@ class ExtensionHelperTests(unittest.TestCase):
 
 
 class ExtensionRouteTests(unittest.TestCase):
+    def test_action_bursts_keep_each_extension_and_a_fixed_deadline(self):
+        layer = REPO / 'engine/chromium/src/chrome/browser/ardia'
+        source = (layer / 'ac_extension_actions.cc').read_text()
+        update = method(source, 'void OnExtensionActionUpdated(')
+        self.assertNotIn('Changed(', update)
+        self.assertIn('OnShuttingDown()', method(source, 'void Release()'))
+        callbacks = [update, method(source, 'void EmitActions('), method(source, 'void OnShuttingDown(')]
+        with tempfile.TemporaryDirectory(prefix='ardia-actions-') as directory:
+            root = pathlib.Path(directory)
+            (root / 'actions.h').write_text('\n'.join(callbacks).replace(' override', ''))
+            compile_and_run(self, 'actions', [FIXTURES / 'extension_action_updates.cc'], extra_includes=[root])
+
+    def test_all_desktops_reuse_only_unchanged_action_bitmaps(self):
+        for adapter in [LINUX / 'ac_linux_extension_service.cc',
+                        REPO / 'engine/core/src/ardia/core/ardiacore_tab_extensions.mm',
+                        REPO / 'engine/windows/src/ardia/win/webui/webui_extensions.cc']:
+            with self.subTest(adapter=adapter):
+                self.assertIn('ardia::ExtensionActionIcon(context, action, tab_id)', adapter.read_text())
+        layer = REPO / 'engine/chromium/src/chrome/browser/ardia'
+        source = (layer / 'ac_extension_actions.cc').read_text()
+        icon = method(source, 'std::string ExtensionActionIcon(')
+        self.assertLess(icon.index('GetExplicitlySetIcon'), icon.index('GetDeclarativeIcon'))
+        self.assertIn('GetRepresentation(2.0f)', icon)
+        self.assertIn('StateFor<ActionIcons>', icon)
+        with tempfile.TemporaryDirectory(prefix='ardia-icons-') as directory:
+            root = pathlib.Path(directory)
+            (root / 'icons.h').write_text(method(source, 'class ActionIcons :') + ';')
+            compile_and_run(self, 'icons', [FIXTURES / 'extension_action_icons.cc'], extra_includes=[root])
+
     def test_shared_registry_watch_covers_lists_and_external_changes(self):
         layer = REPO / 'engine/chromium/src/chrome/browser/ardia'
         listing = method((layer / 'ac_extensions.cc').read_text(), 'AC_PROFILE_CALL(ac_extensions_list)')

@@ -4,8 +4,8 @@ use crate::archive::AutoArchiveInterval;
 
 use super::{
     LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings,
-    adaptive_dark_sites_from, clamp_number, custom_site_searches_of, engine_id, format_number,
-    host_list, id_list, keyboard_heights, language_code,
+    adaptive_dark_sites_from, clamp_number, engine_id, format_number, host_list, id_list,
+    keyboard_heights, language_code,
 };
 
 #[test]
@@ -190,7 +190,7 @@ fn list_and_pattern_validators_enforce_bounds_and_syntax() {
 }
 
 #[test]
-fn adaptive_dark_sites_and_site_searches_only_take_clean_lists() {
+fn adaptive_dark_sites_only_take_clean_sites_and_site_searches_only_a_list() {
     let parsed = adaptive_dark_sites_from(r#"{"a.example":true,"b.example":false}"#).unwrap();
     assert_eq!(
         parsed,
@@ -213,16 +213,33 @@ fn adaptive_dark_sites_and_site_searches_only_take_clean_lists() {
     );
 
     let good = r#"[{"id":"s1","name":"Docs","keyword":"docs","url":"https://docs.example/?q=%s"}]"#;
-    assert_eq!(custom_site_searches_of(good).map(|v| v.len()), Some(1));
     assert!(SettingKey::CustomSiteSearches.parse(good).is_some());
-    let shouting = good.replace("\"docs\"", "\"DOCS\"");
-    assert_eq!(SettingKey::CustomSiteSearches.parse(&shouting), None);
-    let script = good.replace("https://docs.example/?q=%s", "javascript:%s");
-    assert_eq!(SettingKey::CustomSiteSearches.parse(&script), None);
     assert_eq!(SettingKey::CustomSiteSearches.parse("{}"), None);
     assert_eq!(
-        custom_site_searches_of(&" ".repeat(LONGEST_SITE_SEARCHES + 1)),
+        SettingKey::CustomSiteSearches
+            .parse(&format!("[{}]", " ".repeat(LONGEST_SITE_SEARCHES - 1))),
         None
+    );
+}
+
+#[test]
+fn site_searches_over_the_visible_limit_survive_a_removal() {
+    use omnibox::site_search::MAX_CUSTOM_SITE_SEARCHES;
+
+    let entries: Vec<_> = (0..=MAX_CUSTOM_SITE_SEARCHES)
+        .map(|i| format!(r#"{{"id":"s{i}","name":"Docs","keyword":"docs{i}","url":"https://docs.example/?q=%s"}}"#))
+        .collect();
+    let raw = format!("[null,{}]", entries.join(","));
+    let stored = super::StoredSiteSearches::read(&raw).unwrap();
+    let sites = stored.sites();
+    assert_eq!(sites.len(), MAX_CUSTOM_SITE_SEARCHES);
+    let saved = stored.saving(&sites[1..]).unwrap();
+    assert_eq!(saved, format!("[null,{}]", entries[1..].join(",")));
+    let next = super::StoredSiteSearches::read(&saved).unwrap().sites();
+    assert_eq!(next.len(), MAX_CUSTOM_SITE_SEARCHES);
+    assert_eq!(
+        next.last().unwrap().id,
+        format!("s{MAX_CUSTOM_SITE_SEARCHES}")
     );
 }
 

@@ -3,17 +3,23 @@ import ArdiaDesign
 import ArdiaWeb
 import SwiftUI
 
+nonisolated extension EnvironmentValues {
+  @Entry public var readerSizeStep: Binding<Int> = .constant(ReaderPreferences.defaultStep)
+  @Entry public var readerSerif: Binding<Bool> = .constant(true)
+  @Entry public var readerThemeName: Binding<String> = .constant("")
+}
+
 struct ReaderView: View {
   let phase: ReaderPhase?
   let done: () -> Void
 
   @Environment(\.colorScheme) private var scheme
-  @AppStorage("reader.step") private var step = ReaderPreferences.defaultStep
-  @AppStorage("reader.serif") private var serif = true
-  @AppStorage("reader.theme") private var themeName = ""
+  @Environment(\.readerSizeStep) private var step
+  @Environment(\.readerSerif) private var serif
+  @Environment(\.readerThemeName) private var themeName
 
   private var preferences: ReaderPreferences {
-    ReaderPreferences(step: step, serif: serif, theme: ReaderTheme(rawValue: themeName))
+    ReaderPreferences(step: step.wrappedValue, serif: serif.wrappedValue, theme: ReaderTheme(rawValue: themeName.wrappedValue))
   }
 
   private var theme: ReaderTheme { preferences.theme ?? (scheme == .dark ? .dark : .light) }
@@ -68,11 +74,11 @@ struct ReaderView: View {
     GlassEffectContainer {
       HStack {
         Menu {
-          Button(String(localized: "Smaller Text"), systemImage: "textformat.size.smaller") { step = preferences.shrunk().step }
+          Button(String(localized: "Smaller Text"), systemImage: "textformat.size.smaller") { step.wrappedValue = preferences.shrunk().step }
             .disabled(!preferences.canShrink)
-          Button(String(localized: "Larger Text"), systemImage: "textformat.size.larger") { step = preferences.grown().step }
+          Button(String(localized: "Larger Text"), systemImage: "textformat.size.larger") { step.wrappedValue = preferences.grown().step }
             .disabled(!preferences.canGrow)
-          Picker(String(localized: "Font"), selection: $serif) {
+          Picker(String(localized: "Font"), selection: serif) {
             Text("New York").tag(true)
             Text("San Francisco").tag(false)
           }
@@ -104,7 +110,7 @@ struct ReaderView: View {
   }
 
   private var themeBinding: Binding<ReaderTheme> {
-    Binding(get: { theme }, set: { themeName = $0.rawValue })
+    Binding(get: { theme }, set: { themeName.wrappedValue = $0.rawValue })
   }
 }
 

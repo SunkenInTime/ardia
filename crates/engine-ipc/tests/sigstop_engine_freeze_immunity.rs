@@ -13,7 +13,6 @@ const TICK: Duration = Duration::from_micros(8_333);
 const FREEZE_AT_LEAST: Duration = Duration::from_millis(300);
 const TICK_BUDGET: Duration = Duration::from_micros(8_333);
 const STALL_LIMIT: Duration = Duration::from_millis(75);
-const HELD_SHARE_LIMIT: f64 = 0.2;
 const DEADLINE: Duration = Duration::from_secs(20);
 const WARM_UP_TICKS: u64 = 120;
 const TAIL_TICKS: usize = 120;
@@ -79,6 +78,25 @@ enum Phase {
     Recovered,
 }
 
+fn frozen_calls_fit(frozen_for: Duration, held: Duration, longest: Duration) -> bool {
+    let timeout = Duration::from_millis(config().supervisor.hang_timeout_ms);
+    let budget = frozen_for.min(timeout) / 5;
+    held < budget && longest < budget / 2
+}
+
+#[test]
+fn late_observation_cannot_hide_slow_frozen_calls() {
+    let ms = Duration::from_millis;
+    assert!(!frozen_calls_fit(ms(300), ms(60), ms(10)));
+    for observed in [ms(400), ms(1_048), DEADLINE] {
+        assert!(frozen_calls_fit(observed, ms(79), ms(39)));
+        assert!(!frozen_calls_fit(observed, ms(40), ms(40)));
+        assert!(frozen_calls_fit(observed, ms(1), ms(1)));
+        assert!(!frozen_calls_fit(observed, ms(48), ms(48)));
+        assert!(!frozen_calls_fit(observed, ms(80), ms(10)));
+    }
+}
+
 #[test]
 fn reference_engine_child() {
     common::serve_when_launched_as_the_engine();
@@ -106,7 +124,8 @@ fn sigstop_engine_freeze_immunity() {
         })
         .collect();
     let mut ticks: Vec<Duration> = Vec::with_capacity(4_096);
-    let mut tick_starts: Vec<Instant> = Vec::with_capacity(4_096);
+    let mut held = Duration::ZERO;
+    let mut longest_burst = Duration::ZERO;
     let mut events: Vec<Stamped<EngineEvent>> = Vec::with_capacity(4_096);
     let mut phase = Phase::WarmingUp;
     let mut frozen_pid = None;
@@ -158,8 +177,8 @@ fn sigstop_engine_freeze_immunity() {
         let before = events.len();
         client.poll_events(&mut events, 256);
         let surface = client.latest_surface_frame(1);
-        ticks.push(work.elapsed());
-        tick_starts.push(work);
+        let elapsed = work.elapsed();
+        ticks.push(elapsed);
 
         for event in &events[before..] {
             match (&event.value, phase) {
@@ -189,6 +208,8 @@ fn sigstop_engine_freeze_immunity() {
         }
 
         if frozen {
+            held += elapsed;
+            longest_burst = longest_burst.max(elapsed);
             backpressured += refused;
             accepted += unsent - navigations.len();
         }
@@ -242,14 +263,6 @@ fn sigstop_engine_freeze_immunity() {
     let p99 = sorted[(sorted.len() * 99).div_ceil(100).saturating_sub(1)];
     let worst = sorted.last().copied().unwrap_or_default();
     let dropped = ticks.iter().filter(|tick| **tick >= TICK_BUDGET).count();
-    let held: Duration = tick_starts
-        .iter()
-        .zip(&ticks)
-        .filter(|(start, _)| {
-            frozen_at.is_some_and(|at| **start >= at && **start <= at + frozen_for)
-        })
-        .map(|(_, tick)| tick)
-        .sum();
     eprintln!(
         "ticks={} p99={p99:?} worst={worst:?} dropped={dropped} backpressured={backpressured} accepted={accepted} frozen_for={frozen_for:?} held={held:?}",
         ticks.len()
@@ -267,8 +280,8 @@ fn sigstop_engine_freeze_immunity() {
         "a UI tick took {worst:?}, a stall on the scale of the {frozen_for:?} engine freeze"
     );
     assert!(
-        held < frozen_for.mul_f64(HELD_SHARE_LIMIT),
-        "client calls held the UI for {held:?} of the {frozen_for:?} engine freeze"
+        frozen_calls_fit(frozen_for, held, longest_burst),
+        "client calls held the UI for {held:?} over {frozen_for:?}, longest burst {longest_burst:?}"
     );
 
     let mut last_epoch = EngineEpoch::NONE;

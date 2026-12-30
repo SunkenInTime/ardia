@@ -122,7 +122,8 @@ pub struct GhostRest {
 impl GhostRest {
     pub(super) fn of(c: &Chrome, tab: &Tab, kind: DragKind) -> Self {
         let active = kind == DragKind::Row && c.is_active(&tab.id);
-        let selected = kind == DragKind::Row && !active && c.is_selected(&tab.id);
+        let selected =
+            kind == DragKind::Row && crate::sidebar::pinned_split::row_selected(c, &tab.id, active);
         let fill = row_look::row_fill(c, active, selected);
         GhostRest {
             fill: fill.rest,

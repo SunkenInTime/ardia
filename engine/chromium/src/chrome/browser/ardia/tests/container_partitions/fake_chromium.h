@@ -515,10 +515,14 @@ class NetworkContext {
     }
     std::move(done).Run(std::move(state));
   }
-  void FillWithData() {
-    held = {"networking history", "HTTP sign-ins",   "preflight answers",
-            "reports",            "report clients",  "error logging",
-            "trust tokens",       "shared dictionaries"};
+  void FillWithData(std::optional<base::Time> sign_in = base::Time::Now()) {
+    held = {"networking history", "preflight answers", "reports",
+            "report clients", "error logging", "trust tokens",
+            "shared dictionaries"};
+    if (sign_in) {
+      held.insert("HTTP sign-ins");
+      signed_in_at_ = *sign_in;
+    }
     has_open_connections = true;
   }
   void ClearHttpCache(base::Time,
@@ -528,20 +532,22 @@ class NetworkContext {
     AnswerAfter([] {}, std::move(done));
   }
   void CloseAllConnections(base::OnceClosure done) {
-    AnswerAfter(
-        [this] {
-          if (has_open_connections) {
-            held.insert("networking history");
-          }
-          has_open_connections = false;
-        },
-        std::move(done));
+    AnswerAfter([this] { CloseConnections(); }, std::move(done));
   }
   void ClearHttpAuthCache(base::Time begin,
                           base::Time end,
                           ClearDataFilterPtr filter,
                           base::OnceClosure done) {
-    Clear({"HTTP sign-ins", begin, end, filter != nullptr}, std::move(done));
+    const ClearCall call = {"HTTP sign-ins", begin, end, filter != nullptr};
+    AnswerAfter(
+        [this, call] {
+          clears.push_back(call);
+          if (!(signed_in_at_ < call.begin) && signed_in_at_ < call.end &&
+              held.erase(call.kind)) {
+            CloseConnections();
+          }
+        },
+        std::move(done));
   }
   void ClearCorsPreflightCache(ClearDataFilterPtr filter,
                                base::OnceClosure done) {
@@ -593,6 +599,12 @@ class NetworkContext {
   bool has_open_connections = false;
 
  private:
+  void CloseConnections() {
+    if (has_open_connections) {
+      held.insert("networking history");
+    }
+    has_open_connections = false;
+  }
   void Take(const ClearCall& call) {
     clears.push_back(call);
     if (call.begin == base::Time() && call.end == base::Time::Max() &&
@@ -617,6 +629,7 @@ class NetworkContext {
     std::move(done).Run();
   }
 
+  base::Time signed_in_at_;
   std::string folder_;
   std::optional<HstsEntries> hsts_being_read_;
 };
@@ -906,6 +919,7 @@ class WebContents {
     made->site_ = params.site_instance
                       ? params.site_instance->shared_from_this()
                       : nullptr;
+    made->initially_hidden_ = params.initially_hidden;
     if (made->site_) {
       const StoragePartition* partition =
           params.browser_context->LoadStoragePartition(
@@ -920,10 +934,12 @@ class WebContents {
   BrowserContext* GetBrowserContext() const { return context_; }
   SiteInstance* GetSiteInstance() const { return site_.get(); }
   NavigationController& GetController() { return controller_; }
+  bool initially_hidden() const { return initially_hidden_; }
 
  private:
   BrowserContext* context_ = nullptr;
   std::shared_ptr<SiteInstance> site_;
+  bool initially_hidden_ = false;
   NavigationController controller_;
 };
 

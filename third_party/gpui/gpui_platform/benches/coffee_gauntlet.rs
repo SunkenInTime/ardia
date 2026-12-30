@@ -469,7 +469,7 @@ fn bench_shelf_7300_scroll() {
         height: DevicePixels(1440),
     };
     cx.update_window(window.into(), |_, w, cx| {
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         if let Some(renderer) = &headless {
             let _ = renderer.borrow_mut().render_scene(w.rendered_scene(), dev);
         }
@@ -478,7 +478,7 @@ fn bench_shelf_7300_scroll() {
     for _ in 0..8 {
         let _ = cx.update_window(window.into(), |_, w, cx| {
             w.dispatch_event(scroll_ev(450.0, 360.0, px(-28.0)), cx);
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
     }
     let frames = 120usize;
@@ -492,7 +492,7 @@ fn bench_shelf_7300_scroll() {
         let t0 = Instant::now();
         let _ = cx.update_window(window.into(), |_, w, cx| {
             w.dispatch_event(scroll_ev(450.0, 360.0, dy), cx);
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
         let dt = t0.elapsed().as_secs_f64() * 1e6;
         let a1 = snap();
@@ -535,7 +535,7 @@ fn bench_static_repaint() {
         .expect("static");
     for _ in 0..5 {
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
     }
     let frames = 100usize;
@@ -546,7 +546,7 @@ fn bench_static_repaint() {
         let a0 = snap();
         let t0 = Instant::now();
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
         let dt = t0.elapsed().as_secs_f64() * 1e6;
         let a1 = snap();
@@ -575,7 +575,7 @@ fn bench_50k_virt_rebuild() {
         .expect("50k");
     for _ in 0..4 {
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
     }
     let frames = 60usize;
@@ -589,7 +589,7 @@ fn bench_50k_virt_rebuild() {
             cx.notify();
         });
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
         let dt = t0.elapsed().as_secs_f64() * 1e6;
         let a1 = snap();
@@ -615,7 +615,7 @@ fn bench_dynamic_list_churn() {
         .expect("churn");
     for _ in 0..4 {
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
     }
     let frames = 60usize;
@@ -629,7 +629,7 @@ fn bench_dynamic_list_churn() {
             cx.notify();
         });
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
         let dt = t0.elapsed().as_secs_f64() * 1e6;
         let a1 = snap();
@@ -655,7 +655,7 @@ fn bench_grid_13k() {
         .expect("grid");
     for _ in 0..4 {
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
     }
     let frames = 40usize;
@@ -669,7 +669,7 @@ fn bench_grid_13k() {
             cx.notify();
         });
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
         let dt = t0.elapsed().as_secs_f64() * 1e6;
         let a1 = snap();
@@ -695,7 +695,7 @@ fn bench_10k_live_resize() {
         .expect("resize");
     for _ in 0..4 {
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
     }
     let frames = 60usize;
@@ -708,7 +708,7 @@ fn bench_10k_live_resize() {
         let t0 = Instant::now();
         let _ = cx.update_window(window.into(), |_, w, cx| {
             w.resize(size(px(w_px), px(h)));
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
         let dt = t0.elapsed().as_secs_f64() * 1e6;
         let a1 = snap();
@@ -734,7 +734,7 @@ fn bench_live_editor_typing() {
         .expect("editor");
     for _ in 0..4 {
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
     }
     let frames = 60usize;
@@ -748,7 +748,7 @@ fn bench_live_editor_typing() {
             cx.notify();
         });
         let _ = cx.update_window(window.into(), |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         });
         let dt = t0.elapsed().as_secs_f64() * 1e6;
         let a1 = snap();
@@ -773,7 +773,7 @@ fn bench_text_and_hittest_micro() {
         })
         .expect("hit");
     let _ = cx.update_window(window.into(), |_, w, cx| {
-        w.draw(cx).clear(cx);
+        w.draw(cx);
     });
 
     let hit_iters = 50_000u64;
@@ -881,7 +881,7 @@ fn bench_warm_first_frame() {
         height: DevicePixels(1440),
     };
     cx.update_window(window.into(), |_, w, cx| {
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         if let Some(renderer) = &headless {
             let _ = renderer.borrow_mut().render_scene(w.rendered_scene(), dev);
         }

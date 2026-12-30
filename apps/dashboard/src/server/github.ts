@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { isReleaseVersion } from "../lib/versions.ts";
 import { isDev, serverEnv } from "./env.ts";
 import { APP_VERSION } from "./fix-status.ts";
 
@@ -8,6 +9,8 @@ const TTL_MS = 10 * 60_000;
 const DAY_MS = 86_400_000;
 const PAGE_SIZE = 100;
 const PAGES_AT_ONCE = 4;
+const RELEASE_VERSIONS_TIMEOUT_MS = 3_000;
+const RELEASE_VERSIONS_RETRY_MS = 60_000;
 
 export type Release = {
   tag: string;
@@ -37,6 +40,9 @@ export type GitHubData = {
 };
 
 let cached: { at: number; data: Promise<GitHubData> } | null = null;
+let releaseVersionsCache: { at: number; versions: ReadonlySet<string> } | null = null;
+let releaseVersionsRetryAt = 0;
+let releaseVersionsLoading: Promise<ReadonlySet<string>> | null = null;
 
 let devToken: Promise<string | undefined> | null = null;
 
@@ -76,10 +82,12 @@ type RawRelease = {
 
 const isAppRelease = (tag: string) => tag === "nightly" || APP_VERSION.test(tag.replace(/^v/, ""));
 
-async function appReleases(): Promise<{ body: RawRelease[]; remaining: number }> {
+async function appReleases(timeoutMs = 20_000): Promise<{ body: RawRelease[]; remaining: number }> {
   const body: RawRelease[] = [];
   for (let first = 1; ; first += PAGES_AT_ONCE) {
-    const pages = await Promise.all(Array.from({ length: PAGES_AT_ONCE }, (_, i) => gh(`repos/${REPO}/releases?per_page=${PAGE_SIZE}&page=${first + i}`)));
+    const pages = await Promise.all(
+      Array.from({ length: PAGES_AT_ONCE }, (_, i) => gh(`repos/${REPO}/releases?per_page=${PAGE_SIZE}&page=${first + i}`, undefined, timeoutMs)),
+    );
     const lists = pages.map((page) => page.body as RawRelease[]);
     body.push(...lists.flat().filter((rel) => isAppRelease(rel.tag_name)));
     if (lists.some((list) => list.length < PAGE_SIZE)) return { body, remaining: Math.min(...pages.map((page) => page.remaining)) };
@@ -147,6 +155,49 @@ export function github(): Promise<GitHubData> {
     if (cached?.data === data) cached = null;
   });
   return data;
+}
+
+function refreshPublishedReleaseVersions(): Promise<ReadonlySet<string>> {
+  releaseVersionsLoading ??= appReleases(RELEASE_VERSIONS_TIMEOUT_MS)
+    .then(({ body }) => {
+      const versions = new Set(
+        body
+          .filter((rel) => !rel.draft && rel.tag_name !== "nightly")
+          .map((rel) => rel.tag_name.replace(/^v/, ""))
+          .filter(isReleaseVersion),
+      );
+      releaseVersionsCache = { at: Date.now(), versions };
+      releaseVersionsRetryAt = 0;
+      return versions;
+    })
+    .catch(() => {
+      releaseVersionsRetryAt = Date.now() + RELEASE_VERSIONS_RETRY_MS;
+      return releaseVersionsCache?.versions ?? new Set<string>();
+    })
+    .finally(() => {
+      releaseVersionsLoading = null;
+    });
+  return releaseVersionsLoading;
+}
+
+export async function publishedReleaseVersions(signal?: AbortSignal): Promise<ReadonlySet<string>> {
+  const now = Date.now();
+  if (releaseVersionsCache) {
+    if (now - releaseVersionsCache.at >= TTL_MS && now >= releaseVersionsRetryAt) void refreshPublishedReleaseVersions();
+    return releaseVersionsCache.versions;
+  }
+  if (now < releaseVersionsRetryAt) return new Set();
+  const loading = refreshPublishedReleaseVersions();
+  if (!signal) return loading;
+  if (signal.aborted) return new Set();
+  return new Promise<ReadonlySet<string>>((resolve) => {
+    const onAbort = () => resolve(new Set());
+    signal.addEventListener("abort", onAbort, { once: true });
+    loading.then((versions) => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(versions);
+    });
+  });
 }
 
 export async function githubPage() {

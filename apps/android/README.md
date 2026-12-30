@@ -77,6 +77,8 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- When choosing the parent of both sync folders, an unreadable `Ardia Sync` stops the search. A readable, empty
+  `Ardia Sync` still allows `Netnyahoo Sync` if it contains sync data (#19413).
 - A sync folder that belongs to another app, such as Nextcloud, is written under the final name, never renamed or
   replaced, and read back only after that app reports a size (#18486). Nextcloud uploads after the file is closed: a
   rename before that leaves an empty file on the server, and a read downloads the empty copy over the new one. Only the

@@ -111,7 +111,8 @@ pub(crate) fn row_bits<'a>(c: &Chrome, tabs: impl IntoIterator<Item = &'a TabId>
     for tab in tabs {
         let active = c.is_active(tab);
         let on_release = picks_on_release(c, tab);
-        (tab, active, on_release).hash(&mut hasher);
+        let partner = crate::sidebar::pinned_split::partners_active(c, tab);
+        (tab, active, on_release, partner).hash(&mut hasher);
     }
     hasher.finish()
 }

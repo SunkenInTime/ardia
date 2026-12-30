@@ -125,7 +125,19 @@ fn read_bounded(path: &Path, max_bytes: u64) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn stage_backup(target: &Path, temp: &Path, valid: Validate) -> io::Result<Option<File>> {
+pub fn create_temp(path: &mut PathBuf, private: bool) -> io::Result<File> {
+    for _ in 0..16 {
+        match platform::new_file(path, private) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                *path = temp_path(path, "retry").ok_or_else(no_name)?;
+            }
+            result => return result,
+        }
+    }
+    platform::new_file(path, private)
+}
+
+fn stage_backup(target: &Path, temp: &mut PathBuf, valid: Validate) -> io::Result<Option<File>> {
     let current = match read_bounded(target, MAX_BACKUP_CHECK_BYTES) {
         Ok(Some(bytes)) => bytes,
         Ok(None) | Err(_) => return Ok(None),
@@ -133,8 +145,8 @@ fn stage_backup(target: &Path, temp: &Path, valid: Validate) -> io::Result<Optio
     if !valid(&current) {
         return Ok(None);
     }
+    let mut copy = create_temp(temp, true)?;
     let copied = (|| {
-        let mut copy = platform::new_file(temp, true)?;
         copy.write_all(&current)?;
         copy.sync_all()?;
         Ok(copy)
@@ -357,8 +369,8 @@ fn execute(
     }
     let folder = folder_of(target);
     create_folders(target, folder)?;
-    let new_temp = temp_path(target, "new").ok_or_else(no_name)?;
-    let backup_temp = temp_path(target, "bak").ok_or_else(no_name)?;
+    let mut new_temp = temp_path(target, "new").ok_or_else(no_name)?;
+    let mut backup_temp = temp_path(target, "bak").ok_or_else(no_name)?;
     let backup = backup_path(target).ok_or_else(no_name)?;
     let mut staged: Option<File> = None;
     let mut backup_staged: Option<File> = None;
@@ -366,16 +378,11 @@ fn execute(
     let mut outcome = Ok(());
     for step in options.plan().iter().take(steps) {
         outcome = match step {
-            Step::StageNew => {
-                platform::new_file(&new_temp, options.private).and_then(|mut file| {
-                    file.write_all(bytes)?;
-                    staged = Some(file);
-                    Ok(())
-                })
-            }
+            Step::StageNew => create_temp(&mut new_temp, options.private)
+                .and_then(|file| staged.insert(file).write_all(bytes)),
             Step::SyncNew => staged.as_ref().map_or(Ok(()), File::sync_all),
             Step::StageBackup => match options.backup {
-                Some(valid) => stage_backup(target, &backup_temp, valid).map(|kept| {
+                Some(valid) => stage_backup(target, &mut backup_temp, valid).map(|kept| {
                     backup_staged = kept;
                 }),
                 None => Ok(()),
@@ -400,8 +407,8 @@ fn execute(
     if steps < options.plan().len() && outcome.is_ok() {
         return outcome;
     }
-    drop(staged);
-    if outcome.is_err() && !published {
+    if let Some(file) = staged {
+        drop(file);
         let _ = std::fs::remove_file(&new_temp);
     }
     match outcome {

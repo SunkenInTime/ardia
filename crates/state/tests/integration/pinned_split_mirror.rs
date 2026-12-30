@@ -576,11 +576,15 @@ fn a_restored_split_of_two_pins_with_one_key_never_holds_a_tab_twice() {
         "slots": [{"size": 0.5, "tabId": one}, {"size": 0.5, "tabId": two}]});
     push_row(&mut doc, "splits", view);
     let w = World::from_state(loaded(doc, w.now + 1));
-    for v in w.state.splits.values() {
-        let panes = v.tab_ids();
-        let unique: std::collections::HashSet<&TabId> = panes.iter().collect();
-        assert_eq!(unique.len(), panes.len(), "a split holds each tab once");
-    }
+    let pins: Vec<_> = w
+        .state
+        .tabs
+        .values()
+        .filter(|t| t.is_pinned())
+        .map(|t| t.pin_key())
+        .collect();
+    assert_eq!(pins, [one.as_str()]);
+    assert!(w.state.splits.is_empty());
     listed_once(&w, &win);
     check_invariants(&w.state);
 }

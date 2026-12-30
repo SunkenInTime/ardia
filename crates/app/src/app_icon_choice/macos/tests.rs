@@ -76,6 +76,17 @@ fn dock_pixels_are_cached_as_premultiplied_rgba() {
 }
 
 #[test]
+fn the_dock_image_has_two_pixels_per_point_so_appkit_never_scales_it_up() {
+    let pixels = super::dock_pixels(super::artwork("plum").unwrap()).unwrap();
+    let side = super::CGImage::width(Some(&pixels));
+    assert_eq!(side, super::DOCK_ICON_PIXELS as usize);
+    let size = super::icon_image(&pixels, super::DOCK_ICON_POINTS).size();
+    assert_eq!((size.width, size.height), (256.0, 256.0));
+    let finder = super::image_of("plum").unwrap().size();
+    assert_eq!((finder.width, finder.height), (512.0, 512.0));
+}
+
+#[test]
 fn the_decoder_keeps_a_real_icns_and_rejects_a_bare_header() {
     let real = generic_application_icon();
     assert!(bundle::icns_decodes(&real));
@@ -148,9 +159,33 @@ fn forget_defaults(keys: &[String]) {
     }
 }
 
+fn ran_in_own_process() -> bool {
+    const CHILD: &str = "ARDIA_BUNDLE_ICON_TEST";
+    let thread = std::thread::current();
+    let name = thread.name().expect("test name");
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return false;
+    }
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&ran.stdout);
+    let err = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        ran.status.success() && out.contains("1 passed"),
+        "{out}{err}"
+    );
+    true
+}
+
 #[test]
 fn a_pick_made_under_tinted_replaces_a_finder_icon_after_a_relaunch() {
     use crate::bundle_icon::pick_key;
+    if ran_in_own_process() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("Picked.app");
     std::fs::create_dir_all(&bundle).unwrap();
@@ -262,6 +297,9 @@ fn a_custom_icon_flag_left_without_its_icon_is_cleared_at_launch() {
 fn a_launch_on_default_leaves_the_users_finder_icon_and_takes_back_only_ardias() {
     use crate::bundle_icon::{pick_key, set_custom_icon_flag};
     use crate::dock_default::DefaultDock;
+    if ran_in_own_process() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let bundle = dir.path().join("Customised.app");
     std::fs::create_dir_all(&bundle).unwrap();
@@ -305,11 +343,9 @@ fn a_launch_on_default_leaves_the_users_finder_icon_and_takes_back_only_ardias()
 
 #[test]
 fn concurrent_macos_bundle_icon_writes_serialize_without_crashing() {
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_foundation::NSString;
-
+    if ran_in_own_process() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let pid = std::process::id();
     let keys: Vec<String> = (0..3)
@@ -398,12 +434,6 @@ fn concurrent_macos_bundle_icon_writes_serialize_without_crashing() {
         }
     }
 
-    let defaults: Option<Retained<AnyObject>> =
-        unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] };
-    if let Some(defaults) = defaults {
-        for key in keys.iter().chain(damaged_keys.iter()) {
-            let k = NSString::from_str(key);
-            let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*k] };
-        }
-    }
+    forget_defaults(&keys);
+    forget_defaults(&damaged_keys);
 }

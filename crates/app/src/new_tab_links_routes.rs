@@ -16,6 +16,7 @@ use state::{TabId, WindowId};
 
 use crate::control_events::{Writer, closed, connected};
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+use crate::telemetry::test_client::count_field as count_of;
 
 static NEXT: AtomicU64 = AtomicU64::new(7_400_000);
 
@@ -503,10 +504,6 @@ fn a_container_pages_link_in_little_ardia_keeps_the_container() {
 #[cfg(test)]
 fn link_counts() -> serde_json::Map<String, Value> {
     telemetry::counts::take(telemetry::consent_now().as_ref())
-}
-
-fn count_of(counts: &serde_json::Map<String, Value>, name: &str) -> u64 {
-    counts.get(name).and_then(Value::as_u64).unwrap_or(0)
 }
 
 #[test]

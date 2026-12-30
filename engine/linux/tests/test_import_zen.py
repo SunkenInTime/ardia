@@ -209,6 +209,20 @@ class ZenImportTests(ImportFixture):
         (profile / 'prefs.js').unlink()
         self.assertIs(self.read_zen(['favorites'])['separateEssentials'], True)
 
+    def test_incomplete_backup_scan_reports_failure_but_keeps_a_good_primary(self):
+        profile = self.zen_profile()
+        backups = profile / 'zen-sessions-backup'
+        backups.mkdir()
+        session = mozlz4(json.dumps(self.full_session()))
+        (backups / 'zen-sessions-20261101-1.jsonlz4').write_bytes(session)
+        args = ['scan', backups, 3, 'read', *self.env_args(), 'zen', 'abcd.Work', 'tabs,spaces,pinnedTabs,favorites']
+        result = self.json(*args)['result']
+        self.assertEqual(result['spaces'], [])
+        self.assertEqual(result['failed'], ['tabs', 'spaces', 'pinnedTabs', 'favorites'])
+        self.assertEqual([w['code'] for w in result['warnings']], ['unreadable'] * 4)
+        (profile / 'zen-sessions.jsonlz4').write_bytes(session)
+        self.assertTrue(self.json(*args)['result']['spaces'])
+
     def test_windows_sessions_skip_popups_and_the_newest_dated_backup_wins(self):
         profile = self.zen_profile()
         backups = profile / 'zen-sessions-backup'

@@ -327,12 +327,8 @@ fn delete_in_engine(c: &AppCoordinator, groups: Vec<(ProfileId, Vec<String>)>, d
             profile: profile.clone(),
             urls: urls.clone(),
         });
-        if let (Some(engine), Some(dir)) = (c.engine(), c.service_profile_dir(&profile)) {
-            replies.push(
-                Services::new(engine.as_ref(), &dir)
-                    .history()
-                    .delete_urls(&urls),
-            );
+        if let Some(reply) = c.delete_engine_history_urls(&profile, &urls) {
+            replies.push(reply);
         }
     }
     let me = c.weak();

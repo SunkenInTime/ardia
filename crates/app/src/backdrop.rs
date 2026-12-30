@@ -5,6 +5,7 @@ use gpui::RenderImage;
 use image::{Rgba, RgbaImage};
 use ui::host::PinnedBackdrop;
 use ui::primitives::favicon::Favicon;
+use ui::primitives::favicon::readers::{self, IconKey};
 use ui::primitives::site_icons::SiteIcon;
 
 use crate::coordinator::AppCoordinator;
@@ -462,6 +463,7 @@ impl AppCoordinator {
             match bridge.backdrops.blurred(key.source()) {
                 Some(blurred) => blurred,
                 None => {
+                    readers::track(IconKey::Backdrop(key.source()));
                     let start = bridge.backdrops.begin(key.source());
                     let drew_before = bridge.backdrops.drew_before(key.source());
                     drop(bridge);
@@ -525,10 +527,7 @@ impl AppCoordinator {
 
     fn backdrop_blurred(&self, source: u64, blurred: Option<BlurredIcon>) {
         self.bridge.lock().backdrops.finish(source, blurred);
-        for window in self.store.snapshot().window_order.iter() {
-            self.touch(window.clone());
-        }
-        self.wake();
+        self.icons_changed([IconKey::Backdrop(source)]);
     }
 }
 

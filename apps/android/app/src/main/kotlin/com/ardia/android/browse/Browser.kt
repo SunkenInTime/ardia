@@ -130,7 +130,7 @@ class Browser(
     private val externalFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val externalLinks = externalFlow.asSharedFlow()
 
-    val reading: Reading = Reading.live(context, engine, scope) { url, isPrivate -> openTab(url, TabOrigin.LINK, isPrivate) }
+    val reading: Reading = Reading.live(context, engine, store, scope) { url, isPrivate -> openTab(url, TabOrigin.LINK, isPrivate) }
 
     init {
         blocking.attach(engine)

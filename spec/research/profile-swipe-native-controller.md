@@ -7,7 +7,7 @@ React continues to render the sidebar, top strip, dots and tint.
 ## Motion ownership
 
 `ArdiaSwipe` forwards phased inputs synchronously to the window's `Pager`. MayBegin interrupts a
-settle at its current position. Horizontal recognition starts native tracking, using Dia's half-speed
+settle at its current position. Horizontal recognition starts native tracking, using half-speed
 movement, 100 ms velocity history, 5 pt/s flick threshold and 0.25 s critically damped spring. A
 screen display link updates the position at the screen's refresh rate; a 60 Hz timer is the fallback
 while unattached. Native direct events drive the existing Animated transform and colour graphs.

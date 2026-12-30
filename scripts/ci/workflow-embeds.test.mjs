@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { changeFilters, embeddedInputs, matched, REPO, tracked, triggerPaths, unwatchedEmbeds, workflow, workspaceCrates } from "./workflow-embeds.mjs";
+import { embeddedInputs, REPO, tracked, unwatchedEmbeds, workspaceCrates } from "./workflow-embeds.mjs";
 import "../lib/scratch-git.mjs";
 
 test("workspace checks run on every embedded Rust input", () => {
@@ -14,7 +14,6 @@ test("workspace checks run on every embedded Rust input", () => {
   const paths = new Set(inputs.flatMap(({ reads }) => reads));
   for (const path of paths) {
     const name = path
-      .replace("spec/data/", "spec/data/")
       .replace("packages/ardiacore/", "engine/core/")
       .replace("scripts/linux/", "scripts/build/linux/")
       .replace("scripts/windows/", "scripts/build/windows/")

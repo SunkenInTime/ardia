@@ -1,3 +1,4 @@
+import { jest } from "bun:test";
 import { createHash } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 
@@ -181,6 +182,17 @@ export class RawPeer {
 
 export function echo(message: Record<string, any>, conn: Conn): void {
   conn.send({ id: message["id"], result: { echo: message["params"] ?? null } });
+}
+
+export function expireAfter<T>(ms: number, start: () => Promise<T>): Promise<T> {
+  jest.useFakeTimers();
+  try {
+    const pending = start();
+    jest.advanceTimersByTime(ms);
+    return pending;
+  } finally {
+    jest.useRealTimers();
+  }
 }
 
 export async function until(check: () => boolean, seconds = 5): Promise<void> {

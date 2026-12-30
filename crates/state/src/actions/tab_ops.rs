@@ -157,7 +157,7 @@ impl Tx<'_> {
         }
         if let Some(opener) = opener {
             self.group_with_opener(&id, &opener, spec.background && !spec.opens_split);
-        } else if spec.source == NewTabSource::NewTabCommand {
+        } else if spec.source == NewTabSource::NewTabCommand && spec.group.is_none() {
             self.join_current_group(&id, shown_before.as_ref());
         }
         if let Some(group) = spec.group.filter(|g| self.s.groups.contains_key(g)) {
@@ -449,7 +449,12 @@ impl Tx<'_> {
         Ok(())
     }
 
-    fn arrives_behind(&mut self, profile: &ProfileId, id: &TabId, window: &WindowId) -> bool {
+    pub(super) fn arrives_behind(
+        &mut self,
+        profile: &ProfileId,
+        id: &TabId,
+        window: &WindowId,
+    ) -> bool {
         if !self.moves_behind || self.s.active_tab(window.as_str()).is_none() {
             return false;
         }

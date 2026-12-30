@@ -121,14 +121,14 @@ fn hover_from(
             Some(tab),
             "the press at {row:?} lifts the tab"
         );
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window.dispatch_event(drag(over + point(px(1.), px(1.))), cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     motion_clock::advance(crate::content::split_view::DROP_PREVIEW_FADE * 2);
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.dispatch_event(drag(over), cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     browser.bounds(cx, "pane-drop-preview")
 }

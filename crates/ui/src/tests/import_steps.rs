@@ -68,7 +68,7 @@ fn scrolling_import_keeps_the_viewport_below_the_traffic_lights(cx: &mut TestApp
     let edge = |visual: &mut VisualTestContext| {
         visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let viewport = body.scale(window.scale_factor());
             window
                 .rendered_scene()

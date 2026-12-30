@@ -114,11 +114,7 @@ base::DictValue DesktopExtensionWindows::Describe(const base::DictValue& args,
   report.size = gfx::Size(args.FindInt("widthDip").value_or(0),
                           args.FindInt("heightDip").value_or(0));
   if (report.focused) {
-    for (auto& [other, earlier] : reports_) {
-      if (other != app_window) {
-        earlier.focused = false;
-      }
-    }
+    ClearOtherFocus(app_window);
   }
   reports_[app_window] = std::move(report);
   std::vector<std::string> done;
@@ -170,6 +166,19 @@ void DesktopExtensionWindows::WindowDetached(uint64_t app_window) {
 
 void DesktopExtensionWindows::MembershipChanged() {
   app_windows::MembershipChanged();
+}
+
+void DesktopExtensionWindows::ClearOtherFocus(uint64_t app_window) {
+  for (auto& [other, earlier] : reports_) {
+    if (other != app_window) {
+      earlier.focused = false;
+    }
+  }
+}
+
+void DesktopExtensionWindows::WindowActivated(uint64_t app_window) {
+  ClearOtherFocus(app_window);
+  app_windows::RememberActivation(app_window);
 }
 
 void DesktopExtensionWindows::FocusMoved() {

@@ -39,7 +39,7 @@ use x11rb::{
         xproto::{
             Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
             PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
-            SelectionRequestEvent, Time, WindowClass,
+            SelectionRequestEvent, Time, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -89,6 +89,7 @@ x11rb::atom_manager! {
         TIFF_MIME: ImageFormat::mime_type(ImageFormat::Tiff).as_bytes(),
         ICO__MIME: ImageFormat::mime_type(ImageFormat::Ico ).as_bytes(),
         PNM__MIME: ImageFormat::mime_type(ImageFormat::Pnm ).as_bytes(),
+        PASSWORD_HINT_TARGET: b"x-kde-passwordManagerHint",
         // This is just some random name for the property on our window, into which
         // the clipboard owner writes the data we requested.
         ARBOARD_CLIPBOARD,
@@ -107,7 +108,7 @@ const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
     Idle,
-    InProgress,
+    InProgress { manager: Window },
     Finished,
 }
 
@@ -243,6 +244,7 @@ impl Inner {
         }
 
         let server_win = self.server.win_id;
+        let mut data_guard = self.selection_of(selection).data.write();
 
         // ICCCM version 2, section 2.6.1.3 states that we should re-assert ownership whenever data
         // changes.
@@ -255,7 +257,6 @@ impl Inner {
 
         // Just setting the data, and the `serve_requests` will take care of the rest.
         let selection = self.selection_of(selection);
-        let mut data_guard = selection.data.write();
         *data_guard = Some(data);
 
         // Lock the mutex to both ensure that no wakers of `data_changed` can wake us between
@@ -668,14 +669,14 @@ impl Inner {
         Ok(false)
     }
 
-    fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
+    fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<bool> {
         let selection = match self.kind_of(event.selection) {
             Some(kind) => kind,
             None => {
                 log::warn!(
                     "Received a selection request to a selection other than the CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
 
@@ -762,7 +763,21 @@ impl Inner {
             )
             .map_err(into_unknown)?;
 
-        self.server.conn.flush().map_err(into_unknown)
+        self.server.conn.flush().map_err(into_unknown)?;
+        Ok(success)
+    }
+
+    fn from_clipboard_manager(&self, event: &SelectionRequestEvent, manager: Window) -> bool {
+        let same_client = !self.server.conn.setup().resource_id_mask;
+        manager != NONE
+            && event.selection == self.atoms.CLIPBOARD
+            && event.requestor & same_client == manager & same_client
+    }
+
+    fn handed_over(&self, served: &[Atom]) -> bool {
+        let data = self.clipboard.data.read();
+        let offered = data.iter().flatten().map(|data| data.format);
+        handover_is_complete(served, offered, self.atoms.PASSWORD_HINT_TARGET)
     }
 
     fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
@@ -786,6 +801,15 @@ impl Inner {
             return Ok(());
         }
 
+        let manager = self
+            .server
+            .conn
+            .get_selection_owner(self.atoms.CLIPBOARD_MANAGER)
+            .map_err(into_unknown)?
+            .reply()
+            .map_err(into_unknown)?
+            .owner;
+
         // It's important that we lock the state before sending the request
         // because we don't want the request server thread to lock the state
         // after the request but before we can lock it here.
@@ -804,7 +828,7 @@ impl Inner {
             .map_err(into_unknown)?;
         self.server.conn.flush().map_err(into_unknown)?;
 
-        *handover_state = ManagerHandoverState::InProgress;
+        *handover_state = ManagerHandoverState::InProgress { manager };
         let max_handover_duration = Duration::from_millis(100);
 
         // Note that we are using a parking_lot condvar here, which doesn't wake up
@@ -853,7 +877,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
         context.serve_stopped.store(true, Ordering::Relaxed);
     });
 
-    let mut written = false;
+    let mut served = Vec::new();
     let mut notified = false;
 
     loop {
@@ -890,21 +914,24 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     context.atom_name(event.target),
                 );
                 // Someone is requesting the clipboard content from us.
-                context
+                let written = context
                     .handle_selection_request(event)
                     .map_err(into_unknown)?;
 
                 // if we are in the progress of saving to the clipboard manager
                 // make sure we save that we have finished writing
                 let handover_state = context.handover_state.lock();
-                if *handover_state == ManagerHandoverState::InProgress {
+                if let ManagerHandoverState::InProgress { manager } = *handover_state {
                     // Only set written, when the actual contents were written,
                     // not just a response to what TARGETS we have.
-                    if event.target != context.atoms.TARGETS {
+                    if written
+                        && event.target != context.atoms.TARGETS
+                        && context.from_clipboard_manager(&event, manager)
+                    {
                         log::trace!("The contents were written to the clipboard manager.");
-                        written = true;
+                        served.push(event.target);
                         // if we have written and notified, make sure to notify that we are done
-                        if notified {
+                        if notified && context.handed_over(&served) {
                             handover_finished(&context, handover_state);
                         }
                     }
@@ -922,10 +949,10 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     continue;
                 }
                 let handover_state = context.handover_state.lock();
-                if *handover_state == ManagerHandoverState::InProgress {
+                if matches!(*handover_state, ManagerHandoverState::InProgress { .. }) {
                     // Note that some clipboard managers send a selection notify
                     // before even sending a request for the actual contents.
-                    // (That's why we use the "notified" & "written" flags)
+                    // (That's why we use "notified" & "served")
                     log::trace!(
                         "The clipboard manager indicated that it's done requesting the contents from us."
                     );
@@ -937,7 +964,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     // immediately get a SelectionNotify with property set to 0,
                     // but following that, we also get a valid SelectionRequest
                     // from the clipboard manager.
-                    if written {
+                    if context.handed_over(&served) {
                         handover_finished(&context, handover_state);
                     }
                 }
@@ -1003,6 +1030,15 @@ impl Clipboard {
         }
         self.inner.write(data, selection, wait)?;
         Ok(item)
+    }
+
+    pub(crate) fn set_concealed(&self, text: String) -> Result<()> {
+        let atoms = &self.inner.atoms;
+        self.inner.write(
+            concealed_data(text, atoms.UTF8_STRING, atoms.PASSWORD_HINT_TARGET),
+            ClipboardKind::Clipboard,
+            WaitConfig::None,
+        )
     }
 
     fn image_format_atom(&self, format: ImageFormat) -> Atom {
@@ -1320,6 +1356,29 @@ fn clipboard_data(
     Ok(data)
 }
 
+fn concealed_data(text: String, text_format: Atom, hint_format: Atom) -> Vec<ClipboardData> {
+    vec![
+        ClipboardData {
+            bytes: b"secret".to_vec(),
+            format: hint_format,
+        },
+        ClipboardData {
+            bytes: text.into_bytes(),
+            format: text_format,
+        },
+    ]
+}
+
+fn handover_is_complete(
+    served: &[Atom],
+    offered: impl IntoIterator<Item = Atom>,
+    hint_format: Atom,
+) -> bool {
+    let hint_offered = offered.into_iter().any(|format| format == hint_format);
+    served.iter().any(|format| *format != hint_format)
+        && (!hint_offered || served.contains(&hint_format))
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -1329,13 +1388,16 @@ mod tests {
     };
 
     use super::{
-        Clipboard, ClipboardData, ClipboardKind, Error, Inner, WaitConfig, XContext,
-        clipboard_data, serve_requests,
+        Clipboard, ClipboardData, ClipboardKind, Error, Inner, ManagerHandoverState, WaitConfig,
+        XContext, clipboard_data, handover_is_complete, serve_requests,
     };
     use gpui::{ClipboardItem, Image, ImageFormat};
     use x11rb::{
+        NONE,
         connection::{Connection, RequestConnection},
-        protocol::xproto::{Atom, ConnectionExt as _},
+        protocol::xproto::{
+            Atom, ConnectionExt as _, EventMask, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, Time,
+        },
         wrapper::ConnectionExt as _,
     };
 
@@ -1355,8 +1417,9 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn an_oversized_image_keeps_both_selections_alive() {
+    const HINT: Atom = 30;
+
+    fn with_display(check: impl FnOnce(&Clipboard, &XContext)) {
         let mut xvfb = Command::new("Xvfb")
             .args(["-displayfd", "1", "-nolisten", "tcp"])
             .stdout(Stdio::piped())
@@ -1373,50 +1436,10 @@ mod tests {
         let reader = XContext::new(&display).unwrap();
         let server = owner.clone();
         let worker = std::thread::spawn(move || serve_requests(server).unwrap());
-        let transfer = |selection, format, bytes| {
-            owner
-                .write(
-                    vec![ClipboardData { format, bytes }],
-                    selection,
-                    WaitConfig::None,
-                )
-                .unwrap();
-            owner.server.conn.sync().unwrap();
-            owner.read_single(&reader, selection, format)
-        };
-        let oversized = vec![0; owner.server.conn.maximum_request_bytes()];
-        assert!(matches!(
-            transfer(ClipboardKind::Clipboard, owner.atoms.PNG__MIME, oversized),
-            Err(Error::ContentNotAvailable)
-        ));
-        for selection in [ClipboardKind::Clipboard, ClipboardKind::Primary] {
-            let text = transfer(selection, owner.atoms.UTF8_STRING, b"next".to_vec()).unwrap();
-            assert_eq!(text.bytes, b"next");
-        }
         let clipboard = std::mem::ManuallyDrop::new(Clipboard {
             inner: owner.clone(),
         });
-        let offers = |item: &ClipboardItem, format| {
-            let cached = clipboard.set(item.clone(), ClipboardKind::Clipboard, WaitConfig::None)?;
-            owner.server.conn.sync().unwrap();
-            let read = owner.read_single(&reader, ClipboardKind::Clipboard, format)?;
-            Ok::<_, Error>((cached, read.bytes))
-        };
-        let largest = owner.server.conn.maximum_request_bytes() - 28;
-        let picture = |bytes| Image::from_bytes(ImageFormat::Png, vec![0; bytes]);
-        let whole = ClipboardItem::new_image(&picture(largest));
-        let (cached, bytes) = offers(&whole, owner.atoms.PNG__MIME).unwrap();
-        assert!(cached == whole && bytes.len() == largest);
-        let mixed = ClipboardItem {
-            entries: vec![picture(largest + 1).into(), "beside it".to_owned().into()],
-        };
-        let (cached, bytes) = offers(&mixed, owner.atoms.UTF8_STRING).unwrap();
-        assert_eq!(bytes, b"beside it");
-        assert!(cached == ClipboardItem::new_string("beside it".into()));
-        let alone = ClipboardItem::new_image(&picture(largest + 1));
-        assert!(offers(&alone, owner.atoms.PNG__MIME).is_err());
-        let kept = owner.read_single(&reader, ClipboardKind::Clipboard, owner.atoms.UTF8_STRING);
-        assert_eq!(kept.unwrap().bytes, b"beside it", "nothing was replaced");
+        check(&clipboard, &reader);
         owner
             .server
             .conn
@@ -1426,6 +1449,157 @@ mod tests {
         worker.join().unwrap();
         drop(std::mem::ManuallyDrop::into_inner(clipboard));
         assert_eq!(Arc::strong_count(&owner), 1, "the connection closes");
+    }
+
+    #[test]
+    fn an_oversized_image_keeps_both_selections_alive() {
+        with_display(|clipboard, reader| {
+            let owner = &clipboard.inner;
+            let transfer = |selection, format, bytes| {
+                owner
+                    .write(
+                        vec![ClipboardData { format, bytes }],
+                        selection,
+                        WaitConfig::None,
+                    )
+                    .unwrap();
+                owner.server.conn.sync().unwrap();
+                owner.read_single(reader, selection, format)
+            };
+            let oversized = vec![0; owner.server.conn.maximum_request_bytes()];
+            assert!(matches!(
+                transfer(ClipboardKind::Clipboard, owner.atoms.PNG__MIME, oversized),
+                Err(Error::ContentNotAvailable)
+            ));
+            for selection in [ClipboardKind::Clipboard, ClipboardKind::Primary] {
+                let text = transfer(selection, owner.atoms.UTF8_STRING, b"next".to_vec()).unwrap();
+                assert_eq!(text.bytes, b"next");
+            }
+            let offers = |item: &ClipboardItem, format| {
+                let cached =
+                    clipboard.set(item.clone(), ClipboardKind::Clipboard, WaitConfig::None)?;
+                owner.server.conn.sync().unwrap();
+                let read = owner.read_single(reader, ClipboardKind::Clipboard, format)?;
+                Ok::<_, Error>((cached, read.bytes))
+            };
+            let largest = owner.server.conn.maximum_request_bytes() - 28;
+            let picture = |bytes| Image::from_bytes(ImageFormat::Png, vec![0; bytes]);
+            let whole = ClipboardItem::new_image(&picture(largest));
+            let (cached, bytes) = offers(&whole, owner.atoms.PNG__MIME).unwrap();
+            assert!(cached == whole && bytes.len() == largest);
+            let mixed = ClipboardItem {
+                entries: vec![picture(largest + 1).into(), "beside it".to_owned().into()],
+            };
+            let (cached, bytes) = offers(&mixed, owner.atoms.UTF8_STRING).unwrap();
+            assert_eq!(bytes, b"beside it");
+            assert!(cached == ClipboardItem::new_string("beside it".into()));
+            let alone = ClipboardItem::new_image(&picture(largest + 1));
+            assert!(offers(&alone, owner.atoms.PNG__MIME).is_err());
+            let kept = owner.read_single(reader, ClipboardKind::Clipboard, owner.atoms.UTF8_STRING);
+            assert_eq!(kept.unwrap().bytes, b"beside it", "nothing was replaced");
+        });
+    }
+
+    #[test]
+    fn another_app_reads_the_hint_beside_a_concealed_copy_and_not_after_a_plain_one() {
+        with_display(|clipboard, reader| {
+            let owner = &clipboard.inner;
+            let read = |format| owner.read_single(reader, ClipboardKind::Clipboard, format);
+            let hint = owner.atoms.PASSWORD_HINT_TARGET;
+            let targets = || Inner::parse_formats(&read(owner.atoms.TARGETS).unwrap().bytes);
+            assert_eq!(owner.atom_name(hint), "x-kde-passwordManagerHint");
+
+            clipboard.set_concealed("abandon art".into()).unwrap();
+            owner.server.conn.sync().unwrap();
+            assert!(targets().contains(&hint));
+            assert_eq!(read(hint).unwrap().bytes, b"secret");
+            assert_eq!(read(owner.atoms.UTF8_STRING).unwrap().bytes, b"abandon art");
+            let same_app = clipboard.get_any(ClipboardKind::Clipboard).unwrap();
+            assert_eq!(same_app.text().as_deref(), Some("abandon art"));
+
+            let plain = ClipboardItem::new_string("plain".into());
+            clipboard
+                .set(plain, ClipboardKind::Clipboard, WaitConfig::None)
+                .unwrap();
+            owner.server.conn.sync().unwrap();
+            assert!(!targets().contains(&hint));
+            assert!(matches!(read(hint), Err(Error::ContentNotAvailable)));
+        });
+    }
+
+    #[test]
+    fn a_handover_waits_until_the_clipboard_manager_itself_read_the_hint() {
+        with_display(|clipboard, bystander| {
+            let owner = &clipboard.inner;
+            let manager = XContext::new(&owner.display).unwrap();
+            manager
+                .conn
+                .set_selection_owner(
+                    manager.win_id,
+                    owner.atoms.CLIPBOARD_MANAGER,
+                    Time::CURRENT_TIME,
+                )
+                .unwrap();
+            manager.conn.sync().unwrap();
+            clipboard.set_concealed("abandon art".into()).unwrap();
+            owner.ask_clipboard_manager_to_request_our_data().unwrap();
+            let read = |reader, format| {
+                owner
+                    .read_single(reader, ClipboardKind::Clipboard, format)
+                    .is_ok()
+            };
+            manager
+                .conn
+                .send_event(
+                    false,
+                    owner.server.win_id,
+                    EventMask::NO_EVENT,
+                    SelectionNotifyEvent {
+                        response_type: SELECTION_NOTIFY_EVENT,
+                        sequence: 0,
+                        time: Time::CURRENT_TIME.into(),
+                        requestor: owner.server.win_id,
+                        selection: owner.atoms.CLIPBOARD_MANAGER,
+                        target: owner.atoms.SAVE_TARGETS,
+                        property: NONE,
+                    },
+                )
+                .unwrap();
+            manager.conn.sync().unwrap();
+            let finished = || {
+                assert!(read(bystander, owner.atoms.TARGETS));
+                *owner.handover_state.lock() == ManagerHandoverState::Finished
+            };
+
+            assert!(read(&manager, owner.atoms.UTF8_STRING));
+            assert!(read(bystander, owner.atoms.PASSWORD_HINT_TARGET));
+            assert!(!finished());
+            assert!(!read(&manager, owner.atoms.PNG__MIME));
+            assert!(!finished());
+            assert!(read(&manager, owner.atoms.PASSWORD_HINT_TARGET));
+            assert!(finished());
+        });
+    }
+
+    #[test]
+    fn a_concealed_copy_is_handed_over_only_once_its_hint_and_text_were_read() {
+        let concealed = [HINT, UTF8];
+        for (served, complete) in [
+            (vec![], false),
+            (vec![UTF8], false),
+            (vec![HINT], false),
+            (vec![UTF8, HINT], true),
+            (vec![HINT, UTF8], true),
+        ] {
+            assert_eq!(
+                handover_is_complete(&served, concealed, HINT),
+                complete,
+                "{served:?}"
+            );
+        }
+        assert!(!handover_is_complete(&[], [UTF8], HINT));
+        assert!(handover_is_complete(&[UTF8], [UTF8], HINT));
+        assert!(handover_is_complete(&[PNG], [PNG, UTF8], HINT));
     }
 
     #[test]

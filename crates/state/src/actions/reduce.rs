@@ -110,7 +110,8 @@ fn validate_batch_sidebars(next: &BrowserState, prev: &BrowserState) -> Result<(
     if next.windows.len() < 2 || !pin_mirror::pins_may_differ(next, prev) {
         return Ok(());
     }
-    let mut edited = HashSet::new();
+    let mut sidebars = HashSet::new();
+    let mut tile_edits = HashMap::new();
     for window in next.windows.values().filter(|w| w.kind == WindowKind::Main) {
         let before = prev.windows.get(&window.id);
         let current = window.tab_ids.iter().filter_map(|id| next.tabs.get(id));
@@ -119,20 +120,28 @@ fn validate_batch_sidebars(next: &BrowserState, prev: &BrowserState) -> Result<(
             .flat_map(|w| w.tab_ids.iter())
             .filter_map(|id| prev.tabs.get(id));
         let mut seen = HashSet::new();
-        for tab in current.chain(prior) {
+        for tab in current.chain(prior.clone()) {
             let profile = &tab.profile_id;
             if profile.is_incognito() || !seen.insert(profile) {
                 continue;
             }
-            let was = before
-                .map(|w| pin_mirror::sidebar_signature(prev, w, profile))
+            let (was, old_tiles) = before
+                .map(|w| pin_mirror::batch_signatures(prev, w, profile))
                 .unwrap_or_default();
-            if was != pin_mirror::sidebar_signature(next, window, profile)
-                && !edited.insert(profile)
-            {
+            let (sidebar, tiles) = pin_mirror::batch_signatures(next, window, profile);
+            if was != sidebar && !sidebars.insert(profile) {
                 return Err(ActionError::Invalid(
                     "a batch can edit a profile's sidebar in only one window",
                 ));
+            }
+            if old_tiles != tiles && prior.clone().any(|t| &t.profile_id == profile) {
+                let pins = (tiles, sidebar);
+                if tile_edits.get(profile).is_some_and(|other| *other != pins) {
+                    return Err(ActionError::Invalid(
+                        "a batch can't make conflicting Top App edits in different windows",
+                    ));
+                }
+                tile_edits.insert(profile, pins);
             }
         }
     }

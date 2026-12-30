@@ -158,7 +158,7 @@ fn the_sidebar_address_hides_an_extensions_new_tab_page(cx: &mut TestAppContext)
     extension_new_tab(&browser, cx);
     browser.redraw(cx);
     assert!(
-        browser.bounds(cx, "arc-address").is_some(),
+        browser.bounds(cx, "side-address").is_some(),
         "the sidebar omnibar stays"
     );
     browser.typed(cx, "h");
@@ -168,7 +168,7 @@ fn the_sidebar_address_hides_an_extensions_new_tab_page(cx: &mut TestAppContext)
         "typing still opens the omnibar"
     );
     browser.keys(cx, "escape");
-    browser.click(cx, "arc-address");
+    browser.click(cx, "side-address");
     assert_eq!(
         browser.view(cx, |view| view.panel.typed().to_owned()),
         "",
