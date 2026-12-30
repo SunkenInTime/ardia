@@ -361,8 +361,11 @@ fn has_news(cx: &ExtractContext, key: &str) -> bool {
     let (Some(theirs), Some(was)) = (cx.remote(key), cx.base(key)) else {
         return false;
     };
-    let mut fields = ["g", "pos", "t", "i"].iter();
-    theirs.is_null() || fields.any(|field| theirs.get(field) != was.get(field))
+    let changed = |field: &str| theirs.get(field) != was.get(field);
+    let own_address = theirs.get("g").is_none_or(Value::is_null);
+    theirs.is_null()
+        || ["g", "pos", "t", "i"].into_iter().any(changed)
+        || (own_address && changed("u"))
 }
 
 pub fn extract_pinned(
@@ -384,19 +387,15 @@ pub fn extract_pinned(
     );
     super::removed_pins::note_left_over(cycle, profile, &s, cx.state(), &|k| cx.base(k));
     let chosen = choices(&s, profile);
-    let republished: HashSet<String> = cx
-        .state()
-        .records
-        .keys()
+    let shared = cx.state().records_with("pin:");
+    let shared = || shared.iter().map(|(key, _)| *key);
+    let republished: HashSet<String> = shared()
         .chain(values.keys())
         .filter(|k| k.starts_with("pin:") && !cx.queued(k))
         .filter(|k| choice_of(k).is_some_and(|c| choice_still_out(&chosen, &c, cx.stamp(k))))
         .cloned()
         .collect();
-    let kept: HashSet<String> = cx
-        .state()
-        .records
-        .keys()
+    let kept: HashSet<String> = shared()
         .chain(values.keys())
         .filter(|k| k.starts_with("pin:"))
         .filter(|k| choice_of(k).is_some_and(|c| choice_still_out(&chosen, &c, cx.stamp(k))))

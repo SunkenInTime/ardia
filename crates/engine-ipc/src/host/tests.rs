@@ -8,9 +8,10 @@ use telemetry::{consent_now, counts, test_client};
 use super::{Driver, EngineHost, HostConfig, Shared};
 use crate::client::{EngineClient, connect};
 use crate::process::EngineProcess;
-use crate::supervisor::SupervisorConfig;
+use crate::supervisor::{SupervisorConfig, SupervisorInput};
 use crate::teardown::tests::{REFUSED, idle_engine, really_kill};
 use crate::teardown::{PATIENCE, Teardown, TeardownError};
+use crate::{BackpressureError, Command, ShellMessage};
 
 type Killed = Arc<Mutex<Vec<u32>>>;
 
@@ -130,4 +131,44 @@ fn a_panicked_supervisor_is_not_a_finished_teardown() {
         host.shutdown().outcome(),
         Err(TeardownError::SupervisorPanicked)
     );
+}
+
+#[test]
+fn a_blocked_writer_delivers_every_accepted_navigation_in_order() {
+    let (mut driver, mut client, _) = driver(0, 0);
+    driver.config.poll_interval = std::time::Duration::ZERO;
+    driver.feed(SupervisorInput::Start);
+    let Some(generation) = driver.generation.as_mut() else {
+        unreachable!("the idle engine starts")
+    };
+    let (outbox, writer) = std::sync::mpsc::sync_channel(1);
+    generation.outbox = outbox;
+    let navigate = |tab| Command::Navigate {
+        tab,
+        url: format!("https://ardia.dev/{tab}"),
+    };
+    let mut expected = Vec::new();
+    for tab in 1..=3 {
+        let command = navigate(tab);
+        let Ok(seq) = client.submit_command(command.clone()) else {
+            unreachable!("the writer, stalled slot and client queue each hold one command")
+        };
+        expected.push(ShellMessage::Command {
+            seq: seq.0,
+            command,
+        });
+        driver.pump_commands();
+    }
+    assert_eq!(
+        client.submit_command(navigate(4)),
+        Err(BackpressureError::Full(navigate(4)))
+    );
+    for message in expected {
+        let Ok(frame) = message.to_frame() else {
+            unreachable!("a short navigation fits in a frame")
+        };
+        assert_eq!(writer.try_recv(), Ok(frame));
+        driver.pump_commands();
+    }
+    assert!(writer.try_recv().is_err());
 }

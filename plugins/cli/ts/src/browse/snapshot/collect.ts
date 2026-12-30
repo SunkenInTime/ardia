@@ -472,10 +472,6 @@ function buildFrameNodes(
   return nodes;
 }
 
-export async function frameNodes(page: Page, frame: string, scopes: number[] | null = null, hidden: ReadonlySet<number> | null = null): Promise<Node[]> {
-  return buildFrameNodes(frame, await fetchAxTree(page, frame), scopes, hidden);
-}
-
 export async function scopeElements(state: State, page: Page, selector: string): Promise<[string, Element[]]> {
   if (parseRef(selector)) {
     const [, element] = await state.locate(selector, page);

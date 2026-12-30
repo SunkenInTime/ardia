@@ -33,8 +33,8 @@ use std::{
 };
 
 use crate::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, DispatchEventResult, PlatformInput,
-    PlatformWindow, Window, WindowControlArea,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, DispatchEventResult, Pixels, PlatformInput,
+    PlatformWindow, Point, Window, WindowControlArea,
 };
 
 thread_local! {
@@ -161,8 +161,8 @@ pub(crate) fn register(
         let this = this.clone();
         move |event| ReentrantWindowCallbacks::input(&this, event)
     }));
-    platform_window.on_hit_test_window_control(Box::new(move || {
-        ReentrantWindowCallbacks::hit_test_window_control(&this)
+    platform_window.on_hit_test_window_control(Box::new(move |position| {
+        ReentrantWindowCallbacks::hit_test_window_control(&this, position)
     }));
 }
 
@@ -212,14 +212,20 @@ impl ReentrantWindowCallbacks {
     }
 
     /// The `on_hit_test_window_control` callback.
-    fn hit_test_window_control(this: &Rc<Self>) -> Option<WindowControlArea> {
+    fn hit_test_window_control(
+        this: &Rc<Self>,
+        position: Point<Pixels>,
+    ) -> Option<WindowControlArea> {
         if !this.app_is_free() {
             return None;
         }
         this.update_window("hit-testing window controls", |window, _| {
-            let hit_test = window.rendered_frame.hit_test(window.mouse_position);
-            window
-                .rendered_frame
+            let frame = &window.rendered_frame;
+            if frame.window_control_hitboxes.is_empty() {
+                return None;
+            }
+            let hit_test = frame.hit_test(position);
+            frame
                 .window_control_hitboxes
                 .iter()
                 .find(|(_, hitbox)| hit_test.ids.contains(&hitbox.id))

@@ -34,7 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use crate::{
     WM_GPUI_ATTACHED_QUIT, WM_GPUI_DISPLAYS_CHANGED, WM_GPUI_DOCK_MENU_ACTION,
-    WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
+    WM_GPUI_KEYBOARD_LAYOUT_CHANGED, WM_GPUI_SYSTEM_SETTINGS_CHANGED,
+    WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
 };
 
 /// `WM_TIMER` id, on the platform window, of the timer that drains the queue.
@@ -57,6 +58,7 @@ fn calls_into_app(message: u32) -> bool {
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED
+            | WM_GPUI_SYSTEM_SETTINGS_CHANGED
             | WM_GPUI_ATTACHED_QUIT
     )
 }

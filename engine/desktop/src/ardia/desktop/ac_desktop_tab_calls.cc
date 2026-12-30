@@ -405,6 +405,13 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
     ReplyOk(reply);
     return true;
   }
+  if (method == "resolveUnresponsive") {
+    if (auto* tab = DesktopTabObserver::FromWebContents(contents)) {
+      tab->ResolveUnresponsive(args.FindBool("terminate").value_or(false));
+    }
+    ReplyOk(reply);
+    return true;
+  }
   if (method == "goBack") {
     if (controller.CanGoBack()) {
       controller.GoBack();
@@ -450,7 +457,6 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
       return false;
     }
     hooks.focus.Run(contents);
-    contents->Focus();
     ReplyOk(reply);
     return true;
   }
@@ -565,6 +571,18 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
     return true;
   }
   return false;
+}
+
+base::DictValue CallDesktopExtensionView(content::WebContents* contents,
+                                         std::string_view method,
+                                         bool may_focus) {
+  if (method != "focus") {
+    return ErrorDict("unsupported");
+  }
+  if (may_focus) {
+    contents->Focus();
+  }
+  return OkDict();
 }
 
 bool DispatchDesktopTabOp(content::WebContents* contents,

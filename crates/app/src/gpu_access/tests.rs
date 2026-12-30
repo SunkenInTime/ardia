@@ -65,6 +65,18 @@ fn swiftshader_counts_as_a_fallback() {
 }
 
 #[test]
+fn only_warp_counts_as_a_d3d11_fallback() {
+    for (angle, helper) in [
+        ("--use-angle=d3d11", GpuHelper::Hardware),
+        ("--use-angle=d3d11-warp", GpuHelper::SoftwareGl),
+    ] {
+        let mut args = hardware();
+        args.push(angle.to_owned());
+        assert_eq!(reading_of(&args).unwrap().helper, helper, "{angle}");
+    }
+}
+
+#[test]
 fn only_a_whole_rendering_gpu_helper_is_read() {
     assert_eq!(
         reading_of(&argv(&[HELPER, "--type=renderer", "--use-gl=disabled"])),
@@ -121,6 +133,7 @@ fn a_gpu_the_user_turned_off_is_never_reported() {
         "--use-gl=disabled",
         "--use-gl=swiftshader",
         "--use-angle=swiftshader",
+        "--use-angle=d3d11-warp",
         "--use-angle=swiftshader-webgl",
     ] {
         assert!(
@@ -132,6 +145,7 @@ fn a_gpu_the_user_turned_off_is_never_reported() {
         "--enable-smooth-scrolling",
         "--use-gl=angle",
         "--use-angle=metal",
+        "--use-angle=d3d11",
         "--disable-gpu-sandbox",
         "--disable-gpu-shader-disk-cache",
     ] {

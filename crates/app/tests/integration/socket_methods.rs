@@ -3040,6 +3040,75 @@ fn uninstalls(r: &Running) -> usize {
 }
 
 #[test]
+fn extension_uninstall_targets_the_requested_profile_once() {
+    check_extension_uninstall(false);
+    check_extension_uninstall(true);
+}
+
+fn check_extension_uninstall(delete_while_asking: bool) {
+    let r = with_a_removable_extension();
+    let home = r.main_window();
+    let work = work_profile(&r);
+    r.app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(work.clone()),
+            url: Some("https://work.example/".into()),
+            frame: None,
+        })
+        .unwrap();
+    pump(&r.app);
+    r.app
+        .dispatch_action(Action::FocusWindow {
+            window: home.clone(),
+        })
+        .unwrap();
+    pump(&r.app);
+    assert_eq!(
+        app::ipc::control_window(&r.app.store().snapshot()),
+        Some(home)
+    );
+    let target = r.app.service_profile_dir(&work).unwrap();
+    r.app.hold_confirmations();
+    let staying = calling_and_staying(
+        r.path.clone(),
+        "extensions.uninstall",
+        json!({ "id": REMOVABLE, "profile": work.to_string() }),
+    );
+    assert!(wait_pumping(
+        &r,
+        || question_shows(&r),
+        Duration::from_secs(10)
+    ));
+    if delete_while_asking {
+        r.app
+            .dispatch_action(Action::DeleteProfile { profile: work })
+            .unwrap();
+        pump(&r.app);
+    }
+    r.app.answer_held_confirmations(true);
+    let reply = staying.reply_while_pumping(&r);
+    staying.leave();
+    let removed = r
+        .engine
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::Service {
+                name, profile_dir, ..
+            } if name == "ac_extensions_uninstall" => Some(profile_dir),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if delete_while_asking {
+        assert!(removed.is_empty(), "{removed:?}");
+        assert_eq!(error(&reply).0, "failed");
+    } else {
+        assert_eq!(removed, [target], "{reply}");
+    }
+}
+
+#[test]
 fn an_extension_uninstall_question_closes_with_the_program_that_asked_it() {
     let r = with_a_removable_extension();
     r.main_window();

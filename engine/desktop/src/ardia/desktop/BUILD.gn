@@ -87,6 +87,7 @@ source_set("host") {
     "ac_desktop_extension_windows.h",
     "ac_desktop_host_core.cc",
     "ac_desktop_host_core.h",
+    "ac_desktop_host_hooks.cc",
     "ac_desktop_page_in_use.cc",
     "ac_desktop_page_in_use.h",
     "ac_desktop_link_to_copy.cc",

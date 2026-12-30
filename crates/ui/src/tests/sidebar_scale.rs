@@ -38,7 +38,7 @@ fn median_frame(cx: &mut TestAppContext, window: AnyWindowHandle) -> Duration {
     for _ in 0..WARMUP {
         cx.update_window(window, |_, w, cx| {
             w.refresh();
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         })
         .unwrap();
     }
@@ -48,7 +48,7 @@ fn median_frame(cx: &mut TestAppContext, window: AnyWindowHandle) -> Duration {
             .update_window(window, |_, w, cx| {
                 w.refresh();
                 let at = Instant::now();
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 at.elapsed()
             })
             .unwrap();

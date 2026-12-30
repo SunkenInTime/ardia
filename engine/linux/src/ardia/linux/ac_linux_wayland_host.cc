@@ -36,6 +36,7 @@ extern void (*g_ardia_wayland_hosted_page_focused)(void* page_surface);
 extern void (*g_ardia_wayland_hosted_page_gone)(void* page_surface);
 extern void (*g_ardia_wayland_hosted_page_committed)(void* page_surface,
                                                      uint64_t seq);
+extern uint64_t (*g_ardia_wayland_pointer_target)(uint64_t, float*, float*);
 extern void (*g_ardia_wayland_hosted_pointer_lock)(void* page_surface,
                                                    bool locked);
 extern bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t time, uint32_t key);
@@ -456,6 +457,7 @@ void InstallWaylandHooks(const WaylandHooks& hooks) {
   g_ardia_wayland_hosted_page_focused = hooks.page_focused;
   g_ardia_wayland_hosted_page_gone = hooks.page_gone;
   g_ardia_wayland_hosted_page_committed = hooks.page_committed;
+  g_ardia_wayland_pointer_target = hooks.pointer_target;
   g_ardia_wayland_hosted_pointer_lock = hooks.pointer_lock;
   g_ardia_wayland_hosted_key_claimed =
       hooks.after_dispatch ? &KeyClaimedByApp : nullptr;

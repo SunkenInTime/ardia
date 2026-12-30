@@ -4,7 +4,9 @@ use crate::import_run::read::patience::{
     BOOKMARKS, COOKIES, HISTORY, PROFILES, Part, Patience, TABS, data,
 };
 use crate::import_run::read::{HeldKey, opened};
-use crate::import_run::{DIA_NOT_BROUGHT, ReadProfile, SAFARI_EXPORT, SIDEBAR_UNREAD, read, wants};
+use crate::import_run::{
+    DIA_NOT_BROUGHT, ReadProfile, SAFARI_EXPORT, SIDEBAR_UNREAD, plural, read, wants,
+};
 use std::path::{Path, PathBuf};
 use ui::host_data::{ImportBrowserProfile, ImportPlan};
 
@@ -144,11 +146,19 @@ pub(crate) fn read_safari(
             data.bookmarks.map(Ok)
         };
         unread.append(&mut data.warnings);
+        let mut notes: Vec<_> = export_unread(&unread).into_iter().collect();
+        let passwords = wants(plan, "passwords").then_some(Ok(data.credentials));
+        if passwords.is_some() && data.skipped_logins > 0 {
+            notes.push(format!(
+                "Ardia skipped {} missing a website or password.",
+                plural(data.skipped_logins, "login")
+            ));
+        }
         return Ok(ReadProfile {
-            notes: export_unread(&unread).into_iter().collect(),
+            notes,
             bookmarks,
             history: wants(plan, "history").then_some(Ok(history)),
-            passwords: wants(plan, "passwords").then_some(Ok(data.credentials)),
+            passwords,
             cards: wants(plan, "cards").then_some(Ok(data.cards)),
             ..ReadProfile::default()
         });

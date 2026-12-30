@@ -308,6 +308,7 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
     const HELPERS_STORE_NOTHING: &str = "helpers-store-nothing";
     const EVERY_HELPER_DIES: &str = "every-helper-dies";
     const HELPERS_WAIT: &str = "helpers-wait";
+    const A_HELPER_WAITS: &str = "a-helper-waits";
 
     fn die_on_the_first_list() -> ! {
         let mut out = std::io::stdout();
@@ -347,7 +348,13 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             let _ = claim_every_list();
             std::process::exit(0);
         }
-        while base.join(HELPERS_WAIT).exists() {
+        let wait = base.join(HELPERS_WAIT);
+        while let Ok(text) = std::fs::read_to_string(&wait) {
+            if let Ok(more @ 1..) = text.parse::<u32>() {
+                let _ = std::fs::write(&wait, (more - 1).to_string());
+                break;
+            }
+            let _ = std::fs::write(base.join(A_HELPER_WAITS), "");
             std::thread::sleep(Duration::from_millis(20));
         }
         if base.join(EVERY_HELPER_DIES).exists() {
@@ -430,6 +437,78 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             let rules = content_rules::state();
             rules["loading"].is_null() && rules["key"] != after["key"]
         });
+    }
+
+    fn a_note_in_somebodys_filters_compiles_no_list(run: &mut Run, _base: &str) {
+        let use_filters = |digest: &str, patterns: &[&str]| {
+            let network: Vec<Value> = patterns.iter().map(|pattern| block(pattern)).collect();
+            let filters = serde_json::json!({ "digest": digest, "network": network });
+            if let Ok(filters) = serde_json::from_value(filters) {
+                content_rules::use_user_filters(filters);
+            }
+        };
+        let before = content_rules::state();
+        use_filters("nativenote-1", &["good-eight"]);
+        let compiled = wait(20, || {
+            let rules = content_rules::state();
+            rules["loading"].is_null() && rules["key"] != before["key"]
+        });
+        let first = content_rules::state();
+        let unchanged = |now: &Value| {
+            now["loading"].is_null()
+                && ["key", "lists", "helperLists", "error"]
+                    .iter()
+                    .all(|field| now[field] == first[field])
+        };
+        use_filters("nativenote-2", &["good-eight"]);
+        let compiled_again = wait(2, || !unchanged(&content_rules::state()));
+        run.check(
+            "a note in somebody's own filters compiles no list",
+            compiled && !compiled_again,
+        );
+        let waiting = tell_helpers(HELPERS_WAIT, "1");
+        let searching = waiting.with_file_name(A_HELPER_WAITS);
+        let _ = std::fs::remove_file(&searching);
+        use_filters("nativenote-3", &["good-eight", "(refused"]);
+        let started = wait(10, || searching.exists());
+        use_filters("nativenote-4", &["good-eight", "(refused"]);
+        let _ = std::fs::remove_file(&waiting);
+        let rejected = waiting.with_file_name("user-filters-rejected.json");
+        let told = wait(20, || {
+            content_rules::state()["loading"].is_null()
+                && std::fs::read_to_string(&rejected).is_ok_and(|text| {
+                    text.contains("nativenote-4")
+                        && text.contains("(refused")
+                        && !text.contains("good-")
+                })
+        });
+        let after = content_rules::state();
+        run.check(
+            "a note typed during the search for a refused filter still leaves only that filter out",
+            started && told && after["key"] == first["key"] && after["lists"] == first["lists"],
+        );
+        use_filters("nativenote-5", &["good-eight", "(refused"]);
+        run.check(
+            "a later note tries the refused filter once more and leaves it out again",
+            wait(20, || {
+                let now = content_rules::state();
+                now["loading"].is_null()
+                    && now["key"] == first["key"]
+                    && now["error"].is_string()
+                    && std::fs::read_to_string(&rejected)
+                        .is_ok_and(|text| text.contains("nativenote-5"))
+            }),
+        );
+        use_filters("nativenote-6", &["good-eight"]);
+        run.check(
+            "without the refused filter the rules in use stay and its message goes",
+            wait(5, || {
+                let now = content_rules::state();
+                now["key"] == first["key"] && now["error"].is_null()
+            }),
+        );
+        content_rules::use_user_filters(Default::default());
+        let _ = wait(10, || content_rules::state()["loading"].is_null());
     }
 
     fn helpers_that_keep_dying_leave_the_next_start_free_to_compile(run: &mut Run, _base: &str) {
@@ -1052,6 +1131,162 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let _: () = msg_send![&*window, orderBack: std::ptr::null::<AnyObject>()];
             Some(window)
         }
+    }
+
+    fn site_zoom_follows_live_pages(run: &mut Run, base: &str) {
+        let tabs = ["split-left", "split-right", "other-profile"].map(TabId::new);
+        let events = [Seen::default(), Seen::default(), Seen::default()];
+        let open = |index: usize| {
+            let mut request = spec(&tabs[index], format!("{base}/strict"), &events[index]);
+            request.profile = if index == 2 { "zoom-other" } else { "zoom" }.into();
+            request.history = page::OpeningHistory::Fresh;
+            page::open(request).is_some() && wait(10, titled(&events[index], "strict"))
+        };
+        let matches = |index: usize, wanted: f64| {
+            page::web_of(&tabs[index])
+                .is_some_and(|web| (unsafe { web.pageZoom() } - wanted).abs() < 1e-6)
+                && events[index]
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find_map(|(tab, event)| match event {
+                        WebKitEvent::Zoom(z) if tab == &tabs[index] => Some(*z),
+                        _ => None,
+                    })
+                    .is_some_and(|z| (z - wanted).abs() < 1e-6)
+        };
+        let ready = (0..3).all(open);
+        run.check("two live pages and an isolated profile load", ready);
+        page::set_host_zoom("zoom", "other.example", 1.5);
+        run.check(
+            "a write for another host leaves every page alone",
+            (0..3).all(|index| matches(index, 1.0)),
+        );
+        page::set_host_zoom("zoom", "127.0.0.1", 1.25);
+        run.check(
+            "zoom carried from another engine reaches live pages",
+            matches(0, 1.25) && matches(1, 1.25) && matches(2, 1.0),
+        );
+        let mut consistent = ready;
+        for first in 0..2 {
+            for second in 0..2 {
+                for start in [1.0, 1.25, 1.5] {
+                    for end in [1.0, 1.25, 1.5] {
+                        for (index, zoom) in [(first, start), (second, end)] {
+                            page::set_zoom(&tabs[index], zoom);
+                            consistent &= matches(0, zoom) && matches(1, zoom) && matches(2, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+        run.check(
+            "every pair of site zoom writes updates both views and their tabs only",
+            consistent,
+        );
+        page::set_zoom(&tabs[0], 1.5);
+        page::close(&tabs[1]);
+        events[1].lock().unwrap().clear();
+        run.check(
+            "a duplicate inherits the last site zoom",
+            open(1) && matches(1, 1.5),
+        );
+        page::zoom_step(&tabs[1], 0);
+        run.check(
+            "reset reaches the original page",
+            matches(0, 1.0) && matches(1, 1.0),
+        );
+        for tab in &tabs {
+            page::close(tab);
+        }
+    }
+
+    fn site_zoom_and_prompt_cancellation(run: &mut Run, base: &str) {
+        use app::webkit::permissions::{self, Settled};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let peer = TabId::new("prompt-peer");
+        let peer_events = Seen::default();
+        page::open(spec(&peer, format!("{base}/strict"), &peer_events));
+        run.check(
+            "the peer page loads",
+            wait(10, titled(&peer_events, "strict")),
+        );
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let ask = |tab: &TabId| {
+            let replies = answers.clone();
+            let owner = tab.clone();
+            permissions::settle(
+                tab,
+                "native-test",
+                base,
+                vec!["camera".into()],
+                Box::new(move |ok| replies.borrow_mut().push((owner, ok))),
+                &[None],
+            )
+        };
+        let Settled::Asked(other) = ask(&peer) else {
+            panic!("the other tab needs its own permission request");
+        };
+        for dialog in ["alert", "confirm", "prompt"] {
+            for action in ["reload", "navigate", "close"] {
+                let tab = TabId::new(format!("{dialog}-{action}"));
+                let events = Seen::default();
+                page::open(spec(&tab, format!("{base}/strict"), &events));
+                let window = host_in_window(&tab).expect("offscreen dialog host");
+                let ready = wait(10, titled(&events, "strict"));
+                let Settled::Asked(id) = ask(&tab) else {
+                    panic!("the live page needs its own permission request");
+                };
+                let showing = || shown_dialog_view(&tab, page::DIALOG_FIRST_BUTTON).is_some();
+                let shown = ready
+                    && page::run_bookmarklet(&tab, &format!("{dialog}('question')"))
+                    && wait(10, showing);
+                let joined = matches!(ask(&tab), Settled::Joined);
+                page::set_zoom(&peer, 1.25);
+                let zoomed = page::web_of(&tab)
+                    .is_some_and(|web| (unsafe { web.pageZoom() } - 1.25).abs() < 1e-6);
+                let document = page::document_count(&tab);
+                match action {
+                    "reload" => page::reload(&tab, false),
+                    "navigate" => page::load(&tab, &format!("{base}/theme")),
+                    _ => page::close(&tab),
+                }
+                let settled = if action == "close" {
+                    !page::has(&tab)
+                } else {
+                    wait(10, || page::document_count(&tab) > document)
+                        && evaluated_on(&tab, "post('result', 'alive')").as_deref() == Some("alive")
+                };
+                run.check(
+                    &format!(
+                        "{action} releases {dialog} and both permission waiters on its page only"
+                    ),
+                    shown
+                        && joined
+                        && zoomed
+                        && settled
+                        && !showing()
+                        && permissions::resolve(&id, true).is_none()
+                        && *answers.borrow() == [(tab.clone(), false), (tab.clone(), false)]
+                        && shown_dialog_view(&peer, page::DIALOG_FIRST_BUTTON).is_none(),
+                );
+                answers.borrow_mut().clear();
+                page::set_zoom(&peer, 1.0);
+                page::close(&tab);
+                unsafe {
+                    let _: () = msg_send![&*window, close];
+                }
+            }
+        }
+        run.check(
+            "the other page can still answer its request",
+            permissions::resolve(&other, true).is_some()
+                && *answers.borrow() == [(peer.clone(), true)],
+        );
+        page::close(&peer);
     }
 
     fn webkit_switch_frame_follows_native_visibility(run: &mut Run, base: &str) {
@@ -1878,17 +2113,14 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             !services::page_loading(&tab)
                 && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
         };
-        let arrives = |path: &str, go: &dyn Fn()| {
-            let before = page::document_count(&tab);
-            go();
-            wait(60, || {
-                page::document_count(&tab) > before && settled_on(path)
-            })
+        let arrives = |path: &str, before| {
+            wait(60, || page::document_count(&tab) > before) && wait(60, || settled_on(path))
         };
-        let ready = opened
-            && window.is_some()
-            && wait(60, || settled_on(first))
-            && arrives(second, &|| page::load(&tab, &format!("{base}{second}")));
+        let ready = opened && window.is_some() && wait(60, || settled_on(first)) && {
+            let before = page::document_count(&tab);
+            page::load(&tab, &format!("{base}{second}"));
+            arrives(second, before)
+        };
         let steps: [(&str, bool, StepBy); 6] = [
             ("Back", false, |tab, _| page::go_back(tab)),
             ("Forward", true, |tab, _| page::go_forward(tab)),
@@ -1911,12 +2143,19 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let web = page::web_of(&tab).expect("an open page");
             let target = history_entry(&web, if forward { 1 } else { -1 });
             page::forget_lost_step_waits_for_test();
-            lose_kept_pages_at_the_next_decision();
-            let came = placed && arrives(path, &|| step(&tab, &web));
-            let lost = page::saw_lost_step_for_test();
+            let before = page::document_count(&tab);
+            page::hold_lost_step_waits_for_test();
+            if placed {
+                lose_kept_pages_at_the_next_decision();
+                step(&tab, &web);
+            }
+            let lost = placed
+                && wait(60, page::saw_lost_step_for_test)
+                && page::document_count(&tab) == before;
+            page::end_lost_step_waits_for_test();
+            let came = lost && arrives(path, before);
             let entry = history_entry(&web, 0);
             placed = came
-                && lost
                 && target.is_some()
                 && entry.as_ref().map(Retained::as_ptr) == target.as_ref().map(Retained::as_ptr);
             if !placed {
@@ -3828,6 +4067,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         a_dead_helper_costs_no_filter(base),
         of_two_edits_in_a_row_the_later_one_counts(base),
         a_list_that_does_not_load_costs_no_filter(base),
+        a_note_in_somebodys_filters_compiles_no_list(base),
         helpers_that_keep_dying_leave_the_next_start_free_to_compile(base),
         quitting_while_the_helper_works_counts_as_no_crash(base),
         a_page_left_on_screen_leaves_its_reopened_tab_alone(base),
@@ -3841,6 +4081,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         a_lost_history_step_is_not_repeated_after_stop(base),
         after_stop_on_a_lost_step_back_and_forward_count_from_the_page_shown(base),
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(base, server),
+        site_zoom_follows_live_pages(base),
+        site_zoom_and_prompt_cancellation(base),
         webkit_switch_frame_follows_native_visibility(base),
         worker_opener_follows_native_visibility(base),
         pages_and_popups_turn_on_webkits_own_protected_video_decoding(base),
@@ -3991,6 +4233,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
             return report(&run, &scratch);
         }
+        let pause = tell_helpers(HELPERS_WAIT, "");
         let rules_waiting = content_rules::state()["ready"].as_bool() != Some(true);
         let early_seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let early_tab = TabId::new("native-early-close");
@@ -4038,6 +4281,13 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             );
         page::load(&typed_closed_tab, &format!("{base}/typed-closed"));
         page::close(&typed_closed_tab);
+        let started = wait(20, || pause.with_file_name(A_HELPER_WAITS).exists());
+        let compiling = content_rules::state();
+        let _ = std::fs::remove_file(pause);
+        run.check(
+            "a cold store stays unready while the first helper is compiling",
+            started && compiling["ready"] == false && !compiling["loading"].is_null(),
+        );
         let first_load_decided = wait(5, || content_rules::loads_waiting() == 0);
         if rules_waiting {
             run.check(
@@ -4381,6 +4631,59 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }),
         );
         page::set_zoom(&tab, 1.0);
+
+        let site_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let site_tab = TabId::new("native-default-zoom-site");
+        let blank_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let blank_tab = TabId::new("native-default-zoom-blank");
+        let both_open = page::open(spec(&site_tab, format!("{base}/"), &site_seen)).is_some()
+            && page::open(spec(&blank_tab, "about:blank".into(), &blank_seen)).is_some();
+        let site_loaded = both_open && wait(20, titled(&site_seen, "Native test"));
+        let rendering = |tab: &TabId, zoom: f64| {
+            page::web_of(tab).is_some_and(|web| (unsafe { web.pageZoom() } - zoom).abs() < 0.001)
+        };
+        let reported_default = |seen: &Seen| {
+            any(
+                seen,
+                |event| matches!(event, WebKitEvent::Zoom(z) if (*z - 1.25).abs() < 0.001),
+            )
+        };
+        page::set_zoom(&tab, 1.5);
+        run.check(
+            "a site's new zoom reaches its other tab before the default changes",
+            site_loaded && rendering(&site_tab, 1.5) && rendering(&tab, 1.5),
+        );
+        page::set_default_zoom(1.25);
+        run.check(
+            "a page on a site with a saved zoom neither adopts nor reports the new default",
+            rendering(&site_tab, 1.5) && !reported_default(&site_seen),
+        );
+        run.check(
+            "a page without a host follows and reports the new default",
+            rendering(&blank_tab, 1.25) && reported_default(&blank_seen),
+        );
+        run.check(
+            "a page at its own zoom neither adopts nor reports the new default",
+            rendering(&tab, 1.5) && !reported_default(&seen),
+        );
+        let fresh_tab = TabId::new("native-default-zoom-fresh");
+        let fresh_seen: Seen = Arc::default();
+        run.check(
+            "a new tab on the same site still opens at its saved zoom",
+            page::open(spec(&fresh_tab, format!("{base}/"), &fresh_seen)).is_some()
+                && rendering(&fresh_tab, 1.5),
+        );
+        page::close(&fresh_tab);
+        page::set_zoom(&tab, 1.25);
+        page::set_default_zoom(1.0);
+        run.check(
+            "both pages on a site back at the default zoom follow the next default",
+            rendering(&site_tab, 1.0) && rendering(&tab, 1.0),
+        );
+        page::set_zoom(&tab, 1.0);
+        page::close(&site_tab);
+        page::close(&blank_tab);
+
         page::set_muted(&tab, true);
         page::set_muted(&tab, false);
         page::set_visible(&tab, false);

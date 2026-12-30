@@ -1,3 +1,4 @@
+mod launch_order;
 mod placement;
 mod reload;
 mod service_profile;
@@ -18,6 +19,7 @@ use state::windows::{BrowserWindow, WindowKind};
 use state::{BrowserState, ProfileId, TabId, WindowId};
 use ui::UtilityWindowKind;
 use ui::host::Opening;
+use ui::primitives::favicon::readers::IconKey;
 
 use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
 use placement::{Placement, Refusal, Refused, Slot};
@@ -300,12 +302,11 @@ impl AppCoordinator {
                 .shows_windows_before_tabs
                 .load(std::sync::atomic::Ordering::Acquire);
         let shows_before_tabs = show_windows_first && holding_for_primary;
-        let primary = primary_browser_window(&state);
-        let only_window = primary.as_ref().filter(|_| holding_for_primary);
-        self.open_new_windows(&state, &engine, only_window);
+        let order = self.launch_order(&state, holding_for_primary);
+        self.open_new_windows(&state, &engine, order.only_window(), order.opens_last());
         self.hold_wanted_pages();
         if shows_before_tabs && self.bridge.lock().gpui_requested.len() > requested {
-            *self.launch_spare_after_present.lock() = primary.clone();
+            *self.launch_spare_after_present.lock() = order.front;
             self.windows_waiting_to_show
                 .store(true, std::sync::atomic::Ordering::Release);
             self.mark_dirty();
@@ -344,9 +345,9 @@ impl AppCoordinator {
             .iter()
             .filter_map(|id| state.window(id.as_str()))
         {
-            if window.kind.has_tabs() {
+            if window.kind.has_tabs() && !order.holds_tabs_of(&window.id) {
                 let shown = self.show_window_tabs(&state, window, &engine);
-                if primary.as_ref() == Some(&window.id) {
+                if order.front.as_ref() == Some(&window.id) {
                     primary_tabs = Some(shown);
                 }
             }
@@ -354,17 +355,18 @@ impl AppCoordinator {
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, crate::tab_lifecycle::lifecycle_now());
         self.release_closed_hidden_pages();
-        if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
+        if !primary_tabs_shown && self.primary_tabs_released(order.front.is_some(), primary_tabs) {
             self.first_window_tabs_shown
                 .store(true, std::sync::atomic::Ordering::Release);
             let state = self.shown_state();
             let before = self.bridge.lock().gpui_requested.len();
-            self.open_new_windows(&state, &engine, None);
-            if self.bridge.lock().gpui_requested.len() > before {
-                if shows_before_tabs {
-                    self.windows_waiting_to_show
-                        .store(true, std::sync::atomic::Ordering::Release);
-                }
+            self.open_new_windows(&state, &engine, None, None);
+            let opened_more = self.bridge.lock().gpui_requested.len() > before;
+            if opened_more && shows_before_tabs {
+                self.windows_waiting_to_show
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            if opened_more || order.front_opens_last {
                 self.mark_dirty();
             }
         }
@@ -434,12 +436,9 @@ impl AppCoordinator {
         state: &BrowserState,
         engine: &Arc<dyn BrowserEngine>,
         only_window: Option<&WindowId>,
+        opens_last: Option<&WindowId>,
     ) {
-        for window in state
-            .window_order
-            .iter()
-            .filter_map(|id| state.window(id.as_str()))
-        {
+        for window in launch_order::opening_order(state, opens_last) {
             if let Some(only) = only_window
                 && &window.id != only
             {
@@ -1715,6 +1714,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_profile_binding(&self, profile: &ProfileId) {
+        self.close_profile_extension_views(profile);
         let state = self.store().snapshot();
         let mut bridge = self.bridge.lock();
         bridge.bump_profile_generation(profile);
@@ -1993,7 +1993,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
                 self.sync_profile_scripts(profile);
                 self.push_memory_saver();
                 self.wake_lifecycle();
@@ -2219,7 +2219,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
             }
             Err(problem) => {
                 if let ExpectedProfile::Private {
@@ -2699,6 +2699,7 @@ impl AppCoordinator {
             (replaced, woke)
         };
         if replaced {
+            self.forget_page_overlay(tab);
             self.end_upload_arms_for_unbound_tab(tab);
             self.clear_page_media(tab);
             self.drop_page_requests(tab, false);
@@ -2819,6 +2820,9 @@ impl AppCoordinator {
             }
             (engine_tab, share_idle, left_profile)
         };
+        if engine_tab.is_some() {
+            self.forget_page_overlay(tab);
+        }
         if let Some(left_profile) = left_profile {
             self.note_profile_without_pages(left_profile);
         }

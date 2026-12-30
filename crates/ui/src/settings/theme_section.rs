@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_backdrop_follows_the_arc_gradient_and_rounds_its_corners() {
+    fn the_preview_backdrop_follows_the_gradient_and_rounds_its_corners() {
         let theme = shared::preset_starting_theme(ProfileColor::Green.spec().swatch);
         let (w, h) = (40, 20);
         let pixels = backdrop_pixels(&theme.look, true, w, h);

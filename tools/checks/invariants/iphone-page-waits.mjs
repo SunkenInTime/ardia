@@ -34,3 +34,15 @@ test("the wait check tells a deadline and a missing time limit from a plain wait
   assert.ok(hasNoLimit(`${limited}${waits("A")}\n@MainActor final class B {\n  @Test func c() async throws { try await waitUntil("it") { true } }\n}\n`), "each type needs its own limit");
   assert.ok(!hasNoLimit('enum Helper {\n  static func d() async throws { try await waitForPage("it") { true } }\n}\n'), "a helper without tests has no limit to set");
 });
+
+test("a stopped history timeout reports the case, load and WebKit transitions without extending its deadline (#17521)", () => {
+  const suite = read("apps/ios/ArdiaRuntime/Tests/ArdiaRuntimeTests/StoppedHistoryMoveTests.swift");
+  assert.match(suite, /getloadavg\(/);
+  assert.match(suite, /Issue\.record\(.*\.report\(/);
+  assert.ok(suite.includes('HistoryTrace("\\(next) private=\\(isPrivate)"'));
+  assert.match(suite, /trace\.record\("Stop"\)\s+tab\.stopLoading\(\)/);
+  assert.match(suite, /ContinuousClock\.now \+ \.seconds\(30\)/);
+  for (const property of ["isLoading", "url", "estimatedProgress"]) {
+    assert.ok(suite.includes(`watch(\\.${property})`), `observe WebKit's ${property} during Stop`);
+  }
+});

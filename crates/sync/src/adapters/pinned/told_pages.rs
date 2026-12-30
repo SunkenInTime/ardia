@@ -72,8 +72,11 @@ impl Told {
     }
 }
 
-#[derive(Default)]
-struct ToldPages(HashMap<String, Told>);
+#[derive(Clone, Default, PartialEq)]
+struct ToldPages {
+    pages: HashMap<String, Told>,
+    titles_rest: bool,
+}
 
 fn with_told<T>(
     cx: &CycleContext,
@@ -81,11 +84,42 @@ fn with_told<T>(
     prefix: &str,
     f: impl FnOnce(&mut HashMap<String, Told>) -> T,
 ) -> T {
-    let slot = format!("told-pages:{prefix}{}", profile.as_str());
-    f(&mut cx.memory.lock().slot::<ToldPages>(&slot).0)
+    with_slot(cx, profile, prefix, |told| f(&mut told.pages))
 }
 
-#[derive(Clone, Default)]
+fn with_slot<T>(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    prefix: &str,
+    f: impl FnOnce(&mut ToldPages) -> T,
+) -> T {
+    let slot = format!("told-pages:{prefix}{}", profile.as_str());
+    cx.memory.lock().update(&slot, f)
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Pages {
+    pub seen: HashMap<String, String>,
+    pub from_sync: HashMap<String, HashSet<String>>,
+}
+
+fn pages_slot(profile: &ProfileId) -> String {
+    format!("open-tab-pages:{}", profile.as_str())
+}
+
+pub(super) fn with_pages<T>(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    f: impl FnOnce(&mut Pages) -> T,
+) -> T {
+    cx.memory.lock().update(&pages_slot(profile), f)
+}
+
+pub(super) fn forget_pages(cx: &CycleContext, profile: &ProfileId) {
+    with_pages(cx, profile, std::mem::take);
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub struct HeldPages(HashMap<String, String>);
 
 impl HeldPages {
@@ -118,7 +152,14 @@ fn held_slot(prefix: &str, profile: &ProfileId) -> String {
 
 pub(super) fn held_pages(cx: &CycleContext, profile: &ProfileId) -> HeldPages {
     let slot = held_slot(PIN_TAB, profile);
-    cx.memory.lock().slot::<HeldPages>(&slot).clone()
+    cx.memory.lock().read::<HeldPages>(&slot).clone()
+}
+
+pub(super) fn a_page_waits(cx: &CycleContext, profile: &ProfileId, prefix: &str) -> bool {
+    let told = format!("told-pages:{prefix}{}", profile.as_str());
+    let held = held_slot(prefix, profile);
+    let mut memory = cx.memory.lock();
+    memory.read::<ToldPages>(&told).titles_rest || !memory.read::<HeldPages>(&held).0.is_empty()
 }
 
 pub(super) struct Outgoing {
@@ -154,7 +195,9 @@ pub(super) fn hold_told_pages(
     let copies = sent_pages(s, profile, prefix);
     let mut pages = HashMap::new();
     let mut held = HeldPages::default();
-    with_told(cx, profile, prefix, |told| {
+    with_slot(cx, profile, prefix, |slot| {
+        let told = &mut slot.pages;
+        slot.titles_rest = false;
         told.retain(|key, _| values.contains_key(key));
         for (key, value) in values.iter_mut().filter(|(k, _)| k.starts_with(prefix)) {
             let copy = copies.get(key).map(|(copy, _)| copy.clone());
@@ -168,7 +211,9 @@ pub(super) fn hold_told_pages(
             let group = value.get("g").filter(|g| !g.is_null());
             let moved = group != was.get("g").filter(|g| !g.is_null());
             let home_set = prefix == PIN_TAB && group.is_none() && here.1.url != shared.url;
-            match Told::look(told.get_mut(key), &here, &shared, now) {
+            let next = Told::look(told.get_mut(key), &here, &shared, now);
+            slot.titles_rest |= next == Next::Rests;
+            match next {
                 Next::Agreed => {
                     let agreed = Told::after(told.get(key), here, None);
                     told.insert(key.clone(), agreed);
@@ -192,7 +237,9 @@ pub(super) fn hold_told_pages(
         }
     });
     let slot = held_slot(prefix, profile);
-    *cx.memory.lock().slot::<HeldPages>(&slot) = held;
+    cx.memory
+        .lock()
+        .update(&slot, |before: &mut HeldPages| *before = held);
     Outgoing { prefix, now, pages }
 }
 

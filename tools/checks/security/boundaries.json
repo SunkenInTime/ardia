@@ -39,7 +39,6 @@
     "ardia:shadow-root": "Dispatched on a root's own element while it is inside that root, never on the document. The isolated world adds media and press listeners to the root, which act only on trusted events",
     "ardia:media-fault": "Page-world shim relays a media error or a video key's status on the listed media sites only; a fixed name, never a key ID or licence data; a string of at most 64 characters, at most 200 per page, classified natively by WebKitMediaFaults.event",
     "ardia:media-session": "Page-world shim relays the page's own Media Session: actions filtered to a fixed list, positions must be finite numbers; it describes only the page's own media",
-    "ardia:app-badge": "Page-world shim relays the Badging API from the top frame; native requires the main frame and takes the origin from frameInfo, as for the badge API itself",
     "ardia:media-action": "Dispatched by the isolated world into the page world to run a media action on the page's own elements. A page that dispatches its own only acts on itself",
     "ardia:notification-reply": "Sent by the isolated world to WebKit's page-world Notification shim. A page that dispatches its own only misleads its own shim; it carries nothing from other origins",
     "ardia:notification": "WebKit's page-world Notification shim posts it to the isolated world. Any page script can send the same; native ignores the claimed origin and requires the main frame, frameInfo.securityOrigin equal to the top origin and the site's permission set to allow (WebKitTab+Site.swift)"
@@ -75,6 +74,17 @@
       "checks": [
         "crates/doctor/src/tests.rs#bridge_accepts_only_whole_status_words",
         "crates/doctor/src/proofs.rs#only_exact_status_words_survive_scrubbing"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native:windows-system-signals",
+      "source": "native",
+      "guard": "The platform window subscribes to its own Windows session. Only WTS_SESSION_LOCK signals a screen lock. Suspend and automatic resume reach separate callbacks. Idle events report the configured threshold without exposing input or session identifiers.",
+      "checks": [
+        "third_party/gpui/gpui_windows/src/platform.rs#the_platform_distinguishes_screen_lock_from_suspend_and_resume",
+        "crates/app/src/control_signals/platform.rs#windows_idle_crosses_the_threshold_once_even_when_ticks_wrap",
+        "crates/app/src/control_signals.rs#an_unavailable_input_sample_never_changes_idle_state"
       ],
       "detected": false
     },
@@ -256,6 +266,17 @@
       ]
     },
     {
+      "id": "desktop-shortcut:kde",
+      "source": "native",
+      "guard": "KDE cleanup checks the component, exact Ardia action name or chord-specific ID and matching action label before releasing a saved shortcut. A press must name a bound ID in the current portal session and match the registry ticket.",
+      "checks": [
+        "crates/app/src/global_hotkey/linux/kde.rs#only_exact_ardia_actions_can_be_retired",
+        "crates/app/src/global_hotkey/linux/kde.rs#every_change_releases_old_keys_before_kde_binds_the_complete_set",
+        "crates/app/src/global_hotkey/linux/portal.rs#fn target"
+      ],
+      "detected": false
+    },
+    {
       "id": "desktop-notification:response",
       "source": "native",
       "guard": "Linux accepts notification signals from the current D-Bus service owner and invalidates old records on name handoff. The expected native ID and action identify the displayed post. A bounded Wayland activation token comes from its desktop signal or the portal click. Windows WinRT responses match a retained toast generation, and Action Center COM activations must name Ardia and provide a live per-toast UUID. Site responses can activate a tab only while the current, unremoved post owns the matching engine ID and post token.",
@@ -300,6 +321,17 @@
         "engine/linux/src/ardia/linux/ac_linux_page_messages.cc",
         "crates/app/src/media.rs#NowPlaying::sanitized"
       ]
+    },
+    {
+      "id": "chromium-navigation:openLinkInIncognito",
+      "source": "frame",
+      "guard": "Only a user-initiated private navigation can open an HTTP, HTTPS or file link of up to 32 KiB. The app requires a live source tab or a known source profile.",
+      "checks": [
+        "engine/patches/chromium-linux-private-links.patch#!params->is_renderer_initiated && params->user_gesture",
+        "engine/desktop/tests/test_shared_ops.py#TestPrivateLinks",
+        "crates/app/src/peek_links.rs#fn private_link_url"
+      ],
+      "detected": false
     },
     {
       "id": "chromium-page-message:peek",
@@ -679,6 +711,19 @@
       ]
     },
     {
+      "id": "engine-op:writeClipboardImage",
+      "source": "page",
+      "guard": "Visible hosted Wayland captures send only image/png with at most 16 MiB of PNG, 32 Mi pixels and 16 MiB of optional text. The host checks the encoded size before Base64 decoding, bounds the decoded bytes and dimensions before PNG decoding, then writes the bitmap and any text together only after successful decoding. Hidden captures stay private. Only a positive host reply confirms the copy.",
+      "detected": false,
+      "checks": [
+        "crates/app-host/src/clipboard_image.rs#fn clipboard_image_args",
+        "crates/app-host/src/host_loop.rs#fn invalid_or_oversized_clipboard_images_never_reach_the_host",
+        "crates/app-host/src/host_loop.rs#fn clipboard_replies_complete_only_the_matching_write_once",
+        "engine/desktop/src/ardia/desktop/ac_desktop_clipboard.cc#void WriteDesktopClipboardImage",
+        "engine/linux/tests/test_app_host.py#def test_wayland_copies_one_png_and_its_text_in_one_posted_write"
+      ]
+    },
+    {
       "id": "engine-op:readClipboardText",
       "source": "other-app",
       "guard": "On Linux a GPUI text field's Paste and Paste and Match Style, the address bar menu's paste check and a plugin's clipboard read take the copy-and-paste clipboard (another app's selection, a page's copy or the app's own) through engine.op readClipboardText, which answers only ui::Clipboard's plain text; a field's text goes through the same insert_pasted path as any paste (newline folding where the field asks for it), the menu only classifies it with classify_paste, a plugin gets it as a string, it is never parsed or run, an empty answer is final, and only an engine that cannot answer falls back to GPUI's own clipboard; a hidden instance asks only an engine that lists ArdiaShell.privateClipboard (chromium-linux-background-clipboard.patch), so no other app's text reaches it",
@@ -688,6 +733,18 @@
         "crates/engine/src/desktop.rs#fn linux_reads_clipboard_text_through_the_engine",
         "crates/ui/src/primitives/text_input.rs#fn paste_reads_the_engine_clipboard_and_falls_back_only_when_the_engine_cannot_answer",
         "crates/ui/src/primitives/text_input.rs#fn url_bar_menus_and_plugins_read_the_engine_clipboard_not_gpuis_own"
+      ]
+    },
+    {
+      "id": "engine-bridge:hideElementFromContextMenu",
+      "source": "extension",
+      "guard": "Windows matches the bundled extension and its registered command ID in Chromium's menu map. Only the active document can start the picker. The app checks the tab, page URL and document count again before using a bounded main-frame point. The menu never supplies a selector or confirms a pick.",
+      "detected": false,
+      "checks": [
+        "engine/windows/src/ardia/win/context_menu.cc#bool IsHideElement",
+        "engine/windows/src/ardia/win/context_menu.cc#void ExecuteCommand",
+        "crates/app/src/content_blocker/menu_pick.rs#fn hide_element_from_context_menu",
+        "crates/app/src/content_blocker/menu_pick.rs#fn hosted_menu_picks_reach_only_the_document_that_opened_the_menu"
       ]
     },
     {
@@ -714,6 +771,17 @@
         "crates/app/src/page_script.rs#fn only_a_bookmarklet_the_person_starts_reaches_a_webkit_pages_own_world",
         "crates/webkit/src/page/mod.rs#pub fn takes_bookmarklets",
         "crates/app/src/control_ops.rs#pub fn openable_url"
+      ]
+    },
+    {
+      "id": "gpui-webkit-editor:typed",
+      "source": "frame",
+      "guard": "The isolated WebKit script accepts only trusted edits. A trusted text or editing key on a canvas or custom text box can keep the tab awake. A primary press on either also covers document keys until focus moves, another press or page hide. The script posts only the typed flag, never the key or field value.",
+      "detected": false,
+      "checks": [
+        "crates/webkit/assets/webkit/world.js#const noteEdit",
+        "scripts/webkit-typed-text.test.mjs#key-only editors protect a draft without sending any keys",
+        "crates/app/src/webkit/tabs/sleep.rs#fn a_webkit_page_someone_typed_in_stays_awake_until_it_is_left"
       ]
     },
     {
@@ -1049,6 +1117,17 @@
       "detected": false
     },
     {
+      "id": "import:password-csv",
+      "source": "import",
+      "guard": "The desktop password CSV reader requires a URL and password on each accepted row. It reads the first populated login field in header alias priority order, falling back to email only on the same row. Missing fields leave the username empty.",
+      "checks": [
+        "crates/import-readers/src/csv.rs#pub fn passwords(",
+        "crates/import-readers/src/csv.rs#fn username_aliases_take_priority_over_email_even_when_email_comes_first",
+        "crates/import-readers/src/csv.rs#fn rows_without_a_url_or_password_are_counted_but_blank_ones_are_not"
+      ],
+      "detected": false
+    },
+    {
       "id": "import:chromium-bookmarks-rust",
       "source": "import",
       "guard": "Rust Chromium bookmarks parser behind import-core and libardia_import: a Bookmarks file over 64 MiB is refused before it is read, RFC JSON only with at most 200 nested containers, 64 folder levels and 250,000 nodes; titles and URLs reach the tree verbatim and scheme policy stays with import:bookmarks; the shared hostile list runs through the Rust crate",
@@ -1056,6 +1135,21 @@
         "crates/import-core/src/chromium_bookmarks.rs",
         "crates/import-core/tests/input_boundaries.rs#fn damaged_bookmark_exports_preserve_import_contracts",
         "crates/import-core/tests/import-bookmarks/test_import_bookmarks.py"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native:windows-shell-open",
+      "source": "native",
+      "guard": "Windows sends absolute file paths and validated external links to the desktop Explorer process. Empty targets and embedded NULs are refused. The target is one UTF-16 string with the open verb and no arguments. A failed handoff never retries the handler inside Ardia.",
+      "checks": [
+        "crates/app/src/native_ui/shell.rs#pub fn open_file_path(",
+        "crates/app/src/native_ui/shell/links.rs#fn external_link(",
+        "crates/app/src/native_ui/shell/windows.rs#fn desktop_shell(",
+        "crates/app/src/native_ui/shell/windows.rs#fn shell_open(",
+        "crates/app/src/native_ui/shell/desktop_tests.rs#fn a_windows_download_hands_explorer_one_literal_path_and_returns_its_answer",
+        "crates/app/src/native_ui/shell/desktop_tests.rs#fn a_windows_download_never_opens_a_truncated_filename",
+        "tools/checks/invariants/windows-shell-open.mjs"
       ],
       "detected": false
     },
@@ -1666,6 +1760,15 @@
       "detected": false
     },
     {
+      "id": "linux-wayland-fallback:launchArguments",
+      "source": "other-app",
+      "guard": "The X11 restart after a failed Wayland start carries the launch's own arguments, links from other apps among them, one per numbered --ardia-restart-launch-argument- switch. Only a browser marked --ardia-wayland-fell-back consumes those switches at startup. Only --app, --app-id, --guest, --incognito and the non-switch arguments go back onto Chromium's command line, the latter behind --, so a later restart repeats none of them",
+      "checks": [
+        "engine/linux/tests/test_launch_switches.py#test_the_x11_restart_after_a_failed_wayland_start_opens_what_was_asked_for_once"
+      ],
+      "detected": false
+    },
+    {
       "id": "linux-second-launch:profileLock",
       "source": "other-app",
       "guard": "Linux engine, every launch mode, before Chromium's process singleton and before the engine lock (ClaimArdiaEngine, ClaimLocks, ClaimProfile): <user data dir>/ardia-profile.lock is opened with OpenLockFile (O_NOFOLLOW|O_CLOEXEC|O_NOCTTY|O_NONBLOCK, created 0600 in 0700 folders, refused unless a regular file with one name owned by geteuid()), and flock LOCK_EX|LOCK_NB taken for the life of the process writes this pid; nothing unlinks it, unlike Chromium's SingletonLock. Where the file system has no flock (ENOLCK, EOPNOTSUPP or ENOSYS), a --headless or --ardia-shell=webui launch goes on without a profile lock as stock Chromium would, still subject to the legacy-owner check after the singleton, while an app-library launch is refused as the app's own instance::claim would; any other flock error refuses every mode. The engine lock is tried only once the profile lock is this launch's, before and after the singleton, so a launch holding only one never takes the other from a launch that is between the two. After the singleton (HandOffAfterSingleton), a launch that took the singleton while the profile lock is held elsewhere tries it and, in app-library mode, the engine lock again (and through the restart grace unless a live singleton owner that is still starting was seen, keeping each lock that frees), becomes the browser only holding both, hands off only when another engine holds its own data folder's lock, and otherwise releases the singleton once and exits PROFILE_IN_USE with one printable 'Ardia hand-off: ' line naming the profile folder and the pid read from the lock file (HolderPid: a decimal line, 24 bytes at most); it never opens the profile.",
@@ -2171,6 +2274,18 @@
       ]
     },
     {
+      "id": "other-app-file-dialog:linux",
+      "source": "other-app",
+      "guard": "A file dialog accepts a portal Response only from the unique D-Bus sender that returned its handle and only on that request path. Only URIs that convert to local paths reach the caller. A change of portal owner ends a pending request only when the departing owner accepted that request.",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/linux/file_dialog.rs#async fn wait_for_choice",
+        "third_party/gpui/gpui_linux/src/linux/file_dialog/tests.rs#only_the_service_and_handle_that_accepted_the_dialog_can_answer_or_end_it",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_paths_in",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_new_path"
+      ],
+      "detected": false
+    },
+    {
       "id": "other-app-drag:linux",
       "source": "other-app",
       "guard": "Files, links and text dragged from another program on X11 and Wayland: DropReader asks only for the types it knows (text/uri-list, then text/x-moz-url if that gave no link, then one kind of plain text), one at a time, and keeps file URLs that name a path here, addresses that parse as a URL and valid UTF-8 text. A value over ExternalItems::MAX_BYTES (4 MiB) is left out whole: X11 never asks the server for more, and Wayland stops reading the pipe there, or when PIPE_READ_TIMEOUT is over for the whole drag. Data that an X11 program sends in pieces (INCR) is left out at any size, and its marker is never deleted, because that tells the program to start sending; each request names a property of its own, which is used again only once its answer has come and its data was read (or after 1024 that weren't), so an abandoned sender can't write into the next request. Text that is only file URLs counts as files. On X11 a reply counts only for the window, type, time and property of its own request; a refusal names no property and counts for the oldest request that matches, and a reply that names any other property counts for nothing. A move, drop or leave counts only for the drag of its source and window. After a drop on X11, a type that is not answered in XDND_WAIT_AFTER_DROP, or XDND_LAST_WAIT_AFTER_DROP for the last one that can save the drop, is given up and a late reply does not count. A drag that left or was replaced never drops",
@@ -2186,6 +2301,18 @@
         "third_party/gpui/gpui_linux/src/linux/x11/client.rs#fn xdnd_take_data",
         "third_party/gpui/gpui_linux/src/linux/wayland/client.rs#every_order_of_a_wayland_drag_submits_a_drop_once_and_never_one_that_left",
         "third_party/gpui/gpui_linux/src/linux/platform.rs#a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles"
+      ],
+      "detected": false
+    },
+    {
+      "id": "other-app-input-method:linux-x11",
+      "source": "other-app",
+      "guard": "Text an X11 input method sends over XIM: XimConnection rewrites only a GetProperty reply that holds an XIM_COMMIT with text or an XIM_PREEDIT_DRAW, and only the text in it. Every length in the message is checked against the bytes that came, so a message that is cut short, doesn't parse, or would outgrow its 16-bit text length is passed on unchanged. The text only gets escape sequences that name the character set it already had, and is never run or opened: it goes to the focused field like typed text",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#fn rewrite_reply",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#only_the_text_of_a_message_changes",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#a_rewritten_reply_parses",
+        "third_party/gpui/gpui_linux/src/fast/xim_text.rs#every_order_of_character_sets_keeps_its_text"
       ],
       "detected": false
     },
@@ -3717,6 +3844,18 @@
       "detected": false
     },
     {
+      "id": "native:windows-child-process-arguments",
+      "source": "native",
+      "guard": "The Windows app reads the command line of the processes the Toolhelp snapshot lists as its own direct children, through NtQueryInformationProcess(ProcessCommandLineInformation) on a query-only handle: command_line_of refuses more than 128 KiB, a failed read and a length past the end of the buffer. arguments_of splits it with CommandLineToArgvW, so a quoted path that contains a switch stays one argument, and a failed split gives nothing. is_gpu_command and gpu_access::reading_of match whole switches after argv[0], and a GPU helper needs --type=gpu-process and a numeric --gpu-recent-crash-count; the result only shows a notice, counts numbers and picks the process whose end is watched",
+      "checks": [
+        "crates/app/src/child_cpu/windows.rs#fn command_line_of",
+        "crates/app/src/child_cpu/windows.rs#a_path_with_spaces_or_a_switch_in_it_stays_one_argument",
+        "crates/app/src/child_cpu/mod.rs#pub fn is_gpu_command",
+        "crates/app/src/gpu_access.rs#pub fn reading_of"
+      ],
+      "detected": false
+    },
+    {
       "id": "chrome-docks:session-state",
       "source": "plugin",
       "guard": "Persisted session files first pass guard::parse under Limits::SESSION (64 MiB and depth/node caps), session_from_doc deserializes window rows without cloning the raw window array, and DockRail/Docks streaming serde Visitors (BoundedPanelId, active_panel, rail_panels, removed_panels) validate panel ids (non-empty, no control or whitespace chars, at most MAX_PANEL_ID_LEN = 128 bytes), deduplicate entries, cap rail panels at MAX_DOCK_PANELS (64) and removed history at MAX_REMOVED_PANELS (256), drain excess elements with IgnoredAny, and clamp dock sizes to MIN_DOCK_SIZE..=MAX_DOCK_SIZE (120..=1600 px)",
@@ -3814,6 +3953,19 @@
         "crates/app/src/plugins/v3/programs.rs#SPOOFED_OFFICIAL",
         "crates/app/src/plugins/programs.rs#fn check_link(",
         "crates/app/src/plugins/v3/programs_tests.rs#reserved_names_official_and_claims_are_not_self_asserted"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:windows-program-launchers",
+      "source": "plugin",
+      "guard": "A Windows program publishes in the checked account bin folder. Only a companion matching its recorded digest is managed. The native launcher requires the exact batch template, a plain version and an executable path under Programs or ProgramsV3, and passes arguments directly to the executable. Confined instances never change the account PATH. The registry transaction records which entry Ardia added and withdrawal leaves manual entries alone.",
+      "checks": [
+        "crates/app/src/plugins/programs/os/account.rs#fn edit(",
+        "crates/app/src/plugins/programs/os/account.rs#places.confined.is_some()",
+        "crates/app/src/plugins/programs/os/companion.rs#fn matches(",
+        "crates/app/src/plugins/programs/os/dispatch.rs#cmd::is_version",
+        "crates/app/src/plugins/programs/tests.rs#windows_native_launcher_preserves_arguments_and_follows_the_active_copy"
       ],
       "detected": false
     },
@@ -4236,6 +4388,18 @@
       "detected": false
     },
     {
+      "id": "mobile-core:customSiteSearches",
+      "source": "phone-legacy",
+      "guard": "Imported site searches must fit a 256 KiB array. Only the first 100 readable searches with distinct IDs and shortcuts and valid HTTP(S) templates can become active. Configured engines keep their shortcuts. Editing the list preserves unreadable entries.",
+      "checks": [
+        "crates/browsing/src/settings/site_searches.rs#pub fn read(",
+        "crates/omnibox/src/site_search.rs#pub fn readable_site_searches",
+        "crates/mobile-store/tests/integration/sites.rs#fn an_unreadable_site_search_hides_only_itself_and_survives_every_save(",
+        "crates/mobile/src/browsing_tests.rs#fn recovered_site_searches_leave_configured_engine_shortcuts_alone("
+      ],
+      "detected": false
+    },
+    {
       "id": "mobile-core:remoteSuggestions",
       "source": "search-engine",
       "guard": "Suggestion replies over 256 KiB are dropped unparsed; at most 20 queries and 20 sites are kept, queries are clamped to the query limit, site URLs must be clean and titles are cleaned before they reach the omnibox",
@@ -4381,12 +4545,13 @@
     {
       "id": "native:default-browser-settings",
       "source": "native",
-      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Outside Flatpak, Linux bounds the first ardia.desktop to 64 KiB, requires both web schemes and matches its Exec to this installation without running it. Linux refuses empty or relative search components before a match in XDG data directories or a bare Exec or TryExec lookup, and rejects XDG paths subject to shell expansion. Before using a lower-priority registration, Linux checks for nested entries in earlier directories, stopping at 32 levels or 8,192 entries. Outside Flatpak, Ardia selects the first regular xdg-settings file its effective user can execute on PATH and runs it only if its path is absolute. Separate xdg-mime and link router queries and commands run by xdg-settings still use the inherited PATH. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
+      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Outside Flatpak, Linux bounds the first ardia.desktop to 64 KiB, requires both web schemes and matches an absolute Exec path to this installation without running it. Linux refuses empty or relative search components before a match in XDG data directories or a bare TryExec lookup, and rejects XDG paths subject to shell expansion. Before using a lower-priority registration, Linux checks for nested entries in earlier directories, stopping at 32 levels or 8,192 entries. Outside Flatpak, Ardia selects the first regular xdg-settings file its effective user can execute on PATH and runs it only if its path is absolute. Separate xdg-mime and link router queries and commands run by xdg-settings still use the inherited PATH. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
       "checks": [
         "crates/app/src/system_probe/linux_browser.rs#installed",
         "crates/app/src/system_probe/linux_browser.rs#xdg_settings",
         "crates/fs/src/fs_modes/unix.rs#is_runnable_file",
         "crates/app/src/system_probe/linux_browser.rs#matches_installation",
+        "crates/app/src/system_probe/linux_browser.rs#browser_command",
         "crates/app/src/system_setup/linux.rs#registered_browser",
         "crates/app/src/system_probe/windows.rs#query_string",
         "crates/app/src/system_probe/windows_login.rs#windows_browser_registered",

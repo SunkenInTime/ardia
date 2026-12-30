@@ -17,7 +17,7 @@ import { breadcrumbs, computerUseDatasetJsonLd } from "../data/jsonLd";
 const home = homeUrl(Astro.site);
 const url = new URL("benchmarks/", home).href;
 const card = bench ? scorecardOf(bench) : null;
-const rivalNames = bench?.rivals ?? ["Dia", "Helium"];
+const rivalNames = bench?.rivals ?? ["Helium"];
 const rivals = rivalNames.length > 1 ? `${rivalNames.slice(0, -1).join(", ")} and ${rivalNames.at(-1)}` : rivalNames.join("");
 const versus = ["Ardia", ...rivalNames].join(" vs ");
 const dataPath = "apps/site/src/data/bench.json";
@@ -45,7 +45,7 @@ const jsonLd = [
           temporalCoverage: bench.span,
           isAccessibleForFree: true,
           license: "https://www.gnu.org/licenses/gpl-3.0.html",
-          keywords: ["browser benchmark", "Mac browser", "Arc alternative", "Dia", "Helium", "Chromium", "memory", "launch time", "power"],
+          keywords: ["browser benchmark", "Mac browser", "Helium", "Chromium", "memory", "launch time", "power"],
           measurementTechnique: "Cold launches and browsing sessions on one Mac, interleaved and rotated between browsers; median of repeated runs",
           variableMeasured: bench.groups.flatMap((g) => g.rows.map((r) => r.label)),
           isBasedOn: BENCH_METHOD,
@@ -76,10 +76,8 @@ const jsonLd = [
           <DownloadButton location="benchmarks" />
         </div>
         <nav class="bar-links" aria-label="Head-to-head comparisons">
-          <a class="link label" href={pagePath("vsDia")}>Ardia vs Dia →</a>
           <a class="link label" href={pagePath("vsHelium")}>Ardia vs Helium →</a>
           <a class="link label" href={pagePath("cli")}>CLI guide →</a>
-          <a class="link label" href={pagePath("arc")}>Moving from Arc →</a>
         </nav>
       </div>
     </section>

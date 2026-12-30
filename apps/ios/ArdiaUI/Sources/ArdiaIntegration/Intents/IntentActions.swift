@@ -25,10 +25,10 @@ extension SystemIntegration {
       router.route(isPrivate ? .incognito : .open(url: page.url))
       return nil
     }
-    model.isIncognito = isPrivate
-    model.send(.dismissAll)
-    model.openPage(page, isPrivate: isPrivate)
-    guard !isPrivate, let opened = model.selectedTab, !opened.isPrivate, opened.url == page.url else { return nil }
+    model.send(.dismissForNavigation)
+    let isOpen = model.openPage(page, isPrivate: isPrivate)
+    if !isOpen, isPrivate, model.shell.surface == .start { model.isIncognito = true }
+    guard isOpen, !isPrivate, let opened = model.selectedTab, !opened.isPrivate, opened.url == page.url else { return nil }
     return openTabEntity(id: opened.id)
   }
 
@@ -65,10 +65,9 @@ extension SystemIntegration {
       router.route(.open(url: page.url))
       return
     }
-    model.isIncognito = false
-    model.send(.dismissAll)
+    model.send(.dismissForNavigation)
     if let tab, let tabID = openTabIDs(for: [tab]).first {
-      model.selectTab(id: tabID)
+      guard model.selectTab(id: tabID) else { throw .pageNotLoaded }
       model.loadInSelectedTab(page)
     } else {
       model.openPage(page)

@@ -13,6 +13,7 @@ LINKS = WINDOWS.parent / 'page_links.cc'
 LINKS_SESSION = WINDOWS.parent / 'page_links_session.cc'
 
 PRELUDE = r'''
+#include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -41,7 +42,8 @@ template <typename F, typename T>
 auto BindRepeating(F f, T* self) {
   return [f, self](auto&&... args) { return std::invoke(f, self, std::forward<decltype(args)>(args)...); };
 }
-template <typename F, typename T> auto BindOnce(F f, T* self) { return [f, self] { std::invoke(f, self); }; }
+template <typename F, typename T, typename... A>
+auto BindOnce(F f, T* self, A... args) { return [=] { std::invoke(f, self, args...); }; }
 struct SingleThreadTaskRunner {
   static SingleThreadTaskRunner* GetCurrentDefault() { static SingleThreadTaskRunner r; return &r; }
   template <typename F> void PostTask(int, F) {}
@@ -80,12 +82,16 @@ struct TabStripModel {
     observers.push_back(o);
   }
 };
+struct Profile {};
+Profile profile;
 struct BrowserWindowInterface {
   enum Type { TYPE_NORMAL, TYPE_POPUP, TYPE_APP, TYPE_DEVTOOLS };
   Type type = TYPE_NORMAL;
   TabStripModel model;
   Type GetType() const { return type; }
+  Profile* GetProfile() { return &profile; }
   TabStripModel* GetTabStripModel() { return &model; }
+  BrowserWindowInterface* GetWeakPtr() { return this; }
 };
 using Browser = BrowserWindowInterface;
 struct BrowserCollectionObserver {
@@ -155,8 +161,9 @@ struct LinuxPageChannel {
 };
 struct LinuxAppHost : TabStripModelObserver, BrowserCollectionObserver {
   void SyncCliHoldOf(Browser*) {}
-  struct HostedBrowser { std::string owner_key, shown; };
+  struct HostedBrowser { int parent = 1; std::string owner_key, shown; };
   std::map<Browser*, HostedBrowser> hosted_;
+  std::map<int, Browser*> extension_view_browsers_;
   DesktopHostCore core_;
   ExtensionWindows extension_windows_;
   int offered = 0;
@@ -192,6 +199,7 @@ bool WindowOf(BrowserWindowInterface*) { return true; }
 struct Host : TabStripModelObserver {
   struct Hosted { int parent = 1; std::string shown; };
   std::map<Browser*, Hosted> hosted_;
+  std::map<int, Browser*> extension_view_browsers_;
   DesktopHostCore core_;
   ExtensionWindows extension_windows_;
   int offered = 0;
@@ -207,11 +215,10 @@ struct Host : TabStripModelObserver {
   void ReleaseTabsInApp(TabStripModel* model);
   void LetGoOfMovedTab(content::WebContents* contents, const std::string& key);
   void OnTabStripModelChanged(TabStripModel*, const TabStripModelChange&, const TabStripSelectionChange&) override;
-  void OnBrowserCreated(BrowserWindowInterface* browser) {
-    if (!core_.HandleBrowserCreated(browser, this)) {
-      ReleaseTabsInApp(browser->GetTabStripModel());
-    }
-  }
+  void Park(Browser*) {}
+  void ParkForeign(Browser*) {}
+  void NoteExtensionViewBrowser(Browser*);
+  void OnBrowserCreated(BrowserWindowInterface* browser);
 };
 __HOST__
 using HostUnderTest = Host;
@@ -329,7 +336,33 @@ struct World {
   }
 };
 
+void CheckPopupsAfterAppTransfer() {
+  for (int step : {kOldApp, kNewApp, kAppBornWithTab}) {
+    World world;
+    world.Move(1, world.second);
+    auto popup = [&](int page) {
+      auto* contents = world.host.core_.FindTab(world.keys[page]);
+      auto* owner = DesktopHostCore::BrowserOf(contents);
+      world.host.NoteExtensionViewBrowser(owner);
+      return ardia::desktop::ExtensionViewBrowser(
+          world.host.hosted_, world.host.extension_view_browsers_, 1, &profile,
+          world.keys[page], owner, true);
+    };
+    assert(!popup(1));
+    assert(popup(0) == world.first);
+    world.Do(0, step);
+    assert(popup(1) == world.second);
+    assert(!popup(0));
+    world.Do(0, kSidebarCloses);
+    assert(world.pages[0].alive);
+    assert(g_closed[world.keys[0]] == 1);
+    world.Show(world.second, 1);
+    assert(popup(1) == world.second);
+  }
+}
+
 int main() {
+  CheckPopupsAfterAppTransfer();
   constexpr int kDepth = 4, kMoves = kSteps * 2;
   int walks = 1, moved_back = 0;
   for (int i = 0; i < kDepth; ++i) walks *= kMoves;
@@ -461,6 +494,7 @@ class TabsInAppWindowsTests(unittest.TestCase):
             program.write_text(source)
             binary = program.with_suffix('')
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-fsanitize=address,undefined',
+                            '-I', str(REPO / 'engine/desktop/src'),
                             str(program), '-o', str(binary)], check=True, text=True, timeout=180)
             result = subprocess.run([str(binary)], text=True, timeout=120, capture_output=True, env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
         self.assertEqual((result.returncode, result.stdout), (0, 'ok\n'), result.stderr)
@@ -476,14 +510,13 @@ class TabsInAppWindowsTests(unittest.TestCase):
     def test_linux_lets_go_of_a_tab_once_an_app_window_has_it(self):
         self.walk(LINUX_HOST, LINUX, (
             '  void ReleaseTabsInApp(', '  void LetGoOfMovedTab(', '  void OnTabStripModelChanged(TabStripModel* tab_strip_model,',
-            '  void OnBrowserCreated(BrowserWindowInterface* browser)'))
+            '  void OnBrowserCreated(BrowserWindowInterface* browser)', '  void NoteExtensionViewBrowser('))
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_windows_lets_go_of_a_tab_once_an_app_window_has_it(self):
         self.walk(WINDOWS_HOST, WINDOWS, (
-            'void Host::ReleaseTabsInApp(', 'void Host::LetGoOfMovedTab(', 'void Host::OnTabStripModelChanged('))
-        created = body(WINDOWS.read_text(), 'void Host::OnBrowserCreated(')
-        self.assertIn('ReleaseTabsInApp(browser->GetTabStripModel());', created)
+            'void Host::ReleaseTabsInApp(', 'void Host::LetGoOfMovedTab(', 'void Host::OnTabStripModelChanged(',
+            'void Host::OnBrowserCreated(', 'void Host::NoteExtensionViewBrowser('))
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_windows_takes_the_peek_keys_from_a_moved_page_and_from_its_cached_ones(self):

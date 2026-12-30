@@ -2,6 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { markdown, report } from "./report.mjs";
 import { closeSample } from "./invariants.mjs";
+import { usageDelta } from "./probes/process.mjs";
+
+test("Quiet idle distinguishes unavailable power from a measured zero", () => {
+  const sample = (name, energyNj) => {
+    const snapshot = (at) => [0, energyNj].map((count, i) => ({
+      pid: i + 1, started: "1", at, cpuNs: 0, idleWakeups: 0, interruptWakeups: 0, energyNj: count,
+    }));
+    const { total } = usageDelta(snapshot(1000), snapshot(3000));
+    return { name, round: 0, metrics: { powerMw: total.milliwatts }, warnings: [] };
+  };
+  const samples = [sample("unavailable", 0), sample("measured", 6e6)];
+  const result = report({ unavailable: {}, measured: {} }, samples, { rounds: 1, power: true });
+  assert.ok(markdown(result).includes("| Quiet idle | powerMw (mW) | — | 0 [0–0] n=1 |"));
+});
 
 test("reports preserve failed samples and never pair missing or leaked readings", () => {
   const browsers = { one: { stripState: "stripped" }, two: { stripState: "unstripped" } };

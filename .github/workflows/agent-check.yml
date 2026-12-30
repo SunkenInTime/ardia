@@ -211,6 +211,12 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 5
         run: .agent-check-tools/scripts/ci/xcode-cache-build.sh
+      - name: Install Metal
+        id: metal
+        if: inputs.runner == 'macos'
+        background: true
+        timeout-minutes: 15
+        run: .agent-check-tools/scripts/ci/metal-toolchain.sh
       - id: cargo-cache
         if: inputs.runner == 'macos'
         timeout-minutes: 5
@@ -285,7 +291,7 @@ jobs:
           if [ -n "$AGENT_RUST_HOST" ]; then rustup set default-host "$AGENT_RUST_HOST"; fi
           .agent-check-tools/scripts/ci/rustup.sh toolchain install
           .agent-check-tools/scripts/ci/rustup.sh component add clippy rustfmt
-          if [ "$(uname -s)" = Darwin ]; then .agent-check-tools/scripts/ci/metal-toolchain.sh; fi
+          if [ "$RUNNER_OS" = macOS ] && [ "$AGENT_RUNNER" != macos ]; then .agent-check-tools/scripts/ci/metal-toolchain.sh; fi
           if [ "${AGENT_LEGACY:-false}" = true ] && [ "${CARGO_PROFILE_TEST_OPT_LEVEL:-}" = 0 ]; then
             mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
             printf '[profile.test.package.%s]\nopt-level = %s\n' gpui 1 ardia-state 2 ardia-sync 2 ardia-sync-merge 2 >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
@@ -319,6 +325,7 @@ jobs:
             } >> "$GITHUB_ENV"
           fi
           rustc -vV
+      - wait: metal
       - if: runner.os == 'Windows'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         timeout-minutes: 5

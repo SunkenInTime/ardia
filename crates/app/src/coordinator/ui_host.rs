@@ -76,11 +76,8 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_holds_pointer(&self, tab_id: &TabId) -> bool {
-        self.engine_tab(tab_id).is_some_and(|tab| {
-            crate::pointer_hold::HOLDS
-                .lock()
-                .is_ok_and(|holds| holds.holds(tab))
-        })
+        self.engine_tab(tab_id)
+            .is_some_and(|tab| self.pointer_holds.lock().holds(tab))
     }
 
     fn back_to_new_tab(&self, tab_id: &TabId) -> bool {
@@ -1294,6 +1291,10 @@ impl UiHost for AppCoordinator {
         self.tab_switch_ticket_for(window_id, tab_id)
     }
 
+    fn finish_pin_switch(&self, window_id: &WindowId) {
+        AppCoordinator::finish_pin_switch(self, window_id);
+    }
+
     fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, ticket: u64) {
         let window_id = window_id.clone();
         let tab_id = tab_id.clone();
@@ -1404,7 +1405,7 @@ impl UiHost for AppCoordinator {
 
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {
         crate::telemetry_events::mark_first_window();
-        self.post(|c| c.release_approval_notices());
+        self.post(|c| c.release_window_notices());
         {
             let mut bridge = self.bridge.lock();
             bridge.gpui_requested.remove(&window_id);

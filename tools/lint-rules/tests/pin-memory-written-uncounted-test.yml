@@ -1,0 +1,7 @@
+id: pin-memory-written-uncounted
+valid:
+  - 'cx.memory.lock().update("held", |held: &mut Held| held.clear());'
+  - 'let held = cx.memory.lock().read::<Held>("held").clone();'
+invalid:
+  - 'cx.memory.lock().slot::<Held>("held").clear();'
+  - 'let held: &mut Held = memory.slot("held");'

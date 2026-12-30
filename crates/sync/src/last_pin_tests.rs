@@ -10,7 +10,7 @@ use state::{BrowserState, BrowserStore, ProfileId, TabId, WindowId};
 
 use super::adapters::pinned::pinned_members;
 use super::rebase_tests::{create_profile, default_profile};
-use super::tests::{Mac, folder_files, mac, open_engine, open_win, pstr, tmp};
+use super::tests::{Mac, edit, folder_files, mac, open_engine, open_win, pstr, tmp};
 
 const PAGES: [&str; 4] = [
     "https://one.example/",
@@ -77,10 +77,7 @@ impl Macs {
     }
 
     fn act(&self, n: usize, action: Action) {
-        let m = &self.macs[n];
-        let before = m.store.snapshot();
-        m.store.dispatch(action).unwrap();
-        m.engine.note_pin_choices(&before, &m.store.snapshot());
+        edit(&self.macs[n], action);
     }
 
     fn windows(&self, n: usize) -> Vec<WindowId> {

@@ -245,11 +245,17 @@ fn uninstall(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         if yes {
             let _write = crate::request_ticket::admit_write()?;
             let id = x["id"].as_str().unwrap_or_default().to_owned();
-            c.uninstall_extension(&window, &id);
+            if c.service_profile_dir(&t.profile).as_ref() != Some(&t.dir) {
+                return Err(didnt(
+                    "The extension's profile changed while the question was open.",
+                ));
+            }
+            c.close_extension_views(&t.profile, &id);
             let _ = Services::new(t.engine.as_ref(), &t.dir)
                 .extensions()
                 .uninstall(&id)
                 .await;
+            c.refresh_toolbar_extensions(Some(&t.dir));
         }
         let removed = !fresh(t.engine.clone(), t.dir.clone())
             .await?

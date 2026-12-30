@@ -67,7 +67,7 @@ std::optional<Failure> ParseZenSession(std::string_view json, const std::vector<
                                        ZenSidebar* out);
 std::optional<Failure> LoadZenSidebar(const std::string& profile, ScratchDirectory& scratch,
                                       const ImportObserver& observer, ZenSidebar* out);
-std::vector<std::string> ZenSessionFiles(const std::string& profile);
+FileRead ZenSessionFiles(const std::string& profile, std::vector<std::string>* files);
 bool ZenSeparateEssentials(std::string_view prefs);
 std::map<int, std::string> ZenContainerNames(const std::string& profile);
 std::optional<std::string> ZenEmoji(std::string_view icon);

@@ -241,7 +241,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "no-telemetry",
     ),
     (
-        "webkit/content_rules/mac.rs remove_stale block",
+        "webkit/content_rules/mac.rs remove_lists block",
         "no-telemetry",
     ),
     (

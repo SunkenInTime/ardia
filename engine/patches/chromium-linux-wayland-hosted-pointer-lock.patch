@@ -13,7 +13,7 @@ lock duration), drops the unused constraint once either activates, unlocks only 
 reattaches, or closes, and guards missing seat/pointer handles so touch or mouse-disconnect paths never dereference null.
 --- a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -36,6 +36,8 @@
+@@ -37,6 +37,8 @@
  void (*g_ardia_wayland_sync_failed)() = nullptr;
  void (*g_ardia_wayland_hosted_page_focused)(void* page_surface) = nullptr;
  void (*g_ardia_wayland_hosted_page_gone)(void* page_surface) = nullptr;
@@ -22,7 +22,7 @@ reattaches, or closes, and guards missing seat/pointer handles so touch or mouse
  void (*g_ardia_wayland_hosted_page_committed)(void* page_surface,
                                                uint64_t seq) = nullptr;
  bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t time, uint32_t key) =
-@@ -156,6 +158,7 @@ WaylandHostedWindow::WaylandHostedWindow(PlatformWindowDelegate* delegate,
+@@ -157,6 +159,7 @@ WaylandHostedWindow::WaylandHostedWindow(PlatformWindowDelegate* delegate,
      : WaylandWindow(delegate, connection) {}
  
  WaylandHostedWindow::~WaylandHostedWindow() {
@@ -30,15 +30,15 @@ reattaches, or closes, and guards missing seat/pointer handles so touch or mouse
    SetHostedKeyboardFocus(false);
    if (g_ardia_wayland_hosted_page_gone && root_surface()) {
      g_ardia_wayland_hosted_page_gone(root_surface()->surface());
-@@ -205,6 +208,7 @@ void WaylandHostedWindow::AttachToHost(wl_surface* host_surface,
-                                        xdg_toplevel* host_toplevel,
+@@ -207,6 +210,7 @@ void WaylandHostedWindow::AttachToHost(wl_surface* host_surface,
                                         const gfx::Vector2d& offset_in_host) {
-   if (host_surface_ != host_surface) {
+   const bool host_changed = host_surface_ != host_surface;
+   if (host_changed) {
 +    LockPointer(false);
      SetHostedKeyboardFocus(false);
      HideChildPopups();
    }
-@@ -215,6 +219,7 @@ void WaylandHostedWindow::AttachToHost(wl_surface* host_surface,
+@@ -221,6 +225,7 @@ void WaylandHostedWindow::AttachToHost(wl_surface* host_surface,
  }
  
  void WaylandHostedWindow::DetachFromHost() {

@@ -24,6 +24,8 @@ export function plan(files, { full = false, draft = false, main = false } = {}) 
     ios,
     android,
     web: full || touches(/^(apps\/(site|docs|dashboard|bot|vault)\/|scripts\/lib\/|infra\/|integrations\/|crates\/web-demo\/|spec\/data\/|pnpm-(lock|workspace)\.yaml$|package\.json$)/),
+    deny: full || touches(/^(Cargo\.lock$|(.+\/)?Cargo\.toml$|rust-toolchain\.toml$|\.cargo\/config(\.toml)?$|\.config\/deny\.toml$)/)
+      || touches(/^(scripts\/ci\/plan\.mjs$|\.github\/(actions\/cargo-deny\/|workflows\/(ci|maintenance)\.yml$))/),
     rust: desktop || touches(/^(crates|mobile|engine|packaging)\//),
   };
 }

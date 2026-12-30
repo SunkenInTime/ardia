@@ -4805,6 +4805,9 @@ impl Element for Div {
                     &mut monotonic_x,
                 );
                 state.child_bounds.push(child_bounds);
+                if has_prepaint_listener {
+                    children_bounds.push(child_bounds);
+                }
             }
             if state.nested_items
                 && let [only] = child_layout_ids
@@ -8511,6 +8514,51 @@ mod tests {
     };
     use std::{cell::Cell, rc::Weak};
 
+    struct ScrollContainer {
+        scroll_handle: Option<ScrollHandle>,
+        reported: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    }
+
+    impl Render for ScrollContainer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let reported = self.reported.clone();
+            let container = div()
+                .on_children_prepainted(move |bounds, _, _| *reported.borrow_mut() = bounds)
+                .id("container")
+                .w(px(100.))
+                .h(px(30.))
+                .overflow_y_scroll()
+                .children((0..3).map(|_| div().flex_none().w(px(10.)).h(px(20.))));
+            match &self.scroll_handle {
+                Some(scroll_handle) => container.track_scroll(scroll_handle),
+                None => container,
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn children_prepainted_reports_children_of_a_tracked_scroll_container(cx: &mut TestAppContext) {
+        let expected = [px(0.), px(20.), px(40.)]
+            .map(|top| Bounds::new(point(px(0.), top), size(px(10.), px(20.))));
+
+        for scroll_handle in [None, Some(ScrollHandle::new())] {
+            let reported = Rc::new(RefCell::new(Vec::new()));
+            cx.add_window_view(|_, _| ScrollContainer {
+                scroll_handle: scroll_handle.clone(),
+                reported: reported.clone(),
+            });
+            assert_eq!(
+                *reported.borrow(),
+                expected,
+                "tracked: {}",
+                scroll_handle.is_some()
+            );
+            if let Some(scroll_handle) = scroll_handle {
+                assert_eq!(scroll_handle.bounds_for_item(2), Some(expected[2]));
+            }
+        }
+    }
+
     struct GroupHoverTestView {
         render_count: Rc<Cell<usize>>,
         anonymous_paint_count: Rc<Cell<usize>>,
@@ -8576,7 +8624,7 @@ mod tests {
         });
         let window = AnyWindowHandle::from(window);
 
-        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window, |_, window, cx| window.draw(cx))
             .unwrap();
         assert_eq!(anonymous_paint_count.get(), 0);
         assert_eq!(stateful_width.get(), px(10.));
@@ -8708,7 +8756,7 @@ mod tests {
         }
 
         let (_, cx) = cx.add_window_view(|_, _| View);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
     }
 
     #[gpui::test]
@@ -8758,7 +8806,7 @@ mod tests {
                 cx.notify();
             });
             cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window
                     .rendered_frame
                     .mouse_listeners
@@ -8789,7 +8837,7 @@ mod tests {
         });
         let any_window = AnyWindowHandle::from(window);
         cx.update_window(any_window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.simulate_mouse_move(point(px(10.), px(10.)), cx);
         })
         .unwrap();
@@ -8800,7 +8848,7 @@ mod tests {
                     cx.notify();
                 })
                 .unwrap();
-            cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            cx.update_window(any_window, |_, window, cx| window.draw(cx))
                 .unwrap();
         }
     }
@@ -8820,7 +8868,7 @@ mod tests {
         let any_window = AnyWindowHandle::from(window);
 
         cx.update_window(any_window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.simulate_mouse_move(point(px(10.), px(10.)), cx);
         })
         .unwrap();
@@ -8832,7 +8880,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true]);
 
@@ -8842,7 +8890,7 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true, false]);
     }
@@ -8878,7 +8926,7 @@ mod tests {
         fn paints(cx: &mut crate::VisualTestContext, color: crate::Hsla) -> bool {
             cx.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window
                     .painted_quads()
                     .iter()
@@ -8912,14 +8960,14 @@ mod tests {
         let any_window = AnyWindowHandle::from(window);
 
         cx.update_window(any_window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.simulate_mouse_move(point(px(10.), px(10.)), cx);
         })
         .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true]);
 
         key_down(cx, any_window, "a");
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true, false]);
     }
@@ -8961,7 +9009,7 @@ mod tests {
         let pointer_position = point(px(10.), px(10.));
 
         cx.update_window(any_window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.simulate_mouse_move(pointer_position, cx);
         })
         .unwrap();
@@ -8974,12 +9022,12 @@ mod tests {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true]);
 
         key_down(cx, any_window, "b");
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true]);
 
@@ -9031,7 +9079,7 @@ mod tests {
         let over = point(px(10.), px(10.));
         for (window, transitions) in windows.into_iter().zip(transitions) {
             cx.update_window(window, |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window.simulate_mouse_move(over, cx);
             })
             .unwrap();
@@ -9054,7 +9102,7 @@ mod tests {
                         cx,
                     );
                 }
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
             assert_eq!(*transitions.borrow(), [true, false]);
@@ -9081,7 +9129,7 @@ mod tests {
         let mouse_position = point(px(10.), px(10.));
 
         cx.update_window(any_window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.simulate_mouse_move(mouse_position, cx);
         })
         .unwrap();
@@ -9099,7 +9147,7 @@ mod tests {
                 .to_platform_input(),
                 cx,
             );
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true]);
@@ -9115,7 +9163,7 @@ mod tests {
                 .to_platform_input(),
                 cx,
             );
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true]);
@@ -9328,7 +9376,7 @@ mod tests {
                     .to_platform_input(),
                     cx,
                 );
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
         assert!(matches!(
@@ -9381,7 +9429,7 @@ mod tests {
 
         test_app
             .update_window(any_window, |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
 
@@ -9422,7 +9470,7 @@ mod tests {
 
         test_app
             .update_window(any_window, |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
 
@@ -9462,7 +9510,7 @@ mod tests {
                     .to_platform_input(),
                     cx,
                 );
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
         test_app.run_until_parked();
@@ -9484,7 +9532,7 @@ mod tests {
             .advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY * 2);
         test_app.run_until_parked();
         test_app
-            .update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
 
         assert!(
@@ -9607,7 +9655,7 @@ mod tests {
 
         leave_tooltip_owner(&mut test_app, any_window);
         test_app
-            .update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
 
         assert!(
@@ -9759,7 +9807,7 @@ mod tests {
 
         test_app
             .update_window(any_window, |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
 
@@ -9776,7 +9824,7 @@ mod tests {
                 let _receiver =
                     window.prompt(crate::PromptLevel::Warning, "message", None, &["Ok"], cx);
                 assert!(window.has_active_prompt());
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
 
@@ -9802,7 +9850,7 @@ mod tests {
 
         test_app
             .update_window(any_window, |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let started = TouchEvent {
                     id: TouchId(1),
                     phase: TouchPhase::Started,
@@ -9840,7 +9888,7 @@ mod tests {
             }
         });
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             for (id, samples) in [
                 (
                     TouchId(1),
@@ -10000,7 +10048,7 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         cx.update_window(window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
     }
@@ -10246,7 +10294,7 @@ mod tests {
                 }
             })
             .into();
-        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window, |_, window, cx| window.draw(cx))
             .unwrap();
 
         // Focus the *second* group's container, then advance like Tab would.
@@ -10315,7 +10363,7 @@ mod tests {
             view.has_child = false;
             cx.notify();
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx));
         assert_eq!(handle.children_count(), 0);
         assert_eq!(handle.bounds_for_item(0), None);
         assert_eq!(handle.max_offset(), Point::default());
@@ -10460,7 +10508,7 @@ mod tests {
                 move |_, _| PaddedContainer { scroll_handle }
             })
             .into();
-        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window, |_, window, cx| window.draw(cx))
             .unwrap();
 
         assert_eq!(scroll_handle.max_offset().y, px(0.));
@@ -10501,7 +10549,7 @@ mod tests {
                 move |_, _| Strip { scroll_handle }
             })
             .into();
-        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window, |_, window, cx| window.draw(cx))
             .unwrap();
 
         // Five 40px items in a 100px strip: the last one ends at 200px.
@@ -10531,7 +10579,7 @@ mod tests {
     #[gpui::test]
     fn grid_cols_max_content_sizes_columns_to_their_content(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| ContentSizedGrid);
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
 
         let mut bounds = |selector: &'static str| {

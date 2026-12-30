@@ -1,0 +1,17 @@
+id: pasteboard-with-unique-name
+valid:
+  - 'impl TextFieldServices for MacTextServices { fn search_web(&self, text: &str) { unsafe { let board = msg_send![class!(NSPasteboard), pasteboardWithUniqueName]; } } }'
+  - 'fn board(name: &NSString) -> *mut AnyObject { unsafe { msg_send![class!(NSPasteboard), pasteboardWithName: name] } }'
+  - 'fn board() -> Retained<NSPasteboard> { NSPasteboard::pasteboardWithName(&NSString::from_str(&name)) }'
+invalid:
+  - 'mod macos { fn html_reads_as_text() { unsafe { let board: Retained<AnyObject> = msg_send![class!(NSPasteboard), pasteboardWithUniqueName]; } } }'
+  - '#[cfg(test)] mod tests { fn board() -> Retained<NSPasteboard> { NSPasteboard::pasteboardWithUniqueName() } }'
+  - 'fn copy_board() -> *mut AnyObject { unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] } }'
+  - '#[test] fn search_web() { let board = NSPasteboard::pasteboardWithUniqueName(); }'
+  - |
+    impl TextFieldServices for MacTextServices {
+        fn search_web(&self, text: &str) {}
+    }
+    #[test] fn helper() { let board = unsafe { msg_send![class!(NSPasteboard), pasteboardWithUniqueName] }; }
+  - 'impl TextFieldServices for MacTextServices { fn search_web(&self, text: &str) { fn nested() { let board = NSPasteboard::pasteboardWithUniqueName(); } } }'
+  - '#[cfg(test)] impl TextFieldServices for MacTextServices { fn search_web(&self, text: &str) { let board = NSPasteboard::pasteboardWithUniqueName(); } }'

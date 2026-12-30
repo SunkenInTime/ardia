@@ -728,28 +728,6 @@ impl UserFilters {
     }
 }
 
-pub fn user_key(
-    filters: &UserFilters,
-    rejected: Option<&RejectedUserFilters>,
-) -> (Option<String>, Vec<NetworkRule>) {
-    let left: BTreeSet<String> = rejected
-        .filter(|r| r.digest == filters.digest)
-        .and_then(|r| r.rules.clone())
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    let rules = filters.network_rules(&left);
-    if rules.is_empty() {
-        return (None, rules);
-    }
-    let digest = if left.is_empty() {
-        filters.digest.clone()
-    } else {
-        format!("{}-{}", filters.digest, left.len())
-    };
-    (Some(digest), rules)
-}
-
 pub fn rejection_message(
     filters: &UserFilters,
     rejected: Option<&RejectedUserFilters>,
@@ -920,20 +898,14 @@ mod tests {
     }
 
     #[test]
-    fn digests_keys_and_bisects_follow_the_old_scheme() {
+    fn digests_messages_and_bisects_follow_the_old_scheme() {
         assert_eq!(digest_of("x").len(), 16);
         let filters = parse("||a.com^\n||b.com^");
-        let (digest, rules) = user_key(&filters, None);
-        assert_eq!(digest.as_deref(), Some(filters.digest.as_str()));
-        assert_eq!(rules.len(), 2);
         let rejected = RejectedUserFilters {
             digest: filters.digest.clone(),
             error: "e".into(),
             rules: Some(vec![filters.network[0].json.clone()]),
         };
-        let (digest, rules) = user_key(&filters, Some(&rejected));
-        assert_eq!(digest, Some(format!("{}-1", filters.digest)));
-        assert_eq!(rules.len(), 1);
         assert_eq!(
             rejection_message(&filters, Some(&rejected)).as_deref(),
             Some("1 of your filters didn't compile, so they're left out: e")

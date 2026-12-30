@@ -6438,7 +6438,7 @@ void ShellHostView::CreateTabIn(
     if (!contents) {
       std::unique_ptr<content::WebContents> isolated;
       if (!container.empty()) {
-        isolated = ardia::NewContainerContents(profile, container, url);
+        isolated = ardia::NewContainerContents(profile, container, url, true);
         if (!isolated) {
           app_operation_ = false;
           return std::move(done).Run(false, base::Value("Container partition unavailable"));
@@ -9141,6 +9141,8 @@ void StartLinuxHost() {
   ardia::InstallCliConsoleRing();
   ardia::desktop::Platform().InstallLocationProvider();
   if (StartIpcHost(base::BindOnce(&chrome::ExitIgnoreUnloadHandlers))) return;
+  g_ardia_native_messaging_manifest = &NativeMessagingManifest;
+  ardiacore::InstallLinuxAutoplayPolicy();
   if (ardiacore::StartLinuxAppHost()) return;
   g_ardia_linux_tab_shown = [](content::WebContents* contents) {
     for (const auto& [id, host] : Hosts()) {
@@ -9245,7 +9247,6 @@ void StartLinuxHost() {
     if (ShellHostView* host = DevToolsLinkWindow(profile, nullptr)) return host->OpenDevToolsLink(profile, url);
     LOG(WARNING) << "[ardia] DevTools link refused: no Ardia window of its profile can show it";
   };
-  ardiacore::InstallLinuxAutoplayPolicy();
   ardiacore::InstallLinuxWebStore(
       base::BindRepeating([](content::WebContents* contents) {
         for (const auto& [id, host] : Hosts()) {
@@ -9367,7 +9368,6 @@ void StartLinuxHost() {
       }
     }
   });
-  g_ardia_native_messaging_manifest = &NativeMessagingManifest;
   StartLinuxExtensions(std::move(extensions));
   ardiacore::LinuxPagePromptsDelegate prompts;
   prompts.tab_for = base::BindRepeating([](content::WebContents* contents) {

@@ -168,7 +168,9 @@ std::vector<base::DictValue> ChromiumProfiles(const std::string& root, const Bro
     std::sort(keys.begin(), keys.end());
     for (const std::string& key : keys) add(key);
   }
-  for (const std::string& name : ListDirectory(root)) {
+  std::vector<std::string> names;
+  if (ListDirectory(root, &names) != FileRead::kOk && !only) return {};
+  for (const std::string& name : names) {
     if (name == "Default" || name.rfind("Profile ", 0) == 0) add(name);
   }
 
@@ -926,13 +928,17 @@ base::ListValue ListBrowsers(const Environment& environment, Keyring* keyring) {
 
 int RemoveStaleScratch(const std::string& temp_root, int64_t now, int64_t max_age_seconds) {
   int removed = 0;
-  for (const std::string& name : ListDirectory(temp_root)) {
+  std::vector<std::string> names;
+  if (ListDirectory(temp_root, &names) != FileRead::kOk) return 0;
+  for (const std::string& name : names) {
     if (name.rfind("ardia-import-", 0) != 0) continue;
     const std::string path = Join(temp_root, name);
     struct stat info;
     if (lstat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != geteuid()) continue;
     if (static_cast<int64_t>(info.st_mtime) > now - max_age_seconds) continue;
-    for (const std::string& entry : ListDirectory(path)) unlink(Join(path, entry).c_str());
+    std::vector<std::string> entries;
+    if (ListDirectory(path, &entries) != FileRead::kOk) continue;
+    for (const std::string& entry : entries) unlink(Join(path, entry).c_str());
     if (rmdir(path.c_str()) == 0) ++removed;
   }
   return removed;
@@ -1032,16 +1038,6 @@ ImportOutcome ReadBrowserProfile(const Environment& environment, std::string_vie
   const bool zen = browser->sidebar == Sidebar::kZen;
   std::optional<ZenSidebar> zen_sidebar;
   std::optional<Failure> zen_failure;
-  bool zen_read = false;
-  auto load_zen = [&]() -> const ZenSidebar* {
-    if (!zen_read) {
-      zen_read = true;
-      ZenSidebar sidebar;
-      zen_failure = LoadZenSidebar(*directory, scratch, observer, &sidebar);
-      if (!zen_failure) zen_sidebar = std::move(sidebar);
-    }
-    return zen_sidebar ? &*zen_sidebar : nullptr;
-  };
   auto warn = [&warnings](std::string_view kind, std::string_view code, std::string message) {
     base::DictValue warning;
     warning.Set("kind", kind);
@@ -1062,6 +1058,13 @@ ImportOutcome ReadBrowserProfile(const Environment& environment, std::string_vie
     bool cancelled = false;
     bool succeeded = false;
     std::optional<Failure> failure;
+    const bool zen_space_kind = zen && (name == "tabs" || name == "spaces" || name == "pinnedTabs");
+    const bool zen_kind = zen_space_kind || (zen && name == "favorites");
+    if (zen_kind && !zen_sidebar && !zen_failure) {
+      ZenSidebar sidebar;
+      zen_failure = LoadZenSidebar(*directory, scratch, observer, &sidebar);
+      if (!zen_failure) zen_sidebar = std::move(sidebar);
+    }
     if (name == "bookmarks") {
       base::DictValue root;
       failure = chromium ? ReadChromiumBookmarks(*directory, &root, &count)
@@ -1109,8 +1112,9 @@ ImportOutcome ReadBrowserProfile(const Environment& environment, std::string_vie
         for (std::string& note : logins.notes) warn(name, "unreadable", std::move(note));
         outcome.credentials = std::move(logins.credentials);
       }
-    } else if (zen && (name == "tabs" || name == "spaces" || name == "pinnedTabs") && load_zen() &&
-               !zen_sidebar->spaces.empty()) {
+    } else if (zen_kind && zen_failure && zen_failure->code == "directoryRead") {
+      failure = Failure{"unreadable", zen_failure->message};
+    } else if (zen_space_kind && zen_sidebar && !zen_sidebar->spaces.empty()) {
       const std::vector<const ZenSpace*> spaces = SelectZenSpaces(*zen_sidebar, options.space_ids);
       result.Set("spaces", ZenSpaceSuggestions(spaces, profile_id, wants("pinnedTabs"), wants("tabs")));
       if (name == "tabs") {
@@ -1125,8 +1129,8 @@ ImportOutcome ReadBrowserProfile(const Environment& environment, std::string_vie
     } else if (zen && (name == "spaces" || name == "pinnedTabs")) {
       failure = Failure{"empty", "No " + std::string(browser->name) + " spaces in this profile"};
     } else if (zen && name == "favorites") {
-      if (const ZenSidebar* sidebar = load_zen()) {
-        base::ListValue favorites = ZenEssentials(*sidebar);
+      if (zen_sidebar) {
+        base::ListValue favorites = ZenEssentials(*zen_sidebar);
         count = static_cast<int>(favorites.size());
         result.Set("favorites", std::move(favorites));
       } else {

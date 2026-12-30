@@ -505,7 +505,7 @@ impl AppCoordinator {
             self.settle_pending_link(&event);
             self.note_typed_redirect_event(&event);
             self.note_resize_ack_event(&event);
-            crate::pointer_hold::forget_ended(&event);
+            self.pointer_holds.lock().forget_ended(&event);
             self.note_link_page_event(&event);
             let event = self.keep_stopped_address(event);
             if self.swallowed_by_internal_page(&event) {
@@ -667,12 +667,10 @@ impl AppCoordinator {
                 if state::tabs::is_blank_address(url) {
                     return None;
                 }
-                let listed = self.store.snapshot();
-                let same = self
-                    .state_tab(event.tab()?)
-                    .and_then(|tab| listed.tab(tab.as_str()).map(|t| t.title == *title))
-                    .unwrap_or(true);
-                if same {
+                let tab = self.state_tab(event.tab()?)?;
+                let state = self.store.snapshot();
+                let listed = state.tab(tab.as_str())?;
+                if batch.waiting_title(&tab).unwrap_or(&listed.title) == title {
                     return None;
                 }
                 PageUpdate {
@@ -1282,24 +1280,8 @@ impl AppCoordinator {
             EngineEvent::DiscardedChanged {
                 tab,
                 discarded,
-                ref reason,
-            } => {
-                if let Some(tab) = self.state_tab(tab) {
-                    if !discarded {
-                        self.resume_media_after_discard(&tab);
-                        return;
-                    }
-                    let pinned = self
-                        .store()
-                        .snapshot()
-                        .tab(tab.as_str())
-                        .is_some_and(|listed| listed.is_pinned());
-                    if pinned && reason.as_deref() == Some("proactive") {
-                        telemetry::counts::count("pinned_tabs_slept_by_memory_saver");
-                    }
-                    self.mark_slept(&tab);
-                }
-            }
+                reason,
+            } => self.on_discarded_changed(tab, discarded, reason.as_deref()),
             EngineEvent::AppUrlRequested {
                 tab: engine_tab,
                 url,
@@ -1381,6 +1363,9 @@ impl AppCoordinator {
                 self.open_url_seen(&url, crate::links::Batch::SINGLE, arrival);
             }
             EngineEvent::DockReopen => self.effect(ShellEffect::DockReopened),
+            EngineEvent::PrivateLinkRequested { profile, url } => {
+                self.open_popup_private_link(profile, url)
+            }
             EngineEvent::WindowRequested {
                 private,
                 urls,
@@ -1523,6 +1508,12 @@ impl AppCoordinator {
             } => {
                 self.context_menu_command(tab, &item, &text, &modifiers);
             }
+            EngineEvent::HideElementFromContextMenu {
+                tab,
+                url,
+                document_count,
+                point,
+            } => self.hide_element_from_context_menu(tab, &url, document_count, point),
             EngineEvent::ShareFromContextMenu { tab, share } => {
                 self.share_from_context_menu(tab, &share);
             }
@@ -2020,6 +2011,9 @@ impl AppCoordinator {
             } else if needs_slot {
                 self.mark_dirty();
             }
+            return;
+        }
+        if disposition == "adopted" && self.bridge.lock().closing_tabs.contains(&tab) {
             return;
         }
         let engine = match self.engine() {
@@ -3490,7 +3484,12 @@ fn touches_the_ledger(event: &EngineEvent) -> bool {
     event.prompt().is_some()
         || matches!(
             event,
-            EngineEvent::QuitCancelled | EngineEvent::WillShutDown
+            EngineEvent::QuitCancelled
+                | EngineEvent::WillShutDown
+                | EngineEvent::DiscardedChanged {
+                    discarded: false,
+                    ..
+                }
         )
         || matches!(event, EngineEvent::MenuCommand { command, .. } if command == "terminateUnanswered")
 }

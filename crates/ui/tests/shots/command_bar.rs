@@ -196,3 +196,30 @@ pub(super) fn film_a_late_engine_reply_under_a_title_match() {
         .map(|tab| tab.url.clone());
     eprintln!("late-engine-reply: Enter opened {opened:?}");
 }
+
+pub(super) fn film_find_after_escape() {
+    let mut shot = Shot::open(|host, _| {
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("appearance", "light"),
+            from_sync: false,
+        });
+    });
+    let mac = state::platform::Platform::current().is_mac();
+    let mut n = 0;
+    let mut film = |shot: &mut Shot, frames: usize| {
+        for _ in 0..frames {
+            shot.film_frame("find-after-escape", n, 1500, 300);
+            ui::sidebar::motion_clock::advance(FRAME);
+            n += 1;
+        }
+    };
+    press_key(&mut shot, if mac { "cmd-f" } else { "ctrl-f" });
+    film(&mut shot, 32);
+    let answer = shot.host.hold_next_find_selection();
+    press_key(&mut shot, if mac { "cmd-e" } else { "ctrl-e" });
+    film(&mut shot, 10);
+    press_key(&mut shot, "escape");
+    film(&mut shot, 32);
+    let _ = answer.send(Some("Earlier selection".into()));
+    film(&mut shot, 60);
+}

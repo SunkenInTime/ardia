@@ -147,8 +147,17 @@ class SyncPairingStore(directory: File) {
         return SyncPairing.fromJson(json)?.let(SyncPairingRead::Found) ?: SyncPairingRead.None
     }
 
+    @Synchronized
     fun save(pairing: SyncPairing): Boolean = DurableFile.write(file, pairing.toJson().toString().toByteArray(Charsets.UTF_8))
 
+    @Synchronized
+    fun markChainSeen(seen: SyncPairing): Boolean {
+        val stored = load().pairing ?: return false
+        if (stored.deviceId != seen.deviceId || stored.folderIdentity != seen.folderIdentity) return false
+        return stored.chainSeen || save(stored.copy(chainSeen = true))
+    }
+
+    @Synchronized
     fun remove(): Boolean = DurableFile.remove(file)
 }
 

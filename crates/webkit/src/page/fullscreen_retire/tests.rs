@@ -124,6 +124,35 @@ fn reentering_fullscreen_before_scheduled_teardown_defers_again() {
 }
 
 #[test]
+fn a_timeout_before_the_queued_teardown_allows_fullscreen_to_exit_again() {
+    let mut retire = FullscreenRetire::default();
+    assert_eq!(
+        retire.begin(FullscreenState::Exiting, false),
+        RetireAction::Hold
+    );
+    assert_eq!(
+        retire.on_state_change(FullscreenState::NotInFullscreen),
+        RetireAction::ScheduleTeardown
+    );
+    assert_eq!(
+        retire.on_timeout(FullscreenState::InFullscreen),
+        RetireAction::RequestExitAndHold
+    );
+    assert_eq!(
+        retire.on_scheduled_teardown(FullscreenState::Exiting),
+        RetireAction::None
+    );
+    assert_eq!(
+        retire.on_state_change(FullscreenState::NotInFullscreen),
+        RetireAction::ScheduleTeardown
+    );
+    assert_eq!(
+        retire.on_scheduled_teardown(FullscreenState::NotInFullscreen),
+        RetireAction::TeardownNow
+    );
+}
+
+#[test]
 fn stuck_fullscreen_retries_once_and_forces_teardown_on_second_timeout() {
     let mut retire = FullscreenRetire::default();
     assert_eq!(
@@ -240,30 +269,37 @@ fn exhaustive_state_space_preserves_teardown_safety_and_liveness() {
             {
                 let mut next = current;
                 let action = next.on_timeout(fs);
-                if current.stage == RetireStage::TornDown {
+                if !current.is_deferred() {
                     assert_eq!(action, RetireAction::None);
+                    assert_eq!(next, current);
+                } else if !fs.is_active()
+                    || current.stage == (RetireStage::Exiting { retried: true })
+                {
+                    assert_eq!(action, RetireAction::TeardownNow);
                     assert_eq!(next.stage, RetireStage::TornDown);
+                } else {
+                    assert!(
+                        matches!(
+                            action,
+                            RetireAction::Hold | RetireAction::RequestExitAndHold
+                        ),
+                        "first timeout in {current:?} with {fs:?} must rearm, got {action:?}"
+                    );
+                    if fs == FullscreenState::Exiting {
+                        assert_eq!(action, RetireAction::Hold);
+                    }
+                    if fs == FullscreenState::InFullscreen {
+                        assert_eq!(action, RetireAction::RequestExitAndHold);
+                    }
+                    for second in states {
+                        let mut bounded = next;
+                        assert_eq!(bounded.on_timeout(second), RetireAction::TeardownNow);
+                        assert_eq!(bounded.stage, RetireStage::TornDown);
+                    }
                 }
                 if visited.insert(next) {
                     queue.push_back(next);
                 }
-            }
-        }
-
-        if current.is_deferred() {
-            for &fs in &states {
-                let mut bounded = current;
-                let mut torn_down = false;
-                for _ in 0..2 {
-                    if bounded.on_timeout(fs) == RetireAction::TeardownNow {
-                        torn_down = true;
-                        break;
-                    }
-                }
-                assert!(
-                    torn_down,
-                    "deferred state {current:?} under {fs:?} must terminate within 2 timeouts"
-                );
             }
         }
     }

@@ -83,7 +83,7 @@ use crate::sidebar::scroll_edge::{
     EDGE_INSET, edge_line, edge_slot, hidden_below, list_edge_lift, scrolled_past_top, span_of,
 };
 use crate::window::chrome::Chrome;
-use crate::window::layout::{ARC_FIELD_GAP, ARC_FIELD_ROW, Rect};
+use crate::window::layout::{Rect, SIDEBAR_FIELD_GAP, SIDEBAR_FIELD_ROW};
 pub use empty_field::{EmptyFieldButtons, empty_field_buttons};
 use near_pages::paging_index;
 use page_snapshots::CachedPageSnapshot;
@@ -104,7 +104,7 @@ pub const DOCKED_TILES_GAP: f32 = theme::tokens::space::S;
 pub const FIELD_BORDER: f32 = theme::tokens::hairline::PANEL;
 pub const FIELD_PLACEHOLDER: &str = "Search or enter address";
 pub const FIELD_CONTROL_BOX: f32 = theme::tokens::icon_button::M.box_size;
-pub const FIELD_CONTROL_INSET: f32 = (ARC_FIELD_ROW - FIELD_CONTROL_BOX) / 2.0;
+pub const FIELD_CONTROL_INSET: f32 = (SIDEBAR_FIELD_ROW - FIELD_CONTROL_BOX) / 2.0;
 pub const FIELD_TEXT_GAP: f32 = theme::tokens::space::S;
 pub const FIELD_TEXT_ALONE: f32 = theme::tokens::space::ML;
 pub const FIELD_TRAIL_FADE: f32 = 14.0;
@@ -392,16 +392,16 @@ fn address_field(c: &Chrome) -> AnyElement {
         || extension_new_tab;
     let field_hovered = crate::window::hover_hold::address_field_hovered(c);
     div()
-        .id("arc-address")
-        .debug_selector(|| "arc-address".into())
+        .id("side-address")
+        .debug_selector(|| "side-address".into())
         .on_scroll(crate::window::page_overlays::tab_swipe_handler(
             c.emit,
             c.state.settings.swipe_between_tabs,
             crate::window::page_overlays::SwipeSurface::SidebarField,
         ))
         .flex_none()
-        .h(px(ARC_FIELD_ROW))
-        .mb(px(ARC_FIELD_GAP))
+        .h(px(SIDEBAR_FIELD_ROW))
+        .mb(px(SIDEBAR_FIELD_GAP))
         .relative()
         .rounded(px(row_look::chrome_radius()))
         .child(crate::window::hover_hold::sidebar_field_probe(
@@ -453,9 +453,9 @@ fn address_field(c: &Chrome) -> AnyElement {
                 use crate::primitives::a11y::Accessible;
                 this.child(
                     div()
-                        .id("arc-address-incognito")
+                        .id("side-address-incognito")
                         .a11y(crate::primitives::a11y::Role::Group, "Incognito")
-                        .debug_selector(|| "arc-address-incognito".into())
+                        .debug_selector(|| "side-address-incognito".into())
                         .flex_none()
                         .ml(px(FIELD_INCOGNITO_MARGIN))
                         .w(px(FIELD_INCOGNITO_ICON))
@@ -602,8 +602,8 @@ fn field_actions_container(
         }
     };
     let base = div()
-        .id("arc-address-actions")
-        .debug_selector(|| "arc-address-actions".into())
+        .id("side-address-actions")
+        .debug_selector(|| "side-address-actions".into())
         .on_hover(hover)
         .child(probe);
     if !actions.is_empty() {
@@ -652,11 +652,11 @@ fn field_load(c: &Chrome, tab: &state::tabs::Tab) -> AnyElement {
         .top(px(-border))
         .left(px(-border))
         .w(px(width))
-        .h(px(ARC_FIELD_ROW))
+        .h(px(SIDEBAR_FIELD_ROW))
         .child(crate::window::browser_window::field_load::fill(
             tab,
             width,
-            ARC_FIELD_ROW,
+            SIDEBAR_FIELD_ROW,
             crate::content::toolbar::field_load_colors_on(c, c.p.card),
             row_look::chrome_radius(),
         ))
@@ -769,7 +769,7 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
     }
     out.push(
         div()
-            .debug_selector(|| "arc-address-text".into())
+            .debug_selector(|| "side-address-text".into())
             .flex_1()
             .min_w_0()
             .pl(px(if shown.leading || show_incognito {
@@ -850,7 +850,7 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
         None,
         EmptyFieldButtons::default(),
     ) {
-        trailing.push(row);
+        trailing.insert(if always { trailing.len() } else { 0 }, row);
     }
     out.push(field_actions_container(
         c,
@@ -883,7 +883,7 @@ fn divider_toolbar_align(c: &Chrome) -> f32 {
         return 0.0;
     }
     let full_toolbar_row = theme::layout::toolbar::row(c.state.settings.compact_toolbar).height;
-    let toolbar_y = c.layout.card.y + c.layout.toolbar.max(full_toolbar_row);
+    let toolbar_y = c.layout.card.y + c.layout.sidebar_alignment_height(full_toolbar_row);
     let divider_y = c.layout.first_row_top + c.look.text_size.clear_divider_height() * 0.5;
     (divider_y - toolbar_y).max(0.0)
 }

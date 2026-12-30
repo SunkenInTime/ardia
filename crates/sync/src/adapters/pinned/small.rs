@@ -14,6 +14,7 @@ use state::{BrowserState, ProfileId};
 
 use super::area::{self, BlockKey};
 use super::homes::{LocalHome, came_back_without, keep_own_over_refused, local_homes};
+use super::settled::read_from;
 use super::{
     FOLDER_NAME, GROUP_LOOK, NO_BOX, PIN_GROUP, PIN_HOME, PIN_LETTERS, PIN_NEST_GROUP, PIN_ORDER,
     PIN_ROW, PIN_TAB, ROW, TILE, TILE_FOLDER, anchor_in, choice_still_out, choices, home_window,
@@ -64,12 +65,16 @@ impl TileFoldersAdapter {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 struct LocalFolders(HashMap<String, HashSet<String>>);
 
 impl Adapter for TileFoldersAdapter {
     fn prefix(&self) -> &str {
         TILE_FOLDER
+    }
+
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        read_from(&self.cx, &self.profile, cx.state())
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
@@ -128,20 +133,12 @@ impl Adapter for TileFoldersAdapter {
                 values.insert(k, synced);
             }
         }
-        let had = {
-            let mut memory = self.cx.memory.lock();
-            let slot = memory.slot::<LocalFolders>("tile-folders");
-            let had = slot
-                .0
-                .get(self.profile.as_str())
-                .cloned()
-                .unwrap_or_default();
-            slot.0.insert(
-                self.profile.as_str().to_owned(),
-                local.keys().cloned().collect(),
-            );
-            had
+        let here = local.keys().cloned().collect();
+        let note = |folders: &mut LocalFolders| {
+            let profile = self.profile.as_str().to_owned();
+            folders.0.insert(profile, here).unwrap_or_default()
         };
+        let had: HashSet<String> = self.cx.memory.lock().update("tile-folders", note);
         let unpinned: HashSet<String> = cx
             .base_keys(TILE_FOLDER)
             .iter()
@@ -286,6 +283,10 @@ pub fn arrange_window(
 impl Adapter for RowsAdapter {
     fn prefix(&self) -> &str {
         PIN_ROW
+    }
+
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        read_from(&self.cx, &self.profile, cx.state())
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
@@ -494,6 +495,10 @@ impl Adapter for OrderAdapter {
         PIN_ORDER
     }
 
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        read_from(&self.cx, &self.profile, cx.state())
+    }
+
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
         let s = self.cx.view.profile_view(&self.profile)?;
         let home = home_window(&s, &self.profile);
@@ -671,6 +676,10 @@ impl Adapter for GroupLooksAdapter {
         GROUP_LOOK
     }
 
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        read_from(&self.cx, &self.profile, cx.state())
+    }
+
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
         let s = self.cx.view.profile_view(&self.profile)?;
         let mut values = IndexMap::new();
@@ -789,6 +798,10 @@ impl Adapter for HomesAdapter {
 
     fn publish_after_pull(&self) -> bool {
         true
+    }
+
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        read_from(&self.cx, &self.profile, cx.state())
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
@@ -945,6 +958,10 @@ impl Adapter for LettersAdapter {
         PIN_LETTERS
     }
 
+    fn settles_from(&self, cx: &ExtractContext) -> Option<String> {
+        read_from(&self.cx, &self.profile, cx.state())
+    }
+
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
         let s = self.cx.view.profile_view(&self.profile)?;
         let mut values = IndexMap::new();
@@ -987,9 +1004,9 @@ impl Adapter for LettersAdapter {
         }
         self.unpinned = cx
             .state()
-            .records
-            .keys()
-            .filter_map(|k| k.strip_prefix(PIN_TAB))
+            .records_with(PIN_TAB)
+            .into_iter()
+            .filter_map(|(k, _)| k.strip_prefix(PIN_TAB))
             .filter(|k| unpinned_remotely(cx, k))
             .map(str::to_owned)
             .collect();

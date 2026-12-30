@@ -167,7 +167,7 @@ mod tests {
         for up in [None, Some(true), Some(false)] {
             let handle = cx.add_window(|_, _| Panel(up));
             cx.update_window(handle.into(), |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let paths = &window.rendered_scene().paths;
                 assert_eq!(paths.len(), 1);
                 let bounds = paths[0].painted_bounds();
@@ -223,7 +223,7 @@ mod tests {
         let (paths, quads) = cx
             .update_window(handle.into(), |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scene = window.rendered_scene();
                 (scene.paths.len(), scene.quads.len())
             })
@@ -240,7 +240,7 @@ mod tests {
         let (paths, quads) = cx
             .update_window(handle.into(), |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scene = window.rendered_scene();
                 (scene.paths.len(), scene.quads.len())
             })
@@ -258,7 +258,7 @@ mod tests {
         let (paths, quads) = cx
             .update_window(handle.into(), |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scene = window.rendered_scene();
                 (scene.paths.len(), scene.quads.len())
             })

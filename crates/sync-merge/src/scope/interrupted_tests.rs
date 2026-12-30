@@ -238,3 +238,23 @@ fn a_backlog_that_is_interrupted_again_and_again_is_read_at_once() {
         assert!(!device.state.waits_for_lost_files());
     }
 }
+
+#[test]
+fn an_undone_pull_lists_the_keys_it_put_back() {
+    let record = |seq| SyncRecord {
+        h: crate::format_hlc(NOW, seq, "there"),
+        v: serde_json::json!(seq),
+        o: ("there".into(), seq),
+    };
+    let mut state = ScopeState::default();
+    state.put_record("pin:t:1", record(1));
+    let before = Before::of(&mut state);
+    state.put_record("pin:t:2", record(2));
+    state.drop_record("pin:t:1");
+    assert_eq!(state.records_with("pin:").len(), 1);
+    let during = state.inputs(String::new());
+    before.put_back(&mut state);
+    assert_ne!(state.inputs(String::new()), during);
+    let found = state.records_with("pin:");
+    assert_eq!(found, [(&"pin:t:1".to_owned(), &record(1))]);
+}

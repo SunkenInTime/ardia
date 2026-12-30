@@ -283,7 +283,7 @@ fn the_address_glass_keeps_its_identity_through_docking(cx: &mut TestAppContext)
     browser.patch(cx, Patch::new().set("interfaceStyle", "glass"));
     browser.redraw(cx);
     let field_glass = |cx: &mut TestAppContext| {
-        let field = browser.drawn(cx, "arc-address");
+        let field = browser.drawn(cx, "side-address");
         cx.in_window(browser.handle.into(), |_, window, _| {
             let bounds = field.scale(window.scale_factor());
             let mut regions = window

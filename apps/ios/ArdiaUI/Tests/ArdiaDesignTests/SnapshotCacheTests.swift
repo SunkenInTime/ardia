@@ -94,6 +94,63 @@ import UniformTypeIdentifiers
     #expect(await thumbnails.load("a", maxPixel: 100)?.width == 100)
   }
 
+  @Test func `a card waits for the capture after the one that just arrived`() async throws {
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let picture = { (name: String, width: Int) throws -> CGImage in
+      let file = try page(name, width: width, height: width * 2)
+      return try #require(CGImageSourceCreateWithURL(file as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+    }
+    let (first, second) = (try picture("first.jpg", 60), try picture("second.jpg", 80))
+    let thumbnails = TabThumbnails(waitForCapture: { try? await Task.sleep(for: .seconds(3600)) }) { _ in nil }
+    thumbnails.expect("a")
+    async let one = thumbnails.load("a", maxPixel: 100)
+    while !thumbnails.isAwaited("a"), !Task.isCancelled { await Task.yield() }
+    thumbnails.provide(first, for: "a")
+    thumbnails.expect("a")
+    #expect(await one?.width == 60)
+    try #require(thumbnails.isExpected("a"))
+    async let two = thumbnails.load("a", maxPixel: 100)
+    while !thumbnails.isAwaited("a"), !Task.isCancelled { await Task.yield() }
+    thumbnails.provide(second, for: "a")
+    #expect(await two?.width == 80)
+  }
+
+  @Test func `a card that goes away while it waits leaves the capture expected for the next one`() async throws {
+    let thumbnails = TabThumbnails(waitForCapture: { try? await Task.sleep(for: .seconds(3600)) }) { _ in nil }
+    thumbnails.expect("a")
+    let gone = Task { await thumbnails.load("a", maxPixel: 100) }
+    while !thumbnails.isAwaited("a"), !Task.isCancelled { await Task.yield() }
+    gone.cancel()
+    #expect(await gone.value == nil)
+    #expect(!thumbnails.isAwaited("a"))
+    #expect(thumbnails.isExpected("a"))
+
+    for _ in 0..<200 {
+      let late = Task {
+        while !Task.isCancelled { await Task.yield() }
+        return await thumbnails.load("a", maxPixel: 100)
+      }
+      late.cancel()
+      #expect(await late.value == nil)
+      #expect(!thumbnails.isAwaited("a"))
+    }
+    #expect(thumbnails.isExpected("a"))
+  }
+
+  @Test func `a wait that runs out gives up only on the capture it waited for`() async throws {
+    let next = Mutex<TabThumbnails?>(nil)
+    let thumbnails = TabThumbnails(waitForCapture: { next.withLock { $0 }?.expect("a") }) { _ in nil }
+    thumbnails.expect("a")
+    #expect(await thumbnails.load("a", maxPixel: 100) == nil)
+    #expect(!thumbnails.isExpected("a"))
+
+    next.withLock { $0 = thumbnails }
+    thumbnails.expect("a")
+    #expect(await thumbnails.load("a", maxPixel: 100) == nil)
+    #expect(thumbnails.isExpected("a"))
+    next.withLock { $0 = nil }
+  }
+
   @Test func `a capture that never arrives holds a card back only briefly, and a fallback folder fills in for missing files`() async throws {
     defer { try? FileManager.default.removeItem(at: directory) }
     let demo = try page("demo.jpg", width: 80, height: 160)

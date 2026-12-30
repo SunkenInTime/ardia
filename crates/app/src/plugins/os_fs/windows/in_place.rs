@@ -48,17 +48,47 @@ pub(crate) fn rewrite(
     is_expected: impl FnOnce(&mut File) -> io::Result<bool>,
     before_commit: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<bool> {
+    transaction(|tx| {
+        if !stage_rewrite(tx, folder, name, replacement, is_expected)? {
+            return Ok(false);
+        }
+        before_commit()?;
+        Ok(true)
+    })
+}
+
+pub(crate) struct Transaction(OwnedHandle);
+
+pub(crate) fn transaction(
+    stage: impl FnOnce(&Transaction) -> io::Result<bool>,
+) -> io::Result<bool> {
     let functions = KTM
         .as_ref()
         .map_err(|error| io::Error::other(error.to_string()))?;
-    let pinned = folder.open_regular(name)?;
-    let path = folder.path()?.join(name);
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let raw = unsafe { (functions.create)(null_mut(), null_mut(), 0, 0, 0, 0, null()) };
     if raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
-    let transaction = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let transaction = Transaction(unsafe { OwnedHandle::from_raw_handle(raw) });
+    if !stage(&transaction)? {
+        return Ok(false);
+    }
+    if unsafe { (functions.commit)(transaction.0.as_raw_handle()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
+}
+
+pub(crate) fn stage_rewrite(
+    transaction: &Transaction,
+    folder: &Folder,
+    name: &str,
+    replacement: &[u8],
+    is_expected: impl FnOnce(&mut File) -> io::Result<bool>,
+) -> io::Result<bool> {
+    let pinned = folder.open_regular(name)?;
+    let path = folder.path()?.join(name);
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let handle = unsafe {
         fs::CreateFileTransactedW(
             wide.as_ptr(),
@@ -68,7 +98,7 @@ pub(crate) fn rewrite(
             fs::OPEN_EXISTING,
             fs::FILE_FLAG_OPEN_REPARSE_POINT,
             null_mut(),
-            transaction.as_raw_handle(),
+            transaction.0.as_raw_handle(),
             null(),
             null(),
         )
@@ -92,10 +122,5 @@ pub(crate) fn rewrite(
     file.rewind()?;
     file.write_all(replacement)?;
     file.set_len(replacement.len() as u64)?;
-    drop(file);
-    before_commit()?;
-    if unsafe { (functions.commit)(transaction.as_raw_handle()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
     Ok(true)
 }

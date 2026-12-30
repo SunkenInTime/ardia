@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use state::actions::{Action, NewTab};
+use state::actions::Action;
 use state::ids::IdGen;
 use state::model::TabPin;
 use state::persistence::session::{LoadOptions, SessionData, SessionSource};
@@ -23,7 +23,9 @@ use super::keys::FileKeyStore;
 use super::session_marks::session_mark;
 use super::store::codec::LOCK;
 use super::store::{Durable, RealFs, store_root};
-use super::tests::{Mac, counted, mac, mac_with_fs, open_engine, open_win, tmp};
+use super::tests::{
+    Mac, counted, edit as act, mac, mac_with_fs, open_engine, open_page, open_win, tmp,
+};
 use super::vault::PlainFolders;
 use super::{APP_SCOPE, SyncEngine, profile_scope};
 
@@ -120,11 +122,9 @@ pub(super) fn insert_ghost_pin(engine: &SyncEngine, scope: &str, with_base: bool
         v: serde_json::json!({"u": "https://ghost.example/"}),
         o: ("ghost".into(), 1),
     };
-    stale.records.insert(key.clone(), rec);
+    stale.put_record(&key, rec);
     if with_base {
-        stale
-            .base
-            .insert(key, "{\"u\":\"https://ghost.example/\"}".into());
+        stale.put_base(&key, "{\"u\":\"https://ghost.example/\"}".into());
     }
 }
 
@@ -732,22 +732,6 @@ fn stale_share_cleanup_only_targets_the_confirmed_version() {
     record.v = serde_json::json!({"o": "replacement"});
     assert!(ignores_share(&scopes[APP_SCOPE]));
     assert!(!super::links::removed_record_keys(&doc, &scopes, &state).contains(&share));
-}
-
-fn act(m: &Mac, action: Action) {
-    let before = m.store.snapshot();
-    m.store.dispatch(action).unwrap();
-    m.engine.note_pin_choices(&before, &m.store.snapshot());
-}
-
-fn open_page(m: &Mac, window: &WindowId, url: &str) -> TabId {
-    let tab = NewTab {
-        url: Some(url.to_owned()),
-        ..NewTab::default()
-    };
-    let window = window.clone();
-    let made = m.store.dispatch(Action::NewTab { window, tab });
-    made.unwrap().tab.unwrap()
 }
 
 fn make_folder(m: &Mac, window: &WindowId, name: &str) {

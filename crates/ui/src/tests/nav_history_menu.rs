@@ -99,7 +99,7 @@ const LAYOUTS: &[Layout] = &[
     (
         "address in the sidebar",
         &[("addressBar", "sidebar")],
-        "arc-back",
+        "side-back",
     ),
 ];
 
@@ -189,8 +189,8 @@ fn stop_uses_a_larger_centered_glyph_without_resizing_reload(cx: &mut TestAppCon
         cx.update(|cx| cx.set_reduce_motion(reduced));
         for (name, layout, back) in LAYOUTS {
             let browser = with_history(cx, layout);
-            let button = if *back == "arc-back" {
-                "arc-reload"
+            let button = if *back == "side-back" {
+                "side-reload"
             } else {
                 "toolbar-reload"
             };
@@ -268,7 +268,7 @@ fn reload_and_stop_cross_fade_in_both_layouts(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn disabled_sidebar_history_buttons_do_not_open_the_header_menu(cx: &mut TestAppContext) {
-    for button in ["arc-back", "arc-forward"] {
+    for button in ["side-back", "side-forward"] {
         let browser = with_history(cx, &[("addressBar", "sidebar")]);
         browser.update_page(
             cx,
@@ -354,9 +354,9 @@ const NAV_BUTTON_SETS: &[NavButtonSet] = &[
     (
         "address in the sidebar",
         &[("addressBar", "sidebar")],
-        "arc-back",
-        "arc-forward",
-        "arc-reload",
+        "side-back",
+        "side-forward",
+        "side-reload",
     ),
 ];
 
@@ -631,25 +631,25 @@ const ANCHOR_LAYOUTS: &[AnchorLayout] = &[
         "address in a docked left sidebar",
         &[("addressBar", "sidebar")],
         false,
-        ["arc-back", "arc-forward"],
+        ["side-back", "side-forward"],
     ),
     (
         "address in a docked right sidebar",
         &[("addressBar", "sidebar"), ("sidebarSide", "right")],
         false,
-        ["arc-back", "arc-forward"],
+        ["side-back", "side-forward"],
     ),
     (
         "address in a floating sidebar",
         &[("addressBar", "sidebar")],
         true,
-        ["arc-back", "arc-forward"],
+        ["side-back", "side-forward"],
     ),
     (
         "address in a sidebar with the bookmarks bar",
         &[("addressBar", "sidebar"), ("bookmarksBar", "always")],
         false,
-        ["arc-back", "arc-forward"],
+        ["side-back", "side-forward"],
     ),
     (
         "toolbar with the bookmarks bar",
@@ -682,7 +682,7 @@ fn the_history_menu_hangs_under_the_button_that_opened_it_in_every_layout(cx: &m
 
 #[gpui::test]
 fn the_history_menu_moves_in_to_stay_inside_the_window(cx: &mut TestAppContext) {
-    for button in ["arc-back", "arc-forward"] {
+    for button in ["side-back", "side-forward"] {
         let browser =
             with_history_both_ways(cx, &[("addressBar", "sidebar"), ("sidebarSide", "right")]);
         let visual = browser.visual(cx);
@@ -711,7 +711,7 @@ fn the_history_menu_moves_in_to_stay_inside_the_window(cx: &mut TestAppContext) 
 fn the_history_menu_holds_a_floating_sidebar_and_closes_when_it_moves(cx: &mut TestAppContext) {
     let browser = with_history_both_ways(cx, &[("addressBar", "sidebar")]);
     float_the_sidebar(&browser, cx);
-    right_click(&browser, cx, "arc-back");
+    right_click(&browser, cx, "side-back");
     assert!(browser.bounds(cx, "history-menu").is_some());
     assert!(
         browser.view(cx, |view| view.peek_holders().history_menu),
@@ -729,7 +729,7 @@ fn the_history_menu_holds_a_floating_sidebar_and_closes_when_it_moves(cx: &mut T
 
 #[gpui::test]
 fn holding_a_sidebar_history_button_opens_the_menu_under_it(cx: &mut TestAppContext) {
-    for button in ["arc-back", "arc-forward"] {
+    for button in ["side-back", "side-forward"] {
         let browser = with_history_both_ways(cx, &[("addressBar", "sidebar")]);
         long_press(&browser, cx, button);
         assert_menu_hangs_under(&browser, cx, "hold", button);
@@ -763,17 +763,17 @@ fn a_history_menu_opened_mid_slide_follows_the_floating_sidebar_in(cx: &mut Test
     float_the_sidebar(&browser, cx);
     browser.update(cx, |view, _, _| view.peek.snap(0.6));
     browser.redraw(cx);
-    right_click(&browser, cx, "arc-back");
+    right_click(&browser, cx, "side-back");
     assert!(browser.bounds(cx, "history-menu").is_some());
     browser.update(cx, |view, _, _| view.peek.snap(1.0));
     browser.redraw(cx);
-    assert_menu_hangs_under(&browser, cx, "opened mid-slide", "arc-back");
+    assert_menu_hangs_under(&browser, cx, "opened mid-slide", "side-back");
 }
 
 #[gpui::test]
 fn a_history_menu_closes_when_the_window_resizes_before_it_draws(cx: &mut TestAppContext) {
     let browser = with_history_both_ways(cx, &[("addressBar", "sidebar")]);
-    let back = browser.drawn(cx, "arc-back");
+    let back = browser.drawn(cx, "side-back");
     let points = crate::scale::points;
     let anchor = crate::window::layout::Rect::new(
         points(back.origin.x),
