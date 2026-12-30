@@ -302,4 +302,20 @@ mod tests {
     fn windows_process_tree_footprint_includes_this_process() {
         assert!(process_tree_footprint_bytes().is_some_and(|bytes| bytes > 0));
     }
+
+    #[test]
+    fn a_path_with_spaces_or_a_switch_in_it_stays_one_argument() {
+        let read = super::arguments_of(
+            r#""C:\Program Files\Ardia --type=gpu-process\Ardia.exe" --type=renderer "--name=a b""#,
+        );
+        assert_eq!(
+            read,
+            [
+                r"C:\Program Files\Ardia --type=gpu-process\Ardia.exe",
+                "--type=renderer",
+                "--name=a b"
+            ]
+        );
+        assert!(!crate::child_cpu::is_gpu_command(&read));
+    }
 }
