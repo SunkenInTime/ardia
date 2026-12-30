@@ -117,6 +117,9 @@ impl AppCoordinator {
         job: impl FnOnce(&AppCoordinator) + Send + 'static,
         gone: impl FnOnce() + Send + 'static,
     ) -> bool {
+        #[cfg(test)]
+        use crate::held_clock_tests::schedule;
+
         let me = self.weak();
         let posted = token.clone();
         let scope = telemetry::scope::Carried::here();

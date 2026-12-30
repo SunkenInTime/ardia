@@ -3848,7 +3848,7 @@ mod tests {
         with_cull_enabled(cull_enabled, || {
             cx.update_window(window, |_, window, cx| {
                 let before = window.layout_stats();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let after = window.layout_stats();
                 let nodes = ((after.nodes_created - before.nodes_created)
                     + (after.nodes_reused - before.nodes_reused))
@@ -4959,7 +4959,7 @@ mod tests {
             with_cull_enabled(cull, || {
                 for _ in 0..4 {
                     cx.update_window(handle, |_, window, cx| {
-                        window.draw(cx).clear(cx);
+                        window.draw(cx);
                         window.dispatch_event(
                             PlatformInput::Scroll(ScrollEvent {
                                 position: point(px(100.0), px(100.0)),
@@ -4991,7 +4991,7 @@ mod tests {
                             }),
                             cx,
                         );
-                        window.draw(cx).clear(cx);
+                        window.draw(cx);
                     })
                     .unwrap();
                     samples.push(frame_start.elapsed());
@@ -5034,7 +5034,7 @@ mod tests {
             });
             let handle: AnyWindowHandle = win.into();
             with_cull_enabled(cull, || {
-                cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                cx.update_window(handle, |_, window, cx| window.draw(cx))
                     .unwrap();
                 let before_stats = cx
                     .update_window(handle, |_, window, _| window.layout_stats())
@@ -5047,7 +5047,7 @@ mod tests {
                         cx.notify();
                     })
                     .unwrap();
-                    cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
+                    cx.update_window(handle, |_, window, cx| window.draw(cx))
                         .unwrap();
                 }
                 let elapsed = start.elapsed() / frames as u32;

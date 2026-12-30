@@ -257,7 +257,7 @@ mod tests {
                 cx,
             );
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert!(window.pending_asset_loads() > before && icon.is_asset_cached(cx));
             assert!(
                 cached(&slot, |_| Some(())).is_none(),
@@ -594,7 +594,7 @@ mod tests {
         super::super::DOCKED.with_borrow_mut(|slots| slots.insert(slot.clone(), true));
         visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         let rows = cached(&slot, |entry| {
             assert!(!entry.key.content.docked);

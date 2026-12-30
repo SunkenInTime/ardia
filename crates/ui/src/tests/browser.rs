@@ -527,6 +527,21 @@ fn copy_url_uses_the_highlighted_address_without_opening_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn copy_url_waits_for_clipboard_success_before_showing_a_toast(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.keys(cx, "cmd-l");
+    b.typed(cx, "google.com");
+    for ok in [false, true] {
+        let answer = cx.defer_next_clipboard_write();
+        b.keys(cx, "cmd-shift-c");
+        assert!(b.toasts().is_empty());
+        answer(ok);
+        cx.run_until_parked();
+        assert_eq!(b.toasts().len(), usize::from(ok));
+    }
+}
+
+#[gpui::test]
 fn copy_url_translates_the_highlighted_address_notice(cx: &mut TestAppContext) {
     let b = H::open(cx);
     b.set(cx, "language", "zh-Hans");
@@ -585,6 +600,18 @@ fn copy_url_keeps_the_page_for_an_empty_bar_or_search(cx: &mut TestAppContext) {
     b.keys(cx, "cmd-shift-c");
     assert_eq!(copied_text(cx).as_deref(), Some(START_URL));
     assert!(b.panel_open(cx));
+}
+
+#[gpui::test]
+fn refusing_the_address_copy_never_teaches_the_copy_url_shortcut(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    b.keys(cx, "cmd-l");
+    let answer = cx.defer_next_clipboard_write();
+    b.keys(cx, "cmd-c");
+    answer(false);
+    cx.run_until_parked();
+    close_bar(&b, cx);
+    assert!(shortcut_hints(&b).is_empty());
 }
 
 #[gpui::test]
@@ -1053,7 +1080,7 @@ fn folder_title_alignment_and_multiline_names(cx: &mut TestAppContext) {
     let want = sb::ROW_CONTENT_LEFT + sb::ROW_FAVICON + sb::ROW_TITLE_GAP;
     assert_eq!(dx, want);
     let gap = sb::ROW_TITLE_GAP + crate::primitives::fade_label::LABEL_CELL_INSET;
-    assert_eq!(gap, sb::DIA_ROW_TITLE_GAP);
+    assert_eq!(gap, sb::ROW_TITLE_TEXT_GAP);
     b.group(cx, vec![lines], "Work\nReading");
     b.redraw(cx);
     assert!(b.shown(cx, "sidebar"));
@@ -1134,7 +1161,7 @@ fn tab_layouts_swap_and_top_strip_hides_cleanly(cx: &mut TestAppContext) {
     b.set(cx, "addressBar", "sidebar");
     assert!(!b.shown(cx, "toolbar") && b.rect(cx, "content-card").origin.y == px(9.));
     let layout = b.view(cx, |v| v.chrome_layout().map(|l| l.layout));
-    assert_eq!(layout, Some(EffectiveLayout::ArcSidebar));
+    assert_eq!(layout, Some(EffectiveLayout::FieldSidebar));
 }
 
 #[gpui::test]

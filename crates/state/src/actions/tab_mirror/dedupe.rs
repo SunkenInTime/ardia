@@ -106,6 +106,39 @@ fn keep_arrivals(mut x: Section, prev: &BrowserState, window: &WindowId) -> (Sec
     (x, !keys.is_empty())
 }
 
+pub(super) fn place_copies(
+    current: &[TabId],
+    order: &[Item],
+    placed: &[TabId],
+    used: &HashSet<TabId>,
+    local: impl Fn(&TabId) -> bool,
+) -> Vec<TabId> {
+    let slots: HashMap<_, _> = order
+        .iter()
+        .zip(placed)
+        .map(|(item, id)| {
+            let arrival = &item.tab.id;
+            (if local(arrival) { arrival } else { id }, id)
+        })
+        .collect();
+    let mut followers: HashMap<Option<&TabId>, Vec<TabId>> = HashMap::new();
+    let mut anchor = None;
+    for id in current {
+        if let Some(&kept) = slots.get(id) {
+            anchor = Some(kept);
+        }
+        if !used.contains(id) {
+            followers.entry(anchor).or_default().push(id.clone());
+        }
+    }
+    let mut ids = followers.remove(&None).unwrap_or_default();
+    for id in placed {
+        ids.push(id.clone());
+        ids.extend(followers.remove(&Some(id)).unwrap_or_default());
+    }
+    ids
+}
+
 impl Tx<'_> {
     fn show_page_holder(&mut self, window: &WindowId, profile: &ProfileId, x: &Section) {
         let shown = self

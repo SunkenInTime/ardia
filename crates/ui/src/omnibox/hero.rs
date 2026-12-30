@@ -66,7 +66,7 @@ pub fn address_field_shown(state: &BrowserState, window: &str, sidebar_or_peek: 
     if state.window(window).is_none() || state.minimalism_in(window) {
         return false;
     }
-    if state.effective_layout(window) == EffectiveLayout::ArcSidebar {
+    if state.effective_layout(window) == EffectiveLayout::FieldSidebar {
         return sidebar_or_peek;
     }
     state
@@ -86,7 +86,7 @@ pub fn panel_variant(
     } else if state
         .window(window)
         .is_some_and(|w| w.kind == WindowKind::LittleArdia)
-        || state.effective_layout(window) == EffectiveLayout::ArcSidebar
+        || state.effective_layout(window) == EffectiveLayout::FieldSidebar
     {
         Variant::Dropdown
     } else {
@@ -116,10 +116,7 @@ impl BrowserWindowView {
         if self.panel.is_open() || self.rename_input.read(cx).is_focused(window) {
             return;
         }
-        self.panel.incognito = self
-            .state
-            .window(self.window_id.as_str())
-            .is_some_and(|w| w.kind == WindowKind::Incognito);
+        self.panel.incognito = crate::pages::links::private_window(&self.state, &self.window_id);
         let style = field_style(&self.look, Variant::Hero);
         let state = std::sync::Arc::clone(&self.state);
         self.panel.warm_index(&state, &self.window_id, cx);
@@ -301,16 +298,6 @@ impl BrowserWindowView {
             PanelMsg::Dictate => {
                 crate::primitives::text_input::focus_input(&self.panel.input, window, cx);
                 self.host.start_dictation();
-                Outcome::Stay
-            }
-            PanelMsg::Copying => {
-                let page = self.page_focus_target();
-                if self
-                    .panel
-                    .copies_page_url(page.as_ref().map(|tab| tab.url.as_str()), cx)
-                {
-                    self.panel.note_page_url_copied();
-                }
                 Outcome::Stay
             }
             PanelMsg::SiteControls => {

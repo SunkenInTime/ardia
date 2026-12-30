@@ -12,6 +12,8 @@ use crate::little_ardia::LittleArdiaWindowView;
 use crate::mock::{HostCall, MockUiHost};
 use crate::{OpenWindowTarget, UiHost, open_little_ardia_window};
 
+mod delayed_selection;
+
 struct Little {
     host: Arc<MockUiHost>,
     id: WindowId,

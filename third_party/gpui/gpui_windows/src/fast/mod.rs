@@ -41,5 +41,7 @@ pub(crate) mod rounded_clip;
 pub(crate) mod synthetic_italic;
 pub(crate) mod teardown;
 pub(crate) mod text_format_cache;
+#[cfg(test)]
+mod title_bar_pointer_tests;
 pub(crate) mod unfocused_open;
 pub(crate) mod winrt_factory;

@@ -72,6 +72,16 @@ std::string Parent(const std::string& path) {
   return path.substr(0, slash);
 }
 
+Outcome FolderReadError() {
+  return Outcome::Error("ERR_SYNC_FOLDER", "Couldn't read the sync folder");
+}
+
+Outcome MissingChain(const std::string& folder) {
+  const auto facts = InspectFolder(folder);
+  if (!facts) return FolderReadError();
+  return Outcome::Value(JsonValue::Object({{"error", JsonValue::String(facts->has_sync_data ? "mismatch" : "noData")}}));
+}
+
 bool ChainExistsFor(const Bytes& entropy, const std::string& folder) {
   const auto keys = SyncKeys::Make(entropy);
   return keys && Vault(folder, *keys).ChainExists();
@@ -323,15 +333,16 @@ Outcome SyncCore::FolderInfo(const std::vector<JsonValue>& args) {
   } else if (given && given->type != JsonValue::Type::kNull) {
     return Argument("The sync folder must be a path or null");
   }
-  const FolderFacts facts = InspectFolder(path);
+  const auto facts = InspectFolder(path);
+  if (!facts) return FolderReadError();
   return Outcome::Value(JsonValue::Object({
       {"path", JsonValue::String(path)},
       {"defaultPath", JsonValue::String(options_.default_folder)},
       {"iCloudAvailable", JsonValue::Bool(DirectoryExists(Parent(options_.default_folder)))},
       {"inICloud", JsonValue::Bool(false)},
-      {"exists", JsonValue::Bool(facts.exists)},
-      {"writable", JsonValue::Bool(facts.writable)},
-      {"hasSyncData", JsonValue::Bool(facts.has_sync_data)},
+      {"exists", JsonValue::Bool(facts->exists)},
+      {"writable", JsonValue::Bool(facts->writable)},
+      {"hasSyncData", JsonValue::Bool(facts->has_sync_data)},
   }));
 }
 
@@ -373,7 +384,7 @@ Outcome SyncCore::EnterPhrase(const std::vector<JsonValue>& args) {
   }
   if (!ChainExistsFor(entropy, *folder)) {
     Wipe(entropy);
-    return Outcome::Value(JsonValue::Object({{"error", JsonValue::String(HasSyncData(*folder) ? "mismatch" : "noData")}}));
+    return MissingChain(*folder);
   }
   last_key_status_ = store_->Save(*account, entropy);
   const bool hold = last_key_status_ != KeyStatus::kOk && KeyringClosed(last_key_status_) && *account == unreadable_account_;
@@ -390,11 +401,9 @@ Outcome SyncCore::EnterPhrase(const std::vector<JsonValue>& args) {
 
 Outcome SyncCore::ResumeFromKeyring(const std::string& account, const std::string& folder) {
   auto refuse = [] { return Outcome::Value(JsonValue::Object({{"error", JsonValue::String("keychain")}})); };
-  auto mismatch = [&folder] {
-    return Outcome::Value(JsonValue::Object({{"error", JsonValue::String(HasSyncData(folder) ? "mismatch" : "noData")}}));
-  };
   if (HoldsKeyFor(account))
-    return Vault(folder, *keys_).ChainExists() ? Outcome::Value(JsonValue::Object({{"ok", JsonValue::Bool(true)}})) : mismatch();
+    return Vault(folder, *keys_).ChainExists() ? Outcome::Value(JsonValue::Object({{"ok", JsonValue::Bool(true)}}))
+                                               : MissingChain(folder);
   if (account != unreadable_account_) return refuse();
   Bytes entropy;
   last_key_status_ = store_->Load(account, &entropy);
@@ -404,7 +413,7 @@ Outcome SyncCore::ResumeFromKeyring(const std::string& account, const std::strin
   }
   if (!ChainExistsFor(entropy, folder)) {
     Wipe(entropy);
-    return mismatch();
+    return MissingChain(folder);
   }
   SetEntropy(std::move(entropy), account);
   unreadable_account_.clear();
@@ -477,16 +486,17 @@ Outcome SyncCore::Read(const std::vector<JsonValue>& args, int64_t now_seconds) 
   const std::string* scope = StringArg(args, 1, kMaxScopeBytes);
   auto known = IdList(args, 2);
   if (!folder || !scope || !known) return Argument("A folder, scope and known file list are required");
-  Listing listing = Vault(*folder, *keys_).Read(*scope, *known, now_seconds);
+  auto listing = Vault(*folder, *keys_).Read(*scope, *known, now_seconds);
+  if (!listing) return FolderReadError();
   JsonValue files = JsonValue::Array();
   JsonValue damaged = JsonValue::Array();
   OpenFailureCounts failures;
-  for (const auto& entry : listing.damaged) {
+  for (const auto& entry : listing->damaged) {
     failures.Note(entry.reason);
     damaged.Append(JsonValue::Object({{"id", JsonValue::String(entry.id)},
                                       {"age", JsonValue::Number(entry.age_seconds * 1000)}}));
   }
-  for (auto& file : listing.files) {
+  for (auto& file : listing->files) {
     std::string text = LossyUtf8(file.payload);
     Wipe(file.payload);
     auto hidden = HideLegacyPasswords(text, *keys_);
@@ -498,9 +508,9 @@ Outcome SyncCore::Read(const std::vector<JsonValue>& args, int64_t now_seconds) 
     files.Append(JsonValue::Object({{"id", JsonValue::String(file.id)}, {"payload", JsonValue::String(std::move(*hidden))}}));
   }
   JsonValue result = JsonValue::Object({{"files", std::move(files)},
-                                        {"pending", Strings(listing.pending)},
+                                        {"pending", Strings(listing->pending)},
                                         {"damaged", std::move(damaged)},
-                                        {"present", Strings(listing.present)}});
+                                        {"present", Strings(listing->present)}});
   if (!failures.empty()) result.Set("openFailures", failures.ToJson());
   return Outcome::Value(std::move(result));
 }

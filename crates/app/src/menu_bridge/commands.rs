@@ -82,9 +82,12 @@ impl AppCoordinator {
             _ => (command, arg),
         };
         let ran = Ok(CommandOutcome::Ran);
-        let state = self.store().snapshot();
         let window = target_window.or_else(|| focused_window(&self.shown_state()));
         let untargeted = target_tab.is_none();
+        if untargeted && let Some(window) = &window {
+            self.finish_switch_before_command(window, command);
+        }
+        let state = self.store().snapshot();
         let peek_page = window
             .as_ref()
             .filter(|_| Command::from_key(command).is_some_and(|c| c.acts_on_peek()))

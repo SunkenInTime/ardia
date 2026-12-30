@@ -1547,6 +1547,7 @@ pub struct KeyCap {
     editing: bool,
     empty: bool,
     hovered: bool,
+    trailing_space: f32,
     scale: f32,
     p: Palette,
 }
@@ -1573,6 +1574,7 @@ impl KeyCap {
             editing: false,
             empty: false,
             hovered: false,
+            trailing_space: 0.,
             scale: 1.0,
             p: *p,
         }
@@ -1590,6 +1592,11 @@ impl KeyCap {
 
     pub fn hovered(mut self, hovered: bool) -> Self {
         self.hovered = hovered;
+        self
+    }
+
+    pub(crate) fn with_clear_space(mut self) -> Self {
+        self.trailing_space = PANEL_CLOSE_BOX + space::XS;
         self
     }
 
@@ -1661,6 +1668,7 @@ impl RenderOnce for KeyCap {
             .flex_wrap()
             .items_center()
             .justify_end()
+            .pr(px(self.trailing_space))
             .gap(px(space::XS * scale))
             .children(keys.into_iter().map(|key| {
                 div()

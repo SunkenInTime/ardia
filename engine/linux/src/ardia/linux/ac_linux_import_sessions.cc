@@ -355,11 +355,13 @@ struct SessionFile {
   int64_t stamp = 0;
 };
 
-std::vector<SessionFile> SessionFiles(const std::string& profile) {
+std::optional<std::vector<SessionFile>> SessionFiles(const std::string& profile) {
   std::vector<SessionFile> files;
   for (const auto& [folder, encrypted] : {std::pair<const char*, bool>{"Sessions", false}, {"Sessions_Encrypted", true}}) {
     const std::string directory = Join(profile, folder);
-    for (const std::string& name : ListDirectory(directory)) {
+    std::vector<std::string> names;
+    if (ListDirectory(directory, &names) == FileRead::kUnreadable) return std::nullopt;
+    for (const std::string& name : names) {
       if (name.rfind("Session_", 0) != 0) continue;
       int64_t stamp = 0;
       if (!ParseInt64(name.substr(8), &stamp)) continue;
@@ -443,17 +445,18 @@ std::optional<Failure> ParseChromiumSession(std::string_view data, const SecretB
 }
 
 bool ChromiumSessionNeedsKey(const std::string& profile) {
-  const std::vector<SessionFile> files = SessionFiles(profile);
-  if (std::none_of(files.begin(), files.end(), [](const SessionFile& f) { return f.encrypted; })) return false;
-  return std::none_of(files.begin(), files.end(),
+  const auto files = SessionFiles(profile);
+  if (!files || std::none_of(files->begin(), files->end(), [](const SessionFile& f) { return f.encrypted; })) return false;
+  return std::none_of(files->begin(), files->end(),
                       [](const SessionFile& f) { return !f.encrypted && CompleteCleartext(f.path); });
 }
 
 std::optional<Failure> ReadChromiumTabs(const std::string& profile, const SecretBytes* key, OpenTabs* out) {
-  const std::vector<SessionFile> files = SessionFiles(profile);
-  if (files.empty()) return Failure{"empty", "No session file in this profile"};
+  const auto files = SessionFiles(profile);
+  if (!files) return Failure{"unreadable", "Couldn't list the session files"};
+  if (files->empty()) return Failure{"empty", "No session file in this profile"};
   std::optional<Failure> first;
-  for (const SessionFile& file : files) {
+  for (const SessionFile& file : *files) {
     if (file.encrypted && !key) continue;
     std::string data;
     const FileRead read = ReadFileLimited(file.path, kMaxSessionBytes, &data);

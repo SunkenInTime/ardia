@@ -987,9 +987,9 @@ impl Adapter for LettersAdapter {
         }
         self.unpinned = cx
             .state()
-            .records
-            .keys()
-            .filter_map(|k| k.strip_prefix(PIN_TAB))
+            .records_with(PIN_TAB)
+            .into_iter()
+            .filter_map(|(k, _)| k.strip_prefix(PIN_TAB))
             .filter(|k| unpinned_remotely(cx, k))
             .map(str::to_owned)
             .collect();

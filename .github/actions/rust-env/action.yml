@@ -348,7 +348,7 @@ runs:
         why="the exact key is already saved"
         if [ "$HIT" != true ]; then
           case "$EVENT" in
-            push|workflow_dispatch|workflow_call)
+            push|schedule|workflow_dispatch|workflow_call)
               save=true
               if [ "$RUNNER_ENVIRONMENT" = github-hosted ] || [ -n "${CACHE_WINDOW_HOURS:-}" ]; then
                 why="no cache of this lockfile in this UTC window"

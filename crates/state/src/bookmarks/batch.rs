@@ -55,10 +55,15 @@ impl BookmarkTree {
                 let Some(&node) = by_id.get(&id) else {
                     continue;
                 };
-                if let BookmarkNode::Folder { children, .. } = node {
+                let mut node = node.clone();
+                if let BookmarkNode::Folder { children, .. } = &mut node {
+                    children.retain(|child| {
+                        !nodes.contains_key(child)
+                            && by_id.get(child).is_some_and(|n| n.parent() == Some(&id))
+                    });
                     stack.extend(children.iter().cloned());
                 }
-                nodes.insert(id.clone(), node.clone());
+                nodes.insert(id.clone(), node);
                 self.pending_engine.insert(id);
                 restored += 1;
             }

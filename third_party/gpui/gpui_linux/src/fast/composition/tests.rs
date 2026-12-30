@@ -33,7 +33,7 @@ fn composition_whole_scene_matches_combined_window_pixels(cx: &mut gpui::TestApp
     let mut renderer = WgpuHeadlessRenderer::new().expect("composition regression requires WGPU");
     window
         .update(cx, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scene = window.painted_scene();
             assert!(
                 !scene.layers.frames.is_empty(),
@@ -271,4 +271,40 @@ fn an_image_that_would_miss_a_group_is_refused_even_when_a_layer_holds_it() {
             "{refusal}"
         );
     }
+}
+
+#[test]
+fn hidden_window_depth_is_released_and_redraws_identically() {
+    use gpui::WindowVisibility::{Hidden, Visible};
+
+    let mut renderer = WgpuHeadlessRenderer::new().expect("depth trim requires WGPU");
+    let mut scene = Scene::default();
+    let extent = size(gpui::DevicePixels(1920), gpui::DevicePixels(1080));
+    for (offset, color) in [(0., gpui::red()), (160., gpui::black())] {
+        let bounds = Bounds::new(
+            point(ScaledPixels(offset), ScaledPixels(offset)),
+            size(ScaledPixels(800.), ScaledPixels(600.)),
+        );
+        scene.insert_primitive(Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            background: color.into(),
+            ..Default::default()
+        });
+    }
+    scene.finish();
+    let before = renderer.render_scene_to_image(&scene, extent).unwrap();
+    for (visibility, prepared) in [
+        (Visible, false),
+        (Visible, true),
+        (Hidden, true),
+        (Hidden, false),
+    ] {
+        let retained = renderer.trim_depth_for_test(visibility, prepared);
+        assert_eq!(retained, visibility.is_visible() || prepared);
+    }
+    assert!(!renderer.trim_depth_for_test(Hidden, false));
+    let after = renderer.render_scene_to_image(&scene, extent).unwrap();
+    assert!(renderer.trim_depth_for_test(Visible, false));
+    assert_eq!(before.as_raw(), after.as_raw());
 }

@@ -318,7 +318,7 @@ fn the_update_button_uses_liquid_glass_when_enabled_and_solid_when_classic(
             let button = browser.drawn(cx, "update-button");
             let glass_regions = cx.in_window(browser.handle.into(), |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scaled = button.scale(window.scale_factor());
                 window
                     .rendered_scene()
@@ -343,7 +343,7 @@ fn the_update_button_uses_liquid_glass_when_enabled_and_solid_when_classic(
             let button = browser.drawn(cx, "update-button");
             let classic_regions = cx.in_window(browser.handle.into(), |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scaled = button.scale(window.scale_factor());
                 window
                     .rendered_scene()

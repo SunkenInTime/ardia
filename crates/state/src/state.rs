@@ -62,6 +62,7 @@ pub struct BrowserState {
     pub closed: Arc<ClosedLists>,
     pub settings: Arc<Settings>,
     pub settings_meta: Arc<SettingsMeta>,
+    pub settings_edits: crate::settings::SettingsEdits,
     pub last_profile_id: Option<ProfileId>,
     pub downloads: Arc<DownloadList>,
     pub history: Arc<HistoryMap>,
@@ -221,7 +222,15 @@ impl BrowserState {
         Self::hydrate(data, now).0
     }
 
-    pub fn hydrate(mut data: SessionData, now: Millis) -> (BrowserState, usize) {
+    pub fn hydrate(data: SessionData, now: Millis) -> (BrowserState, usize) {
+        Self::hydrate_for_launch(data, now, false)
+    }
+
+    pub(crate) fn hydrate_for_launch(
+        mut data: SessionData,
+        now: Millis,
+        leave_tabs_unloaded: bool,
+    ) -> (BrowserState, usize) {
         let mut discarded = relisted::relist(&mut data, now);
         let mut profiles: ProfileMap = data
             .profiles
@@ -297,43 +306,9 @@ impl BrowserState {
             discarded += saved_len - tabs.len();
         }
         let window_order = restore_order(data.window_order, &windows, &mut discarded);
-        let mut groups = Groups::new();
-        for (id, g) in groups_in {
-            let tab_ids: Vec<TabId> = g
-                .tab_ids
-                .iter()
-                .filter(|t| {
-                    tabs.get(*t).is_some_and(|tab| {
-                        tab.window_id == g.window_id
-                            && tab.profile_id == g.profile_id
-                            && tab.pin.is_none()
-                    })
-                })
-                .cloned()
-                .collect();
-            discarded += g.tab_ids.len() - tab_ids.len();
-            if tab_ids.is_empty() {
-                discarded += 1;
-                continue;
-            }
-            let mut g = (*g).clone();
-            g.tab_ids = tab_ids;
-            groups.insert(id, Arc::new(g));
-        }
-        let snapshot = groups.clone();
-        groups::reparent(&mut groups, &snapshot);
-        let nested = groups::nest_groups(&groups);
-        for (id, before) in &groups {
-            match nested.get(id) {
-                Some(after) if Arc::ptr_eq(before, after) => {}
-                Some(after) => {
-                    let kept: HashSet<_> = after.tab_ids.iter().collect();
-                    discarded += before.tab_ids.iter().filter(|t| !kept.contains(*t)).count()
-                }
-                None => discarded += before.tab_ids.len() + 1,
-            }
-        }
-        let mut groups = nested;
+        let (mut groups, group_losses) =
+            relisted::restored_groups(groups_in, |id| tabs.get(id).map(Arc::as_ref));
+        discarded += group_losses;
         for w in windows.values() {
             groups::sync_group_order(&mut groups, &w.id, &w.tab_ids);
         }
@@ -415,7 +390,7 @@ impl BrowserState {
             OnLaunch::KeepWindowsAndTabs | OnLaunch::KeepTabsUnloaded => state,
             OnLaunch::StartFresh => state.closed_for_launch(now),
         };
-        let mut state = state.settled_at_load(now);
+        let mut state = state.settled_at_load(now, leave_tabs_unloaded);
         crate::closed::settle_closed_tabs(&mut state, &saved);
         (state, discarded)
     }
@@ -611,15 +586,7 @@ impl BrowserState {
         };
         self.active_tab(found.window_id.as_str())
             .is_some_and(|active| active.id == found.id)
-            && found.url.is_empty()
-            && found.pin.is_none()
-            && found.live.navigation.is_none()
-            && !found.live.loading
-            && !found.live.can_go_back
-            && !found.live.can_go_forward
-            && !found.live.peek
-            && self.split_of(tab).is_none()
-            && self.still_where_it_opened(tab)
+            && self.untouched_blank_tab(found)
     }
 
     pub fn fresh_tab_returns_to(&self, tab: &str, previous: &str) -> bool {
@@ -884,12 +851,7 @@ impl BrowserState {
     }
 
     pub fn last_active_profile(&self) -> ProfileId {
-        if let Some(main) = self
-            .focus_order
-            .iter()
-            .filter_map(|id| self.windows.get(id))
-            .find(|w| w.kind == WindowKind::Main && self.profiles.contains_key(&w.profile_id))
-        {
+        if let Some(main) = self.last_active_main_window() {
             return main.profile_id.clone();
         }
         if let Some(last) = self

@@ -39,7 +39,7 @@ body:
     id: recording
     attributes:
       label: Recording or screenshots
-      description: Drag files in. A screen recording is the fastest way to a fix. If Dia behaves differently, add the same steps recorded in Dia.
+      description: Drag files in. A screen recording is the fastest way to a fix. For a regression, include the last version that worked if you know it.
   - type: textarea
     id: crash-report
     attributes:

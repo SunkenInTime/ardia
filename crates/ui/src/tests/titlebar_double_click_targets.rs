@@ -66,7 +66,7 @@ const LAYOUTS: &[Layout] = &[
         name: "address in the sidebar",
         settings: &[("addressBar", "sidebar")],
         compact: false,
-        bars: &["sidebar-header", "arc-address", "sidebar-field-extensions"],
+        bars: &["sidebar-header", "side-address", "sidebar-field-extensions"],
         controls: &[
             ("Hide Tabs", Some("toggleSidebar")),
             ("Go Back", Some("back")),
@@ -650,7 +650,7 @@ fn right_click_without_a_window_menu_keeps_the_sidebar_new_tab_menu(cx: &mut Tes
     let _linux = super::support::DrawnPlatform::on(cx, state::platform::Platform::Linux);
     for (layout, selector, opens_new_tab) in [
         (&LAYOUTS[0], "toolbar-sidebar", false),
-        (&LAYOUTS[2], "arc-sidebar-toggle", true),
+        (&LAYOUTS[2], "side-toggle", true),
     ] {
         let browser = open(cx, layout);
         let at = browser.drawn(cx, selector).center();
