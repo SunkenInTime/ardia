@@ -363,6 +363,7 @@ pub struct Bridge {
     pub(crate) relaunch: Option<crate::relaunch::RelaunchTarget>,
     pub(crate) gpu_access: crate::gpu_access::GpuAccess,
     pub(crate) middle_click_autoscroll_kept: Option<bool>,
+    pub app_active: Option<bool>,
     pub(crate) windows_installer: Option<(u64, crate::windows_updates::Held)>,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,

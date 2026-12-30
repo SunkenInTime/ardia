@@ -154,5 +154,12 @@ impl Shell {
     pub(super) fn note_app_active(coordinator: &AppCoordinator, active: bool, in_front: bool) {
         crate::calendar::note_app_active(coordinator, active);
         crate::global_hotkey::note_app_active(coordinator, in_front);
+        let before = coordinator.bridge.lock().app_active.replace(active);
+        if before.is_some_and(|before| before != active) {
+            crate::control_events::emit(
+                crate::control_signals::activity_event(active),
+                serde_json::json!({}),
+            );
+        }
     }
 }

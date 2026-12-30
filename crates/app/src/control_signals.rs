@@ -100,12 +100,15 @@ pub fn note_app_active(active: bool) {
     if before == UNKNOWN || before == next {
         return;
     }
-    let name = if active {
+    crate::control_events::emit_in_every_scope(activity_event(active), json!({}));
+}
+
+pub fn activity_event(active: bool) -> &'static str {
+    if active {
         "app.activated"
     } else {
         "app.deactivated"
-    };
-    crate::control_events::emit_in_every_scope(name, json!({}));
+    }
 }
 
 pub fn note_sleep(asleep: bool) {
