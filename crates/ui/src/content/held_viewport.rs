@@ -364,7 +364,11 @@ impl BrowserWindowView {
             layout.page_full_screen,
             raster,
         ) else {
-            return self.active_tab().map(|tab| tab.id.clone());
+            return self
+                .state
+                .fullscreen_tab(self.window_id.as_str())
+                .or_else(|| self.state.active_tab(self.window_id.as_str()))
+                .map(|tab| tab.id.clone());
         };
         let index =
             crate::content::pane_handle::pane_at(&split.panes, None, x - page.x, y - page.y)?;
