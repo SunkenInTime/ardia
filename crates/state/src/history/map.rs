@@ -54,11 +54,22 @@ impl HistoryMap {
             return;
         }
         let seen = self.seen.get(engine).cloned().unwrap_or_default();
-        for entry in seen.entries() {
-            for _ in 0..entry.visits {
-                let icon = entry.favicon.as_deref();
-                recalled.record_visit(&entry.url, &entry.title, icon, entry.last_visit);
-            }
+        for entry in seen.entries().filter(|e| e.visits > 0) {
+            recalled.record_visits(
+                &entry.url,
+                &entry.title,
+                entry.favicon.as_deref(),
+                entry.last_visit,
+                |row| {
+                    row.visits = row.visits.saturating_add(entry.visits);
+                    row.earlier_visit = super::earliest([row.earlier_visit, entry.earlier_visit]);
+                    if entry.visit_times.is_empty() {
+                        row.visit_times.push(entry.last_visit);
+                    } else {
+                        row.visit_times.extend_from_slice(&entry.visit_times);
+                    }
+                },
+            );
         }
         self.recalled.insert(engine.to_owned(), Arc::new(recalled));
     }

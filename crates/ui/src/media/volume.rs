@@ -13,7 +13,7 @@ use theme::motion::{CubicBezier, duration, ease};
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::Palette;
-use crate::media::session::{MediaAction, VOLUME_STEP, shown_volume, volume_level, volume_step};
+use crate::media::session::{MediaAction, VOLUME_STEP, shown_volume, volume_step};
 use crate::primitives::a11y::{Accessible, number_in};
 use crate::primitives::controls::{IconButton, Slider, focus_ring, keyboard_focus, tooltip};
 use crate::scale::px;
@@ -31,7 +31,6 @@ struct VolumeState {
     bounds: Bounds<Pixels>,
     drag: Option<Held>,
     tab: Option<TabId>,
-    restore: Option<f64>,
     focused: bool,
 }
 
@@ -78,11 +77,8 @@ fn release_where(matches: impl Fn(&str) -> bool) {
             .iter_mut()
             .filter(|(key, _)| matches(key))
             .map(|(key, state)| {
-                let held = state.clone();
-                state.drag = None;
-                state.tab = None;
-                state.restore = None;
-                state.focused = false;
+                let held = std::mem::take(state);
+                state.bounds = held.bounds;
                 (key.clone(), held)
             })
             .collect()
@@ -111,7 +107,6 @@ pub fn end_drag(key: &str) {
         if let Some(state) = v.borrow_mut().get_mut(key) {
             state.drag = None;
             state.tab = None;
-            state.restore = None;
         }
     });
 }
@@ -127,12 +122,13 @@ fn level_at(bounds: Bounds<Pixels>, x: f32) -> f64 {
 }
 
 fn settle(host: &Arc<dyn UiHost>, tab: &TabId, state: &VolumeState, x: Option<Pixels>) {
-    let level = state.drag.and_then(|held| {
-        let level_at = |x| level_at(state.bounds, x);
-        held.released(x.map(f32::from), level_at, silent(host, tab))
-    });
-    if let Some(level) = level {
-        set_volume(host, tab, level, true, state.restore);
+    let Some(held) = &state.drag else { return };
+    let level_at = |x| level_at(state.bounds, x);
+    if let Some(level) = held.released(x.map(f32::from), level_at, silent(host, tab)) {
+        let restore = host
+            .media_session(tab)
+            .and_then(|s| held.restore_for(&s.now.frame));
+        set_volume(host, tab, level, true, restore);
     }
 }
 
@@ -366,7 +362,7 @@ impl RenderOnce for VolumePill {
         }
         let reported = shown_volume(self.page_volume, self.silenced);
         let shown = if dragging_here {
-            state.drag.map_or(reported, Held::level)
+            state.drag.as_ref().map_or(reported, Held::level)
         } else {
             reported
         };
@@ -401,7 +397,6 @@ impl RenderOnce for VolumePill {
         let commit_host = Arc::clone(host);
         let commit_tab = self.tab.clone();
         let released = self.on_release.clone();
-        let page_volume = self.page_volume;
         let side = look.side;
         let bar = BAR.min(side / 3.0);
         let selector = self.selector;
@@ -426,9 +421,11 @@ impl RenderOnce for VolumePill {
                             if phase != gpui::DispatchPhase::Capture {
                                 return;
                             }
-                            let state = state_of(&move_key);
-                            let Some(mut held) =
-                                state.drag.filter(|_| state.tab.as_ref() == Some(&move_tab))
+                            let mut state = state_of(&move_key);
+                            let Some(held) = state
+                                .drag
+                                .as_mut()
+                                .filter(|_| state.tab.as_ref() == Some(&move_tab))
                             else {
                                 return;
                             };
@@ -444,9 +441,9 @@ impl RenderOnce for VolumePill {
                             }
                             let moved = held
                                 .moved(f32::from(event.position.x), |x| level_at(state.bounds, x));
-                            update(&move_key, |s| s.drag = Some(held));
+                            update(&move_key, |s| s.drag = state.drag);
                             if let Some(level) = moved {
-                                set_volume(&move_host, &move_tab, level, false, state.restore);
+                                set_volume(&move_host, &move_tab, level, false, None);
                             }
                             window.refresh();
                         });
@@ -547,17 +544,19 @@ impl RenderOnce for VolumePill {
                     let bounds = state_of(&press_key).bounds;
                     let x = f32::from(event.position.x);
                     let level = level_at(bounds, x);
+                    let restore = press_host
+                        .media_session(&press_tab)
+                        .and_then(|s| s.now.volume.map(|level| (s.now.frame, level)));
                     update(&press_key, |s| {
-                        s.drag = Some(Held::at(x, level));
+                        s.drag = Some(Held::at(x, level, restore));
                         s.tab = Some(press_tab.clone());
-                        s.restore = page_volume.and_then(volume_level);
                     });
                     DRAG_HOSTS.with(|hosts| {
                         hosts
                             .borrow_mut()
                             .insert(press_key.clone(), Arc::clone(&press_host))
                     });
-                    set_volume(&press_host, &press_tab, level, false, page_volume);
+                    set_volume(&press_host, &press_tab, level, false, None);
                     window.refresh();
                 })
             });

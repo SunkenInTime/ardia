@@ -701,6 +701,15 @@ fn every_store_scale_phase_runs_on_the_store_and_owned_paths() {
                 if phase == "title" {
                     assert!(samples.allocations > 0 && samples.bytes > 0);
                 }
+                if phase == "switch-profile" && scale.windows == 1 && scale.path() == "store" {
+                    let limit = 60 * scale.iters as u64;
+                    assert!(
+                        samples.allocations <= limit,
+                        "{} allocations for {} profile switches with one window, expected at most {limit}",
+                        samples.allocations,
+                        scale.iters
+                    );
+                }
                 if phase == "progress-tick" && scale.windows == 1 && scale.profiles == 2 {
                     progress_bytes.push((scale.path(), samples.bytes / scale.iters as u64));
                 }

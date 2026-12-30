@@ -11,7 +11,6 @@
 
 <p align="center">
   <strong><a href="https://ardia.dev/downloads/">Download Ardia</a></strong> ·
-  <a href="https://ardia.dev/arc/">Move from Arc</a> ·
   <a href="https://ardia.dev/cli/">CLI</a> ·
   <a href="https://ardia.dev/benchmarks/">Benchmarks</a> ·
   <a href="https://ardia.dev/release-notes/">Release notes</a> ·

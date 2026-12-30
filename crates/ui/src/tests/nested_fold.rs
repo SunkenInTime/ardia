@@ -156,7 +156,7 @@ fn draw_once(browser: &Browser, cx: &mut TestAppContext) -> (Duration, usize) {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         let at = std::time::Instant::now();
         let requests = window.simulate_next_frame(cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         (at.elapsed(), requests)
     })
 }

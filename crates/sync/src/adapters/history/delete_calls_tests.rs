@@ -58,7 +58,7 @@ impl DataEngine for Rows {
     fn call(&self, _profile: &ProfileId, name: &str, args: Value) -> Option<Value> {
         if name == "ac_history_add" {
             let pages = args["pages"].as_array().unwrap().iter();
-            let added = pages.map(|page| page["u"].as_str().unwrap().to_owned());
+            let added = pages.map(|page| engine_url(page["u"].as_str().unwrap()));
             self.kept.lock().extend(added);
         }
         if name == "ac_history_delete_urls" {
@@ -74,8 +74,11 @@ impl DataEngine for Rows {
             let fate = self.fates.lock().pop_front().unwrap_or(Fate::Done);
             if !matches!(fate, Fate::Refused) {
                 let mut kept = self.kept.lock();
-                let gone = urls.into_iter().filter(|url| kept.remove(*url));
-                self.reported.lock().extend(gone.map(str::to_owned));
+                let gone = urls
+                    .into_iter()
+                    .map(engine_url)
+                    .filter(|url| kept.remove(url));
+                self.reported.lock().extend(gone);
             }
             if !matches!(fate, Fate::Done) {
                 return None;
@@ -183,4 +186,70 @@ fn no_failed_delete_call_leaves_an_address_a_closed_tab_or_a_typed_redirect() {
     );
     println!("{report}");
     assert_eq!(left, [(0, 0); 5], "{report}");
+}
+
+fn engine_url(url: &str) -> String {
+    url::Url::parse(url).unwrap().into()
+}
+
+#[test]
+fn deleting_one_spelling_preserves_the_shared_engine_row_until_the_last_deletion() {
+    let canonical = "https://a.example/?x=1";
+    for alias in [
+        "https://a.example?x=1",
+        "https://A.example/?x=1",
+        "https://a.example:443/?x=1",
+    ] {
+        for first in [alias, canonical] {
+            let other = if first == canonical { alias } else { canonical };
+            for together in [false, true] {
+                let (mut device, _) = with_closed_tabs(Vec::new());
+                let rows = Arc::new(Rows::default());
+                *rows.host.lock() = Some(device.cx.host.clone());
+                install(&device.cx, rows.clone());
+                let transport = MemoryTransport::default();
+                let visit = json!({"t":"Page","n":1,"vt":[START]});
+                let a = format!("h:{first}");
+                let b = format!("h:{other}");
+                let mut initial = vec![(a.as_str(), visit.clone())];
+                if !together {
+                    initial.push((&b, visit.clone()));
+                }
+                transport.inject_at("p:x", "BBBB", START + STEP, initial);
+                device.sync(&transport, START + 2 * STEP);
+                assert!(rows.kept.lock().contains(canonical));
+                let mut change = vec![(a.as_str(), Value::Null)];
+                if together {
+                    change.push((&b, visit));
+                }
+                transport.inject_at("p:x", "BBBB", START + 3 * STEP, change);
+                device.sync(&transport, START + 4 * STEP);
+                let reported = std::mem::take(&mut *rows.reported.lock());
+                device.edit(|history| {
+                    for url in &reported {
+                        history.remove(url);
+                    }
+                });
+                device.sync(&transport, START + 5 * STEP);
+                let state = device.cx.host.state();
+                let history = state.history_of(&ProfileId::default_profile()).unwrap();
+                assert!(history.get(first).is_none());
+                assert!(
+                    history.get(other).is_some(),
+                    "{first} removed {other}, reports {reported:?}"
+                );
+                assert!(rows.kept.lock().contains(canonical));
+                assert!(
+                    !transport
+                        .all_ops()
+                        .iter()
+                        .any(|(k, v)| k == &b && v.is_null())
+                );
+                transport.inject_at("p:x", "BBBB", START + 6 * STEP, vec![(&b, Value::Null)]);
+                device.sync(&transport, START + 7 * STEP);
+                assert!(rows.kept.lock().is_empty());
+                assert_eq!(*rows.reported.lock(), [canonical]);
+            }
+        }
+    }
 }

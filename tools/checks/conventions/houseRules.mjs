@@ -684,6 +684,18 @@ export function pythonSkipMarkers(src, code, strings) {
   return markers;
 }
 
+export function swiftTimeoutSucceeds(code) {
+  for (const match of code.matchAll(/\.\s*asyncAfter\s*\(/g)) {
+    const open = match.index + match[0].length - 1;
+    const execute = topLevelArgs(code, open).find((arg) => /^execute\s*:/.test(arg));
+    const closure = execute ? execute.replace(/^execute\s*:\s*/, "") : code.slice(balanced(code, open, "(", ")") + 1).trimStart();
+    if (!closure.startsWith("{")) continue;
+    const body = closure.slice(1, balanced(closure, 0, "{", "}"));
+    if (/\b(?:finish\w*|resume(?!\s*\(\s*\)))\s*\((?!\s*(?:throwing\s*:|(?:with\s*:\s*)?(?:Result\b[^().]*)?\.failure\b))/.test(body)) return true;
+  }
+  return false;
+}
+
 export function swiftSkipMarkers(src, code, strings) {
   const markers = [];
   for (const match of code.matchAll(/@(?:Test|Suite)\s*\(/g)) {

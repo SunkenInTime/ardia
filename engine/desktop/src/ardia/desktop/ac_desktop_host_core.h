@@ -47,6 +47,11 @@ void ForgetTabShownByHost(content::WebContents* contents);
 
 namespace ardia::desktop {
 
+class DesktopExtensionWindowsDelegate;
+
+void InstallDesktopHostHooks(DesktopExtensionWindowsDelegate& host);
+void UninstallDesktopHostHooks();
+
 inline constexpr char kDesktopOfferedPrefix[] = "ardiacore:";
 
 class CommittedQuitWatch {

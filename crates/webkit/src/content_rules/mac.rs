@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::extras::{CosmeticIndex, Extras, ScriptletSources, StrictBlock};
 use super::scripts::Scripts;
+use super::selection::{Next, select};
 use content_rules::compile_guard::{self, CompileMarker};
 use content_rules::user_filters::{self, Bisect, RejectedUserFilters, UserFilters};
 use content_rules::{
@@ -35,7 +36,7 @@ use isolation::isolate_uncompiled;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use saves::use_user_filters;
 use saves::{remove_marker, save_marker, save_rejected, save_settings};
-pub use saves::{unfinished_saves, user_filters_text};
+pub use saves::{unfinished_saves, user_filters_text, user_filters_text_if};
 use submission::Gather;
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -490,13 +491,6 @@ fn flush_waiters() {
     }
 }
 
-enum Next {
-    Ready,
-    Clear,
-    Load(Vec<String>, String),
-    Wait,
-}
-
 fn refresh_extras() {
     enum Step {
         Done,
@@ -626,6 +620,9 @@ fn refresh_extras() {
 }
 
 fn reselect() {
+    if with(|b| b.begin_waiting) {
+        return;
+    }
     refresh_extras();
     let next = with(|b| {
         let rulesets = if b.settings.enabled {
@@ -644,21 +641,18 @@ fn reselect() {
                     .as_deref(),
             )
         };
-        if b.desired_key == b.lists_key {
-            return Next::Ready;
-        }
-        if b.desired_key.is_empty() {
-            return Next::Clear;
-        }
-        if b.loading_key.is_some() || b.failed_key.as_deref() == Some(b.desired_key.as_str()) {
-            return Next::Wait;
-        }
-        Next::Load(rulesets, b.desired_key.clone())
+        select(
+            rulesets,
+            &b.desired_key,
+            &b.lists_key,
+            b.loading_key.as_deref(),
+            b.failed_key.as_deref(),
+        )
     });
     match next {
         Next::Ready => {
-            mark_ready();
             apply_all();
+            mark_ready();
         }
         Next::Clear => install(String::new(), Vec::new()),
         Next::Load(rulesets, wanted) => load(rulesets, wanted),
@@ -692,10 +686,7 @@ fn load(rulesets: Vec<String>, wanted: String) {
         }
         match complete_set(&wanted, &available) {
             Some(expected) => look_up(expected, wanted.clone(), rulesets.clone()),
-            None => {
-                mark_ready();
-                compile(rulesets.clone(), wanted.clone());
-            }
+            None => compile(rulesets.clone(), wanted.clone()),
         }
     });
     unsafe { store.getAvailableContentRuleListIdentifiers(Some(&handler)) };
@@ -732,7 +723,6 @@ fn look_up(identifiers: Vec<String>, wanted: String, rulesets: Vec<String>) {
                 (g.failure.is_some(), lists)
             };
             if failed {
-                mark_ready();
                 compile(rulesets.clone(), wanted.clone());
             } else {
                 finish_loading(wanted.clone(), Some(lists));
@@ -828,9 +818,7 @@ fn finish_loading(wanted: String, made: Option<Vec<Retained<WKContentRuleList>>>
     });
     if let (Some(made), true) = (made, install_now) {
         install(wanted, made);
-    }
-    mark_ready();
-    if with(|b| b.desired_key != b.lists_key) {
+    } else {
         reselect();
     }
 }
@@ -840,8 +828,8 @@ fn install(key: String, made: Vec<Retained<WKContentRuleList>>) {
         b.lists_key = key;
         b.lists = made;
     });
-    mark_ready();
     apply_all();
+    mark_ready();
 }
 
 fn apply_all() {

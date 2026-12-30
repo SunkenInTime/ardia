@@ -37,5 +37,5 @@ pub use profile_theme::{
     visible_selection,
 };
 pub use tokens::{
-    AreaLightPalette, ColorRoles, DARK, DiaTokens, LIGHT, ProfileColor, ProfileColorSpec,
+    AreaLightPalette, ChromeTokens, ColorRoles, DARK, LIGHT, ProfileColor, ProfileColorSpec,
 };

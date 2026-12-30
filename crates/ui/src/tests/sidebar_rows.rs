@@ -438,7 +438,7 @@ fn retired_image_evicts_only_its_tile_and_keeps_panes_and_parts(cx: &mut TestApp
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(b.handle.into(), |_, window, cx| {
                 window.invalidate_view_cache(root.entity_id());
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 (
                     root.read(cx).pane_render_counts(cx),
                     window.scene_snapshot_epoch(),
@@ -696,9 +696,9 @@ fn sidebar_field_load_fill_and_drop_pinning_zones(cx: &mut TestAppContext) {
         },
     );
     b.settle_rows(cx);
-    assert_eq!(b.rect(cx, "sidebar-field-load"), b.rect(cx, "arc-address"));
+    assert_eq!(b.rect(cx, "sidebar-field-load"), b.rect(cx, "side-address"));
 
-    let (row, field) = (b.row(cx, &tab), b.rect(cx, "arc-address"));
+    let (row, field) = (b.row(cx, &tab), b.rect(cx, "side-address"));
     assert!(!b.shown(cx, "pin-field-zone"));
     assert!(b.drag_probe(cx, row.center(), field.center(), "pin-field-zone"));
     assert!(b.is_tile(&tab) && !b.shown(cx, "pin-field-zone"));

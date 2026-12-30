@@ -10,6 +10,10 @@ pub fn memory_gb() -> Option<u64> {
     None
 }
 
+pub fn model() -> Option<String> {
+    None
+}
+
 pub(crate) fn recorded_engine_match() -> Option<String> {
     None
 }

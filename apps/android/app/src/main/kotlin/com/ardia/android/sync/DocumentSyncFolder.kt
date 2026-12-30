@@ -564,7 +564,7 @@ class DocumentSyncFolder(
                 null
             } else {
                 val present = folderNames.filter { wanted -> root.any { it.directory && it.name == wanted } }
-                present.firstOrNull { name -> runCatching { probe.list(name).any { it.directory && isTag(it.name) } }.getOrDefault(false) }
+                present.firstOrNull { name -> probe.list(name).any { it.directory && isTag(it.name) } }
                     ?: present.firstOrNull()
             }
             SyncFolderPlace(treeUri, subfolder, subfolder ?: rootName)

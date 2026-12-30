@@ -73,6 +73,7 @@ try {
   $calls = Read-Log $log
   Check "the pinned toolchain's cargo builds over a standalone cargo earlier on PATH" $true ($calls -match "(?m)^toolchain:cargo build --locked --release --quiet -p update-verify --target x86_64-pc-windows-msvc\s*$")
   Check "the standalone cargo earlier on PATH never runs" $false ($calls -match "(?m)^standalone:")
+  Check "a complete verifier cache needs no clean" $false ($calls -match "toolchain:cargo clean")
   Check "the verifier links with /DEBUG (CARGO_PROFILE_RELEASE_STRIP=none)" $true ($calls -match "(?m)^toolchain:strip=none\s*$")
   Check "the caller's CARGO_PROFILE_RELEASE_STRIP is restored" $true ($null -eq $env:CARGO_PROFILE_RELEASE_STRIP)
   Check "rustup names the pinned cargo before adding the target" $true ($calls -match "(?s)rustup which cargo.*rustup target add x86_64-pc-windows-msvc")
@@ -87,7 +88,25 @@ try {
   Check "rustup is found in CARGO_HOME\bin when PATH lacks it" (Join-Path $fakeTarget "ardia-update-verify.exe") $built
   Check "the CARGO_HOME rustup's pinned cargo builds" $true ((Read-Log $homeLog) -match "(?m)^toolchain:cargo build ")
 
-  Remove-Item -LiteralPath (Join-Path $fakeTarget "ardia_update_verify.pdb") -Force
+  $binary = Join-Path $fakeTarget "ardia-update-verify.exe"
+  $symbols = Join-Path $fakeTarget "ardia_update_verify.pdb"
+  Remove-Item -LiteralPath $symbols -Force
+  Write-Cmd $homeCargo @(
+    'if "%*"=="clean --locked --release -p update-verify --target x86_64-pc-windows-msvc" (',
+    "  del `"$binary`"",
+    "  exit /b 0",
+    ")",
+    'if not "%1"=="build" exit /b 1',
+    "if exist `"$binary`" exit /b 0",
+    "echo linked >`"$binary`"",
+    "echo symbols >`"$symbols`""
+  )
+  $built = & (Join-Path $PSScriptRoot "update-verify.ps1") -Cpu x64 -CoreDir $fakeCore
+  Check "a cached verifier missing its PDB relinks on the first build" "linked" (Get-Content -LiteralPath $built).Trim()
+  Check "the relink restores the verifier PDB" $true (Test-Path -LiteralPath $symbols -PathType Leaf)
+
+  Remove-Item -LiteralPath $binary, $symbols -Force
+  Write-Cmd $homeCargo @('if not "%1"=="build" exit /b 1', "echo linked >`"$binary`"")
   $env:PATH = $systemPath
   $message = ""
   try { & (Join-Path $PSScriptRoot "update-verify.ps1") -Cpu x64 -CoreDir $fakeCore | Out-Null } catch { $message = "$_" }

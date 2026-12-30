@@ -1538,7 +1538,9 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         .left(px(left))
         .top_0()
         .w(px(pane.width))
-        .h(px(toolbar::row(c.state.settings.compact_toolbar).height))
+        .h(px(
+            toolbar::row(c.state.settings.compact_toolbar).height + c.layout.caption_row
+        ))
         .child(chrome_slots::compose(
             SlotId::ToolbarRoot,
             window,
@@ -1892,6 +1894,7 @@ fn stock_pane_bar(
                 .child(button),
         );
     }
+    let height = row.height + c.layout.caption_row;
     window_menu::toolbar(upper, right)
         .id(SharedString::from(format!("toolbar:{key}")))
         .debug_selector(|| "toolbar".into())
@@ -1904,12 +1907,12 @@ fn stock_pane_bar(
         .left(px(offset))
         .top_0()
         .w(px(pane.width))
-        .h(px(row.height))
+        .h(px(height))
         .child(Band {
             key: SharedString::from(format!("toolbar-band:{key}")),
             color: bar.ink.fill,
             corners,
-            height: row.height,
+            height,
         })
         .child(Dimmed {
             key: SharedString::from(format!("toolbar-dim:{key}")),
@@ -1993,7 +1996,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
             active,
             card,
             height,
-            row.height,
+            row.height + c.layout.caption_row,
             || {
                 pane_bar(
                     c,

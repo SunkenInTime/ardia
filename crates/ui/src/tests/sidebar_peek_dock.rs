@@ -35,7 +35,7 @@ fn tick(browser: &Browser, cx: &mut TestAppContext, trailing: bool) -> Frame {
 
 fn floating_sidebar_over_a_page(
     cx: &mut TestAppContext,
-    arc: bool,
+    with_field: bool,
     side: &str,
     shown: f32,
 ) -> Browser {
@@ -51,7 +51,7 @@ fn floating_sidebar_over_a_page(
         cx,
         SettingsPatch::new()
             .set("sidebarSide", side)
-            .set("addressBar", if arc { "sidebar" } else { "toolbar" }),
+            .set("addressBar", if with_field { "sidebar" } else { "toolbar" }),
     );
     browser.keys(cx, "cmd-s");
     browser.update(cx, |view, _, _| view.dock.snap(0.0));
@@ -80,14 +80,14 @@ fn largest_step(values: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
-fn docks_in_one_motion(cx: &mut TestAppContext, arc: bool, side: &str, shown: f32) {
+fn docks_in_one_motion(cx: &mut TestAppContext, with_field: bool, side: &str, shown: f32) {
     let _clock = SteppedClock::start();
     let trailing = side == "right";
     let name = format!(
         "{} sidebar on the {side} shown {shown}",
-        if arc { "arc" } else { "dia" }
+        if with_field { "sidebar" } else { "toolbar" }
     );
-    let browser = floating_sidebar_over_a_page(cx, arc, side, shown);
+    let browser = floating_sidebar_over_a_page(cx, with_field, side, shown);
     let start = frame(&browser, cx, trailing);
     let floating = start.sidebar.expect("the floating sidebar is drawn");
     browser.keys(cx, "cmd-s");
@@ -184,40 +184,44 @@ fn docks_in_one_motion(cx: &mut TestAppContext, arc: bool, side: &str, shown: f3
 }
 
 #[gpui::test]
-fn docking_the_floating_arc_sidebar_on_the_left_moves_it_and_the_page_in_one_motion(
+fn docking_the_floating_field_sidebar_on_the_left_moves_it_and_the_page_in_one_motion(
     cx: &mut TestAppContext,
 ) {
     docks_in_one_motion(cx, true, "left", 1.0);
 }
 
 #[gpui::test]
-fn docking_the_floating_arc_sidebar_on_the_right_moves_it_and_the_page_in_one_motion(
+fn docking_the_floating_field_sidebar_on_the_right_moves_it_and_the_page_in_one_motion(
     cx: &mut TestAppContext,
 ) {
     docks_in_one_motion(cx, true, "right", 1.0);
 }
 
 #[gpui::test]
-fn docking_the_floating_dia_sidebar_on_the_left_moves_it_and_the_page_in_one_motion(
+fn docking_the_floating_toolbar_sidebar_on_the_left_moves_it_and_the_page_in_one_motion(
     cx: &mut TestAppContext,
 ) {
     docks_in_one_motion(cx, false, "left", 1.0);
 }
 
 #[gpui::test]
-fn docking_the_floating_dia_sidebar_on_the_right_moves_it_and_the_page_in_one_motion(
+fn docking_the_floating_toolbar_sidebar_on_the_right_moves_it_and_the_page_in_one_motion(
     cx: &mut TestAppContext,
 ) {
     docks_in_one_motion(cx, false, "right", 1.0);
 }
 
 #[gpui::test]
-fn docking_a_half_open_arc_peek_on_the_left_carries_it_from_where_it_is(cx: &mut TestAppContext) {
+fn docking_a_half_open_field_sidebar_peek_on_the_left_carries_it_from_where_it_is(
+    cx: &mut TestAppContext,
+) {
     docks_in_one_motion(cx, true, "left", 0.5);
 }
 
 #[gpui::test]
-fn docking_a_half_open_dia_peek_on_the_right_carries_it_from_where_it_is(cx: &mut TestAppContext) {
+fn docking_a_half_open_toolbar_sidebar_peek_on_the_right_carries_it_from_where_it_is(
+    cx: &mut TestAppContext,
+) {
     docks_in_one_motion(cx, false, "right", 0.5);
 }
 

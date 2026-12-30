@@ -513,7 +513,7 @@ mod tests {
         let snapshot = |visual: &mut gpui::VisualTestContext| {
             visual.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scene = window.rendered_scene();
                 (
                     scene.liquid_glass_regions.len(),
@@ -584,7 +584,7 @@ mod tests {
         let counts = |visual: &mut gpui::VisualTestContext| {
             visual.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scene = window.rendered_scene();
                 (scene.quads.len(), scene.paths.len(), scene.shadows.len())
             })
@@ -609,7 +609,7 @@ mod tests {
         visual.update(|window, cx| {
             window.activate_a11y_for_tests();
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let tree = window.a11y_tree_for_tests().expect("a11y tree");
             assert!(
                 tree.nodes
@@ -652,7 +652,7 @@ mod tests {
             let unscaled = to_hsla(control_glass_tint(&look.theme, state, tint));
             visual.update(|window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scene = window.rendered_scene();
                 assert!(scene.liquid_glass_regions.is_empty());
                 assert_eq!(scene.paths.len(), 2);

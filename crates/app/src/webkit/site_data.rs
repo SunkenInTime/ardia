@@ -1017,7 +1017,6 @@ impl AppCoordinator {
             still,
             cookie_base,
             cookies: cookie_merge,
-            storage_merges,
             chromium_deletions,
             write,
             ..
@@ -1123,7 +1122,7 @@ impl AppCoordinator {
         let mut stored = 0;
         let mut landed = HashSet::new();
         if let Some(dir) = dir {
-            for (origin, change) in storage.iter_mut() {
+            for (origin, change) in storage.iter() {
                 let _turn = if change.remove.is_empty() {
                     None
                 } else {
@@ -1138,14 +1137,7 @@ impl AppCoordinator {
                         self.webkit_origins_with_checked_data(profile).get(origin) != Some(grant)
                     })
                 {
-                    change.remove.clear();
-                    if let Some((_, before, merged)) =
-                        storage_merges.iter_mut().find(|(key, _, _)| key == origin)
-                    {
-                        for (key, _) in merged.drop.drain(..) {
-                            restore_base_key(before, &mut merged.base, &key);
-                        }
-                    }
+                    continue;
                 }
                 if change.set.is_empty() && change.remove.is_empty() {
                     landed.insert(origin.clone());
@@ -1572,12 +1564,21 @@ impl AppCoordinator {
         let mut checked_origins = Vec::new();
         for o in &origins {
             let host = host_of_origin(o);
-            let has_storage_base = storage_bases.get(o).is_some_and(|base| !base.is_empty());
-            let storage_readable = matches!(
-                (source_storage.get(o), dest_storage.get(o)),
-                (Some(Some(_)), Some(Some(_)))
+            let before = storage_bases.get(o).cloned().unwrap_or_default();
+            let src = source_storage.get(o).and_then(Option::as_ref);
+            let dst = dest_storage.get(o).and_then(Option::as_ref);
+            let plan = plan_origin_storage_carry(
+                src,
+                dst,
+                &before,
+                wins,
+                to,
+                webkit_origins.storage.contains_key(o),
             );
             if to == PageEngine::Webkit && covered_by(&host, &domains) {
+                let restore_blocked = plan
+                    .as_ref()
+                    .is_some_and(|(_, merged)| merged.held > 0 && merged.put.is_empty());
                 if cookies
                     .divergent
                     .iter()
@@ -1586,21 +1587,12 @@ impl AppCoordinator {
                     if self.revoke_webkit_restore(profile, o) == restore_revision + 1 {
                         restore_revision += 1;
                     }
-                } else if storage_readable || !has_storage_base {
+                } else if before.is_empty() || (src.is_some() && dst.is_some() && !restore_blocked)
+                {
                     checked_origins.push(o.clone());
                 }
             }
-            let before = storage_bases.get(o).cloned().unwrap_or_default();
-            let src = source_storage.get(o).and_then(Option::as_ref);
-            let dst = dest_storage.get(o).and_then(Option::as_ref);
-            let Some((change, merged)) = plan_origin_storage_carry(
-                src,
-                dst,
-                &before,
-                wins,
-                to,
-                webkit_origins.storage.contains_key(o),
-            ) else {
+            let Some((change, merged)) = plan else {
                 continue;
             };
             conflicts += merged.conflicts;
@@ -3146,6 +3138,46 @@ mod tests {
     }
 
     #[test]
+    fn a_google_login_refused_at_write_time_adds_none_of_its_cookies() {
+        for revoked in [false, true] {
+            let h = Harness::new(&format!("google-login-refused-{revoked}"));
+            let origin = "https://mail.google.com";
+            let shared = domain_cookie(".google.com", "SID", "first");
+            h.set_cookies(vec![shared.clone()]);
+            h.ledger(|p| p.cookies = cookie_base(from_ref(&shared)));
+            let switched = vec![
+                domain_cookie(".google.com", "SID", "second"),
+                domain_cookie("accounts.google.com", "LSID", "second"),
+            ];
+            read_ok(WebKitRead {
+                cookies: switched.clone(),
+                ..Default::default()
+            });
+            h.touch_webkit("google.com", Some(origin));
+            h.commit(&h.tab, origin);
+            h.restore(&h.tab, origin);
+            h.accept(&[]);
+            let fg = h.attach_fg();
+            let mut carry = h.carry("google.com", Chromium, None);
+            assert!(pending(&mut carry));
+            let writer = fg.borrow_mut().pop().unwrap();
+            if revoked {
+                h.app.leave_webkit_site(&h.tab);
+                h.restore(&h.tab, origin);
+            }
+            block_on(writer);
+            block_on(carry);
+            let (sent, base) = if revoked {
+                (0, cookie_base(from_ref(&shared)))
+            } else {
+                (2, cookie_base(&switched))
+            };
+            assert_eq!(h.devtools_calls("Network.setCookie"), sent);
+            h.ledger(|p| assert_eq!(p.cookies, base));
+        }
+    }
+
+    #[test]
     fn webkit_expiry_clamp_same_value_does_not_overwrite_chromium_cookie() {
         let mut chromium = login_cookie("login", "fixture");
         chromium.expires = 2_000_000_000.0;
@@ -3276,6 +3308,30 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_storage_restore_cannot_authorize_a_later_deletion() {
+        let h = Harness::new("blocked-storage-restore");
+        let origin = "https://app.test";
+        h.commit(&h.tab, origin);
+        h.seed_fp(origin, "login", "fake-storage");
+        h.mock_ls_login();
+        h.set_cookies(vec![]);
+        read_ok(storage_read(&[(origin, &[("other", "local")])]));
+        block_on(h.carry("app.test", Webkit, Some(origin.into())));
+        assert!(h.grant(origin).is_none());
+        h.touch_webkit("app.test", Some(origin));
+        read_ok(storage_read(&[(origin, &[("other", "local")])]));
+        block_on(h.carry("app.test", Chromium, Some(origin.into())));
+        assert_eq!(h.svc_calls("ac_local_storage_read"), 2);
+        assert_eq!(h.svc_calls("ac_local_storage_write"), 0);
+        h.ledger(|e| {
+            assert_eq!(
+                e.storage[origin]["login"],
+                storage_fingerprint("fake-storage")
+            )
+        });
+    }
+
+    #[test]
     fn site_data_carry_rechecks_deletion_grants_in_the_foreground_writer() {
         for revoke in [false, true] {
             let h = Harness::new(&format!("carry-writer-revoke-{revoke}"));
@@ -3290,10 +3346,10 @@ mod tests {
             h.mock_ls_login();
             h.mock
                 .set_devtools_handler("Network.deleteCookies", |_, _| Ok(json!({})));
-            h.mock_svc("ac_local_storage_write", json!({ "written": 1 }));
+            h.mock_svc("ac_local_storage_write", json!({ "written": 2 }));
 
             h.restore(&tab, origin);
-            read_ok(storage_read(&[(origin, &[])]));
+            read_ok(storage_read(&[(origin, &[("token", "new")])]));
             let fg = h.attach_fg();
             let prev = fg.borrow().len();
             let mut carry = h.carry("app.test", Chromium, None);
@@ -3312,10 +3368,11 @@ mod tests {
             let result = block_on(carry);
             let exp = usize::from(!revoke);
             assert_eq!((del(), ls(), result.removed), (exp, exp, exp as u64));
+            assert_eq!(result.storage, 2 * exp as u64);
             h.ledger(|e| {
                 assert_eq!(e.cookies.get(&key), revoke.then_some(&fp));
-                let want = if revoke { before.clone() } else { Base::new() };
-                assert_eq!(e.storage[origin], want);
+                let after = Base::from([("token".into(), storage_fingerprint("new"))]);
+                assert_eq!(e.storage[origin], if revoke { before } else { after });
             });
         }
     }

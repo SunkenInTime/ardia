@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cachesNeedingPullState, GB, matchesPrefix, openCachedPulls, parse, plan, pullNumberOf, sweep } from "./prune-caches.mjs";
+import { cachesNeedingPullState, GB, openCachedPulls, parse, plan, pullNumberOf, sweep } from "./prune-caches.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
 const YAML = requirePackage("yaml");
@@ -13,7 +13,6 @@ const YAML = requirePackage("yaml");
 const cache = (id, key, ref, createdAt) => ({ id, key, ref, size: 100, createdAt });
 const MAIN = "refs/heads/main";
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const FREE_CACHE_GB = 10;
 const read = (path) => readFileSync(join(REPO, path), "utf8").replace(/\r\n/g, "\n");
 const cachesWorkflow = read(".github/workflows/maintenance.yml");
 const maintenance = YAML.parse(cachesWorkflow);

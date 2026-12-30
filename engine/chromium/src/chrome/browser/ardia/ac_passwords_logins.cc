@@ -274,12 +274,9 @@ void LoginsRead::Send() {
 }
 
 AC_PROFILE_CALL(ac_passwords_logins) {
-#if !BUILDFLAG(IS_WIN)
-  if (base::FeatureList::IsEnabled(
-          password_manager::features::kSkipUndecryptablePasswords)) {
+  if (ardia::PasswordReadsCanBePartial()) {
     return call.TakeReply().Error("partial password reads");
   }
-#endif
   if (base::FeatureList::IsEnabled(
           password_manager::features::kUseProcessBoundPasswordString)) {
     return call.TakeReply().Error("process-bound password strings");

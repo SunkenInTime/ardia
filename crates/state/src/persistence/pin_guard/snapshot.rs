@@ -7,6 +7,19 @@ use crate::model::TabPin;
 use crate::tabs::Tab;
 use std::collections::HashMap;
 
+fn keep_split(splits: &mut Vec<SplitShape>, shape: SplitShape) {
+    if let Some(saved) = splits
+        .iter_mut()
+        .find(|other| other.orientation == shape.orientation && other.slots == shape.slots)
+    {
+        for (pane, origin) in shape.origins {
+            saved.origins.entry(pane).or_insert(origin);
+        }
+    } else {
+        splits.push(shape);
+    }
+}
+
 pub fn pins_of(state: &BrowserState, profile_ids: &[ProfileId]) -> IndexMap<String, ParkedPins> {
     let mut pins = IndexMap::new();
     for profile in profile_ids {
@@ -65,16 +78,10 @@ pub fn pins_of(state: &BrowserState, profile_ids: &[ProfileId]) -> IndexMap<Stri
                 .map(|t| (&t.id, t.pin_key()))
                 .collect();
             for v in state.splits.values().filter(|v| v.window_id == w.id) {
-                let keys: Option<Vec<TabId>> = v
-                    .tab_ids()
-                    .iter()
-                    .map(|t| pane_keys.get(t).map(|k| TabId::new(*k)))
-                    .collect();
-                if let Some(keys) = keys {
-                    let shape = SplitShape::of(&v.with_pane_ids(&keys));
-                    if !splits.contains(&shape) {
-                        splits.push(shape);
-                    }
+                if let Some(shape) =
+                    SplitShape::of(v).remap(|t| pane_keys.get(t).map(|k| TabId::new(*k)))
+                {
+                    keep_split(&mut splits, shape);
                 }
             }
             for g in &pinned_groups {
@@ -114,9 +121,7 @@ pub fn pins_of(state: &BrowserState, profile_ids: &[ProfileId]) -> IndexMap<Stri
                 }
             }
             for shape in park.splits.iter().flatten() {
-                if !splits.contains(shape) {
-                    splits.push(shape.clone());
-                }
+                keep_split(&mut splits, shape.clone());
             }
         }
 

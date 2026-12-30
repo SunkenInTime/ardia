@@ -178,6 +178,48 @@ fn deleting_history_pages_removes_the_icons_nothing_else_lists() {
 }
 
 #[test]
+fn local_history_deletions_keep_the_engine_row_of_a_live_spelling() {
+    let alias = "https://gone.example?x=1";
+    let canonical = "https://gone.example/?x=1";
+    let unrelated = "https://gone.example/?x=2";
+    for cli in [false, true] {
+        let world = StoredIcons::new();
+        world.answer("ac_history_delete_urls", json!({}));
+        for url in [alias, canonical, unrelated] {
+            world.visit(url);
+        }
+        if cli {
+            world
+                .remove_through_the_cli(json!([alias, unrelated]))
+                .unwrap();
+        } else {
+            world
+                .app
+                .dispatch_action(Action::RemoveHistoryPages {
+                    profile: world.profile.clone(),
+                    urls: vec![alias.into(), unrelated.into()],
+                })
+                .unwrap();
+        }
+        let calls = world.engine.calls();
+        let removed: Vec<_> = calls
+            .iter()
+            .filter_map(|call| match call {
+                MockCall::Service { name, args, .. } if name == "ac_history_delete_urls" => {
+                    Some(&args["urls"])
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removed, [&json!([unrelated])]);
+        let state = world.app.store.snapshot();
+        let history = state.history_of(&world.profile).unwrap();
+        assert!(history.get(canonical).is_some());
+        assert!(history.get(alias).is_none());
+    }
+}
+
+#[test]
 fn a_bulk_history_delete_walks_the_stored_icons_once() {
     let world = StoredIcons::new();
     world.answer("ac_history_delete_urls", json!({}));

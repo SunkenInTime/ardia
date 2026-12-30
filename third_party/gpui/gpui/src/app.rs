@@ -2051,8 +2051,7 @@ impl App {
                     // this didn't cause any issues on non windows platforms as it seems we always won the race to on_request_frame
                     // on windows we quite frequently lose the race and return a window that has never rendered, which leads to a crash
                     // where DispatchTree::root_node_id asserts on empty nodes
-                    let clear = window.draw(cx);
-                    clear.clear(cx);
+                    window.draw(cx);
                     if !deferred_appearance && !window.appearance_observers.is_empty() {
                         window.defer(cx, |window: &mut Window, cx| window.appearance_changed(cx));
                     }
@@ -2404,6 +2403,28 @@ impl App {
         }
     }
 
+    #[allow(missing_docs)]
+    pub fn write_concealed_to_clipboard(&self, text: String, copied: Box<dyn FnOnce(bool)>) {
+        match &self.private_clipboard {
+            Some(private) => {
+                private.copy(ClipboardItem::new_string(text));
+                copied(true)
+            }
+            None => self.platform.write_concealed_to_clipboard(text, copied),
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn write_to_clipboard_with_result(&self, item: ClipboardItem, done: Box<dyn FnOnce(bool)>) {
+        match &self.private_clipboard {
+            Some(private) => {
+                private.copy(item);
+                done(true);
+            }
+            None => self.platform.write_to_clipboard_with_result(item, done),
+        }
+    }
+
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -2580,6 +2601,15 @@ impl App {
         self.platform.prompt_for_paths(options)
     }
 
+    #[allow(missing_docs)]
+    pub fn prompt_for_paths_in(
+        &self,
+        parent: Option<AnyWindowHandle>,
+        options: PathPromptOptions,
+    ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        self.platform.prompt_for_paths_in(parent, options)
+    }
+
     /// Displays a platform modal for selecting a new path where a file can be saved.
     ///
     /// The provided directory will be used to set the initial location.
@@ -2686,7 +2716,14 @@ impl App {
 
     #[inline(never)]
     fn flush_effects(&mut self) {
-        let mut emitted_event = false;
+        self.event_arena.begin_scope();
+        DropGuard::new(&mut *self, |app| app.event_arena.end_scope()).run_effects();
+        if self.event_arena_dirty && self.event_arena.clear() {
+            self.event_arena_dirty = false;
+        }
+    }
+
+    fn run_effects(&mut self) {
         loop {
             if self.entities.has_dropped() {
                 self.release_dropped_entities();
@@ -2704,10 +2741,7 @@ impl App {
                         emitter,
                         event_type,
                         event,
-                    } => {
-                        emitted_event = true;
-                        self.apply_emit_effect(emitter, event_type, &*event);
-                    }
+                    } => self.apply_emit_effect(emitter, event_type, &*event),
 
                     Effect::RefreshWindows => {
                         self.apply_refresh_effect();
@@ -2746,7 +2780,7 @@ impl App {
                     if !dirty_windows.is_empty() {
                         for window in dirty_windows {
                             self.update_window_id_without_root(window.id, |window, cx| {
-                                window.draw(cx).clear(cx)
+                                window.draw(cx)
                             })
                             .unwrap();
                         }
@@ -2767,11 +2801,6 @@ impl App {
                         {
                             window.platform_window.schedule_frame();
                         }
-                    }
-
-                    if emitted_event || self.event_arena_dirty {
-                        self.event_arena.clear();
-                        self.event_arena_dirty = false;
                     }
                     break;
                 }
@@ -3495,8 +3524,18 @@ impl App {
     }
 
     #[expect(missing_docs)]
+    pub fn on_system_settings_changed(&self, callback: impl FnMut() + 'static) {
+        self.platform.on_system_settings_changed(Box::new(callback));
+    }
+
+    #[expect(missing_docs)]
     pub fn on_session_end(&self, callback: impl FnMut(crate::SessionEnd) + 'static) {
         self.platform.on_session_end(Box::new(callback));
+    }
+
+    #[expect(missing_docs)]
+    pub fn on_screen_lock(&self, callback: impl FnMut() + 'static) {
+        self.platform.on_screen_lock(Box::new(callback));
     }
 
     /// Register a callback to be invoked when the application is about to restart.
@@ -4653,6 +4692,97 @@ mod test {
         Render, TestAppContext, Window,
     };
 
+    struct Emitter;
+    struct Payload {
+        text: String,
+        dropped: Rc<Cell<bool>>,
+    }
+    struct Overwrite([usize; 8]);
+
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.dropped.set(true);
+        }
+    }
+
+    impl crate::EventEmitter<Payload> for Emitter {}
+    impl crate::EventEmitter<Overwrite> for Emitter {}
+
+    #[gpui::test]
+    fn shutdown_during_emit_keeps_event_alive(cx: &mut TestAppContext) {
+        let dropped = Rc::new(Cell::new(false));
+        let second_subscriber_ran = Rc::new(Cell::new(false));
+        let overwrite_received = Rc::new(Cell::new(false));
+        let emitter = cx.new(|_| Emitter);
+
+        cx.update(|cx| {
+            let first_emitter = emitter.clone();
+            let first_dropped = dropped.clone();
+            cx.subscribe(&emitter, move |_, payload: &Payload, cx| {
+                cx.shutdown();
+                assert!(
+                    !first_dropped.get(),
+                    "event was dropped while still borrowed by subscriber"
+                );
+                first_emitter.update(cx, |_, cx| cx.emit(Overwrite([0x41; 8])));
+                assert_eq!(payload.text, "hello world from heap allocation");
+            })
+            .detach();
+
+            let second_dropped = dropped.clone();
+            let ran = second_subscriber_ran.clone();
+            cx.subscribe(&emitter, move |_, payload: &Payload, _| {
+                assert!(!second_dropped.get());
+                assert_eq!(payload.text, "hello world from heap allocation");
+                ran.set(true);
+            })
+            .detach();
+
+            let received = overwrite_received.clone();
+            cx.subscribe(&emitter, move |_, event: &Overwrite, _| {
+                assert_eq!(event.0, [0x41; 8]);
+                received.set(true);
+            })
+            .detach();
+
+            emitter.update(cx, |_, cx| {
+                cx.emit(Payload {
+                    text: "hello world from heap allocation".into(),
+                    dropped: dropped.clone(),
+                });
+            });
+        });
+
+        assert!(second_subscriber_ran.get());
+        assert!(overwrite_received.get());
+        assert!(
+            dropped.get(),
+            "event should be dropped once the outermost flush_effects completes"
+        );
+    }
+
+    #[gpui::test]
+    fn events_of_a_nested_flush_are_dropped_by_the_outer_one(cx: &mut TestAppContext) {
+        let dropped = Rc::new(Cell::new(false));
+        let emitter = cx.new(|_| Emitter);
+        cx.update(|cx| {
+            cx.subscribe(&emitter, |_, _: &Payload, _| {}).detach();
+            let dropped = dropped.clone();
+            cx.defer(move |cx| {
+                emitter.update(cx, |_, cx| {
+                    cx.emit(Payload {
+                        text: String::new(),
+                        dropped: dropped.clone(),
+                    })
+                });
+                cx.shutdown();
+                assert!(!dropped.get());
+            });
+        });
+        assert!(dropped.get());
+        assert!(!cx.update(|cx| cx.event_arena_dirty));
+    }
+
     #[gpui::test]
     fn an_isolated_clipboard_never_reaches_the_platform(cx: &mut TestAppContext) {
         let item = |text: &str| ClipboardItem::new_string(text.into());
@@ -4674,6 +4804,32 @@ mod test {
         let read = cx.update(|cx| cx.read_from_clipboard_async());
         assert_eq!(
             cx.foreground_executor().block_test(read).ok().flatten(),
+            Some(item("private"))
+        );
+        assert_eq!(cx.read_from_clipboard(), Some(item("shared")));
+    }
+
+    #[gpui::test]
+    fn an_isolated_clipboard_keeps_a_concealed_copy_from_the_platform(cx: &mut TestAppContext) {
+        let item = |text: &str| ClipboardItem::new_string(text.into());
+        let conceal = |text: &str, cx: &crate::App| {
+            let (copied, answer) = std::sync::mpsc::channel();
+            cx.write_concealed_to_clipboard(
+                text.into(),
+                Box::new(move |succeeded| copied.send(succeeded).unwrap()),
+            );
+            answer.try_recv() == Ok(true)
+        };
+        assert!(cx.update(|cx| conceal("shared", cx)));
+        assert_eq!(cx.read_from_clipboard(), Some(item("shared")));
+
+        let handed_over = Rc::new(RefCell::new(Vec::new()));
+        let record = handed_over.clone();
+        cx.update(|cx| cx.isolate_clipboard(move |item| record.borrow_mut().push(item.clone())));
+        assert!(cx.update(|cx| conceal("private", cx)));
+        assert_eq!(*handed_over.borrow(), [item("private")]);
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard()),
             Some(item("private"))
         );
         assert_eq!(cx.read_from_clipboard(), Some(item("shared")));

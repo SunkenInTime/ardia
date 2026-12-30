@@ -17,6 +17,7 @@ use crate::adapters::AdapterMemory;
 
 #[derive(Default)]
 struct HistoryExtractAnchor {
+    source: std::sync::Weak<History>,
     state: Option<AnchorState>,
     #[cfg(test)]
     incremental_hits: usize,
@@ -129,7 +130,8 @@ fn try_incremental(
 ) -> Option<Extraction> {
     let state = cx.state();
     let writes = state.base_writes(HISTORY);
-    if state.extracted(HISTORY) != Some((prev.source, writes, true)) {
+    let (source, before, joined) = state.extracted(HISTORY)?;
+    if source != prev.source || !joined {
         return None;
     }
     if prev.day != day
@@ -140,6 +142,17 @@ fn try_incremental(
         return None;
     }
     let delta = history.changed_since(&prev.history)?;
+    if writes != before || state.applying.is_some() {
+        let [entry] = delta.changed.as_slice() else {
+            return None;
+        };
+        if !delta.removed.is_empty()
+            || before.checked_add(1) != Some(writes)
+            || cx.single_apply?.strip_prefix(HISTORY)? != entry.url
+        {
+            return None;
+        }
+    }
     if delta.changed.iter().any(|entry| {
         prev.history
             .get(&entry.url)
@@ -204,8 +217,10 @@ pub(super) fn extract_for_adapter(
 ) -> Extraction {
     let slot_key = format!("history_extract:{}", profile.as_str());
     let state = cx.state();
-    let can_anchor =
-        state.joined && state.applying.is_none() && state.rebase.is_none() && !cx.has_overrides();
+    let can_anchor = state.joined
+        && (state.applying.is_none() || cx.single_apply.is_some())
+        && state.rebase.is_none()
+        && !cx.has_overrides();
     let day = now / 86_400_000;
     let source = source_of(&history, day);
     let prev = if can_anchor {
@@ -239,6 +254,7 @@ pub(super) fn extract_for_adapter(
     }
     #[cfg(not(test))]
     let _ = used_incremental;
+    slot.source = Arc::downgrade(&history);
     slot.state = can_anchor.then_some(AnchorState {
         history,
         day,
@@ -253,35 +269,19 @@ pub(super) fn extract_for_adapter(
 mod tests {
     use super::*;
     use crate::adapters::data_engine::fake;
+    use crate::adapters::history::tests::entry;
     use crate::adapters::history::{HISTORY_KEPT_MS, HistoryAdapter};
-    use crate::adapters::tests_support::{MemoryTransport, run_cycle, run_cycle_with_clock};
+    use crate::adapters::tests_support::{
+        MemoryTransport, joined, run_cycle, run_cycle_with_clock,
+    };
     use state::BrowserState;
     use state::sync_engine::scope::{Adapter, ScopeState};
-
-    fn entry(url: &str, title: &str, times: &[i64]) -> HistoryEntry {
-        HistoryEntry {
-            url: url.into(),
-            title: title.into(),
-            favicon: None,
-            visits: times.len() as u32,
-            last_visit: *times.last().unwrap(),
-            visit_times: times.to_vec(),
-            earlier_visit: None,
-        }
-    }
 
     fn state_with(history: History) -> BrowserState {
         let mut state = BrowserState::default();
         let engine = state.engine_profile(&ProfileId::default_profile());
         Arc::make_mut(&mut state.history).insert(engine, Arc::new(history));
         state
-    }
-
-    fn joined() -> ScopeState {
-        ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        }
     }
 
     fn step_rng(seed: &mut u64) -> u64 {

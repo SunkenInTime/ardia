@@ -98,7 +98,7 @@ impl BrowserWindowView {
                         .unwrap_or(false)
                 {
                     log::warn!("a tab switch got no frame, so its hold ends without one");
-                    let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                    let _ = cx.update(|window, cx| window.draw(cx));
                 }
                 let Ok(Some(next)) = view.update_in(cx, |this, window, cx| {
                     if this.removed {

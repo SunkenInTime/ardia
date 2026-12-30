@@ -544,19 +544,23 @@ impl AppCoordinator {
         let Some(changes) = event.payload.get("changes").and_then(Value::as_array) else {
             return;
         };
-        let mut reports = 0;
+        let mut all = false;
+        let mut reports = Vec::new();
         let mut urls = HashSet::<&str>::new();
         for change in changes {
             if change.get("kind").and_then(Value::as_str) != Some("deleted") {
                 continue;
             }
             if change.get("all").and_then(Value::as_bool) == Some(true) {
-                reports += 1;
+                all = true;
+            } else if let Some(since) = change.get("since").and_then(Value::as_f64) {
+                let before = change.get("before").and_then(Value::as_f64);
+                reports.push((since as i64, before.map(|end| end as i64)));
             } else if let Some(rows) = change.get("urls").and_then(Value::as_array) {
                 urls.extend(rows.iter().filter_map(Value::as_str));
             }
         }
-        let reload = reports > 0;
+        let reload = all || !reports.is_empty();
         if !reload && urls.is_empty() {
             return;
         }
@@ -570,54 +574,50 @@ impl AppCoordinator {
                 reload || urls.iter().any(|url| same_entry(page, url))
             });
         }
-        let engine = state.engine_profile(&owners[0]);
-        let cleared = {
+        let mut actions = Vec::new();
+        {
             let now = self.clock_now();
             let mut bridge = self.bridge.lock();
-            let cleared = bridge.range_clears.claim_all(&engine, reports, now);
-            for profile in &owners {
-                match (bridge.history_loaded.get_mut(profile), &cleared) {
-                    (Some(HistoryLoadState::Carrying { deleted, .. }), Some(ranges)) => {
-                        let pages = urls.iter().copied().map(str::to_owned);
-                        deleted.pages.extend(pages);
-                        deleted.ranges.extend(ranges);
+            let mut engines = HashMap::new();
+            for profile in owners {
+                let engine = state.engine_profile(&profile);
+                let ranges = engines.entry(engine.clone()).or_insert_with(|| {
+                    let (ranges, external) = bridge.range_clears.resolve(&engine, &reports, now);
+                    if all || !ranges.is_empty() {
+                        actions.push(Action::DropHistoryRanges {
+                            profile: profile.clone(),
+                            ranges: (!all).then(|| ranges.clone()),
+                            wipe_cache: all || external,
+                        });
                     }
-                    (Some(HistoryLoadState::Pending(_)), _) => {
-                        bridge.history_loaded.remove(profile);
+                    if !urls.is_empty() {
+                        actions.push(Action::DropHistoryPages {
+                            profile: profile.clone(),
+                            urls: urls.iter().copied().map(str::to_owned).collect(),
+                        });
                     }
-                    (Some(_), _) if reload => {
-                        bridge.history_loaded.remove(profile);
+                    ranges
+                });
+                match bridge.history_loaded.get_mut(&profile) {
+                    Some(HistoryLoadState::Carrying { deleted, .. }) if !all => {
+                        deleted
+                            .pages
+                            .extend(urls.iter().copied().map(str::to_owned));
+                        deleted.ranges.extend(ranges.iter().copied());
+                    }
+                    Some(HistoryLoadState::Pending(_)) => {
+                        bridge.history_loaded.remove(&profile);
+                    }
+                    Some(_) if reload => {
+                        bridge.history_loaded.remove(&profile);
                     }
                     _ => {}
                 }
             }
-            cleared
-        };
-        match cleared {
-            Some(ranges) if ranges.is_empty() => {}
-            Some(ranges) => self.store.commit_histories(|histories| {
-                histories.forget(engine, |history| {
-                    for range in &ranges {
-                        remove_range(history, *range);
-                    }
-                });
-            }),
-            None => self
-                .store
-                .commit_histories(|histories| histories.wiped(engine)),
         }
-        if urls.is_empty() {
+        if actions.is_empty() {
             return;
         }
-        let mut engines = HashSet::new();
-        let actions = owners
-            .into_iter()
-            .filter(|profile| engines.insert(state.engine_profile(profile)))
-            .map(|profile| Action::DropHistoryPages {
-                profile,
-                urls: urls.iter().copied().map(str::to_owned).collect(),
-            })
-            .collect();
         if let Err(problem) = self.store.dispatch_batch(actions) {
             log::warn!("couldn't remove deleted history pages: {problem}");
         }
@@ -969,13 +969,13 @@ mod tests {
             off_the_record: false,
             payload: json!({"changes":[
                 {"kind":"deleted","urls":["https://a.org/",null]},
-                {"kind":"deleted","all":true},
+                {"kind":"deleted","since":11,"before":20},
                 {"kind":"modified","urls":["https://kept.org/"]},
                 {"kind":"deleted","urls":["https://b.org/","https://a.org/"]}
             ]}),
         });
         let state = app.store.snapshot();
-        assert_eq!(app.store.revision() - revision, 2);
+        assert_eq!(app.store.revision() - revision, 1);
         assert!(!app.history_ready(&profile));
         assert!(app.history_ready(&other));
         assert_eq!(state.history_of(&other).unwrap().len(), 3);

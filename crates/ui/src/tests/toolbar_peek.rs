@@ -115,6 +115,74 @@ fn assert_toolbar_peek(cx: &mut TestAppContext, compact: bool) {
 }
 
 #[gpui::test]
+fn leaving_page_full_screen_keeps_the_page_clear_of_old_toolbar_peeks(cx: &mut TestAppContext) {
+    assert_toolbar_return(cx, true);
+}
+
+#[gpui::test]
+fn moving_the_address_bar_back_from_the_sidebar_does_not_revive_a_peek(cx: &mut TestAppContext) {
+    assert_toolbar_return(cx, false);
+}
+
+fn assert_toolbar_return(cx: &mut TestAppContext, fullscreen: bool) {
+    let _clock = SteppedClock::start();
+    for opened in [true, false] {
+        let browser = Browser::open(cx);
+        let tab = browser.active();
+        browser.host.set_native_views(
+            tab.clone(),
+            Some(engine::NativeViewHandle(
+                0x4200_0100 as *mut std::ffi::c_void,
+            )),
+            None,
+        );
+        browser.patch(
+            cx,
+            SettingsPatch::new().set("hideToolbarWhileScrolling", true),
+        );
+        let full = browser.drawn(cx, "toolbar");
+        browser.host.scroll_toolbar_down(&tab);
+        browser.redraw(cx);
+        motion_clock::advance(GLIDE);
+        browser.redraw(cx);
+        let page = browser.drawn(cx, "page");
+        let strip = browser.drawn(cx, "toolbar-collapsed");
+        browser
+            .visual(cx)
+            .simulate_mouse_move(strip.center(), None, Modifiers::none());
+        assert!(with_motion(&browser.window, |m| m.hover_since.is_some()));
+        if opened {
+            motion_clock::advance(PEEK_DELAY);
+            browser.redraw(cx);
+            assert_eq!(browser.bounds(cx, "toolbar"), Some(full));
+        }
+        let hide = |cx: &mut TestAppContext, hidden| {
+            if fullscreen {
+                super::support::page_full_screen(&browser, cx, &tab, hidden);
+            } else {
+                let position = if hidden { "sidebar" } else { "toolbar" };
+                browser.patch(cx, SettingsPatch::new().set("addressBar", position));
+            }
+        };
+        hide(cx, true);
+        assert!(browser.bounds(cx, "toolbar-collapsed").is_none());
+        let top = point(page.center().x, page.top() + px(1.0));
+        browser
+            .visual(cx)
+            .simulate_mouse_move(top, None, Modifiers::none());
+        motion_clock::advance(PEEK_DELAY + UNPEEK_DELAY);
+        hide(cx, false);
+        assert_eq!(browser.bounds(cx, "page"), Some(page));
+        assert!(
+            cx.hit_test_native_view(browser.handle.into(), top)
+                .is_some(),
+            "the toolbar covered the top of the page on return (opened = {opened})"
+        );
+        assert!(browser.bounds(cx, "toolbar").is_none());
+    }
+}
+
+#[gpui::test]
 fn the_toolbar_can_shrink_above_a_bookmarks_bar(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
@@ -656,7 +724,7 @@ fn floating_incognito_badge_slides_below_a_peeked_hidden_strip(cx: &mut TestAppC
     );
     browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
-    let resting = browser.drawn(cx, "arc-hidden-incognito");
+    let resting = browser.drawn(cx, "side-hidden-incognito");
     assert!(resting.top() < px(theme::layout::tab_strip::CARD_TOP));
 
     browser
@@ -665,7 +733,7 @@ fn floating_incognito_badge_slides_below_a_peeked_hidden_strip(cx: &mut TestAppC
     motion_clock::advance(crate::sidebar::tab_strip::PEEK_IN);
     browser.redraw(cx);
 
-    let slid = browser.drawn(cx, "arc-hidden-incognito");
+    let slid = browser.drawn(cx, "side-hidden-incognito");
     assert!(
         slid.top() >= px(theme::layout::tab_strip::CARD_TOP),
         "floating incognito badge at {:?} overlapped the peeked strip",

@@ -188,6 +188,27 @@ impl AppCoordinator {
         self.commit_handoff(request, begun);
     }
 
+    pub(crate) fn finish_pin_switch(&self, window: &WindowId) {
+        let now = self.store.snapshot();
+        if now.shown_peek(window.as_str()).is_some() {
+            return;
+        }
+        let request = {
+            let bridge = self.bridge.lock();
+            bridge
+                .pin_handoffs
+                .waiting_in(window, &now)
+                .filter(|request| {
+                    !bridge.pin_links.contains_key(&request.token)
+                        && !bridge.pin_splits.contains_key(&request.token)
+                })
+                .cloned()
+        };
+        if let Some(request) = request {
+            self.commit_handoff(request, now);
+        }
+    }
+
     fn commit_handoff(&self, request: HandoffRequest, begun: Arc<BrowserState>) {
         let now = self.store.snapshot();
         let (target, background, pending, split) = {
