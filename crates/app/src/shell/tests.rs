@@ -1126,12 +1126,22 @@ fn scripts_hear_when_ardia_comes_to_the_front_and_leaves_it(cx: &mut gpui::TestA
         comes_forward(window);
     }
     comes_forward(None);
-    let expected = ["app.deactivated", "app.activated", "app.deactivated"];
+    let last = serde_json::json!({"event": "last"}).to_string();
+    assert!(crate::control_events::send_line(CONNECTION, last));
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while lines.events().len() < expected.len() && std::time::Instant::now() < until {
+    while lines.events().last().is_none_or(|event| event != "last") {
+        assert!(std::time::Instant::now() < until, "{:?}", lines.events());
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(lines.events(), expected);
+    assert_eq!(
+        lines.events(),
+        [
+            "app.deactivated",
+            "app.activated",
+            "app.deactivated",
+            "last"
+        ]
+    );
     crate::control_events::closed(CONNECTION);
 }
 
