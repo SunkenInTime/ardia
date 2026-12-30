@@ -18,6 +18,7 @@ use state::windows::{BrowserWindow, WindowKind};
 use state::{BrowserState, ProfileId, TabId, WindowId};
 use ui::UtilityWindowKind;
 use ui::host::Opening;
+use ui::primitives::favicon::readers::IconKey;
 
 use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
 use placement::{Placement, Refusal, Refused, Slot};
@@ -1706,6 +1707,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_profile_binding(&self, profile: &ProfileId) {
+        self.close_profile_extension_views(profile);
         let state = self.store().snapshot();
         let mut bridge = self.bridge.lock();
         bridge.bump_profile_generation(profile);
@@ -1984,7 +1986,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
                 self.sync_profile_scripts(profile);
                 self.push_memory_saver();
                 self.wake_lifecycle();
@@ -2210,7 +2212,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
             }
             Err(problem) => {
                 if let ExpectedProfile::Private {
@@ -2690,6 +2692,7 @@ impl AppCoordinator {
             (replaced, woke)
         };
         if replaced {
+            self.forget_page_overlay(tab);
             self.end_upload_arms_for_unbound_tab(tab);
             self.clear_page_media(tab);
             self.drop_page_requests(tab, false);
@@ -2810,6 +2813,9 @@ impl AppCoordinator {
             }
             (engine_tab, share_idle, left_profile)
         };
+        if engine_tab.is_some() {
+            self.forget_page_overlay(tab);
+        }
         if let Some(left_profile) = left_profile {
             self.note_profile_without_pages(left_profile);
         }

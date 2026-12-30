@@ -79,7 +79,7 @@ mod tests {
 
     fn redraw(window: gpui::AnyWindowHandle, cx: &mut gpui::TestAppContext) {
         cx.update_window(window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
     }

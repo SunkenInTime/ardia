@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { CLOSE_TAB_KEYS, NEW_TAB_KEYS, PAGE_TYPING_KEYS, TYPED_TEXT, TYPE_KEYS, focusedSwayView, parseArgs, runSmoke, tryConnectUnix, typingProblem, verifyPagesAfterLeavePage, verifyWaylandChromeInput } from "./smoke.mjs";
 import { describe, test } from "node:test";
 import { endGroup } from "../../lib/end-group.mjs";
-import { WTYPE_MODIFIER_KEYS, wtypeKeycodes, makeTempDir, alive, fakeSway, fakeSwaymsg, fakeWtype, swayTree, waylandApp, waylandOptions, failingWaylandSmoke, deafChromeOptions, toolClock, script } from "./smoke-fixtures.mjs";
+import { WTYPE_MODIFIER_KEYS, wtypeKeycodes, makeTempDir, alive, fakeSway, fakeSwaymsg, fakeWtype, swayTree, waylandApp, waylandOptions, failingWaylandSmoke, deafChromeOptions, toolClock } from "./smoke-fixtures.mjs";
 
 test("a busy simulated keyboard consumes no stage time until it stops responding", async (t) => {
   const dir = makeTempDir(t);
@@ -24,6 +24,29 @@ test("a busy simulated keyboard consumes no stage time until it stops responding
   t.mock.timers.tick(1001);
   assert.equal(clock(), 1000);
   child.emit("exit");
+});
+
+test("the stage clock excludes work until idle, exit or the tool budget and caps each read", async (t) => {
+  const dir = makeTempDir(t);
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const clock = toolClock(dir, { budgetMs: 100, stepMs: 250 });
+  mkdirSync(join(dir, "tool-idle"));
+  for (const [pid, state, elapsed] of [[1, "idle", 150], [2, "exit", 150], [3, "busy", 100]]) {
+    const before = clock();
+    const child = Object.assign(new EventEmitter(), { spawnfile: join(dir, "grim"), pid });
+    channel("child_process").publish({ process: child });
+    await Promise.resolve();
+    t.mock.timers.tick(50);
+    assert.equal(clock(), before);
+    if (state === "idle") writeFileSync(join(dir, "tool-idle", String(pid)), String(Date.now()));
+    if (state === "exit") child.emit("exit");
+    t.mock.timers.tick(150);
+    assert.equal(clock() - before, elapsed, state);
+    if (state !== "exit") child.emit("exit");
+  }
+  const before = clock();
+  t.mock.timers.tick(600);
+  assert.equal(clock() - before, 250);
 });
 
 describe("isolated wayland input smoke scenarios", { concurrency: Math.min(4, availableParallelism()) }, () => {
@@ -164,38 +187,6 @@ test("a missing keyboard suffix still fails and releases the virtual keyboard", 
 
 test("a page wtype that never types fails the keyboard stage once its tool budget runs out, so a hung tool can't stall the smoke", async (t) => {
   await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { stallTyping: true }), toolBudgetMs: 3000 }), new RegExp(`keyboard: timed out after 2000 ms waiting for the page to see '${TYPED_TEXT}' typed \\(it holds ''\\)`));
-});
-
-test("the fixtures' stage clock leaves out a fake tool's start and work, counts its idle hold, caps what one run can leave out, and adds at most one step per read", async (t) => {
-  const dir = makeTempDir(t);
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const run = async (body, budgetMs) => {
-    const clock = toolClock(dir, { budgetMs, stepMs: Infinity });
-    script(join(dir, "grim"), body);
-    const before = clock();
-    const wall = performance.now();
-    const child = spawn(join(dir, "grim"), [], { stdio: "ignore" });
-    let closed = null;
-    child.once("close", () => {
-      closed = { counted: clock() - before, wall: performance.now() - wall };
-    });
-    for (const deadline = Date.now() + 30_000; !closed && Date.now() < deadline; ) {
-      clock();
-      await sleep(50);
-    }
-    assert.ok(closed, "the fake tool exited");
-    return closed;
-  };
-  const slowStart = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 60_000);
-  assert.ok(slowStart.wall >= 800 && slowStart.counted < 300, JSON.stringify(slowStart));
-  const idleHold = await run(`import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(${JSON.stringify(join(dir, "tool-idle"))}, { recursive: true });\nwriteFileSync(${JSON.stringify(join(dir, "tool-idle"))} + "/" + process.pid, String(Date.now()));\nawait new Promise((resolve) => setTimeout(resolve, 800));\n`, 60_000);
-  assert.ok(idleHold.counted >= 700, JSON.stringify(idleHold));
-  const hung = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 100);
-  assert.ok(hung.counted >= 600, JSON.stringify(hung));
-  const clock = toolClock(dir, { stepMs: 250 });
-  const before = clock();
-  for (const deadline = Date.now() + 600; Date.now() < deadline; ) await sleep(50);
-  assert.ok(clock() - before <= 250, "one read after a long starved gap counts one step at most");
 });
 
 test("text the page sees twice fails the Wayland smoke", async (t) => {

@@ -135,7 +135,7 @@ fn truncated(width: f32, overflow: Overflow) -> Vec<(String, Pixels, usize)> {
         layout: Default::default(),
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     window

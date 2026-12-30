@@ -286,7 +286,7 @@ fn widest_quad_in(
     visual.run_until_parked();
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         window
             .painted_quads()

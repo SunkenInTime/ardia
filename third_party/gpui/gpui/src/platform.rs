@@ -575,6 +575,13 @@ pub trait Platform: 'static {
         &self,
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>>;
+    fn prompt_for_paths_in(
+        &self,
+        _parent: Option<AnyWindowHandle>,
+        options: PathPromptOptions,
+    ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        self.prompt_for_paths(options)
+    }
     fn prompt_for_new_path(
         &self,
         directory: &Path,
@@ -586,6 +593,7 @@ pub trait Platform: 'static {
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_session_end(&self, _callback: Box<dyn FnMut(SessionEnd)>) {}
+    fn on_screen_lock(&self, _callback: Box<dyn FnMut()>) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>);
@@ -1463,6 +1471,9 @@ pub type PointerTarget = (AnyWindowHandle, Point<Pixels>);
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
+    fn cross_window_bounds(&self) -> (Bounds<Pixels>, f32) {
+        (self.bounds(), 1.0)
+    }
     fn is_maximized(&self) -> bool;
     fn window_bounds(&self) -> WindowBounds;
     #[allow(missing_docs)]

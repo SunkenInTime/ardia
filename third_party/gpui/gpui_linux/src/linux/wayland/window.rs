@@ -804,6 +804,10 @@ impl WaylandWindowState {
         })
     }
 
+    fn page_takes_pointer(&self, position: Point<Pixels>) -> bool {
+        !self.page_input.taken && input_goes_to_page(self.native_view_input.as_deref(), position)
+    }
+
     fn apply_page_input(&mut self, pointer_locked: bool) {
         self.page_input.taken = self.page_input.keeps_pointer || pointer_locked;
         apply_input_region(
@@ -1594,6 +1598,16 @@ impl WaylandWindow {
             native_views,
             pickers: OpenPickers::default(),
         });
+        this.0.native_views.set_page_hit_test(Box::new({
+            let state = Rc::downgrade(&this.0.state);
+            move |position| {
+                state.upgrade().is_some_and(|state| {
+                    state
+                        .try_borrow()
+                        .is_ok_and(|state| state.page_takes_pointer(position))
+                })
+            }
+        }));
         this.0.native_views.set_page_committed(Box::new({
             let frame_loop = Rc::downgrade(&this.0.frame_loop);
             let frame_ping = this.0.frame_ping.clone();
@@ -1632,6 +1646,15 @@ impl WaylandWindow {
 }
 
 impl WaylandWindowStatePtr {
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            let visibility = state.visibility;
+            if let Some(renderer) = state.renderer.as_mut() {
+                renderer.trim_memory(visibility);
+            }
+        }
+    }
+
     pub(crate) fn begin_window_move(&self, press: Option<u32>) {
         let state = self.state.borrow();
         let serial =
@@ -3632,7 +3655,7 @@ impl PlatformWindow for WaylandWindow {
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
         let mut state = self.borrow_mut();
         if let Some(adapter) = state.accesskit_adapter.as_mut() {
-            adapter.update_if_active(|| tree_update);
+            adapter.update_if_active(|| crate::fast::a11y::for_at_spi(tree_update));
         }
     }
 
@@ -3647,7 +3670,7 @@ struct TrivialActivationHandler {
 
 impl accesskit::ActivationHandler for TrivialActivationHandler {
     fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        (self.callback)()
+        (self.callback)().map(crate::fast::a11y::for_at_spi)
     }
 }
 
@@ -3738,8 +3761,22 @@ fn double_click_zooms(is_resizable: bool, is_fullscreen: bool) -> bool {
 
 #[cfg(test)]
 mod input_region_tests {
-    use super::{covering_rect, rounded_rect};
-    use gpui::{Bounds, point, px, size};
+    use super::{covering_rect, input_goes_to_page, rounded_rect};
+    use gpui::{Bounds, NativeViewInputStep::*, point, px, size};
+
+    #[test]
+    fn stationary_pointer_respects_the_same_holes_and_occlusion_as_motion() {
+        let area = Bounds::new(point(px(4.25), px(3.75)), size(px(10.), px(10.)));
+        let at = point(px(7.), px(8.));
+        let mut steps = vec![ToView(area), ToWindow(area)];
+        assert!(!input_goes_to_page(Some(&steps), at));
+        steps.extend([ToView(area), ScrollThrough(area)]);
+        assert!(input_goes_to_page(Some(&steps), at));
+        assert!(!input_goes_to_page(Some(&steps), point(px(4.), px(3.75))));
+        steps.push(ToWindow(area));
+        assert!(!input_goes_to_page(Some(&steps), at));
+        assert!(!input_goes_to_page(None, at));
+    }
 
     #[test]
     fn a_page_gives_up_only_whole_pixels_and_an_overlay_takes_every_pixel_it_touches() {
@@ -4094,6 +4131,32 @@ pub(crate) fn catches_page_click(
     })
 }
 
+fn input_rect(step: &NativeViewInputStep) -> Option<(bool, [i32; 4])> {
+    match *step {
+        NativeViewInputStep::ToView(bounds) => Some((true, rounded_rect(bounds))),
+        NativeViewInputStep::ToWindow(bounds) => Some((false, covering_rect(bounds))),
+        NativeViewInputStep::ScrollThrough(_) => None,
+    }
+}
+
+pub(super) fn input_goes_to_page(
+    steps: Option<&[NativeViewInputStep]>,
+    position: Point<Pixels>,
+) -> bool {
+    let pixel = position.map(|v| f32::from(v).floor() as i32);
+    steps
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .filter_map(input_rect)
+        .find_map(|(page, [x, y, w, h])| {
+            Bounds::new(gpui::point(x, y), size(w, h))
+                .contains(&pixel)
+                .then_some(page)
+        })
+        .unwrap_or(false)
+}
+
 pub(crate) fn apply_input_region(
     surface: &wl_surface::WlSurface,
     compositor: &wl_compositor::WlCompositor,
@@ -4106,17 +4169,11 @@ pub(crate) fn apply_input_region(
     };
     let region = compositor.create_region(qh, ());
     region.add(0, 0, WHOLE_SURFACE, WHOLE_SURFACE);
-    for step in steps {
-        match *step {
-            NativeViewInputStep::ToView(bounds) => {
-                let [x, y, width, height] = rounded_rect(bounds);
-                region.subtract(x, y, width, height);
-            }
-            NativeViewInputStep::ToWindow(bounds) => {
-                let [x, y, width, height] = covering_rect(bounds);
-                region.add(x, y, width, height);
-            }
-            NativeViewInputStep::ScrollThrough(_) => {}
+    for (page, [x, y, width, height]) in steps.iter().filter_map(input_rect) {
+        if page {
+            region.subtract(x, y, width, height);
+        } else {
+            region.add(x, y, width, height);
         }
     }
     surface.set_input_region(Some(&region));

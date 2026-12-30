@@ -39,7 +39,6 @@
     "ardia:shadow-root": "Dispatched on a root's own element while it is inside that root, never on the document. The isolated world adds media and press listeners to the root, which act only on trusted events",
     "ardia:media-fault": "Page-world shim relays a media error or a video key's status on the listed media sites only; a fixed name, never a key ID or licence data; a string of at most 64 characters, at most 200 per page, classified natively by WebKitMediaFaults.event",
     "ardia:media-session": "Page-world shim relays the page's own Media Session: actions filtered to a fixed list, positions must be finite numbers; it describes only the page's own media",
-    "ardia:app-badge": "Page-world shim relays the Badging API from the top frame; native requires the main frame and takes the origin from frameInfo, as for the badge API itself",
     "ardia:media-action": "Dispatched by the isolated world into the page world to run a media action on the page's own elements. A page that dispatches its own only acts on itself",
     "ardia:notification-reply": "Sent by the isolated world to WebKit's page-world Notification shim. A page that dispatches its own only misleads its own shim; it carries nothing from other origins",
     "ardia:notification": "WebKit's page-world Notification shim posts it to the isolated world. Any page script can send the same; native ignores the claimed origin and requires the main frame, frameInfo.securityOrigin equal to the top origin and the site's permission set to allow (WebKitTab+Site.swift)"
@@ -75,6 +74,17 @@
       "checks": [
         "crates/doctor/src/tests.rs#bridge_accepts_only_whole_status_words",
         "crates/doctor/src/proofs.rs#only_exact_status_words_survive_scrubbing"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native:windows-system-signals",
+      "source": "native",
+      "guard": "The platform window subscribes to its own Windows session. Only WTS_SESSION_LOCK signals a screen lock. Suspend and automatic resume reach separate callbacks. Idle events report the configured threshold without exposing input or session identifiers.",
+      "checks": [
+        "third_party/gpui/gpui_windows/src/platform.rs#the_platform_distinguishes_screen_lock_from_suspend_and_resume",
+        "crates/app/src/control_signals/platform.rs#windows_idle_crosses_the_threshold_once_even_when_ticks_wrap",
+        "crates/app/src/control_signals.rs#an_unavailable_input_sample_never_changes_idle_state"
       ],
       "detected": false
     },
@@ -256,6 +266,17 @@
       ]
     },
     {
+      "id": "desktop-shortcut:kde",
+      "source": "native",
+      "guard": "KDE cleanup checks the component, exact Ardia action name or chord-specific ID and matching action label before releasing a saved shortcut. A press must name a bound ID in the current portal session and match the registry ticket.",
+      "checks": [
+        "crates/app/src/global_hotkey/linux/kde.rs#only_exact_ardia_actions_can_be_retired",
+        "crates/app/src/global_hotkey/linux/kde.rs#every_change_releases_old_keys_before_kde_binds_the_complete_set",
+        "crates/app/src/global_hotkey/linux/portal.rs#fn target"
+      ],
+      "detected": false
+    },
+    {
       "id": "desktop-notification:response",
       "source": "native",
       "guard": "Linux accepts notification signals from the current D-Bus service owner and invalidates old records on name handoff. The expected native ID and action identify the displayed post. A bounded Wayland activation token comes from its desktop signal or the portal click. Windows WinRT responses match a retained toast generation, and Action Center COM activations must name Ardia and provide a live per-toast UUID. Site responses can activate a tab only while the current, unremoved post owns the matching engine ID and post token.",
@@ -300,6 +321,17 @@
         "engine/linux/src/ardia/linux/ac_linux_page_messages.cc",
         "crates/app/src/media.rs#NowPlaying::sanitized"
       ]
+    },
+    {
+      "id": "chromium-navigation:openLinkInIncognito",
+      "source": "frame",
+      "guard": "Only a user-initiated private navigation can open an HTTP, HTTPS or file link of up to 32 KiB. The app requires a live source tab or a known source profile.",
+      "checks": [
+        "engine/patches/chromium-linux-private-links.patch#!params->is_renderer_initiated && params->user_gesture",
+        "engine/desktop/tests/test_shared_ops.py#TestPrivateLinks",
+        "crates/app/src/peek_links.rs#fn private_link_url"
+      ],
+      "detected": false
     },
     {
       "id": "chromium-page-message:peek",
@@ -742,6 +774,17 @@
       ]
     },
     {
+      "id": "gpui-webkit-editor:typed",
+      "source": "frame",
+      "guard": "The isolated WebKit script accepts only trusted edits. A trusted text or editing key on a canvas or custom text box can keep the tab awake. A primary press on either also covers document keys until focus moves, another press or page hide. The script posts only the typed flag, never the key or field value.",
+      "detected": false,
+      "checks": [
+        "crates/webkit/assets/webkit/world.js#const noteEdit",
+        "scripts/webkit-typed-text.test.mjs#key-only editors protect a draft without sending any keys",
+        "crates/app/src/webkit/tabs/sleep.rs#fn a_webkit_page_someone_typed_in_stays_awake_until_it_is_left"
+      ]
+    },
+    {
       "id": "gpui-webkit-menu:saveVideoFrame",
       "source": "page",
       "guard": "Save Video Frame As… takes the video's address from WebKit's hit test and the frame from a canvas script in Ardia's isolated world: the suggested name keeps only the address's last path segment, percent-decoded, with separators, colons and control characters replaced, leading dots trimmed and its length capped, falling back to Video Frame; only a data:image/png;base64 answer is decoded and written, and only to the file the user picks in the save sheet",
@@ -1092,6 +1135,21 @@
         "crates/import-core/src/chromium_bookmarks.rs",
         "crates/import-core/tests/input_boundaries.rs#fn damaged_bookmark_exports_preserve_import_contracts",
         "crates/import-core/tests/import-bookmarks/test_import_bookmarks.py"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native:windows-shell-open",
+      "source": "native",
+      "guard": "Windows sends absolute file paths and validated external links to the desktop Explorer process. Empty targets and embedded NULs are refused. The target is one UTF-16 string with the open verb and no arguments. A failed handoff never retries the handler inside Ardia.",
+      "checks": [
+        "crates/app/src/native_ui/shell.rs#pub fn open_file_path(",
+        "crates/app/src/native_ui/shell/links.rs#fn external_link(",
+        "crates/app/src/native_ui/shell/windows.rs#fn desktop_shell(",
+        "crates/app/src/native_ui/shell/windows.rs#fn shell_open(",
+        "crates/app/src/native_ui/shell/desktop_tests.rs#fn a_windows_download_hands_explorer_one_literal_path_and_returns_its_answer",
+        "crates/app/src/native_ui/shell/desktop_tests.rs#fn a_windows_download_never_opens_a_truncated_filename",
+        "tools/checks/invariants/windows-shell-open.mjs"
       ],
       "detected": false
     },
@@ -1716,6 +1774,15 @@
       "detected": false
     },
     {
+      "id": "linux-wayland-fallback:launchArguments",
+      "source": "other-app",
+      "guard": "The X11 restart after a failed Wayland start carries the launch's own arguments, links from other apps among them, one per numbered --ardia-restart-launch-argument- switch. Only a browser marked --ardia-wayland-fell-back consumes those switches at startup. Only --app, --app-id, --guest, --incognito and the non-switch arguments go back onto Chromium's command line, the latter behind --, so a later restart repeats none of them",
+      "checks": [
+        "engine/linux/tests/test_launch_switches.py#test_the_x11_restart_after_a_failed_wayland_start_opens_what_was_asked_for_once"
+      ],
+      "detected": false
+    },
+    {
       "id": "linux-second-launch:profileLock",
       "source": "other-app",
       "guard": "Linux engine, every launch mode, before Chromium's process singleton and before the engine lock (ClaimArdiaEngine, ClaimLocks, ClaimProfile): <user data dir>/ardia-profile.lock is opened with OpenLockFile (O_NOFOLLOW|O_CLOEXEC|O_NOCTTY|O_NONBLOCK, created 0600 in 0700 folders, refused unless a regular file with one name owned by geteuid()), and flock LOCK_EX|LOCK_NB taken for the life of the process writes this pid; nothing unlinks it, unlike Chromium's SingletonLock. Where the file system has no flock (ENOLCK, EOPNOTSUPP or ENOSYS), a --headless or --ardia-shell=webui launch goes on without a profile lock as stock Chromium would, still subject to the legacy-owner check after the singleton, while an app-library launch is refused as the app's own instance::claim would; any other flock error refuses every mode. The engine lock is tried only once the profile lock is this launch's, before and after the singleton, so a launch holding only one never takes the other from a launch that is between the two. After the singleton (HandOffAfterSingleton), a launch that took the singleton while the profile lock is held elsewhere tries it and, in app-library mode, the engine lock again (and through the restart grace unless a live singleton owner that is still starting was seen, keeping each lock that frees), becomes the browser only holding both, hands off only when another engine holds its own data folder's lock, and otherwise releases the singleton once and exits PROFILE_IN_USE with one printable 'Ardia hand-off: ' line naming the profile folder and the pid read from the lock file (HolderPid: a decimal line, 24 bytes at most); it never opens the profile.",
@@ -2219,6 +2286,18 @@
         "crates/app/src/password_app_pairing.rs#the_told_file_is_read_only_as_a_small_regular_file",
         "crates/app/src/password_app_pairing.rs#saving_the_told_file_replaces_a_link_instead_of_writing_through_it"
       ]
+    },
+    {
+      "id": "other-app-file-dialog:linux",
+      "source": "other-app",
+      "guard": "A file dialog accepts a portal Response only from the unique D-Bus sender that returned its handle and only on that request path. Only URIs that convert to local paths reach the caller. A change of portal owner ends a pending request only when the departing owner accepted that request.",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/linux/file_dialog.rs#async fn wait_for_choice",
+        "third_party/gpui/gpui_linux/src/linux/file_dialog/tests.rs#only_the_service_and_handle_that_accepted_the_dialog_can_answer_or_end_it",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_paths_in",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_new_path"
+      ],
+      "detected": false
     },
     {
       "id": "other-app-drag:linux",
@@ -3880,6 +3959,19 @@
       "detected": false
     },
     {
+      "id": "programmable-plugin:windows-program-launchers",
+      "source": "plugin",
+      "guard": "A Windows program publishes in the checked account bin folder. Only a companion matching its recorded digest is managed. The native launcher requires the exact batch template, a plain version and an executable path under Programs or ProgramsV3, and passes arguments directly to the executable. Confined instances never change the account PATH. The registry transaction records which entry Ardia added and withdrawal leaves manual entries alone.",
+      "checks": [
+        "crates/app/src/plugins/programs/os/account.rs#fn edit(",
+        "crates/app/src/plugins/programs/os/account.rs#places.confined.is_some()",
+        "crates/app/src/plugins/programs/os/companion.rs#fn matches(",
+        "crates/app/src/plugins/programs/os/dispatch.rs#cmd::is_version",
+        "crates/app/src/plugins/programs/tests.rs#windows_native_launcher_preserves_arguments_and_follows_the_active_copy"
+      ],
+      "detected": false
+    },
+    {
       "id": "programmable-plugin:programs-module",
       "source": "plugin",
       "guard": "ardia/programs is only handed to a plugin that declares capabilities.programs and at least one program, and its status and relink calls take no arguments: both act on ctx.id, the calling plugin's own id, so a plugin can only read or relink the programs its own approved manifest declared, and relink is refused once the plugin is off",
@@ -4294,6 +4386,18 @@
         "crates/mobile-store/src/legacy.rs#pub const EXPO_SCHEMA_VERSION",
         "crates/mobile-store/src/legacy/read.rs#fn decode_state(",
         "crates/mobile-store/tests/integration/store.rs#fn a_corrupt_or_newer_or_missing_expo_database_is_left_alone("
+      ],
+      "detected": false
+    },
+    {
+      "id": "mobile-core:customSiteSearches",
+      "source": "phone-legacy",
+      "guard": "Imported site searches must fit a 256 KiB array. Only the first 100 readable searches with distinct IDs and shortcuts and valid HTTP(S) templates can become active. Configured engines keep their shortcuts. Editing the list preserves unreadable entries.",
+      "checks": [
+        "crates/browsing/src/settings/site_searches.rs#pub fn read(",
+        "crates/omnibox/src/site_search.rs#pub fn readable_site_searches",
+        "crates/mobile-store/tests/integration/sites.rs#fn an_unreadable_site_search_hides_only_itself_and_survives_every_save(",
+        "crates/mobile/src/browsing_tests.rs#fn recovered_site_searches_leave_configured_engine_shortcuts_alone("
       ],
       "detected": false
     },

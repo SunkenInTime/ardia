@@ -267,6 +267,7 @@ impl Shell {
         self.check_windows_ran_out(cx);
         let hidden =
             crate::hidden_frames::nudges_hidden_windows(self.coordinator.config().background);
+        ui::primitives::favicon::readers::notify(&report.icon_changes, cx);
         for window in report.refresh {
             if let Some(handle) = self.browser_or_little_search(&window) {
                 let repaint = report.repaint.contains(&window);
@@ -481,7 +482,8 @@ pub fn install(
     crate::profiling::observe_keys(cx);
     crate::pip_activation::install(&coordinator);
     crate::system_contrast::install(cx, &coordinator);
-    crate::screen_lock::install(&coordinator);
+    crate::control_signals::install(cx);
+    crate::screen_lock::install(cx, &coordinator);
     crate::link_activation::install(&coordinator);
     crate::little_handoff::install(&coordinator);
     crate::updater::start_for(&coordinator);

@@ -73,6 +73,7 @@ pub(super) mod presentation {
 mod commands;
 mod configuration;
 mod delegate;
+mod form_state;
 mod fullscreen;
 mod gate;
 mod leaving;
@@ -87,6 +88,7 @@ mod worker;
 pub use commands::*;
 pub use configuration::*;
 use delegate::PageDelegate;
+pub use form_state::after_form_state;
 pub use fullscreen::*;
 use gate::*;
 pub use leaving::*;
@@ -453,7 +455,7 @@ impl PageDelegate {
             && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
         {
             let flags = unsafe { action.modifierFlags() };
-            let middle = unsafe { action.buttonNumber() } == 2;
+            let middle = middle_pressed(action);
             if flags.contains(NSEventModifierFlags::Command) || middle {
                 self.emit(WebKitEvent::OpenUrl {
                     url: text,
@@ -599,17 +601,11 @@ impl FindSupport for WKWebView {
     }
 }
 
-pub(super) fn follow_default_zoom(zoom: f64) {
+pub(super) fn follow_default_zoom(was: f64, zoom: f64) {
     ZOOMS.with(|z| super::without_default_zooms(&mut z.borrow_mut(), zoom));
     PAGES.with(|pages| {
         for page in pages.borrow().values() {
-            let host = host_of(&current_url(&page.web));
-            let profile = page.delegate.ivars().profile.borrow().clone();
-            let overridden = ZOOMS.with(|z| z.borrow().contains_key(&(profile, host.clone())));
-            if host.is_empty() || overridden {
-                continue;
-            }
-            if (unsafe { page.web.pageZoom() } - zoom).abs() > 0.001 {
+            if super::follows_default_zoom(unsafe { page.web.pageZoom() }, was, zoom) {
                 unsafe { page.web.setPageZoom(zoom) };
                 page.delegate.emit(WebKitEvent::Zoom(zoom));
             }

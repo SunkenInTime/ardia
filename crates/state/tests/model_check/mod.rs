@@ -6,10 +6,13 @@ mod closed_pins;
 mod desktop;
 mod group_edits;
 mod lifecycle;
+mod pane_focus;
 mod panes;
+mod pin_batches;
 mod profiles;
 mod roundtrip;
 mod split_panes;
+mod split_restore;
 
 use super::common;
 use common::{T0, World, check_invariants};

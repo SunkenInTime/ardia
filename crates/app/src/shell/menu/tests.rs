@@ -326,10 +326,34 @@ fn hosted_menu_coalesces_switches_and_reuses_only_current_shortcuts(cx: &mut gpu
 #[derive(Default)]
 struct NativeMenu {
     bar: engine::macos::menu::MenuBar,
+    held: Vec<u64>,
+    held_rows: Vec<(String, Option<String>)>,
+    built: usize,
     enabled: std::collections::BTreeMap<(String, Option<String>), bool>,
     installs: usize,
     last_set: Vec<(String, bool)>,
     refuses: bool,
+}
+
+fn with_held_rows(bar: &engine::macos::menu::MenuBar) -> engine::macos::menu::MenuBar {
+    use engine::macos::menu::MenuItem;
+    let mut bar = bar.clone();
+    for item in bar.menus.iter_mut().flat_map(|menu| &mut menu.items) {
+        if let MenuItem::Held(held) = item {
+            *item = MenuItem::Submenu(held.menu().clone());
+        }
+    }
+    bar
+}
+
+fn commands_in(menu: &engine::macos::menu::Menu) -> Vec<(String, Option<String>)> {
+    let bar = engine::macos::menu::MenuBar {
+        menus: vec![menu.clone()],
+    };
+    bar.commands()
+        .into_iter()
+        .map(|item| (item.command.clone(), item.arg.clone()))
+        .collect()
 }
 
 impl NativeMenu {
@@ -337,12 +361,28 @@ impl NativeMenu {
         cx.update(|cx| {
             shell.sync_menu_with(cx, None, |bar, _, _, _| {
                 self.installs += 1;
-                self.bar = bar.clone();
-                self.enabled = bar
+                self.built = serde_json::to_string(&bar.install_spec(&self.held))
+                    .unwrap()
+                    .len();
+                let kept: Vec<_> = bar
+                    .held()
+                    .filter(|held| self.held.contains(&held.id()))
+                    .flat_map(|held| commands_in(held.menu()))
+                    .map(|row| (row.clone(), self.enabled[&row]))
+                    .collect();
+                self.held = bar.held().map(|held| held.id()).collect();
+                self.held_rows = bar
+                    .held()
+                    .flat_map(|held| commands_in(held.menu()))
+                    .collect();
+                self.bar = with_held_rows(bar);
+                self.enabled = self
+                    .bar
                     .commands()
                     .into_iter()
                     .map(|item| ((item.command.clone(), item.arg.clone()), true))
                     .collect();
+                self.enabled.extend(kept);
                 true
             })
         });
@@ -564,6 +604,118 @@ fn one_place_stands_for_every_bookmark_folder(cx: &mut gpui::TestAppContext) {
     assert_eq!(folders(&native), [false; 21]);
 }
 
+fn add_bookmarks(app: &crate::AppCoordinator, count: usize) {
+    use state::actions::Action;
+    let profile = app.store().snapshot().profile_order[0].clone();
+    let other = app
+        .store()
+        .snapshot()
+        .bookmarks_of(&profile)
+        .map(|tree| tree.other())
+        .unwrap();
+    for i in 0..count {
+        app.dispatch_action(Action::AddBookmark {
+            profile: profile.clone(),
+            parent: (i % 2 == 0).then(|| other.clone()),
+            title: format!("Saved {i}"),
+            url: format!("https://saved-{i}.example/"),
+        })
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_menu_install_sends_no_bookmark_it_already_sent(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    use state::actions::Action;
+
+    let mut sizes = Vec::new();
+    for count in [10, 1_000] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(3);
+        let app = &world.app;
+        add_bookmarks(app, count);
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Hosted);
+        let mut native = NativeMenu::default();
+        native.settle(&mut shell, cx);
+        let first = native.built;
+        let held = native.held.clone();
+        app.dispatch_action(Action::ActivateTab {
+            tab: world.hidden[0].clone(),
+        })
+        .unwrap();
+        app.dispatch_action(Action::CloseTabs {
+            tabs: vec![world.hidden[1].clone()],
+            last_closes_window: false,
+        })
+        .unwrap();
+        native.settle(&mut shell, cx);
+        assert_eq!(native.installs, 2, "a closed tab changes the History menu");
+        assert_eq!(native.held, held);
+        assert!(native.built < first);
+        assert_eq!(
+            native
+                .last_set
+                .iter()
+                .filter(|(command, _)| command == "addFolderToSidebar")
+                .count(),
+            0
+        );
+        sizes.push(native.built);
+        let saved = native
+            .bar
+            .commands()
+            .into_iter()
+            .filter(|item| item.command == "openBookmark")
+            .count();
+        assert!(saved >= count, "{saved} bookmarks are in the menu");
+        add_bookmarks(app, 1);
+        native.settle(&mut shell, cx);
+        assert_eq!(native.held[0], held[0], "the bar's bookmarks didn't change");
+        assert_ne!(native.held[1], held[1], "Other Bookmarks has a new one");
+    }
+    assert!(
+        sizes[1].abs_diff(sizes[0]) < 200,
+        "an install grows with the bookmarks: {sizes:?} bytes"
+    );
+}
+
+#[gpui::test]
+fn no_shortcut_belongs_to_a_row_of_the_held_bookmark_menus(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    use state::actions::Action;
+    use state::shortcuts::{Platform, Shortcut};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = crate::tab_lifecycle::tests::World::new(0);
+    let app = &world.app;
+    add_bookmarks(app, 2);
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Hosted);
+    let mut native = NativeMenu::default();
+    native.settle(&mut shell, cx);
+    let rows: Vec<String> = native
+        .held_rows
+        .iter()
+        .map(|(command, arg)| crate::menu_marks::state_key(command, arg.as_deref()))
+        .collect();
+    assert!(rows.iter().any(|row| row.starts_with("openBookmark:")));
+    for id in &rows {
+        app.dispatch_action(Action::SetShortcut {
+            id: id.clone(),
+            shortcut: Shortcut::parse_glyphs("⌃⌘9"),
+        })
+        .unwrap();
+    }
+    let keys = app.store().snapshot().shortcut_map(Platform::Mac);
+    for id in &rows {
+        assert_eq!(
+            keys.bindings_for(id),
+            None,
+            "{id} needs its key in the menu"
+        );
+    }
+}
+
 #[gpui::test]
 fn hosted_greying_answers_as_it_did_when_every_mark_was_stored(cx: &mut gpui::TestAppContext) {
     let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
@@ -612,6 +764,7 @@ fn hosted_greying_answers_as_it_did_when_every_mark_was_stored(cx: &mut gpui::Te
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(0);
     let app = &world.app;
+    add_bookmarks(app, 6);
     let mut shell = super::Shell::new(app.clone(), super::ShellMode::Hosted);
     let mut shown = NativeMenu::default();
     let window = app.store().snapshot().window_order[0].clone();

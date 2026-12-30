@@ -15,6 +15,7 @@ on:
           - symbolicate
           - upstream
           - expiry
+          - advisories
           - merge
         default: shepherd
       dry_run:
@@ -30,6 +31,7 @@ on:
     - cron: 23 * * * *
     - cron: 41 6 * * *
     - cron: 23 7 * * 1
+    - cron: 11 5 * * *
   push:
     branches:
       - film-windows/**
@@ -229,6 +231,24 @@ jobs:
     if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'expiry') || github.event.schedule == '23 7 * * 1')
     concurrency:
       group: expiring-skips
+      cancel-in-progress: true
+
+  advisories:
+    name: published advisories in Cargo.lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cargo-deny
+        with:
+          advisories-only: 'true'
+    permissions:
+      contents: read
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'advisories') || github.event.schedule == '11 5 * * *')
+    concurrency:
+      group: advisories
       cancel-in-progress: true
 
   film:

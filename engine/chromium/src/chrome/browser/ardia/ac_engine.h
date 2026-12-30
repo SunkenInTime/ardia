@@ -50,7 +50,12 @@
   static void name##_Run(ardia::ArgsCall& call)
 
 namespace content {
+class BrowserContext;
 class WebContents;
+}
+
+namespace extensions {
+class ExtensionAction;
 }
 
 namespace ardia {
@@ -210,6 +215,9 @@ T& StateFor(Profile* profile) {
 
 void Emit(std::string_view topic, Profile* profile, base::DictValue payload);
 void WatchExtensionActions(Profile* profile);
+std::string ExtensionActionIcon(content::BrowserContext* context,
+                                extensions::ExtensionAction* action,
+                                int tab_id);
 
 }
 

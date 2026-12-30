@@ -708,6 +708,10 @@ Option, or double-clicking the title bar) and maximizing elsewhere. Where the de
 zoom a window (Wayland, tiling window managers), the call is `refused` and says so. `setFrame` and `setMaximized` are
 `refused` while the window is full screen.
 
+On Windows, `display` is the device name of the monitor with the largest overlap with the window (for example,
+`\\.\DISPLAY1`). For a minimized window, Windows uses its position before minimization. If the host can't identify
+a monitor, `display` is `null` and the other geometry fields are still available.
+
 `windows.setFullScreen` answers once the window got there, not when the change starts: it runs the menu's own command
 (`std:toggleFullScreen:`) if the window isn't already there, then watches the window's real state. It is `refused` for a
 hidden or minimized window, while a page is full screen in the window, and while an earlier `windows.setFullScreen` for

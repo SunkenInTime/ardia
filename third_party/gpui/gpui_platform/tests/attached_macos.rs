@@ -605,6 +605,16 @@ mod macos {
         unsafe { msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()] }
     }
 
+    fn test_pasteboard() -> Retained<AnyObject> {
+        unsafe {
+            let uuid: Retained<AnyObject> = msg_send![class!(NSUUID), UUID];
+            let uuid: Retained<AnyObject> = msg_send![&*uuid, UUIDString];
+            let name: Retained<AnyObject> =
+                msg_send![&*ns_string(c"dev.gpui.test."), stringByAppendingString: &*uuid];
+            msg_send![class!(NSPasteboard), pasteboardWithName: &*name]
+        }
+    }
+
     fn post(name: &CStr) {
         unsafe {
             let name = ns_string(name);
@@ -1699,9 +1709,7 @@ mod macos {
 
     fn drag_text(plain_text: &AnyObject) -> Retained<AnyObject> {
         let pasteboard: Retained<AnyObject> = unsafe {
-            let pasteboard: *mut AnyObject =
-                msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
-            let pasteboard = Retained::retain(pasteboard).expect("a pasteboard");
+            let pasteboard = test_pasteboard();
             let _: isize = msg_send![&*pasteboard, clearContents];
             let text = ns_string(c"dragged text");
             let written: Bool = msg_send![&*pasteboard, setString: &*text, forType: plain_text];
@@ -4080,8 +4088,7 @@ mod macos {
 
     fn html_only_clipboard_reads_as_plain_text_on_the_main_thread() {
         unsafe {
-            let pasteboard: Retained<AnyObject> =
-                msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+            let pasteboard = test_pasteboard();
             let html = ns_string(c"public.html");
             let types: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*html];
             let _: isize = msg_send![

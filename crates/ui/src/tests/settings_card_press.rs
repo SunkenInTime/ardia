@@ -52,7 +52,7 @@ fn picture_bounds(
 fn painted_width(cx: &mut TestAppContext, window: AnyWindowHandle, picture: Bounds<Pixels>) -> f32 {
     cx.in_window(window, |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let center = picture.center();
         window
@@ -100,7 +100,7 @@ fn opaque_settings_previews_do_not_composite_a_glass_backing(cx: &mut TestAppCon
     let picture = picture_bounds(cx, window, selected);
     visual.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let inside = picture.inset(gpui::px(1.)).scale(window.scale_factor());
         let scene = window.rendered_scene();
         assert!(
@@ -199,7 +199,7 @@ fn settings_picture_cards_stay_solid_when_liquid_glass_is_on(cx: &mut TestAppCon
         let picture = picture_bounds(cx, window, selector);
         let glassy = cx.in_window(window, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let inside = picture.inset(gpui::px(1.)).scale(window.scale_factor());
             let scene = window.rendered_scene();
             scene

@@ -575,10 +575,15 @@ pub(crate) mod tests {
     use state::windows::WindowKind;
 
     use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+    use crate::test_fixtures::settle;
 
     fn app(patch: SettingsPatch) -> Arc<AppCoordinator> {
+        app_with_settings("launch-open", patch)
+    }
+
+    pub(crate) fn app_with_settings(launch: &str, patch: SettingsPatch) -> Arc<AppCoordinator> {
         let store = Arc::new(crate::test_fixtures::fresh_store(
-            state::ids::IdGen::with_launch("launch-open"),
+            state::ids::IdGen::with_launch(launch),
         ));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
@@ -594,16 +599,7 @@ pub(crate) mod tests {
         app
     }
 
-    fn settle(app: &AppCoordinator) {
-        for _ in 0..12 {
-            app.poll_parked();
-            if app.pump().rounds == 0 && app.poll_parked() == 0 {
-                break;
-            }
-        }
-    }
-
-    fn main_urls(app: &AppCoordinator) -> Vec<String> {
+    pub(crate) fn main_urls(app: &AppCoordinator) -> Vec<String> {
         let state = app.store().snapshot();
         state
             .window_order

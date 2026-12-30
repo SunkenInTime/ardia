@@ -362,6 +362,7 @@ impl Drop for ShellView {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _scope = self.runtime.widgets().render_scope.map(|enter| enter(cx));
         self.metrics.gpui_renders += 1;
         match &self.state {
             ViewState::Loading => div().size_full().into_any_element(),

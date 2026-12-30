@@ -188,10 +188,6 @@ function runSpan(nodes: readonly Node[]): string {
 
 export type Listed = { text: string; ref: string | null; key: string; level?: number; node?: Node | null; near?: string | null; note?: string | null };
 
-export function interactiveLines(rows: readonly Row[], urls: boolean, near: ReadonlyMap<Node, string> = new Map()): string[] {
-  return interactiveListed(rows, urls, near).map((entry) => entry.text);
-}
-
 function listedNode(node: Node, level: number, urls: boolean, near: string | undefined, note?: string): Listed {
   return {
     text: line(node, level, urls, near, note, true),

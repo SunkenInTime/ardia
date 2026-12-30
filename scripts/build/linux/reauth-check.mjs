@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { endSoon } from "../../lib/end-soon.mjs";
 import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keysX11, markedEnvirons, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke.mjs";
+import { waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/build/linux/reauth-check.mjs (--app DIR | --package FILE) --out DIR [--no-sandbox] [--record] [--allow-lost-answer]
 
@@ -118,11 +119,16 @@ export function gapLine(error, allowed) {
 
 export function report(results) {
   const gaps = results.filter((line) => line.startsWith("GAP"));
+  const failures = results.filter((line) => line.startsWith("FAIL"));
+  const escape = (line) => line.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
   const known = gaps.length ? [`> **Known bug hit, not a pass:** [#13236](${GAP_ISSUE}). The engine dropped "${CONFIRM_TITLE}" while it was open.`, ""] : [];
   return {
     summary: ["### Linux reauth check (no polkit)", ...known, "```", ...results, "```", ""].join("\n"),
-    annotations: gaps.map((line) => `::warning title=Known bug #13236 in the Linux reauth check::${line}`),
-    json: { ok: !results.some((line) => line.startsWith("FAIL")), gaps: gaps.length, results },
+    annotations: [
+      ...gaps.map((line) => `::warning title=Known bug #13236 in the Linux reauth check::${escape(line)}`),
+      ...failures.map((line) => `::error title=Linux reauth check::${escape(line.replace(/^FAIL +/, ""))}`),
+    ],
+    json: { ok: failures.length === 0, gaps: gaps.length, results },
   };
 }
 
@@ -257,7 +263,7 @@ export async function runCheck(options, env = process.env) {
     const { summary, annotations, json } = report(results);
     writeFileSync(join(options.out, "reauth-check.md"), summary, "utf8");
     writeFileSync(join(options.out, "results.json"), JSON.stringify(json, null, 2) + "\n", "utf8");
-    for (const line of [...results, ...(process.env.GITHUB_ACTIONS ? annotations : [])]) console.log(line);
+    for (const line of [...results, ...(env.GITHUB_ACTIONS ? annotations : [])]) console.log(line);
   })());
   const terminated = (signal) => {
     results.push(`FAIL  stopped by ${signal}`);
@@ -300,6 +306,7 @@ export async function runCheck(options, env = process.env) {
         const marker = randomUUID();
         const plan = launchPlan({ launcher: layout.launcher, args, scratch: dir, dataDir, marker, base: env });
         for (const path of [plan.env.HOME, plan.env.XDG_RUNTIME_DIR]) mkdirSync(path, { mode: 0o700 });
+        const launchedAt = Date.now();
         const proc = spawn(plan.command, plan.args, { cwd: layout.runtime, env: plan.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
         family = watchProcessFamily(proc.pid, { marker });
         let exited = null;
@@ -351,6 +358,7 @@ export async function runCheck(options, env = process.env) {
           return codeDrawn(capture(label), origin);
         };
 
+        launchResults.push(...(await waitForFirstFrame({ request: call, launchedAt, alive })).lines);
         await call("open_url", { url: "ardia://settings/general" });
         if (!(await until(Date.now() + WAIT_MS, () => settingsOrigin(xwininfo(display, ["-root", "-tree"])), alive))) throw new Error("Settings didn't open");
         await sleep(1000);

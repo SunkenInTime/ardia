@@ -334,6 +334,10 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             pointer: pointer(event),
         },
         "reopen" => EngineEvent::DockReopen,
+        "openPrivateLink" => EngineEvent::PrivateLinkRequested {
+            profile: profile?,
+            url: optional_text(event, "url")?,
+        },
         "openWindow" => EngineEvent::WindowRequested {
             private: flag(event, "private"),
             urls: list(event, "urls")
@@ -699,6 +703,24 @@ mod tests {
                 title: "a.com/x".into()
             })
         );
+    }
+
+    #[test]
+    fn a_private_link_requires_a_known_source_profile_and_url() {
+        let event =
+            json!({"event": "openPrivateLink", "profile": 7, "url": "https://example.com/"});
+        assert_eq!(
+            decoded(event.clone()),
+            Some(EngineEvent::PrivateLinkRequested {
+                profile: EngineProfileId::from_raw(7).unwrap(),
+                url: "https://example.com/".into(),
+            })
+        );
+        for field in ["profile", "url"] {
+            let mut missing = event.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert_eq!(decoded(missing), None);
+        }
     }
 
     #[test]

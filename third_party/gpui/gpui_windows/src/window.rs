@@ -767,6 +767,10 @@ impl PlatformWindow for WindowsWindow {
         self.state.bounds()
     }
 
+    fn cross_window_bounds(&self) -> (Bounds<Pixels>, f32) {
+        (self.bounds(), self.scale_factor())
+    }
+
     fn is_maximized(&self) -> bool {
         self.state.is_maximized()
     }

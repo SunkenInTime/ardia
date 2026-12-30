@@ -23,6 +23,7 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "chrome/browser/ardia/ac_ipc_channel.h"  // nogncheck
@@ -42,11 +43,15 @@ constexpr char kV8HighPriorityFeatures[] =
     "V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,"
     "V8ConcurrentMaglevHighPriorityThreads,"
     "V8ConcurrentMarkingHighPriorityThreads";
-constexpr char kCanvasDeferredFlushFeature[] = "Canvas2dDeferredFlush";
+constexpr char kRenderingFeatures[] =
+    "Canvas2dDeferredFlush,VizBufferQueueDiscardOnVisibilityChange";
 constexpr char kRustParserFeatures[] =
     "UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust";
 constexpr char kProfileDiskCacheBytes[] = "536870912";
 constexpr size_t kVersionLimit = 64;
+constexpr char kRestartLaunchArgumentSwitch[] = "ardia-restart-launch-argument-";
+constexpr const char* kDroppedLaunchSwitches[] = {"app", "app-id", "guest",
+                                                 "incognito"};
 
 LinuxPackageInfo& PackageStorage() {
   static base::NoDestructor<LinuxPackageInfo> package;
@@ -81,6 +86,45 @@ std::vector<std::string>& OriginalLaunchArgs() {
 std::vector<std::string>& AppLaunchArgs() {
   static base::NoDestructor<std::vector<std::string>> args;
   return *args;
+}
+
+std::string RestartLaunchArgumentSwitch(size_t index) {
+  return kRestartLaunchArgumentSwitch + base::NumberToString(index);
+}
+
+void RestoreLaunchAfterRestart(base::CommandLine* command_line) {
+  if (!command_line->HasSwitch(kWaylandFellBackSwitch)) {
+    return;
+  }
+  std::vector<std::string> typed = {command_line->argv().front()};
+  for (std::string name = RestartLaunchArgumentSwitch(1);
+       command_line->HasSwitch(name);
+       name = RestartLaunchArgumentSwitch(typed.size())) {
+    typed.push_back(command_line->GetSwitchValueNative(name));
+    command_line->RemoveSwitch(name);
+  }
+  if (typed.size() == 1) {
+    return;
+  }
+  const base::CommandLine asked(typed);
+  for (const char* name : kDroppedLaunchSwitches) {
+    if (asked.HasSwitch(name)) {
+      command_line->AppendSwitchNative(name, asked.GetSwitchValueNative(name));
+    }
+  }
+  if (const auto arguments = asked.GetArgs(); !arguments.empty()) {
+    command_line->AppendArgNative("--");
+    for (const auto& argument : arguments) {
+      command_line->AppendArgNative(argument);
+    }
+  }
+  if (command_line->HasSwitch(switches::kUserDataDir) &&
+      !asked.HasSwitch(switches::kUserDataDir)) {
+    typed.insert(typed.begin() + 1,
+                 std::string("--") + switches::kUserDataDir + "=" +
+                     command_line->GetSwitchValueNative(switches::kUserDataDir));
+  }
+  AppLaunchArgs() = std::move(typed);
 }
 
 std::optional<std::string> NonEmptyVariable(base::Environment& environment, const std::string& name) {
@@ -307,6 +351,14 @@ void CaptureLinuxLaunchArgs() {
   }
 }
 
+void CarryLinuxLaunchAcrossRestart(base::CommandLine* command_line) {
+  const auto& args =
+      AppLaunchArgs().empty() ? OriginalLaunchArgs() : AppLaunchArgs();
+  for (size_t i = 1; i < args.size(); ++i) {
+    command_line->AppendSwitchNative(RestartLaunchArgumentSwitch(i), args[i]);
+  }
+}
+
 namespace {
 
 std::string_view TrimTrailingASCII(std::string_view entry) {
@@ -475,6 +527,10 @@ void InitializeLinuxLaunchConfig() {
   auto* command = base::CommandLine::ForCurrentProcess();
   AppLaunchArgs() =
       linux_app::LaunchArgsFromProgram(original_args, command->argv().front());
+  RestoreLaunchAfterRestart(command);
+  if (AppLaunchArgs().empty()) {
+    OriginalLaunchArgs() = command->argv();
+  }
   const std::vector<std::string> launch_argv =
       AppLaunchArgs().empty() ? command->argv() : AppLaunchArgs();
   const std::string cli_data_dir = linux_app::DataDirSwitchValue(
@@ -559,8 +615,7 @@ void InitializeLinuxLaunchConfig() {
   }
   MergeLinuxFeatures(command, kEnableFeaturesSwitch, kV8HighPriorityFeatures);
   MergeLinuxFeaturesUnlessListed(command, kEnableFeaturesSwitch,
-                                 kCanvasDeferredFlushFeature,
-                                 kDisableFeaturesSwitch);
+                                 kRenderingFeatures, kDisableFeaturesSwitch);
   MergeLinuxFeaturesUnlessListed(command, kEnableFeaturesSwitch,
                                  kRustParserFeatures, kDisableFeaturesSwitch);
   MergeLinuxFeatures(command, kDisableFeaturesSwitch, kApprovalDebuggingFeature);

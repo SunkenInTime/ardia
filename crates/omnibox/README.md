@@ -2,11 +2,15 @@
 
 Shared address bar logic for the desktop app and the phones: URL parsing and safety, search engines, bangs and suggestion ranking.
 
+## Suggestions
+
+- `count_words` counts repeats of the first 8 different words only and keeps later words one by one. That is on purpose: a page or command must match every word to score, so few still match after 8, and counting every word with a map made long texts without repeats 30% slower (#19341).
+
 ## Local read cache
 
 `local_store::LocalStore` keeps a profile's history and bookmarks (address, title, visit and typed counts, last visit, bookmark flag, favicon address) in `omnibox-cache.sqlite`, so suggestions can be answered before Chromium starts. It holds no page text. The phone apps don't use it: they already keep their history in `mobile-store`.
 
-The desktop app (`crates/app/src/omnibox_cache.rs`) keeps one in each regular profile's Chromium folder. At launch it hands the pages to `HistoryMap`, whose `suggested` answers the command bar from them until the engine's history has loaded. Only the command bar sees them: the History page, sync and plugins read what this launch has seen. Every later change of the history, deletes included, is copied back on a worker thread that the quit waits for. When Chromium deletes a time range or everything, it doesn't say which pages, so the file is emptied at once and holds only later visits until the next launch has loaded the engine's history. Bookmarks aren't sent, because the desktop already reads them from `bookmarks-cache.json` at launch, and typed counts are 0, because the engine's history answer has none.
+The desktop app (`crates/app/src/omnibox_cache.rs`) keeps one in each regular profile's Chromium folder. At launch it hands the pages to `HistoryMap`, whose `suggested` answers the command bar from them until the engine's history has loaded. Only the command bar sees them: the History page, sync and plugins read what this launch has seen. Every later change of the history, deletes included, is copied back on a worker thread that the quit waits for. When an extension clears Chromium history, the History page and command bar drop visits in the reported range, or all visits for a full wipe. The file is emptied at once and holds only later visits until the next launch has loaded the engine's history. Bookmarks aren't sent, because the desktop already reads them from `bookmarks-cache.json` at launch, and typed counts are 0, because the engine's history answer has none.
 
 - `query_instant` reads memory only and never waits for the disk. `open` and every write use the disk, so call them off the main thread.
 - The file is a copy that can always be rebuilt. One that is damaged, or that another version wrote, is deleted instead of set aside, so old history isn't left behind.

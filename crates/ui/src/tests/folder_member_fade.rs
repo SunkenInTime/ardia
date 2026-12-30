@@ -138,7 +138,7 @@ fn icon_opacity(browser: &Browser, cx: &mut TestAppContext, selector: String) ->
         .unwrap_or_else(|| panic!("{selector} is on screen"));
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let at = bounds.center().scale(scale);
         window

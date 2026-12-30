@@ -358,6 +358,7 @@ impl<S: PaneSpec> Pane<S> {
 
 impl<S: PaneSpec> Render for Pane<S> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         let pane = cx.entity_id();
         self.renders += 1;
         let stamp = self.renders;

@@ -80,8 +80,10 @@ mod paste_tests {
     use super::*;
 
     fn private_board(kind: &str, value: &str) -> *mut AnyObject {
+        let name = format!("dev.ardia.test.{}", uuid::Uuid::new_v4());
         unsafe {
-            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+            let board: *mut AnyObject =
+                msg_send![class!(NSPasteboard), pasteboardWithName: &*ns(&name)];
             let _: isize = msg_send![board, clearContents];
             let _: bool = msg_send![board, setString: &*ns(value), forType: &*ns(kind)];
             board

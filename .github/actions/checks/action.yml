@@ -133,7 +133,7 @@ runs:
         launch check-inputs-test python3 engine/windows/check_inputs_test.py
         launch api-v2-test python3 engine/windows/api_v2_test.py
         launch desktop-parity-test python3 engine/windows/desktop_parity_test.py
-        launch launch-memory-test bash -c 'cd engine/linux/tests && python3 -m unittest test_launch_switches'
+        launch shared-host-tests bash -c 'cd engine/linux/tests && python3 -m unittest test_launch_switches test_extension_tab_activation'
         launch prebuilt-test python3 engine/windows/prebuilt_test.py
         launch check-inputs python3 engine/windows/check_inputs.py
         launch series-win-test python3 engine/windows/series_win_test.py

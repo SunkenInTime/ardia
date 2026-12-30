@@ -14,6 +14,16 @@ use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
 type Seen = mpsc::Receiver<notify::Result<Event>>;
 
+impl FolderWatcher {
+    pub(crate) fn assert_watches_entries(&self, folder: &Path) {
+        let folder = fs::canonicalize(folder).unwrap();
+        let state = self.shared.state.lock();
+        let folders = state.watcher.as_ref().unwrap().port.folders.lock();
+        let root = folders.values().find(|watch| watch.at == folder).unwrap();
+        assert!(!root.recursive);
+    }
+}
+
 fn folders() -> (Folders, Seen) {
     let (tx, rx) = mpsc::channel();
     (Folders::new(tx, Config::default()).unwrap(), rx)

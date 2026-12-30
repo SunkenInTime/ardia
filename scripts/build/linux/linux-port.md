@@ -1324,7 +1324,8 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
     Later; a `signature`, `checksum`, `manifest` or `notNewer` result deletes the download, any other keeps it for
     another try, as the engine's rule does. Other version folders are pruned only once a newer download is in place, so a
     failed newer download leaves the ready one installable. Nothing installs on
-    quit: the password prompt needs the click.
+    quit: the password prompt needs the click. A clicked Update that fails with nothing downloaded keeps the button
+    and says why once, here and on Windows (#10342); a check Ardia ran by itself stays quiet.
   - **Package-manager installs.** A newer release lights the Update button; clicking it opens the alert with that
     install's steps and Later. Arch and Nix get View Update Instructions. Other packages get Open Release Page.
     - The [Nix flake](../../../nix/README.md#updates-and-checks) packages Stable by default and Nightly through

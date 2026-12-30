@@ -165,3 +165,62 @@ fn a_profile_switch_keeps_both_pages_section_generations(cx: &mut TestAppContext
         "the outgoing page keeps the sections it was drawn with"
     );
 }
+
+#[gpui::test]
+fn favicon_arrivals_rebuild_only_the_rows_still_showing_that_icon(cx: &mut TestAppContext) {
+    use crate::primitives::favicon::readers::{self, IconKey};
+    let _clock = super::support::SteppedClock::start();
+    let browser = Browser::open(cx);
+    let tabs = titled_tabs(&browser, cx, 40);
+    browser.settle_rows(cx);
+    let shown: Vec<_> = tabs
+        .iter()
+        .filter(|tab| {
+            browser
+                .bounds(cx, super::support::tab_row_selector(tab))
+                .is_some()
+        })
+        .collect();
+    assert!(shown.len() >= 10);
+    let tabs = [shown[2], shown[4]];
+    let icon = "https://icons.test/one.png";
+    let other = "https://icons.test/two.png";
+    let assign = |cx: &mut TestAppContext, i: usize, url: &str| {
+        browser.update_page(
+            cx,
+            tabs[i],
+            state::actions::PageUpdate {
+                favicon: Some(Some(url.into())),
+                ..Default::default()
+            },
+        );
+    };
+    assign(cx, 0, icon);
+    assign(cx, 1, icon);
+    browser.settle_rows(cx);
+    for tab in tabs {
+        super::support::tab_row(&browser, cx, tab);
+        assert_eq!(
+            browser
+                .state()
+                .tab(tab.as_str())
+                .unwrap()
+                .favicon
+                .as_deref(),
+            Some(icon)
+        );
+    }
+    let redraw = |cx: &mut TestAppContext, url: &'static str| {
+        let before = rows_built();
+        let key = IconKey::Remote(url.into());
+        cx.update(|cx| readers::notify(&[key.clone(), key], cx));
+        cx.run_until_parked();
+        rows_built() - before
+    };
+    assert_eq!(redraw(cx, other), 0);
+    assert_eq!(redraw(cx, icon), 2);
+    assign(cx, 1, other);
+    browser.settle_rows(cx);
+    assert_eq!(redraw(cx, icon), 1);
+    assert_eq!(redraw(cx, other), 1);
+}

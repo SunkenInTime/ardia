@@ -87,6 +87,36 @@ pub(super) fn little_ardia(
 }
 
 #[gpui::test]
+fn little_ardia_only_redraws_for_its_current_favicon(cx: &mut TestAppContext) {
+    use crate::primitives::favicon::readers::{self, IconKey};
+    use futures::{FutureExt as _, StreamExt as _};
+
+    let host = MockUiHost::fresh();
+    let (handle, tab) = little_ardia(cx, &host, false);
+    let view = handle.entity(cx).unwrap();
+    let mut previous = "https://news.example/unrelated.png";
+    for icon in [
+        "https://news.example/one.png",
+        "https://news.example/two.png",
+    ] {
+        host.dispatch(Action::UpdatePage {
+            tab: tab.clone(),
+            update: state::actions::PageUpdate {
+                favicon: Some(Some(icon.into())),
+                ..Default::default()
+            },
+        });
+        cx.run_until_parked();
+        let mut updates = cx.notifications(&view);
+        cx.update(|cx| readers::notify(&[IconKey::Remote(previous.into())], cx));
+        assert_eq!(updates.next().now_or_never(), None);
+        cx.update(|cx| readers::notify(&[IconKey::Remote(icon.into())], cx));
+        assert_eq!(updates.next().now_or_never(), Some(Some(())));
+        previous = icon;
+    }
+}
+
+#[gpui::test]
 fn escape_with_nothing_focused_counts_an_unfocused_close(cx: &mut TestAppContext) {
     let sharing = sharing_on("little-escape-unfocused");
     let host = MockUiHost::fresh();

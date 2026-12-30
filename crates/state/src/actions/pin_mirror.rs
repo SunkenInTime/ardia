@@ -314,12 +314,14 @@ pub(super) fn pinned_section(s: &BrowserState, w: &BrowserWindow, profile: &Prof
     with_splits(s, w, section_of(s, w, profile))
 }
 
-pub(super) fn sidebar_signature(
+pub(super) fn batch_signatures(
     s: &BrowserState,
     w: &BrowserWindow,
     profile: &ProfileId,
-) -> String {
-    signature(&sidebar(pinned_section(s, w, profile)))
+) -> (String, String) {
+    let section = pinned_section(s, w, profile);
+    let tiles = tiles_sig(&top_app_items(&section));
+    (signature(&sidebar(section)), tiles)
 }
 
 pub(crate) fn pin_home(tab: &Tab) -> &str {

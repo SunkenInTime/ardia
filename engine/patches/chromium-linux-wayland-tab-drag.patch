@@ -47,7 +47,10 @@
  #include "ui/ozone/platform/wayland/host/wayland_data_drag_controller.h"
  #include "ui/ozone/platform/wayland/host/wayland_data_offer.h"
  #include "ui/ozone/platform/wayland/host/wayland_data_source.h"
-@@ -23,6 +26,70 @@
+@@ -22,7 +25,73 @@
+ #include "ui/ozone/platform/wayland/host/wayland_exchange_data_provider.h"
++#include "ui/ozone/platform/wayland/host/wayland_pointer.h"
++#include "ui/ozone/platform/wayland/host/wayland_seat.h"
  #include "ui/ozone/platform/wayland/host/wayland_window.h"
  
  namespace ui {
@@ -118,7 +121,21 @@
  
  WaylandDataDevice::WaylandDataDevice(WaylandConnection* connection,
                                       wl_data_device* data_device)
-@@ -79,7 +146,7 @@
+@@ -48,7 +117,11 @@
+   CHECK(!drag_delegate_);
+   drag_delegate_ = delegate;
+
++  wl_surface* origin = origin_window.root_surface()->surface();
++  auto* pointer = connection()->seat() ? connection()->seat()->pointer() : nullptr;
++  if (pointer && pointer->RoutedPress(origin_window, serial)) {
++    origin = pointer->entered_surface();
++  }
+   wl_data_device_start_drag(data_device_.get(), data_source.data_source(),
+-                            origin_window.root_surface()->surface(),
+-                            icon_surface, serial);
++                            origin, icon_surface, serial);
+   drag_delegate_->DrawIcon();
+@@ -79,7 +152,7 @@
    // Starting wayland drag sessions require clients to provide a drag delegate.
    // The delegate is explicitly reset by the client when the wayland drag
    // session has ended.
@@ -127,7 +144,7 @@
  }
  
  // static
-@@ -100,6 +167,20 @@
+@@ -100,6 +173,20 @@
                                  wl_fixed_t y,
                                  wl_data_offer* offer) {
    auto* self = static_cast<WaylandDataDevice*>(data);
@@ -148,7 +165,7 @@
    WaylandWindow* window = wl::RootWindowFromWlSurface(surface);
  
    // During Chrome's tab dragging, when a browser window is quickly snapped in
-@@ -136,6 +217,10 @@
+@@ -136,6 +223,10 @@
                                   wl_fixed_t x,
                                   wl_fixed_t y) {
    auto* self = static_cast<WaylandDataDevice*>(data);
@@ -159,7 +176,7 @@
    if (self->drag_delegate_) {
      self->drag_delegate_->OnDragMotion(
          gfx::PointF(wl_fixed_to_double(x), wl_fixed_to_double(y)),
-@@ -147,6 +232,15 @@
+@@ -147,6 +238,15 @@
    // drop event doesn't have timestamp. Use EventTimeForNow().
    const auto timestamp = EventTimeForNow();
    auto* self = static_cast<WaylandDataDevice*>(data);
@@ -175,7 +192,7 @@
    if (self->drag_delegate_) {
      self->drag_delegate_->OnDragDrop(timestamp);
      self->connection()->Flush();
-@@ -157,6 +251,13 @@
+@@ -157,6 +257,13 @@
    // leave event doesn't have timestamp. Use EventTimeForNow().
    const auto timestamp = EventTimeForNow();
    auto* self = static_cast<WaylandDataDevice*>(data);
@@ -191,18 +208,19 @@
      self->connection()->Flush();
 --- a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -25,6 +25,10 @@
+@@ -25,7 +25,11 @@
  #include "ui/gfx/geometry/vector2d_conversions.h"
  #include "ui/gfx/geometry/vector2d_f.h"
  #include "ui/ozone/platform/wayland/host/wayland_connection.h"
 +#include "ui/ozone/platform/wayland/host/wayland_data_device.h"
 +#include "ui/ozone/platform/wayland/host/wayland_data_device_manager.h"
+ #include "ui/ozone/platform/wayland/host/wayland_frame_manager.h"
 +#include "ui/ozone/platform/wayland/host/wayland_pointer.h"
 +#include "ui/ozone/platform/wayland/host/wayland_seat.h"
  #include "ui/ozone/platform/wayland/host/wayland_surface.h"
  #include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
  #include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
-@@ -622,6 +626,29 @@
+@@ -628,6 +632,29 @@
        connection ? &WaylandHostedWindow::RunAfterAppDispatch : nullptr;
  }
  
@@ -234,37 +252,195 @@
      return nullptr;
 --- a/ui/ozone/platform/wayland/host/wayland_pointer.h
 +++ b/ui/ozone/platform/wayland/host/wayland_pointer.h
-@@ -48,6 +48,7 @@
+@@ -10,4 +10,7 @@
  
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/vector2d_f.h"
+ #include "ui/events/event_constants.h"
+ #include "ui/events/types/event_type.h"
+@@ -49,4 +52,6 @@
    uint32_t id() const { return obj_.id(); }
    wl_pointer* wl_object() const { return obj_.get(); }
 +  wl_surface* entered_surface() const { return entered_surface_; }
++  bool RoutedPress(const WaylandWindow& origin, uint32_t serial) const;
  
   private:
-   // wl_pointer_listener callbacks:
-@@ -103,6 +104,7 @@
+@@ -103,5 +108,14 @@
                                        uint32_t direction);
  
++  bool HasPressedButton() const;
++  void RefreshHostedPointer();
++
++  std::optional<uint32_t> press_serial_;
++  base::WeakPtr<WaylandWindow> entered_page_;
++  gfx::PointF entered_location_;
++  gfx::Vector2dF page_offset_;
++  base::WeakPtr<WaylandWindow> routed_page_;
    wl::Object<wl_pointer> obj_;
 +  raw_ptr<wl_surface> entered_surface_ = nullptr;
    const raw_ptr<WaylandConnection> connection_;
    const raw_ptr<Delegate> delegate_;
- 
 --- a/ui/ozone/platform/wayland/host/wayland_pointer.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_pointer.cc
-@@ -78,6 +78,7 @@
-   // enter event doesn't have timestamp. Use EventTimeForNow().
+@@ -20,7 +20,12 @@
+ #include "ui/ozone/platform/wayland/common/wayland_util.h"
+ #include "ui/ozone/platform/wayland/host/wayland_connection.h"
++#include "ui/ozone/platform/wayland/host/wayland_hosted_window.h"
+ #include "ui/ozone/platform/wayland/host/wayland_serial_tracker.h"
++#include "ui/ozone/platform/wayland/host/wayland_surface.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window.h"
+ #include "ui/ozone/platform/wayland/host/wayland_window_drag_controller.h"
++#include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
++
++uint64_t (*g_ardia_wayland_pointer_target)(uint64_t, float*, float*) = nullptr;
+
+ namespace ui {
+@@ -57,4 +62,75 @@
+ }
+
++bool WaylandPointer::HasPressedButton() const {
++  return delegate_->IsPointerButtonPressed(static_cast<EventFlags>(
++      EF_LEFT_MOUSE_BUTTON | EF_MIDDLE_MOUSE_BUTTON | EF_RIGHT_MOUSE_BUTTON |
++      EF_BACK_MOUSE_BUTTON | EF_FORWARD_MOUSE_BUTTON));
++}
++
++bool WaylandPointer::RoutedPress(const WaylandWindow& origin,
++                                 uint32_t serial) const {
++  return entered_page_ && entered_page_.get() != &origin &&
++         routed_page_.get() == &origin && press_serial_ == serial &&
++         HasPressedButton();
++}
++
++void WaylandPointer::RefreshHostedPointer() {
++  if (!entered_page_ || !g_ardia_wayland_pointer_target ||
++      connection_->IsDragInProgress() || HasPressedButton()) {
++    return;
++  }
++
++  auto* source = entered_page_->AsWaylandHostedWindow();
++  auto* manager = connection_->window_manager();
++  auto* current = manager->GetCurrentPointerFocusedWindow();
++  auto* focused = current ? current->AsWaylandHostedWindow() : nullptr;
++  if (!source->host_surface() || current != routed_page_.get() ||
++      (current &&
++       (!focused || focused->host_surface() != source->host_surface()))) {
++    return;
++  }
++  float x = entered_location_.x();
++  float y = entered_location_.y();
++  const uint64_t original = reinterpret_cast<uintptr_t>(entered_surface_.get());
++  const uint64_t hit = g_ardia_wayland_pointer_target(original, &x, &y);
++  WaylandWindow* target = hit == original ? source : nullptr;
++  if (hit && focused && focused->root_surface() &&
++      reinterpret_cast<uintptr_t>(focused->root_surface()->surface()) == hit) {
++    target = focused;
++  } else if (hit && !target) {
++    for (WaylandWindow* window : manager->GetAllWindows()) {
++      auto* page = window->AsWaylandHostedWindow();
++      if (page && page->host_surface() == source->host_surface() &&
++          page->root_surface() &&
++          reinterpret_cast<uintptr_t>(page->root_surface()->surface()) == hit) {
++        target = page;
++        break;
++      }
++    }
++  }
++
++  const gfx::PointF local(x, y);
++  const auto offset = local - entered_location_;
++  if (current == target) {
++    if (current && page_offset_ != offset) {
++      page_offset_ = offset;
++      delegate_->OnPointerMotionEvent(local, EventTimeForNow(),
++                                      wl::EventDispatchPolicy::kImmediate, true);
++    }
++    return;
++  }
++  page_offset_ = offset;
++  const auto now = EventTimeForNow();
++  routed_page_ = target ? target->AsWeakPtr() : base::WeakPtr<WaylandWindow>();
++  if (current) {
++    delegate_->OnPointerFocusChanged(nullptr, delegate_->GetPointerLocation(),
++                                     now, wl::EventDispatchPolicy::kImmediate);
++  }
++  if (routed_page_) {
++    delegate_->OnPointerFocusChanged(routed_page_.get(), local, now,
++                                     wl::EventDispatchPolicy::kImmediate);
++  }
++}
++
+ WaylandPointer::~WaylandPointer() {
+   // If a cursor already exists, we need to reset it first before
+@@ -79,4 +155,9 @@
    const auto timestamp = EventTimeForNow();
    auto* self = static_cast<WaylandPointer*>(data);
 +  self->entered_surface_ = surface;
- 
++  self->entered_page_.reset();
++  self->press_serial_.reset();
++  self->page_offset_ = {};
++  self->routed_page_.reset();
+
    self->connection_->serial_tracker().UpdateSerial(wl::SerialType::kMouseEnter,
-                                                    serial);
-@@ -102,6 +103,7 @@
-   // leave event doesn't have timestamp. Use EventTimeForNow().
+@@ -88,8 +169,12 @@
+     return;
+   }
+-  self->delegate_->OnPointerFocusChanged(
+-      window,
+-      gfx::PointF(static_cast<float>(wl_fixed_to_double(surface_x)),
+-                  static_cast<float>(wl_fixed_to_double(surface_y))),
+-      timestamp, GetEventDispatchPolicy());
++  if (window->AsWaylandHostedWindow() && window->root_surface() &&
++      window->root_surface()->surface() == surface) {
++    self->entered_page_ = window->AsWeakPtr();
++    self->routed_page_ = self->entered_page_;
++  }
++  self->entered_location_ =
++      gfx::PointF(wl_fixed_to_double(surface_x), wl_fixed_to_double(surface_y));
++  self->delegate_->OnPointerFocusChanged(window, self->entered_location_,
++                                         timestamp, GetEventDispatchPolicy());
+ }
+@@ -103,4 +188,9 @@
    const auto timestamp = EventTimeForNow();
    auto* self = static_cast<WaylandPointer*>(data);
 +  self->entered_surface_ = nullptr;
- 
++  self->entered_page_.reset();
++  self->press_serial_.reset();
++  self->page_offset_ = {};
++  self->routed_page_.reset();
+
    WaylandWindow* window = wl::RootWindowFromWlSurface(surface);
-   TRACE_EVENT_INSTANT("wayland.debug", "WaylandPointer::OnLeave", "window",
+@@ -124,6 +214,11 @@
+                       surface_x, "y", surface_y);
+
++  self->entered_location_ =
++      gfx::PointF(wl_fixed_to_double(surface_x), wl_fixed_to_double(surface_y));
++  if (self->routed_page_.get() != self->entered_page_.get()) {
++    self->RefreshHostedPointer();
++  }
+   self->delegate_->OnPointerMotionEvent(
+-      gfx::PointF(wl_fixed_to_double(surface_x), wl_fixed_to_double(surface_y)),
++      self->entered_location_ + self->page_offset_,
+       wl::EventMillisecondsToTimeTicks(time), GetEventDispatchPolicy(),
+       /*is_synthesized=*/false);
+@@ -167,4 +262,6 @@
+                        : EventType::kMouseReleased;
+   if (type == EventType::kMousePressed) {
++    self->RefreshHostedPointer();
++    self->press_serial_ = serial;
+     self->connection_->serial_tracker().UpdateSerial(
+         wl::SerialType::kMousePress, serial);
+@@ -214,4 +311,5 @@
+                                   uint32_t axis_source) {
+   auto* self = static_cast<WaylandPointer*>(data);
++  self->RefreshHostedPointer();
+   self->axis_source_received_ = true;
+   self->delegate_->OnPointerAxisSourceEvent(axis_source);
+@@ -262,3 +360,6 @@
+     return;
+   }
++  if (!axis_source_received_) {
++    RefreshHostedPointer();
++  }
+   delegate_->OnPointerAxisEvent(offset, timestamp, is_high_resolution);

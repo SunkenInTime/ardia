@@ -488,21 +488,13 @@ impl BrowserWindowView {
     }
 
     fn use_selection_for_find(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let read = self.host.selection_for_find(tab.clone());
-        cx.spawn_in(window, async move |view, cx| {
-            let Some(query) = read
-                .await
-                .ok()
-                .flatten()
-                .and_then(|text| crate::content::find_bar::selection_query(&text))
-            else {
-                return;
-            };
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.find_the_selection(tab, query, window, cx);
-            });
-        })
-        .detach();
+        self.find_memory.read_selection(
+            tab,
+            self.host.as_ref(),
+            window,
+            cx,
+            Self::find_the_selection,
+        );
     }
 
     pub(super) fn open_find_on(
@@ -515,6 +507,7 @@ impl BrowserWindowView {
         if self.find_target().is_some_and(|target| target.id == tab) {
             return self.find_in(tab, find, window, cx);
         }
+        self.find_memory.cancel_selection(&tab);
         let Some(state) = self.state.tab(tab.as_str()).map(|t| t.live.find.clone()) else {
             return;
         };
@@ -773,7 +766,16 @@ impl BrowserWindowView {
         {
             return;
         }
+        let dismissible_panel = self.panel.is_open() && !self.panel.is_hero();
+        if command == Command::CloseTab && arg.is_none() && dismissible_panel {
+            self.close_panel(window, cx);
+            return;
+        }
         let window_id = self.window_id.clone();
+        if command.finishes_tab_switch() {
+            self.host.finish_pin_switch(&window_id);
+            self.sync_store(window, cx);
+        }
         let active = self.command_page(command);
         let tab = active.as_ref().map(|t| t.id.clone());
         let send = |this: &mut Self, msg: Msg, window: &mut Window, cx: &mut Context<Self>| {
@@ -819,9 +821,6 @@ impl BrowserWindowView {
                 if let Some(target) = target {
                     open(self, target, window, cx);
                 }
-            }
-            Command::CloseTab if arg.is_none() && self.panel.is_open() && !self.panel.is_hero() => {
-                self.close_panel(window, cx)
             }
             Command::CloseTab
                 if arg.is_none() && self.state.shown_peek(window_id.as_str()).is_some() =>

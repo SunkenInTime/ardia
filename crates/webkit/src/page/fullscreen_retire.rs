@@ -135,27 +135,18 @@ impl FullscreenRetire {
         if !self.is_deferred() {
             return RetireAction::None;
         }
-        if !state.is_active() {
+        if !state.is_active() || matches!(self.stage, RetireStage::Exiting { retried: true }) {
             self.stage = RetireStage::TornDown;
             return RetireAction::TeardownNow;
         }
-        match self.stage {
-            RetireStage::WaitingForEnter => {
-                self.stage = RetireStage::Exiting { retried: true };
-                RetireAction::RequestExitAndHold
-            }
-            RetireStage::Exiting { retried: false } => {
-                self.stage = RetireStage::Exiting { retried: true };
-                if state == FullscreenState::InFullscreen {
-                    RetireAction::RequestExitAndHold
-                } else {
-                    RetireAction::Hold
-                }
-            }
-            _ => {
-                self.stage = RetireStage::TornDown;
-                RetireAction::TeardownNow
-            }
+        let exiting = matches!(self.stage, RetireStage::Exiting { .. });
+        self.stage = RetireStage::Exiting { retried: true };
+        if state == FullscreenState::InFullscreen
+            || (state == FullscreenState::Entering && !exiting)
+        {
+            RetireAction::RequestExitAndHold
+        } else {
+            RetireAction::Hold
         }
     }
 }

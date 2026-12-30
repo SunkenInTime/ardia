@@ -195,3 +195,110 @@ fn every_event_trace_drops_only_media_reports_from_before_a_discard() {
         assert_eq!(kept, expected, "{trace:?}");
     });
 }
+
+#[test]
+fn a_redirect_keeps_the_last_shown_title_in_every_delivery_order() {
+    use crate::counted::Counted;
+    use crate::tab_lifecycle::tests::World;
+    use EngineEvent::{
+        DocumentCommitted, FaviconChanged, LoadFailed, LoadingChanged, ShownTitleChanged,
+        UrlChanged, ZoomChanged,
+    };
+    use Step::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Step {
+        Redirect,
+        Finish,
+        Commit,
+        AbortSource,
+        Icon,
+        Zoom,
+    }
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = World::new(0);
+    let tab = world.engine_tab(&world.front);
+    let source = "https://front.example/";
+    let target = "https://destination.example/";
+    let icon = "data:image/png;base64,AA==";
+    let shown = |url: &str, title: &str| ShownTitleChanged {
+        tab,
+        url: url.into(),
+        title: title.into(),
+    };
+    let address = |url: &str| UrlChanged {
+        tab,
+        url: url.into(),
+    };
+    let send = |events: Vec<EngineEvent>| {
+        world
+            .app
+            .apply_counted_events(events.into_iter().map(Counted::new).collect());
+    };
+    world.engine.set_committed_page(tab, target).unwrap();
+    let mut cases = 0;
+    for order in permutations([Redirect, Finish, Commit, AbortSource, Icon, Zoom]) {
+        let at = |step| order.iter().position(|&s| s == step).unwrap();
+        if at(Redirect) > at(Finish) {
+            continue;
+        }
+        send(vec![
+            address(source),
+            shown(source, "Inbox"),
+            LoadingChanged { tab, loading: true },
+            ZoomChanged { tab, zoom: 1.0 },
+            FaviconChanged { tab, url: None },
+        ]);
+        let mut events = Vec::new();
+        for step in order {
+            match step {
+                Redirect => events.extend([address(target), shown(target, "")]),
+                Finish => events.extend([
+                    LoadingChanged {
+                        tab,
+                        loading: false,
+                    },
+                    shown(target, "Inbox"),
+                ]),
+                Commit => events.push(DocumentCommitted { tab }),
+                AbortSource => events.push(LoadFailed {
+                    tab,
+                    url: source.into(),
+                    code: -3,
+                    description: "ERR_ABORTED".into(),
+                }),
+                Icon => events.push(FaviconChanged {
+                    tab,
+                    url: Some(icon.into()),
+                }),
+                Zoom => events.push(ZoomChanged { tab, zoom: 1.5 }),
+            }
+        }
+        send(events);
+        let state = world.app.store().snapshot();
+        let page = &state.tabs[&world.front];
+        assert_eq!(page.url, target, "{order:?}");
+        assert_eq!(page.title, "Inbox", "{order:?}");
+        assert!(!page.live.loading, "{order:?}");
+        assert_eq!(page.zoom, 1.5, "{order:?}");
+        assert_eq!(
+            page.favicon.as_deref(),
+            (at(Icon) > at(Redirect)).then_some(icon),
+            "{order:?}"
+        );
+        cases += 1;
+    }
+    assert_eq!(cases, 360);
+}
+
+fn permutations<T: Copy, const N: usize>(steps: [T; N]) -> impl Iterator<Item = [T; N]> {
+    (0..(1..=N).product::<usize>()).map(move |mut index| {
+        let mut order = steps;
+        for i in 0..N {
+            order.swap(i, i + index % (N - i));
+            index /= N - i;
+        }
+        order
+    })
+}
