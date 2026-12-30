@@ -111,7 +111,7 @@ fn capture(browser: &Browser, cx: &mut TestAppContext, width: f32, start: Instan
             .background_executor()
             .now()
             .saturating_duration_since(start);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         Shot {
             at,

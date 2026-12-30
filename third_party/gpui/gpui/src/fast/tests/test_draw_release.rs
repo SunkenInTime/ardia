@@ -23,7 +23,7 @@ fn removing_the_focused_element_blurs_the_window_in_the_same_update(cx: &mut Tes
     let window = cx.add_window(|_, _| FocusedItem { shown: true });
     cx.update_window(window.into(), |_, window, cx| {
         window.focus_next(cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.focused(cx).is_some());
     })
     .unwrap();

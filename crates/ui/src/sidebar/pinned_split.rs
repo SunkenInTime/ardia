@@ -43,6 +43,69 @@ pub fn split_runs<T: PartialEq>(splits: &[Option<T>], columns: usize) -> Vec<Ran
     runs
 }
 
+pub fn split_partner(
+    state: &state::BrowserState,
+    active: Option<&state::TabId>,
+    tab: &state::TabId,
+) -> bool {
+    let Some(active) = active.filter(|active| *active != tab) else {
+        return false;
+    };
+    state.split_of(active.as_str()).is_some_and(|split| {
+        split.contains(tab.as_str()) && {
+            let row = state::tidy::split_row_panes_of(state, split);
+            let listed = row.iter().any(|pane| {
+                state
+                    .tab(pane.as_str())
+                    .is_some_and(|t| t.pin.is_some() || t.live_item.is_none())
+            });
+            !(listed && row.contains(active) && row.contains(tab))
+        }
+    })
+}
+
+pub fn partners_active(c: &crate::window::chrome::Chrome, tab: &state::TabId) -> bool {
+    split_partner(c.state, c.active.map(|active| &active.id), tab)
+}
+
+pub fn row_selected(c: &crate::window::chrome::Chrome, tab: &state::TabId, active: bool) -> bool {
+    !active && (c.is_selected(tab) || partners_active(c, tab))
+}
+
+pub fn marked_row_fill(
+    c: &crate::window::chrome::Chrome,
+    active: bool,
+    partner: bool,
+) -> crate::sidebar::row_look::RowFill {
+    let plain = crate::sidebar::row_look::row_fill(c, active, false);
+    crate::sidebar::row_look::RowFill {
+        hover: plain.hover,
+        ..crate::sidebar::row_look::row_fill(c, active, partner && !active)
+    }
+}
+
+pub fn row_fill(
+    c: &crate::window::chrome::Chrome,
+    tab: &state::TabId,
+    active: bool,
+) -> crate::sidebar::row_look::RowFill {
+    if !active && c.is_selected(tab) {
+        crate::sidebar::row_look::row_fill(c, active, true)
+    } else {
+        marked_row_fill(c, active, partners_active(c, tab))
+    }
+}
+
+pub fn tile_selected(
+    c: &crate::window::chrome::Chrome,
+    tab: &state::TabId,
+    active: bool,
+    joined: bool,
+) -> bool {
+    let partner = !joined && partners_active(c, tab);
+    draws_selected(c.is_selected(tab) || partner, active, joined)
+}
+
 pub fn draws_selected(in_selection: bool, active: bool, joined: bool) -> bool {
     in_selection && (joined || !active)
 }

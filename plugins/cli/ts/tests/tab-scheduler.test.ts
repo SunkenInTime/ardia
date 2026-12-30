@@ -11,22 +11,13 @@ import { Daemon } from "../src/browse/daemon/server.ts";
 import { closeFd } from "../src/browse/paths.ts";
 import { dumps } from "../src/json.ts";
 import { config, quietWatchdog, type Scratch, scratch } from "./m3/daemon-helpers.ts";
+import { expireAfter } from "./m3/rawpeer.ts";
 
 setDefaultTimeout(30_000);
 const made: Scratch[] = [];
 afterAll(() => {
   for (const found of made.splice(0)) found.done();
 });
-
-function gate(): { open: () => void; wait: Promise<void> } {
-  let open = () => {};
-  const wait = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return { open, wait };
-}
-
-const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe("the scheduler", () => {
   test("different tabs run together, the same tab queues", async () => {
@@ -35,16 +26,12 @@ describe("the scheduler", () => {
     const b = await lock.enter(() => ["t2"]);
     expect(a).not.toBeNull();
     expect(b?.parallel).toBe(true);
-    let sameRan = false;
-    const same = lock.enter(() => ["t1"]).then((grant) => {
-      sameRan = true;
-      return grant;
-    });
-    await tick();
-    expect(sameRan).toBe(false);
+    const same = lock.enter(() => ["t1"]);
+    expect(lock.queued).toBe(1);
     a?.release();
     const third = await same;
-    expect(sameRan).toBe(true);
+    expect(third?.parallel).toBe(true);
+    expect(lock.queued).toBe(0);
     b?.release();
     third?.release();
     expect(lock.locked).toBe(false);
@@ -59,11 +46,11 @@ describe("the scheduler", () => {
       order.push("t2");
       return grant;
     });
-    await tick();
-    expect(order).toEqual([]);
+    expect(lock.queued).toBe(2);
+    expect(lock.exclusive).toBe(false);
     a?.release();
     await wide;
-    await tick();
+    expect(lock.queued).toBe(1);
     expect(order).toEqual(["wide"]);
     lock.release();
     (await later)?.release();
@@ -73,8 +60,8 @@ describe("the scheduler", () => {
   test("waits time out and cancel cleanly without wedging the queue", async () => {
     const lock = new TabScheduler();
     await lock.acquire();
-    expect(await lock.enter(() => ["t1"], 0.05)).toBeNull();
-    expect(await lock.acquire(0.05)).toBe(false);
+    expect(await expireAfter(50, () => lock.enter(() => ["t1"], 0.05))).toBeNull();
+    expect(await expireAfter(50, () => lock.acquire(0.05))).toBe(false);
     const stop = new AbortController();
     const cancelled = lock.enter(() => ["t2"], null, stop.signal).catch((error: unknown) => error);
     stop.abort();
@@ -169,45 +156,53 @@ describe("the daemon runs other tabs beside the session's command", () => {
     state.tabIds.set("T2", "t2");
     state.targetInfos.set("T1", {});
     state.targetInfos.set("T2", {});
-    const snapshotGate = gate();
+    const snapshotGate = Promise.withResolvers<void>();
+    const snapshotStarted = Promise.withResolvers<void>();
     const events: string[] = [];
     const bound: (string | null)[] = [];
     const dispatched = spyOn(commandsIndex, "dispatch").mockImplementation(async (ctx: Ctx, name: string, argv: string[]) => {
       bound.push(ctx.boundTarget);
       events.push(`start ${name} ${argv.join(" ")}`.trim());
-      if (name === "snapshot") await snapshotGate.wait;
+      if (name === "snapshot") {
+        snapshotStarted.resolve();
+        await snapshotGate.promise;
+      }
       events.push(`end ${name}`);
       return new Result({}, `${name} done`);
     });
     try {
       const run = (argv: string[]) => withSignal(null, () => daemon.execute({ argv, options: {} }));
       const snapshot = run(["snapshot"]);
-      await tick();
+      await snapshotStarted.promise;
       const other = await Promise.race([run(["cdp", "Runtime.evaluate", "--target", "t2"]), new Promise((resolve) => setTimeout(() => resolve("stuck"), 3000))]);
       expect(other).not.toBe("stuck");
       expect((other as [number, string])[1]).toBe("cdp done\n");
       const switched = run(["tab", "t2"]);
-      await tick();
+      expect(daemon.lock.queued).toBe(1);
       expect(events).toEqual(["start snapshot", "start cdp Runtime.evaluate --target t2", "end cdp"]);
-      snapshotGate.open();
+      snapshotGate.resolve();
       await snapshot;
       await switched;
       expect(events.slice(3)).toEqual(["end snapshot", "start tab t2", "end tab"]);
       expect(bound).toEqual([null, "T2", null]);
-      const sameTab = gate();
+      const sameTab = Promise.withResolvers<void>();
+      const sameTabStarted = Promise.withResolvers<void>();
       dispatched.mockImplementation(async (_ctx: Ctx, name: string) => {
         events.push(`start ${name}`);
-        if (name === "snapshot") await sameTab.wait;
+        if (name === "snapshot") {
+          sameTabStarted.resolve();
+          await sameTab.promise;
+        }
         events.push(`end ${name}`);
         return new Result({}, "ok");
       });
       events.length = 0;
       const first = run(["snapshot"]);
-      await tick();
+      await sameTabStarted.promise;
       const queued = run(["cdp", "Runtime.evaluate", "--target", "t1"]);
-      await tick();
+      expect(daemon.lock.queued).toBe(1);
       expect(events).toEqual(["start snapshot"]);
-      sameTab.open();
+      sameTab.resolve();
       await first;
       await queued;
       expect(events).toEqual(["start snapshot", "end snapshot", "start cdp", "end cdp"]);

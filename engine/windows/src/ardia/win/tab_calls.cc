@@ -596,15 +596,6 @@ void SetFrozen(content::WebContents* contents,
   std::move(reply).Run(Ok());
 }
 
-void ResolveUnresponsive(content::WebContents* contents,
-                         const base::DictValue& args,
-                         Reply reply) {
-  if (TabEvents* events = TabEvents::FromWebContents(contents)) {
-    events->ResolveUnresponsive(args.FindBool("terminate").value_or(false));
-  }
-  std::move(reply).Run(Ok());
-}
-
 void ExternalAppAliveCall(content::WebContents* contents,
                           const base::DictValue& args,
                           Reply reply) {
@@ -770,7 +761,6 @@ constexpr NamedMethod kMethods[] = {
     {"mediaSessionActionForTest", &MediaSessionActionForTest},
     {"testClient", &TestClientForTest},
     {"discardEligibilityForTest", &DiscardEligibilityForTest},
-    {"resolveUnresponsive", &ResolveUnresponsive},
     {"externalAppAlive", &ExternalAppAliveCall},
     {"externalAppForget", &ExternalAppForgetCall},
 };

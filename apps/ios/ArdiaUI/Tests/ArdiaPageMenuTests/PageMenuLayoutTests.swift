@@ -34,14 +34,21 @@ import Testing
       $0.translateOffered = true
       $0.translateLanguage = "English"
     }
-    #expect(PageMenuLayout.groups(for: page) == [[.copyLinkAsMarkdown, .openInApp, .siteSettings]])
+    #expect(PageMenuLayout.groups(for: page) == [[.openInApp, .siteSettings]])
     #expect(PageMenuLayout.closesMenu(.translate))
     #expect(facts().translateAsks)
   }
 
+  @Test func onlyCopyLinkHasAHeldActionAndItKeepsTheMenuOpen() {
+    #expect(PageMenuTile.allCases.filter { $0.alternate != nil } == [.copyLink])
+    #expect(PageMenuTile.copyLink.alternate?.action == .copyLinkAsMarkdown)
+    #expect(PageMenuTile.copyLink.alternate?.title == "Copy Link as Markdown")
+    #expect(!PageMenuLayout.closesMenu(.copyLinkAsMarkdown))
+  }
+
   @Test func siteSettingsRequireAWebHost() {
-    #expect(PageMenuLayout.groups(for: facts()) == [[.copyLinkAsMarkdown, .openInApp, .siteSettings]])
-    #expect(PageMenuLayout.groups(for: facts { $0.site.host = "" }) == [[.copyLinkAsMarkdown, .openInApp]])
+    #expect(PageMenuLayout.groups(for: facts()) == [[.openInApp, .siteSettings]])
+    #expect(PageMenuLayout.groups(for: facts { $0.site.host = "" }) == [[.openInApp]])
   }
 
   @Test func siteSettingsStayWithTheOriginalTabHostAndPrivacyMode() throws {
@@ -159,7 +166,7 @@ import Testing
     #expect(rows(facts()).contains(.openInApp))
     #expect(rows(facts { $0.hasApp = false }).contains(.openInApp))
     let groups = PageMenuLayout.groups(for: facts { $0.hasApp = false; $0.offersDefaultBrowser = true })
-    #expect(groups == [[.copyLinkAsMarkdown, .openInApp, .openInDefaultBrowser, .siteSettings]])
+    #expect(groups == [[.openInApp, .openInDefaultBrowser, .siteSettings]])
     #expect(rows(facts { $0.hasApp = false; $0.isPrivate = true }).contains(.openInApp))
     #expect(!rows(facts { $0.hasApp = true; $0.isWebPage = false }).contains(.openInApp))
     #expect(!rows(facts { $0.hasApp = false; $0.isWebPage = false }).contains(.openInApp))
@@ -195,7 +202,7 @@ import Testing
   @Test func readingListRowFollowsWhetherThePageIsSaved() {
     #expect(!PageMenuLayout.groups(for: facts()).flatMap(\.self).contains(.readingList(isSaved: false)))
     let add = PageMenuLayout.groups(for: facts { $0.readingList = .offered(isSaved: false) }).flatMap(\.self)
-    #expect(add == [.copyLinkAsMarkdown, .openInApp, .readingList(isSaved: false), .siteSettings])
+    #expect(add == [.openInApp, .readingList(isSaved: false), .siteSettings])
     #expect(PageMenuRow.readingList(isSaved: false).title == "Add to Reading List")
     let remove = PageMenuLayout.groups(for: facts { $0.readingList = .offered(isSaved: true) }).flatMap(\.self)
     #expect(remove.contains(.readingList(isSaved: true)))
@@ -230,7 +237,6 @@ import Testing
       $0.hiddenItemCount = 1
     }
     #expect(PageMenuLayout.groups(for: page) == [[
-      .copyLinkAsMarkdown,
       .openInApp,
       .readingList(isSaved: false),
       .hideDistractingItems,

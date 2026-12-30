@@ -41,6 +41,25 @@ test("SQL, OTel, map helpers and template substitutions cannot silently read mis
   assert.equal(checkQuery(schema, "scripts/dev/symbols/job.mjs", read("scripts/dev/symbols/job.mjs")), 7);
 });
 
+test("identifier quotes and parentheses keep telemetry reads scoped to their event", () => {
+  for (const filter of [
+    "WHERE (Event = 'daily_active')",
+    `PREWHERE "Event" = 'daily_active'`,
+    "WHERE 1 AND e.`Event` IN ('daily_active')",
+    `WHERE (("e"."Event" == 'daily_active'))`,
+  ]) {
+    const query = `SELECT e.LogAttributes['$session_id'] FROM telemetry.otel_logs e ${filter}`;
+    assert.throws(() => checkQuery(schema, queries, query), /undeclared.*session_id/, filter);
+    assert.equal(checkQuery(schema, queries, query.replace("$session_id", "weekly")), 1);
+  }
+  const mixed = `SELECT properties['launch_ms'] WHERE (event = 'daily_active' OR "event" = 'perf_launch')`;
+  assert.equal(checkQuery(schema, queries, mixed), 1);
+  assert.throws(() => checkQuery(schema, queries, mixed.replace("launch_ms", "crash_thread")), /crash_thread/);
+  for (const filter of ["site OR (event = '$exception')", "(event = '$exception' OR site)"]) {
+    assert.equal(checkQuery(schema, queries, `SELECT properties['outcome'] WHERE ${filter}`), 1);
+  }
+});
+
 test("renaming a real emitter cannot leave a plausible but stale manifest", () => {
   for (const [path, key, next, expected] of [
     ["profile/src/names.rs", 'Frame => "frame"', 'Frame => "render"', "perf_gpui.frame_main_frame_p95_ms"],

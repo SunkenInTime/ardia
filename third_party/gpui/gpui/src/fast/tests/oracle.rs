@@ -928,7 +928,7 @@ fn draw(
             window.forget_retained_state();
         }
         window.reset_layout_stats();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         (
             window.describe_rendered_frame(),
             window.layout_stats().nodes_reused,

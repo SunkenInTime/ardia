@@ -64,6 +64,8 @@ const cargo = tool(bin, "fake-cargo", [
   '[ -z "$FAKE_TEST_OUTPUT" ] || cat "$FAKE_TEST_OUTPUT"',
   'exit "${FAKE_TEST_EXIT:-0}"',
 ].join("\n"));
+const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+tool(bin, "git", `unset SDKROOT DEVELOPER_DIR TOOLCHAINS\nexec ${JSON.stringify(realGit)} "$@"`);
 tool(bin, "uname", 'if [ "$1" = -s ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi');
 tool(bin, "xcrun", [
   'echo "xcrun $*" >> "$FAKE_LOG"',

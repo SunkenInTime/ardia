@@ -343,7 +343,7 @@ pub(crate) mod launch {
 
 pub(crate) const DESKTOP_OS: Option<::platform::OsKind> = Some(::platform::OsKind::Mac);
 
-pub(crate) fn observe_screen_lock(locked: impl Fn() + 'static) {
+pub(crate) fn observe_screen_lock(_: &gpui::App, locked: impl Fn() + 'static) {
     use crate::note_center::{Center, Queue, observe_forever};
     let block =
         block2::RcBlock::new(move |_: std::ptr::NonNull<objc2::runtime::AnyObject>| locked());

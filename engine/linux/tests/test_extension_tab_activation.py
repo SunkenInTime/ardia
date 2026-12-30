@@ -25,8 +25,28 @@ class ExtensionTabActivationTests(unittest.TestCase):
                 self.assertNotIn('g_ardia_show_tab_for_extension', host)
                 show = host[re.search(r'base::DictValue (?:Host::)?ShowTab\(', host).start():]
                 show = show[:re.search(r'base::DictValue (?:Host::)?CloseTab\(', show).start()]
-                self.assertLess(show.index('hosted.shown = key;'), show.index('extension_windows_.TabPlaced(key);'))
-                self.assertNotIn('Error', show[show.index('extension_windows_.TabPlaced(key);'):])
+                self.assert_placement(name, show)
+
+    def assert_placement(self, name, show):
+        placed = show.index('extension_windows_.TabPlaced(key);')
+        self.assertLess(show.index('hosted.shown = key;'), placed)
+        after = show[placed:]
+        if name == 'windows':
+            after = re.sub(r'''if \(!shaped\) \{\s*return Error\("the page window couldn't take its shape"\);\s*\}''',
+                           '', after, count=1)
+        self.assertNotIn('Error', after)
+
+    def test_no_other_error_can_follow_placement(self):
+        placed = 'hosted.shown = key;\nextension_windows_.TabPlaced(key);\n'
+        retry = '''if (!shaped) {
+    return Error("the page window couldn't take its shape");
+  }'''
+        for name, tail in (('linux', retry), ('windows', retry + retry),
+                           ('windows', retry.replace('!shaped', '!shown')),
+                           ('windows', retry.replace("couldn't take its shape", 'failed')),
+                           ('windows', retry + '\nreturn Error("unexpected");')):
+            with self.subTest(host=name, tail=tail), self.assertRaises(AssertionError):
+                self.assert_placement(name, placed + tail)
 
     def test_a_tab_off_screen_asks_the_app_and_waits_a_second_at_most(self):
         activate = body(self.shared, 'bool DesktopExtensionWindows::Activate(', 'void DesktopExtensionWindows::ExpireActivation(')

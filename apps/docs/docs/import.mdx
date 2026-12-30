@@ -1,6 +1,6 @@
 ---
 title: "Move from another browser"
-description: "Import tabs, spaces, bookmarks, passwords and logins from Arc, Dia, Chrome, Safari, Firefox and more."
+description: "Import tabs, spaces, bookmarks, passwords and logins from Chrome, Safari, Firefox and more."
 date: "2026-12-01"
 category: "Getting Started"
 categoryOrder: 0
@@ -13,7 +13,7 @@ Bring your tabs, bookmarks, history, passwords and logins into Ardia in one go. 
 
 ## Supported browsers
 
-Ardia imports from Arc, Dia, Google Chrome (and its Beta, Dev and Canary versions), Chromium, Safari, Firefox, Microsoft Edge, Brave, Opera, Opera GX, Vivaldi, Helium, Zen and Island.
+Supported browsers include Google Chrome (and its Beta, Dev and Canary versions), Chromium, Safari, Firefox, Microsoft Edge, Brave, Opera, Opera GX, Vivaldi, Helium, Zen and Island.
 
 The import window lists only the browsers it finds on your computer.
 
@@ -33,8 +33,8 @@ The import window lists only the browsers it finds on your computer.
     - **Passwords**
     - **Cookies (stay signed in)**, so you don't have to log in to every site again. Not from Chrome on Windows, which locks them to itself
     - **Addresses and cards**
-    - **Tabs** (or **Spaces and tabs** for Arc), plus **Pinned tabs** and **Favorites** where the browser has them
-    - **Air Traffic Control** and **Archived tabs** for Arc
+    - **Tabs** or **Spaces and tabs**, plus **Pinned tabs** and **Favorites** where the browser has them
+    - **Air Traffic Control** for link routing rules and **Archived tabs** where available
   </Step>
   <Step title="Pick the profiles or spaces">
     If the browser has several profiles or spaces, choose which ones to bring over. The first one you select goes into the Ardia profile picked under **Import into** (shown when you have more than one profile). From Zen, if you select the space without a container, that one goes there instead. The others become new Ardia profiles. If one of them has the same name as a profile you already have, Ardia asks whether to import it as a new profile or replace that one. Pick the right profile under **Import into** before you import.
@@ -54,16 +54,10 @@ If the other browser used a different search engine, Ardia offers to switch to i
 
 ## Browser-specific notes
 
-<Accordion title="Arc">
-  Each Arc space you pick becomes an Ardia profile, with its theme colours. Arc's Favorites become Top Apps tiles, and a space's pinned tabs become pinned tabs in the sidebar. Pinned folders, nested folders, custom tab names and split views come over too.
+<Accordion title="Spaces and sidebar tabs">
+  When available, imported spaces keep their colours, pinned tabs, folders and split views. Favorites become Top Apps tiles.
 
-  Choose **Air Traffic Control** to bring your link routing rules, and **Archived tabs** to bring Arc's archive.
-</Accordion>
-
-<Accordion title="Dia">
-  On macOS, Ardia reads Dia's sidebar from Dia's own files, without opening Dia: spaces, folders, groups, split views and renamed tabs come over as they are.
-
-  For a Dia profile last opened in an older version of Dia, Ardia asks Dia for its open and pinned tabs instead, opening it in the background if it isn't running. In that case, custom tab names, colours, spaces and folders stay in Dia.
+  On macOS, some older profiles require Ardia to open the source browser in the background to read open and pinned tabs. In that case, custom tab names, colours, spaces and folders stay in the source browser.
 </Accordion>
 
 <Accordion title="Safari">
@@ -83,5 +77,5 @@ If the other browser used a different search engine, Ardia offers to switch to i
 </Accordion>
 
 <Callout type="info">
-  On Linux and Windows, open the import window from **Settings › General › Import**. Dia's sidebar isn't imported there. Chrome on Windows locks passwords to itself, so export them from Chrome as a file and import that file in **Settings › Profiles › Saved passwords**. The browsers you can import from depend on what's installed.
+  On Linux and Windows, open the import window from **Settings › General › Import**. Chrome on Windows locks passwords to itself, so export them from Chrome as a file and import that file in **Settings › Profiles › Saved passwords**. The browsers you can import from depend on what's installed.
 </Callout>

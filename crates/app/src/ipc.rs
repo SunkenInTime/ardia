@@ -288,9 +288,10 @@ impl AppCoordinator {
                     ));
                 }
                 crate::control_methods::runnable_command(command)?;
-                let state = self.store().snapshot();
-                crate::control_tabs::shared_run_refusal(self, &state, command, None, None)?;
-                let private_in_front = focused_window(&state)
+                let state = self.shown_state();
+                let window = focused_window(&state);
+                let private_in_front = window
+                    .as_ref()
                     .and_then(|window| state.window(window.as_str()).map(|w| w.kind))
                     .is_some_and(|kind| kind == state::windows::WindowKind::Incognito);
                 if private_in_front && !COMMANDS_BESIDE_PRIVATE_WINDOWS.contains(&command) {
@@ -299,7 +300,8 @@ impl AppCoordinator {
                         "a private window is in front, and the control socket doesn't act on private windows",
                     ));
                 }
-                match self.run_command(command, text(params, "arg")) {
+                crate::control_tabs::shared_run_refusal(self, command, window.as_ref(), None)?;
+                match self.run_command_at(command, text(params, "arg"), window, None) {
                     Ok(CommandOutcome::Ran) => Ok(json!({ "ran": true, "by": "app" })),
                     Ok(CommandOutcome::ForUi) => Ok(json!({ "ran": true, "by": "ui" })),
                     Err(problem) => Err(ControlError::new("refused", problem)),

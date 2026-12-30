@@ -79,6 +79,7 @@ pub enum PhraseChange {
 pub enum RecoveryFeedback {
     CodeHidden,
     WordsHidden,
+    WordsNotCopied,
     Failed,
 }
 
@@ -358,6 +359,7 @@ fn show_menu(
     .detach();
 }
 
+mod copy_words;
 mod in_window_menus;
 mod menus;
 
@@ -638,7 +640,6 @@ pub fn run(
             }
         }
         "menu:kit" | "kit" => open(view, SyncSheet::recovery_kit(), window, cx),
-        "menu:copy" => ask(view, SyncAction::CopyRecoveryPhrase, cx, |_, _, _| {}),
         "menu:now" => ask(view, SyncAction::SyncNow, cx, |_, _, _| {}),
         "menu:reveal" => {
             if let Some(info) = info {
@@ -758,7 +759,7 @@ pub fn run(
                 request_recovery(view, SyncAction::RecoveryWords, cx);
             }
         }
-        "copyWords" => ask(view, SyncAction::CopyRecoveryPhrase, cx, |_, _, _| {}),
+        "copyWords" | "menu:copy" => copy_words::copy_words(view, command == "copyWords", cx),
         "stopConfirm" => open(
             view,
             SyncSheet::DeleteData {
@@ -1505,6 +1506,7 @@ fn connect_sheet(
                     "The words weren’t shown. Check that device authentication is available, then try Show Words again.",
                     &p,
                 ),
+                RecoveryFeedback::WordsNotCopied => copy_words::not_copied(&p),
                 RecoveryFeedback::Failed => Notice::new(
                     "sync-connect-failed",
                     NoticeTone::Error,
@@ -1582,9 +1584,7 @@ fn connect_sheet(
                         "sync-copy-words",
                         "Copy Words",
                         ButtonKind::Plain,
-                        !PlatformProfile::current()
-                            .capabilities
-                            .copies_recovery_words(),
+                        false,
                         cmd("copyWords"),
                     ))
                     .into_any_element(),
@@ -2333,7 +2333,7 @@ mod tests {
         );
         assert_eq!(
             adv_ids(Platform::Linux),
-            ["kit!", "-", "now", "reveal!", "-", "stop"]
+            ["kit!", "copy!", "-", "now", "reveal!", "-", "stop"]
         );
     }
 

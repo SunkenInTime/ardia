@@ -3,14 +3,18 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Com::{
+    CLSCTX_LOCAL_SERVER, CoCreateInstance, IDispatch, IServiceProvider,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::{
+    CSIDL_DESKTOP, IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows,
+    SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+};
+use windows_core::{BSTR, Interface};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::Trashed;
-
-fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
-    text.encode_wide().chain([0]).collect()
-}
 
 pub fn move_to_trash(path: &Path) -> Trashed {
     if !path.is_absolute() || std::fs::symlink_metadata(path).is_err() {
@@ -34,10 +38,17 @@ pub fn move_to_trash(path: &Path) -> Trashed {
 }
 
 pub fn open_file(path: &Path) -> super::Opening {
+    open_file_with(path, shell_open)
+}
+
+pub(super) fn open_file_with(
+    path: &Path,
+    dispatch: impl FnOnce(&BSTR) -> windows_core::Result<()> + Send + 'static,
+) -> super::Opening {
     let (answer, answered) = futures::channel::oneshot::channel();
     let owned = path.to_path_buf();
     let started = crate::counted::thread_under("open-file", crate::counted::token(), move || {
-        let _ = answer.send(shell_open(&owned));
+        let _ = answer.send(open_target(&owned, dispatch));
     });
     if started.is_err() {
         return Box::pin(std::future::ready(false));
@@ -48,28 +59,55 @@ pub fn open_file(path: &Path) -> super::Opening {
 pub(super) fn open(path: &Path) -> bool {
     let owned = path.to_path_buf();
     crate::counted::thread_under("open-link", crate::counted::token(), move || {
-        if !shell_open(&owned) {
+        if !open_target(&owned, shell_open) {
             log::info!("the desktop couldn't open an external link");
         }
     })
     .is_ok()
 }
 
-fn shell_open(path: &Path) -> bool {
-    let _apartment = super::recycle::Apartment::enter();
-    let verb = wide(std::ffi::OsStr::new("open"));
-    let file = wide(path.as_os_str());
-    let opened = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
+fn open_target(path: &Path, dispatch: impl FnOnce(&BSTR) -> windows_core::Result<()>) -> bool {
+    let wide: Vec<_> = path.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return false;
+    }
+    let Some(_apartment) = super::recycle::Apartment::enter() else {
+        return false;
     };
-    opened as isize > 32
+    dispatch(&BSTR::from_wide(&wide)).is_ok()
+}
+
+fn desktop_shell() -> windows_core::Result<IShellDispatch2> {
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let mut hwnd = 0;
+        let desktop = windows.FindWindowSW(
+            &VARIANT::from(CSIDL_DESKTOP as i32),
+            &VARIANT::default(),
+            SWC_DESKTOP,
+            &mut hwnd,
+            SWFO_NEEDDISPATCH,
+        )?;
+        let services: IServiceProvider = desktop.cast()?;
+        let browser: IShellBrowser = services.QueryService(&SID_STopLevelBrowser)?;
+        let view = browser.QueryActiveShellView()?;
+        let background: IDispatch = view.GetItemObject(SVGIO_BACKGROUND)?;
+        let folder: IShellFolderViewDual = background.cast()?;
+        folder.Application()?.cast()
+    }
+}
+
+fn shell_open(file: &BSTR) -> windows_core::Result<()> {
+    let shell = desktop_shell()?;
+    unsafe {
+        shell.ShellExecute(
+            file,
+            &VARIANT::default(),
+            &VARIANT::default(),
+            &VARIANT::from("open"),
+            &VARIANT::from(SW_SHOWNORMAL),
+        )
+    }
 }
 
 fn explorer() -> PathBuf {

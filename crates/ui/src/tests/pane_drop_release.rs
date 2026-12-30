@@ -289,7 +289,7 @@ fn framed_drop_on_occluding_overlay_does_not_split_the_page_underneath(cx: &mut 
             cx,
         );
         assert!(cx.has_active_drag());
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(cx.has_active_drag());
     })
     .unwrap();
@@ -404,7 +404,7 @@ fn an_unframed_drop_at_the_excluded_right_edge_does_not_split(cx: &mut TestAppCo
             cx,
         );
         assert!(cx.has_active_drag());
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window.dispatch_event(
             MouseUpEvent {
                 position: outside,
@@ -482,7 +482,7 @@ fn abandon_left_then_drop_right(
         window.dispatch_event(press(abandoned_row), cx);
         window.dispatch_event(drag(left), cx);
         assert_eq!(dragged(cx).as_ref(), Some(abandoned));
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window.dispatch_event(release(outside), cx);
         assert!(!cx.has_active_drag());
 
@@ -624,14 +624,14 @@ mod cached_hitbox_layer {
 
         cx.update_window(handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         assert!(poll(cx), "the freshly drawn layer accepts a clear point");
         let renders_before = renders.get();
 
         handle.update(cx, |_, _, cx| cx.notify()).unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx))
             .unwrap();
 
         assert_eq!(

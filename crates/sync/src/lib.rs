@@ -70,6 +70,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
+use state::store::now_ms;
 use state::sync::SyncDoc;
 use state::sync_api::{
     FolderInfo, FolderRecreateResult, PhraseProblem, SyncState, google_drive_account,
@@ -250,10 +251,6 @@ impl TurnOnError {
 }
 
 pub use state::platform_copy::{COMPUTER, COMPUTER_TITLE, OS_NAME, SECRET_STORE};
-
-fn now_ms() -> i64 {
-    state::store::now_ms()
-}
 
 pub fn folder_answer_with(
     chosen: Option<FolderInfo>,
@@ -2176,12 +2173,12 @@ impl SyncEngine {
         claimed: &mut Option<Claimed<'_>>,
     ) -> Result<(), String> {
         let _remote_edits = self.remote_edits.lock();
-        {
-            let mut schedule = self.schedule.lock();
-            schedule.forget_wakes();
-        }
-        let shown = self.inner.lock().doc.lock().folder.clone();
-        let drive_account = shown
+        let deletion = delete_data.then(|| self.prepare_delete()).transpose()?;
+        self.schedule.lock().forget_wakes();
+        let drive_account = self
+            .doc
+            .lock()
+            .folder
             .as_deref()
             .and_then(google_drive_account)
             .map(str::to_owned);
@@ -2223,7 +2220,9 @@ impl SyncEngine {
             writer.consent_from(consent.clone());
             let device = doc.lock().device_id.clone();
             writer.outside().using(None, None);
-            let target = delete_data.then(|| folder.clone().or(shown)).flatten();
+            let target = deletion
+                .as_ref()
+                .map(|request| (request.device.as_str(), request.folder.as_str()));
             let unmigrated = writer.deferred();
             let stalled = self
                 .store_in_use()
@@ -2236,7 +2235,19 @@ impl SyncEngine {
                     fresh.clone(),
                     target,
                 ),
-                _ => writer.with_store(|store, at| store.stop(at, fresh.clone(), target)),
+                _ => writer.with_store(|store, at| {
+                    let head = store.head();
+                    if target.is_some()
+                        && target != head.device.as_deref().zip(head.doc.folder.as_deref())
+                    {
+                        return Err(CommitError::WrongSetup);
+                    }
+                    store.stop(
+                        at,
+                        fresh.clone(),
+                        target.map(|(_, folder)| folder.to_owned()),
+                    )
+                }),
             };
             #[cfg(test)]
             let hook = self.hooks.lock().stop_saved.take();
@@ -2247,7 +2258,7 @@ impl SyncEngine {
                 *writer = Writer::new(Ok(handle), writer.outside().clone(), None);
                 writer.consent_from(consent);
             }
-            let made = writer.regenerated(made);
+            let made = writer.regenerated_with(made, deletion.as_ref());
             match &made {
                 Ok(_) | Err(CommitError::Unsynced(_)) => {
                     writer.migrated();

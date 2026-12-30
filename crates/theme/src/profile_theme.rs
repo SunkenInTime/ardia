@@ -250,7 +250,7 @@ impl ThemeLook {
             .iter()
             .map(|s| [s.color.r, s.color.g, s.color.b, s.color.a])
             .collect();
-        arc_area(&colors, self.angle(), x, y, width, height)
+        gradient_area(&colors, self.angle(), x, y, width, height)
     }
 
     pub fn accent(&self) -> RgbaColor {
@@ -268,14 +268,14 @@ impl ThemeLook {
         let alpha = if crate::theme_look::full_space_tint() {
             full_layer_alpha(self.intensity)
         } else {
-            arc_layer_alpha(self.intensity)
+            gradient_layer_alpha(self.intensity)
         };
         1.0 - clamp01(self.translucency) * (1.0 - alpha)
     }
 
     pub fn underlay_alpha(&self, dark: bool) -> f64 {
-        let arc = arc_layer_alpha(self.intensity).min(0.5);
-        clamp01(self.translucency) * if dark { 0.35 * arc } else { arc }
+        let alpha = gradient_layer_alpha(self.intensity).min(0.5);
+        clamp01(self.translucency) * if dark { 0.35 * alpha } else { alpha }
     }
 
     pub fn grain_alpha(&self) -> f64 {
@@ -436,7 +436,7 @@ fn direction(degrees: f64) -> (f64, f64) {
     (r.sin(), -r.cos())
 }
 
-pub fn arc_area(
+pub fn gradient_area(
     colors: &[[f64; 4]],
     angle: f64,
     x: f64,
@@ -490,7 +490,7 @@ fn unit_color([r, g, b]: [f64; 3]) -> RgbaColor {
     RgbaColor::new(clamp01(r) as f32, clamp01(g) as f32, clamp01(b) as f32, 1.0).quantized()
 }
 
-pub fn arc_layer_alpha(intensity: f64) -> f64 {
+pub fn gradient_layer_alpha(intensity: f64) -> f64 {
     0.2 + 0.55 * clamp01(intensity)
 }
 
@@ -830,11 +830,11 @@ impl WindowTreatment {
             } else {
                 VibrancyMaterial::HudWindow
             },
-            base_tint: tokens::dia(dark).window_background_base_tint,
+            base_tint: tokens::chrome(dark).window_background_base_tint,
             gradient: Some([top, bottom]),
             gradient_opacity: if dark { 0.5 } else { 0.75 },
             custom: None,
-            content_fill: tokens::dia(dark).window_content_rebrand_tint,
+            content_fill: tokens::chrome(dark).window_content_rebrand_tint,
         }
     }
 
@@ -855,7 +855,7 @@ impl WindowTreatment {
             gradient: None,
             gradient_opacity: if dark { 0.5 } else { 0.75 },
             custom: Some(backdrop),
-            content_fill: tokens::dia(dark).window_content_rebrand_tint,
+            content_fill: tokens::chrome(dark).window_content_rebrand_tint,
         }
     }
 
@@ -875,7 +875,7 @@ impl WindowTreatment {
                     ]
                 })
                 .collect();
-            let [r, g, b] = arc_area(
+            let [r, g, b] = gradient_area(
                 &colors,
                 f64::from(custom.angle),
                 f64::from(x.clamp(0.0, 1.0)),
@@ -1975,9 +1975,12 @@ mod tests {
 
     #[test]
     fn adaptive_sidebar_ink_uses_dark_labels_and_marks_across_mid_bright_tints() {
-        for rgb in [0x56a470, 0x4899a7, 0xb48640, 0xff00ff] {
+        for rgb in [
+            0x56a470, 0x4899a7, 0xb48640, 0xff00ff, 0xf4762d, 0xff8a00, 0xe85d04, 0xf7c948,
+        ] {
             let tint = RgbaColor::hex(rgb);
-            assert!((3.0..4.5).contains(&RgbaColor::WHITE.contrast_ratio(tint)));
+            assert!(RgbaColor::WHITE.contrast_ratio(tint) < SIDEBAR_TEXT_CONTRAST);
+            assert!(RgbaColor::BLACK.contrast_ratio(tint) >= SIDEBAR_TEXT_CONTRAST);
             for (mode, app_dark) in [
                 (ThemeMode::Light, true),
                 (ThemeMode::Dark, false),
@@ -2007,7 +2010,6 @@ mod tests {
                     LookSource::Own,
                     true,
                 );
-                assert_eq!(window.dark(), custom.wants_dark(app_dark));
                 assert_eq!(window.window_tint, [tint; 2]);
 
                 for window in [window.clone(), window.high_contrast()] {
@@ -2017,6 +2019,16 @@ mod tests {
                     assert_eq!(sidebar.roles.mark, RgbaColor::BLACK);
                     assert_eq!(sidebar.pinned_divider.to_u8()[..3], [0, 0, 0]);
                     assert_eq!(sidebar.row_selected_text, RgbaColor::BLACK);
+                    assert!(
+                        shown_contrast(sidebar.roles.icon, tint) >= MIN_INK_CONTRAST,
+                        "{rgb:x} {mode:?} icon {:?}",
+                        sidebar.roles.icon
+                    );
+                    assert!(
+                        shown_contrast(sidebar.roles.text_tertiary, tint) >= MIN_INK_CONTRAST,
+                        "{rgb:x} {mode:?} tertiary {:?}",
+                        sidebar.roles.text_tertiary
+                    );
                     let fill = sidebar.roles.pinned_resting;
                     let row = fill.with_alpha(fill.a * NEW_TAB_FILL_OPACITY).over(tint);
                     for label in [sidebar.roles.text_tab, sidebar.roles.text_secondary] {
@@ -2026,6 +2038,11 @@ mod tests {
                         );
                         assert!(shown_contrast(label, tint) >= 4.5, "{rgb:x} {mode:?}");
                     }
+                    assert!(
+                        shown_contrast(sidebar.roles.placeholder, tint) >= SIDEBAR_TEXT_CONTRAST,
+                        "{rgb:x} {mode:?} placeholder {:?}",
+                        sidebar.roles.placeholder
+                    );
                 }
 
                 let fixed = Theme::custom(

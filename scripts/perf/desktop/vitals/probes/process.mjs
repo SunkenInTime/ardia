@@ -153,6 +153,7 @@ export function usageDelta(a, b) {
     return { total: { cpu: null, wakeups: null }, kinds, processes: b.length, matched };
   }
   if (!matched) throw new Error("no matching process samples");
-  if (Number.isFinite(power)) total.milliwatts = power;
+  const countsEnergy = b.some((u) => u.energyNj > 0);
+  if (countsEnergy && Number.isFinite(power)) total.milliwatts = power;
   return { total, kinds, processes: b.length, matched };
 }

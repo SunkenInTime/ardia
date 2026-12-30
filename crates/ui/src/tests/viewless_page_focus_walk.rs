@@ -1,7 +1,8 @@
-use gpui::{TestAppContext, point, px};
+use gpui::{MouseButton, TestAppContext, point, px};
 use state::TabId;
 use state::windows::Popover;
 
+use super::bookmarks_menu_page_focus::{BOOKMARK, MENU, press, viewless_page_under_a_bar};
 use super::support::{Browser, activate, advance_frames as frames, send_and_park as send};
 use crate::msg::{MenuTarget, Msg};
 
@@ -43,6 +44,15 @@ fn codes_in(part: usize) -> Vec<usize> {
         .collect()
 }
 
+fn open_tab_menu(browser: &Browser, cx: &mut TestAppContext) {
+    let target = MenuTarget::Tab(browser.active());
+    send(
+        browser,
+        cx,
+        Msg::Menu(Some((target, point(px(60.), px(80.))))),
+    );
+}
+
 fn take(browser: &Browser, cx: &mut TestAppContext, tabs: &[TabId; 2], step: Step) {
     match step {
         Step::First => browser.activate_tab(cx, &tabs[0]),
@@ -54,14 +64,7 @@ fn take(browser: &Browser, cx: &mut TestAppContext, tabs: &[TabId; 2], step: Ste
         }
         Step::Popover => browser.set_popover(cx, Some(Popover::Downloads)),
         Step::ClosePopover => browser.set_popover(cx, None),
-        Step::Menu => {
-            let target = MenuTarget::Tab(browser.active());
-            send(
-                browser,
-                cx,
-                Msg::Menu(Some((target, point(px(60.), px(80.))))),
-            );
-        }
+        Step::Menu => open_tab_menu(browser, cx),
         Step::CloseMenu => send(browser, cx, Msg::Menu(None)),
         Step::LeaveWindow => browser.visual(cx).deactivate_window(),
         Step::Frame => frames(browser, cx, 1),
@@ -215,4 +218,115 @@ fn a_popover_opened_again_right_away_still_owes_the_page_the_keyboard(cx: &mut T
             "{between} frames in between"
         );
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum OpenMenu {
+    Tab,
+    BookmarksBar,
+}
+
+const MENUS: [OpenMenu; 2] = [OpenMenu::Tab, OpenMenu::BookmarksBar];
+
+impl OpenMenu {
+    fn open(self, browser: &Browser, cx: &mut TestAppContext) {
+        match self {
+            OpenMenu::Tab => open_tab_menu(browser, cx),
+            OpenMenu::BookmarksBar => press(browser, cx, BOOKMARK, MouseButton::Right),
+        }
+        browser.redraw(cx);
+        assert!(self.is_open(browser, cx), "{self:?} is open");
+    }
+
+    fn is_open(self, browser: &Browser, cx: &mut TestAppContext) -> bool {
+        match self {
+            OpenMenu::Tab => browser.view(cx, |view| view.ui().menu.is_some()),
+            OpenMenu::BookmarksBar => browser.bounds(cx, MENU).is_some(),
+        }
+    }
+
+    fn close(self, browser: &Browser, cx: &mut TestAppContext) {
+        send(browser, cx, Msg::CloseOverlays);
+        assert!(!self.is_open(browser, cx), "{self:?} is closed");
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Closing {
+    MenuFirst,
+    PopoverFirst,
+    MenuBeforeThePopoverOpens,
+}
+
+const CLOSINGS: [Closing; 3] = [
+    Closing::MenuFirst,
+    Closing::PopoverFirst,
+    Closing::MenuBeforeThePopoverOpens,
+];
+
+#[gpui::test]
+fn a_request_a_menu_held_back_outlives_the_downloads_panel(cx: &mut TestAppContext) {
+    for menu in MENUS {
+        for closing in CLOSINGS {
+            let (browser, background, shown) = viewless_page_under_a_bar(cx);
+            let before = browser.host.page_focus_asks().len();
+            let asks = || browser.host.page_focus_asks().split_off(before);
+            browser.activate_tab(cx, &shown);
+            browser.redraw(cx);
+            menu.open(&browser, cx);
+            frames(&browser, cx, 4);
+            browser
+                .host
+                .commit_document(browser.window.clone(), background);
+            cx.run_until_parked();
+            match closing {
+                Closing::MenuFirst => {
+                    browser.set_popover(cx, Some(Popover::Downloads));
+                    frames(&browser, cx, 4);
+                    menu.close(&browser, cx);
+                }
+                Closing::PopoverFirst => {
+                    browser.set_popover(cx, Some(Popover::Downloads));
+                    frames(&browser, cx, 4);
+                    browser.set_popover(cx, None);
+                }
+                Closing::MenuBeforeThePopoverOpens => {
+                    menu.close(&browser, cx);
+                    browser.set_popover(cx, Some(Popover::Downloads));
+                }
+            }
+            frames(&browser, cx, 6);
+            assert!(
+                asks().is_empty(),
+                "{menu:?}, {closing:?}: whatever is still open keeps the keyboard: {:?}",
+                asks()
+            );
+            match closing {
+                Closing::PopoverFirst => menu.close(&browser, cx),
+                _ => browser.set_popover(cx, None),
+            }
+            frames(&browser, cx, 8);
+            assert_eq!(asks(), vec![shown], "{menu:?}, {closing:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_page_switched_to_and_committed_under_a_menu_is_asked_once(cx: &mut TestAppContext) {
+    let (browser, _, shown) = viewless_page_under_a_bar(cx);
+    OpenMenu::Tab.open(&browser, cx);
+    let before = browser.host.page_focus_asks().len();
+    browser.activate_tab(cx, &shown);
+    browser
+        .host
+        .commit_document(browser.window.clone(), shown.clone());
+    cx.run_until_parked();
+    browser.set_popover(cx, Some(Popover::Downloads));
+    OpenMenu::Tab.close(&browser, cx);
+    browser.set_popover(cx, None);
+    frames(&browser, cx, 8);
+    assert_eq!(
+        browser.host.page_focus_asks().split_off(before),
+        vec![shown]
+    );
 }

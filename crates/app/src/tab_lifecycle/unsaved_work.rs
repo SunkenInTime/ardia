@@ -3,7 +3,6 @@ use state::TabId;
 use state::pin_share::live_page_of;
 
 use super::engine_codes::{may_hold_unsaved_work, page_went_unchecked};
-use super::is_awake_engine_tab;
 use crate::coordinator::AppCoordinator;
 
 const LONGER_THAN_ANY_TAB_IS_HIDDEN_SECONDS: f64 = 10.0 * 365.0 * 24.0 * 60.0 * 60.0;
@@ -17,15 +16,8 @@ impl AppCoordinator {
         };
         tabs.retain(|tab| {
             let page = live_page_of(&state, tab);
-            let engine_tab = {
-                let bridge = self.bridge.lock();
-                let Some(id) = bridge.tabs.by_left(&page) else {
-                    return true;
-                };
-                if !is_awake_engine_tab(&bridge, &state, &page) {
-                    return true;
-                }
-                *id
+            let Some(engine_tab) = self.engine_tab(&page) else {
+                return true;
             };
             let answer = engine.sleep_if_hidden(engine_tab, LONGER_THAN_ANY_TAB_IS_HIDDEN_SECONDS);
             let safe = match answer {

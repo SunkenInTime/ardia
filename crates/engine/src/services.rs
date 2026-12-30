@@ -7,7 +7,7 @@ use crate::BrowserEngine;
 use crate::commands::GlobalCommand;
 use crate::error::{EngineError, EngineResult};
 use crate::reply::Reply;
-use crate::types::{DevicePickerAction, EngineTabId};
+use crate::types::DevicePickerAction;
 
 mod history;
 
@@ -595,44 +595,6 @@ impl<E: BrowserEngine + ?Sized> Media<'_, E> {
         self.0
             .engine
             .global(GlobalCommand::DeviceChooserAction { chooser_id, action })
-    }
-
-    pub fn start_casting(&self, dialog_id: i32, sink_id: &str, mode: i32) -> EngineResult<()> {
-        self.0.engine.global(GlobalCommand::StartCasting {
-            dialog_id,
-            sink_id: sink_id.to_owned(),
-            mode,
-        })
-    }
-
-    pub fn stop_casting(&self, dialog_id: i32, route_id: &str) -> EngineResult<()> {
-        self.0.engine.global(GlobalCommand::StopCasting {
-            dialog_id,
-            route_id: route_id.to_owned(),
-        })
-    }
-
-    pub fn close_cast_dialog(&self, dialog_id: i32) -> EngineResult<()> {
-        self.0
-            .engine
-            .global(GlobalCommand::CloseCastDialog { dialog_id })
-    }
-
-    pub fn allow_desktop_capture(
-        &self,
-        source_id: &str,
-        tab: EngineTabId,
-        frame: Option<&str>,
-        origin: Option<&str>,
-        audio: Option<&str>,
-    ) -> EngineResult<()> {
-        self.0.engine.global(GlobalCommand::AllowDesktopCapture {
-            source_id: source_id.to_owned(),
-            tab,
-            frame: frame.map(str::to_owned),
-            origin: origin.map(str::to_owned),
-            audio: audio.map(str::to_owned),
-        })
     }
 }
 

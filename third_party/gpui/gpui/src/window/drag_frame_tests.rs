@@ -59,7 +59,7 @@ fn drag_move(position: Point<Pixels>) -> PlatformInput {
 }
 
 fn lift(window: &mut Window, cx: &mut crate::App) {
-    window.draw(cx).clear(cx);
+    window.draw(cx);
     window.dispatch_event(
         MouseDownEvent {
             position: PRESS,
@@ -134,7 +134,7 @@ fn a_drop_that_finds_a_frame_owed_wakes_the_frame_source_again(cx: &mut TestAppC
     let frames = cx.test_window(window);
     cx.update_window(window, |_, window, cx| {
         lift(window, cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window.dispatch_event(drag_move(OVER_TARGET), cx);
         let owed = frames.frame_wake_count();
         release(window, cx, OVER_TARGET);
@@ -217,7 +217,7 @@ fn walk(cx: &mut TestAppContext, schedule: &[Step]) {
                 }
                 Step::Refresh => window.refresh(),
                 Step::Draw => {
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     assert_eq!(
                         painted_ghost(window),
                         Some(pointer - grab),
@@ -233,7 +233,7 @@ fn walk(cx: &mut TestAppContext, schedule: &[Step]) {
             frames.frame_wake_count() > before,
             "{schedule:?}: the release left the landing frame unrequested"
         );
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(
             painted_ghost(window),
             None,

@@ -29,44 +29,49 @@ impl Tx<'_> {
         let current = target.active_tab_ids.get(&tab.profile_id).cloned();
         let index = self.insertion_index(&target, &tab, false);
         self.move_tab(id, window, index)?;
-        self.join_current_group(id, current.as_ref());
-        if let Some(current) = current.filter(|_| self.s.group_of(id.as_str()).is_some())
-            && let Some(mut placed) = self.s.windows.get(window).map(|w| (**w).clone())
-        {
-            placed.tab_ids.retain(|t| t != id);
-            let at = self.after_panes(&placed, &current);
-            placed.tab_ids.insert(at, id.clone());
-            if let Some(w) = self.window_mut(window) {
-                w.tab_ids = placed.tab_ids;
-            }
+        if self.join_current_group(id, current.as_ref()) {
             self.reorder_window(window);
         }
         Ok(())
     }
 
-    pub(super) fn join_current_group(&mut self, id: &TabId, current: Option<&TabId>) {
-        let Some(tab) = self.s.tabs.get(id).filter(|t| t.pin.is_none()) else {
-            return;
+    pub(super) fn join_current_group(&mut self, id: &TabId, current: Option<&TabId>) -> bool {
+        let (Some(tab), Some(current)) = (self.s.tabs.get(id), current) else {
+            return false;
         };
-        let position = crate::strip_mode::new_tab_position_in(self.s, tab.window_id.as_str());
-        if position != NewTabPosition::NextToCurrent {
-            return;
+        if tab.pin.is_some()
+            || crate::strip_mode::new_tab_position_in(self.s, tab.window_id.as_str())
+                != NewTabPosition::NextToCurrent
+        {
+            return false;
         }
-        let group = current
-            .filter(|current| !self.s.in_pinned_container(current.as_str()))
-            .and_then(|current| self.s.group_of(current.as_str()))
+        let Some(group) = self
+            .s
+            .group_of(current.as_str())
             .filter(|g| g.window_id == tab.window_id && g.profile_id == tab.profile_id)
-            .map(|g| g.id.clone());
-        if let Some(group) = group {
-            let window = tab.window_id.clone();
-            self.join_group(&group, id);
-            if let Some(w) = self.window_mut_as(&window, Topics::CHROME) {
-                w.chrome.folder_opening = Some(FolderOpening {
-                    tab: id.clone(),
-                    folder: group,
-                    moved: false,
-                });
+        else {
+            return false;
+        };
+        let window = tab.window_id.clone();
+        let blank = tab.url.is_empty();
+        let opening = FolderOpening {
+            folder: group.id.clone(),
+            pinned: group.pinned,
+            moved: false,
+        };
+        self.join_group(&opening.folder, id);
+        let at = self.after_panes_in_section(&self.s.windows[&window], current);
+        if let Some(w) = self.window_mut_as(&window, Topics::WINDOWS | Topics::CHROME) {
+            if let Some(from) = w.tab_ids.iter().position(|t| t == id)
+                && from != at
+            {
+                w.tab_ids.remove(from);
+                w.tab_ids.insert(at - usize::from(from < at), id.clone());
+            }
+            if blank {
+                w.chrome.folder_openings.insert(id.clone(), opening);
             }
         }
+        true
     }
 }

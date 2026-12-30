@@ -244,6 +244,24 @@ impl AppCoordinator {
         .map_err(|e| e.to_string())
     }
 
+    pub(crate) fn finish_switch_before_command(&self, window: &WindowId, command: &str) {
+        let Some(command) = Command::from_key(command).filter(|cmd| cmd.finishes_tab_switch())
+        else {
+            return;
+        };
+        if command == Command::CloseTab
+            && self
+                .store()
+                .snapshot()
+                .windows
+                .get(window)
+                .is_some_and(|w| w.chrome.command_bar.open)
+        {
+            return;
+        }
+        self.finish_pin_switch(window);
+    }
+
     pub(crate) fn for_ui(
         &self,
         window: Option<WindowId>,
@@ -251,6 +269,7 @@ impl AppCoordinator {
         arg: Option<&str>,
     ) -> Result<CommandOutcome, String> {
         let window = window.ok_or("there's no window to show it in")?;
+        self.finish_switch_before_command(&window, command);
         let name = match arg {
             Some(arg) => format!("command:{command}:{arg}"),
             None => format!("command:{command}"),
