@@ -447,7 +447,11 @@ pub fn hosted_coordinator(
     );
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
     telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
-    coordinator.take_launch(&config.switches, config.open_urls.clone());
+    coordinator.take_launch_from(
+        &config.switches,
+        config.open_urls.clone(),
+        config.opened_by.clone(),
+    );
     let plugins =
         crate::plugins::v3::Launch::preload(&coordinator, &config.data_dir, config.scratch);
     let once_owned: Owned = {
@@ -560,8 +564,7 @@ fn run_standalone(
         let coordinator = coordinator.clone();
         app.on_open_urls(move |urls| {
             crate::link_activation::link_arrived(&urls);
-            crate::link_sources::remember(&urls, &crate::link_sources::current_sender());
-            coordinator.queue_urls(urls)
+            coordinator.queue_urls_from(urls, crate::link_sources::current_sender())
         });
     }
     let shell_coordinator = coordinator.clone();
@@ -747,6 +750,7 @@ mod launch_session_counts {
                 tab_freezing: true,
             },
             remote_debugging_port: None,
+            opened_by: None,
             open_urls: Vec::new(),
             switches: Vec::new(),
             framework: None,

@@ -1343,7 +1343,7 @@ impl AppCoordinator {
                 mut activation,
                 pointer,
             } => {
-                crate::link_sources::remember_sender(&urls, sender);
+                let source = crate::link_sources::from_sender(sender);
                 let len = urls.len();
                 let id = self.new_link_batch();
                 let front_incognito = crate::links::front_incognito(&self.store.snapshot());
@@ -1353,6 +1353,7 @@ impl AppCoordinator {
                         crate::links::Batch { index, len, id },
                         crate::links::LinkArrival {
                             front_incognito: front_incognito.clone(),
+                            source: source.clone(),
                             activation: activation.take_for_link(),
                             pointer,
                         },

@@ -443,6 +443,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn take_launch(&self, switches: &[String], urls: Vec<String>) {
+        self.take_launch_from(switches, urls, None);
+    }
+
+    pub(crate) fn take_launch_from(
+        &self,
+        switches: &[String],
+        urls: Vec<String>,
+        sender: Option<engine::UrlSender>,
+    ) {
         match launch_window_switch(switches) {
             Some(LaunchWindow::Private) => {
                 self.after_first_windows(move |app| {
@@ -454,7 +463,7 @@ impl AppCoordinator {
                     app.open_switch_window(false, urls, &[SWITCH_WINDOWS_OPENED])
                 });
             }
-            _ => self.queue_urls(urls),
+            _ => self.queue_urls_from(urls, crate::link_sources::from_sender(sender)),
         }
     }
 
@@ -625,6 +634,42 @@ pub(crate) mod tests {
         SettingsPatch::new()
             .set("openLinksInLittleArdia", false)
             .set("appLinksFirst", true)
+    }
+
+    #[test]
+    fn launch_sender_stays_with_its_batch_and_out_of_explicit_windows() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let config = state::air_traffic::AirTrafficConfig::from_value(&json!({
+            "version": 2,
+            "rules": [{
+                "id": "notes",
+                "enabled": true,
+                "from": {"bundleId": "notes.exe", "name": "Notes"},
+                "when": {"kind": "site", "host": "first.test"},
+                "open": "littleArdia",
+                "profileId": null
+            }]
+        }));
+        assert_eq!(config.rules.len(), 1);
+        app.dispatch_action(state::actions::Action::SetAirTraffic { config })
+            .unwrap();
+        let sender = engine::UrlSender {
+            bundle_id: Some("notes.exe".to_owned()),
+            app_name: Some("Notes".to_owned()),
+        };
+        let mut urls = vec!["https://first.test/batch".to_owned()];
+        urls.extend((0..64).map(|i| format!("https://other.test/{i}")));
+        app.take_launch_from(&[], urls, Some(sender.clone()));
+        settle(&app);
+        let little = || windows(&app, WindowKind::LittleArdia);
+        assert_eq!(little(), [(1, vec!["https://first.test/batch".to_owned()])]);
+        let explicit = vec!["https://first.test/window".to_owned()];
+        app.take_launch_from(&["--new-window".to_owned()], explicit.clone(), Some(sender));
+        settle(&app);
+        app.take_launch(&[], explicit);
+        settle(&app);
+        assert_eq!(little(), [(1, vec!["https://first.test/batch".to_owned()])]);
     }
 
     #[test]

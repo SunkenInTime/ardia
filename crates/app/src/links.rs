@@ -46,6 +46,7 @@ pub(crate) struct LinkOrigin {
 
 #[derive(Clone, Default)]
 pub(crate) struct LinkArrival {
+    pub source: LinkSource,
     pub front_incognito: Option<FrontIncognito>,
     pub activation: engine::LinkActivation,
     pub pointer: Option<[f64; 2]>,

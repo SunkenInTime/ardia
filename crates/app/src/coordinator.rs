@@ -16,9 +16,9 @@ use ui::UtilityWindowKind;
 use ui::host_data::HostSignal;
 
 use crate::events_pump::EngineFeed;
-use crate::links::Batch;
 use crate::main_thread::MainThread;
 use crate::maps::ProfileOwner;
+use queued_records::PendingUrl;
 
 mod bridge;
 mod closing;
@@ -200,7 +200,7 @@ pub struct AppCoordinator {
     pub(crate) launch_config_pending: AtomicBool,
     release_notes_launch:
         Mutex<Option<crate::counted::Counted<state::ntp_extras::InspectedReleaseNotes>>>,
-    pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
+    pending_urls: Mutex<Vec<crate::counted::Counted<PendingUrl>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     pub(crate) queued_records: queued_records::QueuedRecords,
     next_link_batch: std::sync::atomic::AtomicU64,

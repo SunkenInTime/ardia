@@ -356,7 +356,6 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("favicons.rs order", "data"),
     ("link_clicks.rs notes", "no-telemetry"),
     ("link_clicks.rs tabs", "no-telemetry"),
-    ("link_sources.rs SENDERS", "data"),
     ("little_handoff/recent.rs newest_first", "data"),
     ("logging.rs pending", "no-telemetry"),
     ("logging.rs records", "no-telemetry"),

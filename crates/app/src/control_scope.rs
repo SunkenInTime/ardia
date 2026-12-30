@@ -17,7 +17,6 @@ mod tests {
         "drag_sessions/macos.rs GUARDED",
         "import.rs FOLDER_SAVES",
         "library_actions.rs DOWNLOAD_FLOWS",
-        "link_sources.rs SENDERS",
         "meadow/mod.rs EVENTS",
         "os_secrets/secret_service.rs RETIRED_SERVICES",
         "plugins/official/tree.rs TREE_HASHES",
