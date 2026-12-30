@@ -114,7 +114,10 @@ struct BrowsingModeTests {
     #expect(model.isIncognito)
   }
 
-  @Test(arguments: ["ardiarust://search", "ardiarust://voice", "ardiarust://voice?sig=secret"])
+  @Test(arguments: [
+    "ardiarust://search", "ardiarust://voice", "ardiarust://voice?sig=secret",
+    "ardiarust://search?q=swift&sig=secret", "ardiarust://tab/regular?sig=secret",
+  ])
   func `a search link keeps the Incognito Browse for Me it closes hidden`(text: String) throws {
     let model = model(on: "regular")
     handOverToBrowseForMe(model, incognito: true)
@@ -239,6 +242,46 @@ struct BrowsingModeTests {
     model.isIncognito = !incognito
     model.send(.closeDeck(selectedHasPage: true))
     #expect(model.shell.surface == .browsing)
+    #expect(model.isIncognito == incognito)
+  }
+
+  @Test(arguments: Surface.allCases, [ShellEvent.dismissAll, .dismissForNavigation])
+  func `only navigation restores the mode under a dismissed search or cover`(surface: Surface, event: ShellEvent) {
+    for original in [false, true] {
+      for search in [false, true] {
+        for choice in [false, true] {
+          for cover in [nil, CoverRoute.voiceSearch, .browseForMe] {
+            let model = surface == .start ? AppModel(core: PreviewCoreServices()) : model(on: original ? "private" : "regular")
+            if surface == .deck { model.send(.openDeck) }
+            model.isIncognito = original
+            model.openSearch(SearchSession(anchor: nil, incognito: search))
+            model.isIncognito = choice
+            if let cover { model.handOverSearch(to: cover) }
+            model.send(event)
+            let expected = event == .dismissForNavigation && surface != .start ? original : choice
+            #expect(model.isIncognito == expected)
+            #expect(model.shell.surface == surface)
+            #expect(!model.shell.isDetour)
+            #expect(model.modeBeforeDetour == nil)
+          }
+        }
+      }
+    }
+  }
+
+  @Test(
+    arguments: ["regular", "private"],
+    ["https://linked.example/", "ardiarust://search?q=swift&sig=secret", "ardiarust://tab/regular?sig=secret", "ardiarust://tab/private?sig=secret"])
+  func `a link that fails to open during a search goes back to the page's mode`(tab: String, link: String) async throws {
+    let model = model(on: tab)
+    let incognito = model.isIncognito
+    #expect(incognito == (tab == "private"))
+    model.openSearch(SearchSession(anchor: nil, incognito: !incognito))
+    #expect(model.isIncognito != incognito)
+    await core.close()
+    model.receive(url: try #require(URL(string: link)))
+    #expect(model.shell.search == nil)
+    #expect(model.selectedTab?.id == tab)
     #expect(model.isIncognito == incognito)
   }
 

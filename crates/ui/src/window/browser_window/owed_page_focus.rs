@@ -35,8 +35,10 @@ impl BrowserWindowView {
     }
 
     pub(super) fn owe_page_focus(&mut self, tab: &TabId, cx: &App) -> bool {
-        let owes =
-            !self.removed && !self.menu_blocks_commit_focus(cx) && self.overlay_covers_page();
+        let owes = !self.removed
+            && !self.menu_blocks_commit_focus(cx)
+            && self.overlay_covers_page()
+            && self.page_focus_target().is_some_and(|page| page.id == *tab);
         if owes {
             self.owed_page_focus.0 = Some(tab.clone());
         }
@@ -49,6 +51,12 @@ impl BrowserWindowView {
             && !self.commit_refocus_after_menu.contains(tab)
         {
             self.commit_refocus_after_menu.push(tab.clone());
+        }
+    }
+
+    pub(super) fn owe_page_focus_or_leave_to_chrome(&mut self, tab: &TabId, cx: &App) {
+        if !self.owe_page_focus(tab, cx) {
+            self.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
         }
     }
 

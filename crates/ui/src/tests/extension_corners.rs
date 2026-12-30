@@ -99,7 +99,7 @@ fn painted_hole(
 ) -> (bool, Corners<ScaledPixels>, f32) {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let painted = window
             .rendered_scene()
             .attached_native_views()
@@ -289,7 +289,7 @@ fn the_extension_popup_stays_above_liquid_glass_new_tab_search(cx: &mut TestAppC
         assert_eq!(reaches(&browser, &mut visual, overlap), Some(view));
         visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scene = window.rendered_scene();
             let scale = window.scale_factor();
             let view_order = scene
@@ -349,7 +349,7 @@ fn browser_popovers_render_above_new_tab_search_and_dismiss_on_search_click(
     let overlap = downloads.intersect(&search);
     visual.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let probe = point(
             ScaledPixels(f32::from(overlap.center().x) * scale),
@@ -552,7 +552,7 @@ fn side_panel_layers(browser: &Browser, cx: &mut TestAppContext) -> Option<SideP
     let body_y = (body_top + f32::from(card.bottom())) / 2.0;
     cx.update_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let quads = window.painted_quads();
         let covering = |y: f32| -> Vec<Hsla> {
@@ -598,7 +598,7 @@ fn assert_page_background(browser: &Browser, cx: &mut TestAppContext, slot: &str
     let painted = cx
         .update_window(browser.handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window
                 .rendered_scene()
                 .attached_native_views()
@@ -674,7 +674,7 @@ fn popup_body_fills(
     let body = popup_body(browser, cx);
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let within = |a: ScaledPixels, inner: Pixels, outer: Pixels| {
             let a = a.0 / scale;

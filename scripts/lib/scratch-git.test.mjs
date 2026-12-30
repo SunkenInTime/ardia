@@ -10,6 +10,7 @@ import { SCRATCH_GIT_CONFIG } from "./scratch-git.mjs";
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const HELPER = "scratch-git.mjs";
 const UPKEEP = new Set(["maintenance", "gc"]);
+const DETACHES = /"category":"maintenance","label":"detach"/;
 const WRITES_A_REPOSITORY = /["'`](?:init|commit|push|fetch|merge|rebase|am|pull|cherry-pick)["'`]|\bgit (?:-C \S+ )?(?:init|commit|push|fetch|merge|rebase|pull)\b/;
 
 function upkeepStarts(t, config) {
@@ -23,8 +24,10 @@ function upkeepStarts(t, config) {
   git("-C", "work", "commit", "-q", "--allow-empty", "-m", "one");
   git("-C", "work", "push", "-q", join(root, "origin.git"), "HEAD:refs/heads/main");
   git("-C", "work", "fetch", "-q", join(root, "origin.git"), "main");
+  const events = readFileSync(trace, "utf8");
+  assert.ok(!DETACHES.test(events), "git detached its maintenance, which can still be writing the trace while this test reads it");
   const started = (event) => event.event === "start" && UPKEEP.has(event.argv[1]);
-  return readFileSync(trace, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter(started).length;
+  return events.trim().split("\n").map((line) => JSON.parse(line)).filter(started).length;
 }
 
 test("git starts no upkeep in a scratch repository, nor in the one that receives a push", (t) => {
@@ -35,7 +38,7 @@ test("git starts no upkeep in a scratch repository, nor in the one that receives
 test("without the helper git does start it, so the check above can fail", (t) => {
   const plain = join(mkdtempSync(join(tmpdir(), "scratch-git-plain-")), "config");
   t.after(() => rmSync(join(plain, ".."), { recursive: true, force: true }));
-  writeFileSync(plain, "");
+  writeFileSync(plain, "[maintenance]\n\tautoDetach = false\n[gc]\n\tautoDetach = false\n");
   assert.ok(upkeepStarts(t, plain) >= 3);
 });
 

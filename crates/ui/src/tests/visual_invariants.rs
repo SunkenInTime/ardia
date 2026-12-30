@@ -361,7 +361,7 @@ fn open_settings_at(
 fn draw_and_measure_primitives(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize {
     cx.in_window(window, |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scene = window.rendered_scene().flatten_groups();
         scene.quads.len() + scene.monochrome_sprites.len() + scene.polychrome_sprites.len()
     })
@@ -1199,7 +1199,7 @@ fn wcag_contrast_holds_across_light_dark_and_saturated_themes(cx: &mut TestAppCo
         let (quads, scale, tint) = cx
             .update_window(browser.handle.into(), |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let quads = window.painted_quads();
                 let scale = window.scale_factor();
                 (quads, scale, ())

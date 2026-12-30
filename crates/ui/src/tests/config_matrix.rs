@@ -494,7 +494,7 @@ pub fn look(browser: &Browser, cx: &mut Cx, every_view: bool) -> Look {
         if every_view {
             w.refresh();
         }
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         let (draw, s) = (at.elapsed(), w.scale_factor());
         let scene = w.rendered_scene().flatten_groups();
         let mut glass = Vec::new();
@@ -1021,7 +1021,7 @@ fn sidebar_glass(browser: &Browser, cx: &mut Cx, selector: &'static str) -> Opti
     };
     cx.update_window(browser.handle.into(), |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         let (s, scene) = (w.scale_factor(), w.rendered_scene());
         let native = scene
             .liquid_glass_regions
@@ -2181,6 +2181,7 @@ fn seeded_browser(cx: &mut Cx, dir: &Path) -> Browser {
     let opts = state::persistence::session::LoadOptions {
         restore_session: Some(true),
         restore_tabs_unloaded: Some(false),
+        leave_tabs_unloaded: false,
         retired_defaults_wait_for_sync: false,
         guard_took_session: false,
     };

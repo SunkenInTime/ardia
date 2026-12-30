@@ -70,7 +70,7 @@ impl Shell {
             }
             ShellEffect::OpenUtility(
                 kind @ (UtilityWindowKind::Onboarding | UtilityWindowKind::Intro),
-            ) if !self.presented_browser => {
+            ) if !self.ready_for_onboarding() => {
                 self.onboarding_waits = Some(kind);
             }
             ShellEffect::OpenUtility(kind) => self.open_utility(kind, cx),
@@ -125,12 +125,24 @@ impl Shell {
                 }
             }
             ShellEffect::ChooseFilesToOpen { ask, private } => {
-                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: true,
-                    prompt: None,
-                });
+                let parent = match ask.window() {
+                    Some(window) => {
+                        let Some(handle) = self.coordinator.gpui_window(window) else {
+                            return;
+                        };
+                        Some(handle)
+                    }
+                    None => None,
+                };
+                let paths = cx.prompt_for_paths_in(
+                    parent,
+                    gpui::PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: true,
+                        prompt: None,
+                    },
+                );
                 let coordinator = self.coordinator.clone();
                 self.coordinator
                     .spawn_under(crate::counted::token(), async move {
@@ -256,7 +268,7 @@ impl Shell {
                             if scrolled && !is_scroll {
                                 let drawn = handle.update(cx, |_, window, cx| {
                                     window.refresh();
-                                    window.draw(cx).clear(cx);
+                                    window.draw(cx);
                                 });
                                 if drawn.is_err() {
                                     return;

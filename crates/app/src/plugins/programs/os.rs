@@ -6,8 +6,36 @@ use super::Swapped;
 #[cfg(unix)]
 pub(super) use crate::platform::ardia_launcher;
 
+#[cfg(windows)]
+pub mod account;
 #[cfg(any(windows, test))]
 pub mod cmd;
+#[cfg(windows)]
+pub mod companion;
+#[cfg(any(windows, test))]
+pub mod launcher_io;
+#[cfg(any(windows, test))]
+mod path_entry;
+
+pub(super) fn publish(
+    bin: &super::Bin,
+    program: &super::Program,
+    places: &super::Places,
+) -> Result<(), String> {
+    if !sync_companion(&bin.path, &program.name, Some(program.path.as_bytes())) {
+        return Err(format!(
+            "Couldn't publish the launcher for {}",
+            program.name
+        ));
+    }
+    sync_path(places, bin, true)
+}
+
+pub(super) fn cleanup(places: &super::Places, bin: &super::Bin) {
+    if let Err(error) = sync_path(places, bin, false) {
+        log::warn!("{error}");
+    }
+}
 
 #[cfg(unix)]
 #[path = "os/platform/unix.rs"]
@@ -19,7 +47,7 @@ mod imp;
 
 #[cfg(test)]
 mod tests {
-    use super::cmd::{LAUNCHER_IO, read_bytes};
+    use super::launcher_io::{LAUNCHER_IO, read_bytes};
     use std::io::{self, Read};
 
     #[test]

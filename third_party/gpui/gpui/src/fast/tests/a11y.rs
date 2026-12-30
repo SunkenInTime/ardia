@@ -197,7 +197,7 @@ impl Render for ListView {
 
 fn snapshot(cx: &mut TestAppContext, window: crate::WindowHandle<ListView>) -> String {
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let (focus, entries) = a11y_snapshot(window);
         let mut out = format!("focus {focus}\n");
         for entry in entries {
@@ -296,15 +296,15 @@ fn turning_accessibility_on_builds_every_view(cx: &mut TestAppContext) {
         title: 0,
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
+        window.draw(cx);
         crate::fast::a11y::set_active_flag(&window.a11y, true);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(!window.rendered_frame.retained.reused_any());
         let (_, entries) = a11y_snapshot(window);
         // The window, the list, and an item, its button and its image each.
         assert_eq!(entries.len(), 2 + 3 * 3);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.rendered_frame.retained.reused_any());
         let (_, again) = a11y_snapshot(window);
         assert_eq!(format!("{again:?}"), format!("{entries:?}"));
@@ -344,9 +344,9 @@ fn reused_synthetic_subtrees_keep_their_hierarchy(cx: &mut TestAppContext) {
     let window = cx.add_window(|_, cx| SyntheticHost(cx.new(|_| SyntheticTree)));
     cx.update_window(window.into(), |_, window, cx| {
         window.set_a11y_active_for_tests(true);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let expected = a11y_snapshot(window);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.rendered_frame.retained.reused_any());
         let actual = a11y_snapshot(window);
         assert_eq!(a11y_difference(&actual, &expected, 0.), None);
@@ -366,7 +366,7 @@ fn a11y_frame_keeps_the_tree_it_sent(cx: &mut TestAppContext) {
     });
     cx.update_window(window.into(), |_, window, cx| {
         crate::fast::a11y::set_active_flag(&window.a11y, true);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(crate::fast::a11y::last_tree(window).is_some());
     })
     .unwrap();
@@ -453,7 +453,7 @@ fn scroll_page_frames(cx: &mut TestAppContext, placed: bool) -> u64 {
         cx.update_window(window.into(), |_, window, cx| {
             window.set_scroll_layers(layers);
             window.set_a11y_active_for_tests(true);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         window
@@ -477,7 +477,7 @@ fn scroll_page_frames(cx: &mut TestAppContext, placed: bool) -> u64 {
                     }),
                     cx,
                 );
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let after = window.layout_stats();
                 if window.fast_layers.enabled {
                     composited += (after.layer_frames_composited - before.layer_frames_composited)
@@ -530,7 +530,7 @@ fn a11y_dump_counts_the_tab_stops_of_its_frame(cx: &mut TestAppContext) {
     };
     cx.update_window(window.into(), |_, window, cx| {
         crate::fast::a11y::set_active_flag(&window.a11y, true);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     assert_eq!(tab_stop_count(cx), serde_json::json!(3));
@@ -545,7 +545,7 @@ fn a11y_dump_counts_the_tab_stops_of_its_frame(cx: &mut TestAppContext) {
             cx.notify();
         })
         .unwrap();
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .unwrap();
     assert_eq!(
         tab_stop_count(cx),
@@ -565,7 +565,7 @@ fn a11y_dump_rendered_at_is_rfc3339_local_time_with_milliseconds(cx: &mut TestAp
     });
     cx.update_window(window.into(), |_, window, cx| {
         crate::fast::a11y::set_active_flag(&window.a11y, true);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     let json = cx
@@ -674,7 +674,7 @@ fn an_autoscroll_retry_does_not_push_a_row_s_nodes_twice(cx: &mut TestAppContext
             offset_in_item: px(0.),
         });
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let (_, entries) = a11y_snapshot(window);
         // The window, the list's row and its button, each once.
         let buttons = entries
@@ -730,12 +730,12 @@ fn a11y_click_reaches_only_the_visible_part_of_a_scrolled_node(cx: &mut TestAppC
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.set_a11y_active_for_tests(true);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         // The list starts at y = 20. Scrolled by 30, row 0 lies at -10..10, all
         // of it under the header, and row 1 at 10..30, half of it shown.
         handle.set_offset(crate::point(px(0.), px(-30.)));
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
 
         let node = |window: &Window, name: &str| {
             crate::fast::a11y::last_tree(window)
@@ -793,15 +793,15 @@ fn turning_accessibility_off_builds_every_view(cx: &mut TestAppContext) {
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.set_a11y_active_for_tests(true);
-        window.draw(cx).clear(cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
+        window.draw(cx);
         assert!(window.rendered_frame.retained.reused_any());
 
         crate::fast::a11y::set_active_flag(&window.a11y, false);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(!window.rendered_frame.retained.reused_any());
 
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.rendered_frame.retained.reused_any());
     })
     .unwrap();

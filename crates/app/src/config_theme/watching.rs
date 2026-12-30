@@ -149,6 +149,14 @@ impl ConfigTheme {
         }
     }
 
+    fn register_watch(&self, watcher: &FolderWatcher, next: &Watched) {
+        #[cfg(test)]
+        if self.at_each_step.lock().is_some() {
+            return;
+        }
+        watcher.watch_with_names(next.paths.clone(), next.names.clone());
+    }
+
     pub(super) fn follow_links(&self, name: &ThemeName, used: &mut UsedWatcher) {
         let next = self.to_watch(name);
         #[cfg(test)]
@@ -159,7 +167,7 @@ impl ConfigTheme {
         }
         if let Some(live) = self.live_watcher() {
             let watcher = used.get_or_insert(live);
-            watcher.watch_with_names(next.paths.clone(), next.names.clone());
+            self.register_watch(watcher, &next);
             *watched = next;
             drop(watched);
             #[cfg(test)]
@@ -201,7 +209,7 @@ impl ConfigTheme {
             }
         })));
         let next = self.to_watch(&self.shown_name().unwrap_or(ThemeName::Own));
-        watcher.watch_with_names(next.paths.clone(), next.names.clone());
+        self.register_watch(&watcher, &next);
         *self.watched.lock() = next;
         #[cfg(test)]
         self.run_meanwhile(&watcher);

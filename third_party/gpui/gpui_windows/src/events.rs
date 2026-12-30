@@ -31,6 +31,7 @@ pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 11;
 pub(crate) const WM_GPUI_ATTACHED_QUIT: u32 = WM_USER + 12;
 pub(crate) const WM_GPUI_PAGE_POINTER: u32 = WM_USER + 13;
+pub(crate) const WM_GPUI_SYSTEM_SETTINGS_CHANGED: u32 = WM_USER + 14;
 
 pub(crate) const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 

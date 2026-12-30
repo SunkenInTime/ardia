@@ -1177,7 +1177,7 @@ fn floating_sidebar_holds_active_vibrancy_during_theme_key_look_hold(cx: &mut Te
         let p = browser.drawn(cx, "peek-sidebar");
         cx.in_window(browser.handle.into(), |_, w, cx| {
             w.refresh();
-            w.draw(cx).clear(cx);
+            w.draw(cx);
             let s = w.scale_factor();
             let near = |a: gpui::ScaledPixels, c: Pixels| (a.0 / s - f32::from(c)).abs() <= 1.0;
             w.rendered_scene()

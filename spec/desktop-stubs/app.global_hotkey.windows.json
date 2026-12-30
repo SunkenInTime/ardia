@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/global_hotkey/windows.rs",
+  "stubs": {
+    "Win32::commit": "desktop-only:win32-posts-each-change-directly-to-the-hotkey-thread"
+  }
+}

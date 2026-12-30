@@ -409,6 +409,13 @@ impl TestAppContext {
     }
 
     #[allow(missing_docs)]
+    pub fn defer_next_clipboard_write(&self) -> impl FnOnce(bool) + use<> {
+        let (send, mut receive) = oneshot::channel();
+        self.test_platform.next_copy.set(Some(send));
+        move |ok| receive.try_recv().unwrap().expect("no clipboard write")(ok)
+    }
+
+    #[allow(missing_docs)]
     pub fn simulate_clipboard_refusing_writes(&self, refuses: bool) {
         self.test_platform.clipboard_refuses.set(refuses);
     }
@@ -1259,7 +1266,7 @@ impl VisualTestContext {
         E: Element,
     {
         self.update(|window, cx| {
-            let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+            let _arena_scope = ElementArenaScope::enter(&cx.element_arena);
 
             crate::fast::retained::draw_outside_frames(window);
             window.invalidator.set_phase(DrawPhase::Prepaint);
@@ -1274,7 +1281,6 @@ impl VisualTestContext {
             window.refresh();
 
             drop(element);
-            arena_scope.exit(&cx.element_arena).clear(cx);
 
             (request_layout_state, prepaint_state)
         })

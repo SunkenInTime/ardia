@@ -3,8 +3,10 @@ use std::sync::Arc;
 
 use browsing::adaptive_dark::SiteChoice;
 use mobile_store::hidden_elements::MOST_SELECTORS_PER_HOST;
+use mobile_store::settings::LONGEST_SITE_SEARCHES;
 use mobile_store::{
-    OpenRequest, SettingKey, SettingValue, Store, StoreError, StoreEvent, TabAction, TabOrigin,
+    DATABASE_FILE, OpenRequest, SettingKey, SettingValue, Store, StoreError, StoreEvent, TabAction,
+    TabOrigin,
 };
 use omnibox::site_search::CustomSiteSearch;
 use parking_lot::Mutex;
@@ -202,6 +204,173 @@ fn custom_site_searches_are_stored_only_when_clean() {
     assert_eq!(store.custom_site_searches(), [docs]);
     store.update_custom_site_searches(Vec::clear).unwrap();
     assert!(store.custom_site_searches().is_empty());
+}
+
+const DOCS: &str = r#"{ "id":"s1", "keyword":"docs", "name":"Docs", "url":"https://docs.example/?q=%s", "since":9 }"#;
+const WIKI: &str =
+    r#"{"id":"s2","name":"Wiki","keyword":"wiki","url":"https://wiki.example/?q=%s"}"#;
+const NEWS: &str =
+    r#"{"id":"s3","name":"News","keyword":"news","url":"https://news.example/?q=%s"}"#;
+
+fn store_holding_site_searches(dir: &Path, stored: &str) -> Store {
+    drop(watched_store(dir).0);
+    rusqlite::Connection::open(dir.join(DATABASE_FILE))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('search.customSiteSearches', ?1)",
+            [stored],
+        )
+        .unwrap();
+    watched_store(dir).0
+}
+
+fn stored_site_searches(store: &Store, dir: &Path) -> String {
+    store.flush().unwrap();
+    rusqlite::Connection::open(dir.join(DATABASE_FILE))
+        .unwrap()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'search.customSiteSearches'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+fn site_search(json: &str) -> CustomSiteSearch {
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn an_unreadable_site_search_hides_only_itself_and_survives_every_save() {
+    let unreadable = [
+        r#"{"id": 7, "later" : [1.50, "\ud800"]}"#.to_owned(),
+        WIKI.replace("https:", "javascript:").replace("s2", "s9"),
+        DOCS.replace("s1", "s9"),
+        "null".to_owned(),
+    ];
+    for bad in &unreadable {
+        for at in 0..=2 {
+            if bad.contains("docs") && at == 0 {
+                continue;
+            }
+            let list = |entries: &[&str]| {
+                let mut entries = entries.to_vec();
+                entries.insert(at.min(entries.len()), bad);
+                format!("[{}]", entries.join(","))
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let store = store_holding_site_searches(dir.path(), &list(&[DOCS, WIKI]));
+            assert_eq!(
+                store.custom_site_searches(),
+                [site_search(DOCS), site_search(WIKI)],
+                "{bad} at {at}"
+            );
+
+            store
+                .update_custom_site_searches(|sites| sites.push(site_search(NEWS)))
+                .unwrap();
+            assert_eq!(
+                stored_site_searches(&store, dir.path()),
+                list(&[DOCS, WIKI, NEWS])
+            );
+
+            store
+                .update_custom_site_searches(|sites| sites[1].name = "Pedia".into())
+                .unwrap();
+            let pedia = WIKI.replace("Wiki", "Pedia");
+            assert_eq!(
+                stored_site_searches(&store, dir.path()),
+                list(&[DOCS, &pedia, NEWS])
+            );
+
+            store
+                .update_custom_site_searches(|sites| sites.retain(|site| site.id != "s3"))
+                .unwrap();
+            assert_eq!(
+                stored_site_searches(&store, dir.path()),
+                list(&[DOCS, &pedia])
+            );
+        }
+    }
+}
+
+#[test]
+fn reordering_site_searches_preserves_raw_entries_and_hidden_order() {
+    for at in 0..=2 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut entries = vec![DOCS, WIKI];
+        entries.insert(at, "null");
+        entries.push("7");
+        let store = store_holding_site_searches(dir.path(), &format!("[{}]", entries.join(",")));
+        store
+            .update_custom_site_searches(|sites| sites.reverse())
+            .unwrap();
+        assert_eq!(
+            stored_site_searches(&store, dir.path()),
+            format!("[{WIKI},{DOCS},null,7]")
+        );
+        drop(store);
+        assert_eq!(
+            watched_store(dir.path()).0.custom_site_searches(),
+            [site_search(WIKI), site_search(DOCS)]
+        );
+    }
+}
+
+#[test]
+fn a_kept_site_search_never_takes_the_place_of_one_just_saved() {
+    let hidden = DOCS.replace("s1", "s2");
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_holding_site_searches(dir.path(), &format!("[{DOCS},{hidden},{WIKI}]"));
+    let wanted = [
+        CustomSiteSearch {
+            keyword: "manual".into(),
+            ..site_search(DOCS)
+        },
+        site_search(WIKI),
+    ];
+    assert_eq!(
+        store.custom_site_searches(),
+        [site_search(DOCS), site_search(WIKI)]
+    );
+    store
+        .update_custom_site_searches(|sites| sites[0].keyword = "manual".into())
+        .unwrap();
+    assert_eq!(store.custom_site_searches(), wanted);
+    assert!(stored_site_searches(&store, dir.path()).ends_with(&format!(",{hidden}]")));
+}
+
+#[test]
+fn site_searches_that_are_not_a_list_or_are_too_long_are_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = format!("[{DOCS},");
+    let store = store_holding_site_searches(dir.path(), &broken);
+    assert!(store.custom_site_searches().is_empty());
+    store.update_custom_site_searches(Vec::clear).unwrap();
+    assert_eq!(stored_site_searches(&store, dir.path()), broken);
+    store
+        .update_custom_site_searches(|sites| sites.push(site_search(NEWS)))
+        .unwrap();
+    assert_eq!(store.custom_site_searches(), [site_search(NEWS)]);
+    let kept: (String, CustomSiteSearch) =
+        serde_json::from_str(&stored_site_searches(&store, dir.path())).unwrap();
+    assert_eq!(kept, (broken, site_search(NEWS)));
+    drop(store);
+
+    let filler = "x".repeat(LONGEST_SITE_SEARCHES - DOCS.len() - 5);
+    let full = format!("[{DOCS},\"{filler}\"]");
+    assert_eq!(full.len(), LONGEST_SITE_SEARCHES);
+    let too_long = format!("[{DOCS},\"{filler}x\"]");
+    for (stored, readable) in [(full, 1), (too_long, 0)] {
+        let store = store_holding_site_searches(dir.path(), &stored);
+        assert_eq!(store.custom_site_searches().len(), readable);
+        assert_eq!(
+            store.update_custom_site_searches(|sites| sites.push(site_search(NEWS))),
+            Err(StoreError::Invalid("setting value"))
+        );
+        assert_eq!(store.custom_site_searches().len(), readable);
+        assert_eq!(stored_site_searches(&store, dir.path()), stored);
+    }
 }
 
 #[test]

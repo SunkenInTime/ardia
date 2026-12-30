@@ -110,7 +110,7 @@ fn a_stationary_clip_reveals_original_geometry_and_retargets_input(cx: &mut Test
                 view.width = px(width);
                 cx.notify();
             });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             assert_eq!(window.pending_frame_demand().scene_animation, width > 0.);
             window
                 .rendered_frame
@@ -227,7 +227,7 @@ fn deferred_content_without_its_own_mask_stays_inside_the_stationary_clip(cx: &m
         popover: popover.clone(),
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let clip = Bounds::new(point(px(10.), px(10.)), size(px(37.), px(50.)));
         let color = crate::Background::from(rgb(0x118844));
         let quad = window

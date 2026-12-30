@@ -163,7 +163,8 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
     if (zoom - spec.zoom).abs() > 0.001 {
         delegate.emit(WebKitEvent::Zoom(zoom));
     }
-    let plan = FirstLoad {
+    let pending = form_state::pending_restore(&spec);
+    let mut plan = FirstLoad {
         history: history_to_restore(&spec),
         url: spec.url.clone(),
     };
@@ -183,13 +184,18 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
     });
     if let Some(ticket) = ticket {
         let tab = spec.tab;
-        begin_first_load(
-            ticket,
-            plan,
-            move || first.load().map(|web| OpeningPage { tab, web }),
-            |run| crate::content_rules::when_ready(1.0, run),
-            note_first_load,
-        );
+        form_state::after(pending, move |fresh| {
+            if fresh.is_some() {
+                plan.history = fresh;
+            }
+            begin_first_load(
+                ticket,
+                plan,
+                move || first.load().map(|web| OpeningPage { tab, web }),
+                |run| crate::content_rules::when_ready(1.0, run),
+                note_first_load,
+            );
+        });
     }
     Some(handle)
 }
@@ -403,7 +409,7 @@ pub(super) fn retire(page: Page) {
     }
     quiet(&page.web);
     *page.delegate.ivars().sink.borrow_mut() = None;
-    complete_retire(tab, page);
+    form_state::before_teardown(&page.web.clone(), move || complete_retire(tab, page));
 }
 
 pub fn is_capturing(tab: &TabId) -> bool {
@@ -523,6 +529,7 @@ pub fn drain_on_exit() {
     for page in pages.into_iter().chain(held).chain(retiring).chain(left) {
         retire(page);
     }
+    form_state::drain();
     drain_retiring_fullscreen_on_exit();
     let leftover_safety: Vec<Safety> = SAFETY
         .try_with(|safety| {

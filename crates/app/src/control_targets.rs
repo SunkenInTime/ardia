@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use engine::TabInfo;
-use parking_lot::Mutex;
 use serde_json::{Value, json};
 use state::TabId;
 
 use crate::control_methods::{automation_windows, params_problem};
+use crate::control_scope::{ControlScope, PerScope};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -27,7 +27,7 @@ struct Generations {
     tickets: u64,
 }
 
-static GENERATIONS: Mutex<Option<Generations>> = Mutex::new(None);
+static GENERATIONS: PerScope<Generations> = PerScope::new();
 
 pub const STALE_LOOKUP: u64 = 0;
 
@@ -51,41 +51,41 @@ pub fn target_of(answer: &Value) -> Option<String> {
 }
 
 pub fn lookup_ticket() -> u64 {
-    let mut guard = GENERATIONS.lock();
-    let book = guard.get_or_insert_with(Generations::default);
-    book.tickets += 1;
-    book.tickets
+    GENERATIONS.with(|book| {
+        book.tickets += 1;
+        book.tickets
+    })
 }
 
 pub fn record_target(tab: &str, ticket: u64, target: Option<String>) -> (Option<String>, u64) {
-    let mut guard = GENERATIONS.lock();
-    let book = guard.get_or_insert_with(Generations::default);
-    let known = book.last.entry(tab.to_owned()).or_default();
-    if ticket == STALE_LOOKUP || ticket < known.ticket {
-        return (known.current.clone(), known.generation);
-    }
-    known.ticket = ticket;
-    if let Some(id) = &target
-        && known.target != *id
-    {
-        known.target = id.clone();
-        known.generation += 1;
-    }
-    known.current = target;
-    (known.current.clone(), known.generation)
+    GENERATIONS.with(|book| {
+        let known = book.last.entry(tab.to_owned()).or_default();
+        if ticket == STALE_LOOKUP || ticket < known.ticket {
+            return (known.current.clone(), known.generation);
+        }
+        known.ticket = ticket;
+        if let Some(id) = &target
+            && known.target != *id
+        {
+            known.target = id.clone();
+            known.generation += 1;
+        }
+        known.current = target;
+        (known.current.clone(), known.generation)
+    })
 }
 
 pub fn record_retired_target(tab: &str, ticket: u64) -> (Option<String>, u64) {
-    let mut guard = GENERATIONS.lock();
-    let book = guard.get_or_insert_with(Generations::default);
-    let known = book.last.entry(tab.to_owned()).or_default();
-    if ticket < known.ticket {
-        return (known.current.clone(), known.generation);
-    }
-    telemetry::counts::count("cli_windows_retired_targets");
-    known.ticket = ticket;
-    known.current = None;
-    (None, known.generation)
+    GENERATIONS.with(|book| {
+        let known = book.last.entry(tab.to_owned()).or_default();
+        if ticket < known.ticket {
+            return (known.current.clone(), known.generation);
+        }
+        telemetry::counts::count("cli_windows_retired_targets");
+        known.ticket = ticket;
+        known.current = None;
+        (None, known.generation)
+    })
 }
 
 pub fn record_targets(
@@ -101,9 +101,7 @@ pub fn record_targets(
 }
 
 pub fn forget_targets_except(keep: impl Fn(&str) -> bool) {
-    if let Some(book) = GENERATIONS.lock().as_mut() {
-        book.last.retain(|tab, _| keep(tab));
-    }
+    GENERATIONS.with(|book| book.last.retain(|tab, _| keep(tab)));
 }
 
 pub fn with_targets(mut windows: Value, targets: &HashMap<String, (Option<String>, u64)>) -> Value {
@@ -178,6 +176,7 @@ impl AppCoordinator {
             return done(Ok(with_targets(windows, &targets)));
         }
         let me = self.weak();
+        let scope = ControlScope::current();
         self.spawn(async move {
             let recorded =
                 futures::future::join_all(lookups.into_iter().map(|(id, ticket, tab, reply)| {
@@ -190,6 +189,7 @@ impl AppCoordinator {
                                     .engine()
                                     .is_some_and(|engine| shows_its_page(&*engine, tab))
                         });
+                        let _scope = scope.enter();
                         let recorded = if bound {
                             let target = answer.ok().as_ref().and_then(target_of);
                             record_target(&id, ticket, target)
@@ -211,7 +211,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn target_lookups_and_cleanup_are_isolated_by_control_scope() {
+        for order in (0u8..64).filter(|order| order.count_ones() == 3) {
+            let scopes = [ControlScope::fresh(), ControlScope::fresh()];
+            let mut steps = [0; 2];
+            let mut tickets = [STALE_LOOKUP; 2];
+            let tab = "shared-tab";
+            for turn in 0..6 {
+                let side = usize::from((order >> turn) & 1);
+                let _scope = scopes[side].enter();
+                match steps[side] {
+                    0 => tickets[side] = lookup_ticket(),
+                    1 => {
+                        let target = Some(format!("target-{side}"));
+                        assert_eq!(
+                            record_target(tab, tickets[side], target.clone()),
+                            (target, 1),
+                            "order {order:06b}, step {turn}"
+                        );
+                    }
+                    2 if side == 0 => forget_targets_except(|_| false),
+                    2 => assert_eq!(record_retired_target(tab, lookup_ticket()), (None, 1)),
+                    _ => unreachable!(),
+                }
+                steps[side] += 1;
+            }
+        }
+    }
+
+    #[test]
     fn a_lookup_for_a_retired_engine_tab_never_returns_its_old_target() {
+        let _scope = ControlScope::isolated();
         let tab = "tab-targets-retired".to_owned();
         let first = record_targets(vec![(tab.clone(), lookup_ticket(), Some("OLD".into()))]);
         assert_eq!(first[&tab], (Some("OLD".into()), 1));
@@ -229,6 +259,7 @@ mod tests {
 
     #[test]
     fn a_new_target_id_starts_a_new_page_generation() {
+        let _scope = ControlScope::isolated();
         let tab = "tab-targets-generation".to_owned();
         let first = record_targets(vec![(tab.clone(), lookup_ticket(), Some("T1".into()))]);
         assert_eq!(first[&tab], (Some("T1".into()), 1));
@@ -244,6 +275,7 @@ mod tests {
 
     #[test]
     fn an_older_lookup_finishing_late_never_overwrites_a_newer_target() {
+        let _scope = ControlScope::isolated();
         let tab = "tab-targets-late-batch";
         let older = lookup_ticket();
         let newer = lookup_ticket();

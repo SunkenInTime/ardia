@@ -19,6 +19,44 @@ nonisolated enum SettingsBridge {
     settings.all().filter { !$0.isExplicit }.compactMap { SettingsKey(rawValue: $0.name) }.filter(phoneDefaults.contains)
   }
 
+  @MainActor static func carryReaderPreferences(
+    _ settings: MobileSettings, defaults: UserDefaults, persist: @Sendable (MobileSettings) async throws -> Void = persistReaderPreferences
+  ) async {
+    var markers: [String] = []
+    for entry in settings.all() {
+      let name: String
+      let value: SettingValue
+      switch entry.key {
+      case .readerSizeStep:
+        name = "reader.step"
+        guard let step = defaults.object(forKey: name) as? Int else { continue }
+        value = .number(Double(step))
+      case .readerSerif:
+        name = "reader.serif"
+        guard let serif = defaults.object(forKey: name) as? Bool else { continue }
+        value = .bool(serif)
+      case .readerTheme:
+        name = "reader.theme"
+        guard let theme = defaults.string(forKey: name) else { continue }
+        value = .text(theme)
+      default: continue
+      }
+      let marker = name + ".carried"
+      if defaults.bool(forKey: marker) && entry.isExplicit {
+        defaults.removeObject(forKey: name)
+        defaults.removeObject(forKey: marker)
+      } else if (try? settings.set(key: entry.key, value: value)) != nil {
+        markers.append(marker)
+      }
+    }
+    guard !markers.isEmpty, (try? await persist(settings)) != nil else { return }
+    for marker in markers { defaults.set(true, forKey: marker) }
+  }
+
+  @concurrent private static func persistReaderPreferences(_ settings: MobileSettings) async throws {
+    try settings.persistWaiting()
+  }
+
   static func appValue(_ value: SettingValue, for key: SettingsKey) -> SettingsValue {
     switch (key, value) {
     case (.mediaSkipSeconds, .text(let raw)): Double(raw).map(SettingsValue.number) ?? .unset

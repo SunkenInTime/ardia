@@ -37,7 +37,7 @@ fn lifted_fill(cx: &mut TestAppContext, appearance: &str) -> (gpui::Hsla, gpui::
     let fill = fill.expect("dragging a strip tab lifts a TabDrag");
     let painted = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         window.painted_quads().iter().any(|quad| {
             quad.background.as_solid() == Some(fill)

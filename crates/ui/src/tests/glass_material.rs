@@ -18,7 +18,7 @@ struct Frame {
 fn capture(browser: &Browser, cx: &mut TestAppContext) -> Frame {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scene = window.rendered_scene();
         Frame {
             glass: scene
@@ -140,7 +140,7 @@ fn an_open_glass_panel_casts_a_soft_shadow_around_its_glass(cx: &mut TestAppCont
         .expect("the open panel is glass");
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene();
         let region = scene
@@ -212,7 +212,7 @@ fn toolbar_address_stays_painted_over_the_opaque_page_toolbar(cx: &mut TestAppCo
     let field = browser.bounds(cx, "url-field").expect("address");
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let rect = field.scale(window.scale_factor());
         let region = window
             .rendered_scene()
@@ -233,7 +233,7 @@ fn pinned_tiles_are_one_native_glass_group_at_the_old_apps_strength(cx: &mut Tes
     let expected_group = crate::primitives::glass::pinned_grid_glass_group(profile.as_str());
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scene = window.rendered_scene();
         let tiles: Vec<_> = scene
             .liquid_glass_regions
@@ -329,7 +329,7 @@ fn sliding_profiles_keep_distinct_glass_groups_and_stationary_viewport_clips(
 
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let expected_mask = pages_bounds.scale(scale);
         let scene = window.rendered_scene();

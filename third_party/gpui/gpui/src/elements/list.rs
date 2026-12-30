@@ -912,7 +912,7 @@ impl StateInner {
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         let start_y = cursor.start().height + scroll_top.offset_in_item;
         cursor.seek_forward(&Height(start_y + height), Bias::Left);
-        scroll_top.item_ix..cursor.start().count + 1
+        scroll_top.item_ix..cursor.start().count + usize::from(cursor.item().is_some())
     }
 
     fn scroll(
@@ -1903,6 +1903,49 @@ mod test {
         Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas, div, list,
         point, px, size,
     };
+
+    #[gpui::test]
+    fn test_scroll_event_visible_range_stays_within_items(cx: &mut TestAppContext) {
+        struct PaddedList(ListState);
+        impl Render for PaddedList {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| div().h(px(20.)).into_any())
+                    .size_full()
+                    .py(px(30.))
+            }
+        }
+
+        let cx = cx.add_empty_window();
+        for (item_count, scroll_down, expected) in [
+            (0, 10., 0..0),
+            (3, 10., 0..3),
+            (10, 10., 0..6),
+            (10, 1000., 8..10),
+        ] {
+            let state = ListState::new(item_count, crate::ListAlignment::Top, px(200.));
+            let events = Rc::new(RefCell::new(Vec::new()));
+            state.set_scroll_handler({
+                let events = events.clone();
+                move |event, _, _| {
+                    events
+                        .borrow_mut()
+                        .push((event.visible_range.clone(), event.count))
+                }
+            });
+            for scroll_down in [scroll_down, 1.] {
+                cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, cx| {
+                    cx.new(|_| PaddedList(state.clone())).into_any_element()
+                });
+                cx.simulate_event(ScrollEvent {
+                    position: point(px(1.), px(1.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-scroll_down))),
+                    ..Default::default()
+                });
+            }
+            assert_eq!(events.borrow().len(), 2);
+            assert_eq!(events.borrow().last(), Some(&(expected, item_count)));
+        }
+    }
 
     #[gpui::test]
     fn test_uniform_height_hint_preserves_measured_bounds(cx: &mut TestAppContext) {
