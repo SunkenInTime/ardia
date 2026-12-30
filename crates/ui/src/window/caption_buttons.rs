@@ -841,11 +841,14 @@ pub fn toolbar_corner_room(
     platform: Platform,
     pane_right: f32,
 ) -> f32 {
-    if platform == Platform::Mac
-        || layout.window_frame.full_screen
-        || layout.page_full_screen
-        || pane_right < layout.card.w - 0.5
-    {
+    if layout.caption_row > 0.0 || pane_right < layout.card.w - 0.5 {
+        return 0.0;
+    }
+    panel_corner_room(layout, platform)
+}
+
+pub fn panel_corner_room(layout: &crate::window::layout::ChromeLayout, platform: Platform) -> f32 {
+    if platform == Platform::Mac || layout.window_frame.full_screen || layout.page_full_screen {
         return 0.0;
     }
     let room = |spot| {

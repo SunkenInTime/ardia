@@ -1126,7 +1126,11 @@ fn short_command_bar_clears_the_caption_buttons(cx: &mut TestAppContext) {
                 .or_else(|| browser.bounds(cx, "caption-corner"))
                 .unwrap();
             for panel in shots.iter().filter_map(|shot| shot.layout) {
-                assert!(panel.right() <= corner.left() || panel.top() >= corner.bottom());
+                assert!(
+                    panel.right() <= corner.left() || panel.top() >= corner.bottom(),
+                    "{w} × {h}, {buttons:?}: {panel:?} overlaps {corner:?}, final {:?}",
+                    shots.last().unwrap().layout
+                );
             }
             let shot = shots.last().unwrap();
             assert_eq!(shot.variant, Variant::Panel);

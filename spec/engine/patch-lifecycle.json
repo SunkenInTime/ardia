@@ -154,6 +154,7 @@
     "chromium-mac-managed-check-off-ui-thread.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "The UI thread waits for /usr/bin/profiles"},
     "chromium-mac-mouse-move-cursor-check.patch": {"class": "retire-phase-4", "group": "appkit-page-view", "why": "Window server cursor query on each move over the page NSView", "gate": "The shell sets the cursor from the engine's cursor events"},
     "chromium-mac-page-menu-without-spelling-wait.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "The page menu waits for the spelling service"},
+    "chromium-mac-page-surface-size.patch": {"class": "retire-phase-4", "group": "appkit-page-view", "why": "Cover the last Retina pixel when a Cocoa page view has a fractional size", "gate": "The shell supplies pixel dimensions for exported page surfaces", "override": "#17434: Only the Cocoa widget can round the compositor size without moving or resizing the hosted view"},
     "chromium-mac-passkey-configured-cached.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "AuthenticationServices query on the UI thread"},
     "chromium-mac-secure-enclave-token-watcher.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "A second TKTokenWatcher; send with the shared watcher patch"},
     "chromium-mac-soft-navigation-time-origin.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Fixed on Chromium main (kInvalidTimeOrigin); drop at the pin that has it"},

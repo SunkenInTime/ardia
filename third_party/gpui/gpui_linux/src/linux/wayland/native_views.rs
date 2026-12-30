@@ -2519,6 +2519,45 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_a_wayland_window_sends_whole_pixel_page_sizes_to_chromium() {
+        let host = Rc::new(RecordingHost::default());
+        let (views, id, _server) = views_with_one_page(host.clone());
+        let scale = 1.25;
+        views.set_scale(scale);
+
+        let draw = |width, height, resizing| {
+            views.set_synchronized(resizing);
+            views.set_window_area(rect(0, 0, width, height));
+            let slot = rect(5, 110, width - 10, height - 115);
+            let frame = slot.map(|n| ScaledPixels(n as f32 * scale));
+            let mut scene = Scene::default();
+            scene.insert_primitive(PaintNativeView::new(
+                id,
+                gpui::HitboxId::placeholder(),
+                frame,
+                gpui::ContentMask { bounds: frame },
+                Hsla::default(),
+            ));
+            scene.finish();
+            views.place_pages(views.page_placements(&scene));
+            views.after_commit();
+
+            host.placed.borrow().last().unwrap().1
+        };
+
+        draw(1280, 820, false);
+        for resizing in [true, false] {
+            let sent = draw(841, 812, resizing);
+            assert_eq!(sent.frame, rect(5, 110, 832, 700));
+            assert_eq!(sent.visible, sent.frame);
+            assert_eq!(
+                sent.frame.size.map(|n| n as f32 * sent.scale),
+                size(1040., 875.)
+            );
+        }
+    }
+
+    #[test]
     fn the_engine_hears_which_sizes_the_window_shows_without_waiting_for_the_page() {
         let host = Rc::new(RecordingHost::default());
         let (views, id, _server) = views_with_one_page(host.clone());

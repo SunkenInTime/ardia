@@ -162,31 +162,48 @@ export function unreadSettingErrors(settings, unread) {
   });
 }
 
-const PHONE_ACTION_CALLS = {
+const PHONE_ACTION_SOURCES = {
   iphone: {
     folder: "apps/ios/ArdiaRuntime/Sources",
     extension: ".swift",
-    call: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`),
   },
   android: {
     folder: "apps/android/app/src/main",
     shareSheet: "kotlin/com/ardia/android/share",
     extension: ".kt",
-    call: (action) => new RegExp(`\\bapply\\(.*\\bTabAction\\.${action}\\b`),
   },
 };
 
+function androidActionCalls(source) {
+  const calls = new Set();
+  const tokens = /\bapply\s*\(|[()]|\b(is\s+)?TabAction\s*\.\s*(\w+)/g;
+  let depth = 0;
+  for (const [token, typeCheck, action] of maskSource(source, "kotlin").matchAll(tokens)) {
+    if (token.startsWith("apply")) depth += 1;
+    else if (depth === 0) continue;
+    else if (token === "(") depth += 1;
+    else if (token === ")") depth -= 1;
+    else if (!typeCheck) calls.add(action);
+  }
+  return calls;
+}
+
 export function uncalledActionErrors(commands, sources) {
+  const android = androidActionCalls(sources.android ?? "");
+  const calls = {
+    iphone: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`).test(sources.iphone),
+    android: (action) => android.has(action),
+  };
   return Object.entries(commands ?? {}).flatMap(([id, entry]) =>
-    Object.entries(PHONE_ACTION_CALLS)
-      .filter(([phone, { call }]) => entry.mobileAction && entry[phone] === "shared" && !call(entry.mobileAction).test(sources[phone]))
-      .map(([phone]) => `Command "${id}" is shared on ${phone}, but no ${phone} code calls ${entry.mobileAction}`),
+    MOBILE_PLATFORMS
+      .filter((phone) => entry.mobileAction && entry[phone] === "shared" && !calls[phone](entry.mobileAction))
+      .map((phone) => `Command "${id}" is shared on ${phone}, but no ${phone} code calls ${entry.mobileAction}`),
   );
 }
 
 export function readPhoneSources(repoRoot) {
   return Object.fromEntries(
-    Object.entries(PHONE_ACTION_CALLS).map(([phone, { folder, shareSheet, extension }]) => {
+    Object.entries(PHONE_ACTION_SOURCES).map(([phone, { folder, shareSheet, extension }]) => {
       const excluded = shareSheet ? readdirSync(resolve(repoRoot, folder, shareSheet), { recursive: true }).map((file) => join(shareSheet, file)) : [];
       const files = readdirSync(resolve(repoRoot, folder), { recursive: true }).filter((file) => file.endsWith(extension) && !excluded.includes(file));
       return [phone, files.map((file) => readFileSync(resolve(repoRoot, folder, file), "utf8")).join("\n")];
@@ -213,7 +230,7 @@ export function extractMobileSettings(source) {
   return keys;
 }
 
-function maskRustSource(source) {
+function maskSource(source, language) {
   let out = "";
   let i = 0;
   const len = source.length;
@@ -250,7 +267,14 @@ function maskRustSource(source) {
       continue;
     }
     const prev = i > 0 ? source[i - 1] : "";
-    if (!/[A-Za-z0-9_]/.test(prev) && (ch === "r" || (ch === "b" && next === "r"))) {
+    if (language === "kotlin" && source.startsWith('"""', i)) {
+      const end = source.indexOf('"""', i + 3);
+      const after = end === -1 ? len : end + 3;
+      out += source.slice(i, after).replace(/[^\n]/g, " ");
+      i = after;
+      continue;
+    }
+    if (language === "rust" && !/[A-Za-z0-9_]/.test(prev) && (ch === "r" || (ch === "b" && next === "r"))) {
       const start = ch === "b" ? i + 2 : i + 1;
       let hashes = 0;
       while (start + hashes < len && source[start + hashes] === "#") {
@@ -314,7 +338,7 @@ function maskRustSource(source) {
 }
 
 export function extractMobileActions(source) {
-  const masked = maskRustSource(source);
+  const masked = maskSource(source, "rust");
   const header = masked.match(/\bpub\s+enum\s+TabAction\s*\{/);
   if (!header || header.index === undefined) {
     throw new Error("Could not find pub enum TabAction block");

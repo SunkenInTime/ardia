@@ -150,10 +150,9 @@ pub fn url_anchor(c: &Chrome) -> UrlAnchor {
     let feed =
         crate::content::toolbar_extensions::feed_from_host(c.host.as_ref(), &c.window.id, active);
     let casting = active.is_some_and(|tab| feed.casting.contains(tab));
-    let corner_room = crate::window::caption_buttons::toolbar_corner_room(
+    let corner_room = crate::window::caption_buttons::panel_corner_room(
         c.layout,
         crate::window::caption_buttons::platform(),
-        card.w,
     );
     let mut plan = crate::content::toolbar::plan(
         row,
@@ -248,10 +247,9 @@ pub fn panel_frame(c: &Chrome, variant: Variant, has_results: bool) -> Frame {
                     SecurityState::Insecure | SecurityState::Dangerous
                 )
             });
-            let caption_room = crate::window::caption_buttons::toolbar_corner_room(
+            let caption_room = crate::window::caption_buttons::panel_corner_room(
                 c.layout,
                 crate::window::caption_buttons::platform(),
-                c.layout.card.w,
             );
             let reach = if caption_room > 0.0 {
                 c.layout.card.right() - caption_room + crate::omnibox::frame::WINDOW_MARGIN

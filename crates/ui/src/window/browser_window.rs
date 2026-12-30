@@ -5366,6 +5366,48 @@ impl BrowserWindowView {
         let strip_reveal = self.strip_peek_reveal(strip_peek, &layout, window, cx, now);
         let developer_bar =
             crate::content::developer_bar::shows(&state, &self.window_id, &layout, page_full);
+        let panel_motion = crate::popovers::side_panel::appear(
+            self.window_id.as_str(),
+            self.host.side_panel(&self.window_id),
+            self.host.side_panel_wanted(&self.window_id),
+            state.active_tab(self.window_id.as_str()).map(|tab| &tab.id),
+            now,
+        );
+        let side_panel = panel_motion.panel.clone().filter(|_| !page_full);
+        let extension_room = side_panel.as_ref().map_or(0.0, |_| {
+            crate::popovers::side_panel::room(
+                state.settings.extension_side_panel_width,
+                layout.frame.split_gap,
+            ) * panel_motion.appear
+        });
+        let mut dock_plans = if page_full {
+            Vec::new()
+        } else {
+            crate::window::dock_rails::plan(&browser.docks, private)
+        };
+        if stock_shown && !dock_plans.is_empty() {
+            crate::window::dock_rails::reserve(
+                &mut dock_plans,
+                &browser.docks,
+                &mut layout,
+                extension_room,
+            );
+        } else {
+            layout.reserve_side_panel_room(extension_room);
+        }
+        let active_id = state
+            .active_tab(self.window_id.as_str())
+            .map(|tab| tab.id.clone());
+        if layout.caption_corner.is_some()
+            && active_id
+                .as_ref()
+                .is_none_or(|id| state.split_of(id.as_str()).is_none())
+        {
+            layout.reserve_caption_row(
+                state.settings.compact_toolbar,
+                state.settings.show_sidebar_button,
+            );
+        }
         let full_toolbar_row = layout.toolbar;
         let toolbar_height = (!page_full && !developer_bar).then(|| {
             crate::content::auto_hide::toolbar_height(
@@ -5419,38 +5461,6 @@ impl BrowserWindowView {
             layout.toolbar += share_bar;
             self.layout = Some(layout);
         }
-        let panel_motion = crate::popovers::side_panel::appear(
-            self.window_id.as_str(),
-            self.host.side_panel(&self.window_id),
-            self.host.side_panel_wanted(&self.window_id),
-            state.active_tab(self.window_id.as_str()).map(|tab| &tab.id),
-            now,
-        );
-        let side_panel = panel_motion.panel.clone().filter(|_| !page_full);
-        let extension_room = side_panel.as_ref().map_or(0.0, |_| {
-            crate::popovers::side_panel::room(
-                state.settings.extension_side_panel_width,
-                layout.frame.split_gap,
-            ) * panel_motion.appear
-        });
-        let mut dock_plans = if page_full {
-            Vec::new()
-        } else {
-            crate::window::dock_rails::plan(&browser.docks, private)
-        };
-        if stock_shown && !dock_plans.is_empty() {
-            crate::window::dock_rails::reserve(
-                &mut dock_plans,
-                &browser.docks,
-                &mut layout,
-                extension_room,
-            );
-        } else {
-            layout.reserve_side_panel_room(extension_room);
-        }
-        let active_id = state
-            .active_tab(self.window_id.as_str())
-            .map(|tab| tab.id.clone());
         let panel_card = layout.card;
         let held_page = self.prepare_held_page(
             &mut layout,

@@ -1558,7 +1558,7 @@ process.stdout.write(JSON.stringify([
         let script = dir.path().join("world.js");
         std::fs::write(&script, crate::services::WORLD_SCRIPT.as_str()).expect("script");
         let page = dir.path().join("page_media.js");
-        std::fs::write(&page, crate::services::PAGE_MEDIA_SCRIPT.as_str()).expect("script");
+        std::fs::write(&page, crate::services::PAGE_MEDIA_SCRIPT).expect("script");
         let output = std::process::Command::new("node")
             .args(["--input-type=module", "-e", SKIP_HARNESS])
             .args([&script, &page])

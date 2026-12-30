@@ -39,7 +39,6 @@
     "ardia:shadow-root": "Dispatched on a root's own element while it is inside that root, never on the document. The isolated world adds media and press listeners to the root, which act only on trusted events",
     "ardia:media-fault": "Page-world shim relays a media error or a video key's status on the listed media sites only; a fixed name, never a key ID or licence data; a string of at most 64 characters, at most 200 per page, classified natively by WebKitMediaFaults.event",
     "ardia:media-session": "Page-world shim relays the page's own Media Session: actions filtered to a fixed list, positions must be finite numbers; it describes only the page's own media",
-    "ardia:app-badge": "Page-world shim relays the Badging API from the top frame; native requires the main frame and takes the origin from frameInfo, as for the badge API itself",
     "ardia:media-action": "Dispatched by the isolated world into the page world to run a media action on the page's own elements. A page that dispatches its own only acts on itself",
     "ardia:notification-reply": "Sent by the isolated world to WebKit's page-world Notification shim. A page that dispatches its own only misleads its own shim; it carries nothing from other origins",
     "ardia:notification": "WebKit's page-world Notification shim posts it to the isolated world. Any page script can send the same; native ignores the claimed origin and requires the main frame, frameInfo.securityOrigin equal to the top origin and the site's permission set to allow (WebKitTab+Site.swift)"
@@ -761,6 +760,17 @@
         "crates/app/src/page_script.rs#fn only_a_bookmarklet_the_person_starts_reaches_a_webkit_pages_own_world",
         "crates/webkit/src/page/mod.rs#pub fn takes_bookmarklets",
         "crates/app/src/control_ops.rs#pub fn openable_url"
+      ]
+    },
+    {
+      "id": "gpui-webkit-editor:typed",
+      "source": "frame",
+      "guard": "The isolated WebKit script accepts only trusted edits. A trusted text or editing key on a canvas or custom text box can keep the tab awake. A primary press on either also covers document keys until focus moves, another press or page hide. The script posts only the typed flag, never the key or field value.",
+      "detected": false,
+      "checks": [
+        "crates/webkit/assets/webkit/world.js#const noteEdit",
+        "scripts/webkit-typed-text.test.mjs#key-only editors protect a draft without sending any keys",
+        "crates/app/src/webkit/tabs/sleep.rs#fn a_webkit_page_someone_typed_in_stays_awake_until_it_is_left"
       ]
     },
     {
