@@ -33,7 +33,8 @@ impl Root {
     fn appeared_since(&self, previous: &Root) -> bool {
         previous.stream != previous.real
             && (self.stream == self.real
-                || (self.name_only && std::fs::symlink_metadata(&self.watched).is_ok()))
+                || (self.mode == WatchMode::Names
+                    && std::fs::symlink_metadata(&self.watched).is_ok()))
     }
 }
 
