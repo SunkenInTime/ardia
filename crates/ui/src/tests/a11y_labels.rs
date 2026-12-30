@@ -767,13 +767,10 @@ fn arrows_after_a_row_took_focus_run_the_row_they_reach(cx: &mut TestAppContext)
         calls.iter().any(|call| {
             matches!(
                 call,
-                crate::mock::HostCall::PageCommand {
-                    command: crate::PageCommand::Print,
-                    ..
-                }
+                crate::mock::HostCall::Utility(crate::UtilityWindowKind::Import)
             )
         }),
-        "Up from the focused Settings row steps to Print, the row above it, and Enter runs it: {calls:?}"
+        "Up from the focused Settings row steps to Import, the row above it, and Enter runs it: {calls:?}"
     );
     assert_eq!(
         settings_opened(&calls),
