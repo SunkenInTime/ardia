@@ -70,6 +70,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
+use state::store::now_ms;
 use state::sync::SyncDoc;
 use state::sync_api::{
     FolderInfo, FolderRecreateResult, PhraseProblem, SyncState, google_drive_account,
@@ -250,10 +251,6 @@ impl TurnOnError {
 }
 
 pub use state::platform_copy::{COMPUTER, COMPUTER_TITLE, OS_NAME, SECRET_STORE};
-
-fn now_ms() -> i64 {
-    state::store::now_ms()
-}
 
 pub fn folder_answer_with(
     chosen: Option<FolderInfo>,

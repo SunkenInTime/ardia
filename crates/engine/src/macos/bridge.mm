@@ -118,6 +118,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 static const NSUInteger kLargestSharedImage = 32 * 1024 * 1024;
 static const NSTimeInterval kStagedShareLifetime = 3600;
@@ -4057,6 +4058,8 @@ struct MenuRoles {
   NSMenu *services = nil;
   NSMenu *windows = nil;
   NSMenu *help = nil;
+  NSDictionary<NSNumber *, NSMenu *> *held = nil;
+  std::vector<std::pair<NSMenuItem *, NSMenu *>> holders;
 };
 
 void ApplyShortcut(NSMenuItem *item, NSDictionary *spec) {
@@ -4087,6 +4090,12 @@ NSMenuItem *BuildItem(NSDictionary *spec, MenuRoles &roles) {
   if ([kind isEqualToString:@"submenu"]) {
     item.submenu = BuildMenu(spec, roles);
     item.hidden = Flag(spec, @"hidden");
+    return item;
+  } else if ([kind isEqualToString:@"held"]) {
+    NSMenu *menu = roles.held[spec[@"id"]];
+    if (!menu) Bad(@"unknown held menu");
+    item.title = menu.title;
+    roles.holders.emplace_back(item, menu);
     return item;
   } else if ([kind isEqualToString:@"standard"]) {
     NSString *action = Str(spec, @"action");
@@ -4141,6 +4150,26 @@ NSMenu *BuildMenu(NSDictionary *spec, MenuRoles &roles) {
 
 const void *const kMenuSpecs = &kMenuSpecs;
 
+void AttachSubmenu(NSMenuItem *item, NSMenu *menu) {
+  if (NSMenu *holder = menu.supermenu) [holder itemAtIndex:[holder indexOfItemWithSubmenu:menu]].submenu = nil;
+  item.submenu = menu;
+}
+
+NSDictionary<NSNumber *, NSMenu *> *gHeldMenus = nil;
+
+NSDictionary<NSNumber *, NSMenu *> *HeldMenus(NSDictionary *spec, NSDictionary<NSNumber *, NSMenu *> *installed) {
+  NSMutableDictionary<NSNumber *, NSMenu *> *held = [NSMutableDictionary dictionary];
+  for (NSDictionary *entry in List(spec, @"held")) {
+    NSNumber *key = entry[@"id"];
+    MenuRoles none;
+    NSMenu *menu = installed[key];
+    if (!menu && entry[@"menu"]) menu = BuildMenu(entry[@"menu"], none);
+    if (!menu) Bad(@"unknown held menu");
+    held[key] = menu;
+  }
+  return held;
+}
+
 NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles, NSMenu *existing = nil) {
   NSArray *previous = objc_getAssociatedObject(existing, kMenuSpecs);
   NSMenu *source = previous ? existing : nil;
@@ -4161,15 +4190,15 @@ NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles, NSMenu *existing = ni
     [menus addObject:menu ?: BuildMenu(menuSpec, roles)];
     [specs addObject:menuSpec];
   }
+  for (const auto &[item, menu] : roles.holders) AttachSubmenu(item, menu);
   NSMenu *bar = source && !roles.edit ? source : [[ABMenuBar alloc] initWithTitle:@"Main Menu"];
   for (NSUInteger index = 0; index < menus.count; ++index) {
     NSMenuItem *root = index < (NSUInteger)bar.numberOfItems ? [bar itemAtIndex:index] : nil;
     NSMenu *menu = menus[index];
     if (root.submenu == menu) continue;
-    if (NSMenu *holder = menu.supermenu) [holder itemAtIndex:[holder indexOfItemWithSubmenu:menu]].submenu = nil;
     if (!root) root = [bar addItemWithTitle:@"" action:nil keyEquivalent:@""];
     root.title = OptStr(specs[index], @"title") ?: @"";
-    root.submenu = menu;
+    AttachSubmenu(root, menu);
     root.hidden = Flag(specs[index], @"hidden");
   }
   while ((NSUInteger)bar.numberOfItems > menus.count) [bar removeItemAtIndex:bar.numberOfItems - 1];
@@ -4218,7 +4247,10 @@ extern "C" ArdiaBridgeStatus ardia_bridge_menu_install(const char *json) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
     MenuRoles roles;
-    NSMenu *bar = BuildMenuBar(Parse(json), roles, NSApp.mainMenu);
+    NSDictionary *spec = Parse(json);
+    roles.held = HeldMenus(spec, gHeldMenus);
+    NSMenu *bar = BuildMenuBar(spec, roles, NSApp.mainMenu);
+    gHeldMenus = roles.held;
     if (NSApp.mainMenu != bar) NSApp.mainMenu = bar;
     if (roles.services) NSApp.servicesMenu = roles.services;
     if (roles.windows) NSApp.windowsMenu = roles.windows;
@@ -4237,7 +4269,7 @@ NSMenu *SubmenuTitled(NSMenu *menu, NSString *title) {
 
 void SetEnabled(NSMenu *menu, NSDictionary *change, bool every, bool enabled) {
   for (NSMenuItem *item in menu.itemArray) {
-    if (every && item.submenu) SetEnabled(item.submenu, change, every, enabled);
+    if (every && item.submenu && ![gHeldMenus.allValues containsObject:item.submenu]) SetEnabled(item.submenu, change, every, enabled);
     NSDictionary *command = item.target == MenuTarget() && [item.representedObject isKindOfClass:NSDictionary.class] ? item.representedObject : nil;
     if ([command[@"command"] isEqual:change[@"command"]] && (every || [command[@"arg"] isEqual:change[@"arg"]])) item.enabled = enabled;
   }
@@ -4249,7 +4281,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_menu_set_enabled(const char *json) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
     for (NSDictionary *change in List(Parse(json), @"items")) {
-      NSMenu *menu = NSApp.mainMenu;
+      NSMenu *menu = change[@"held"] ? gHeldMenus[change[@"held"]] : NSApp.mainMenu;
       for (NSString *title in List(change, @"menu")) menu = SubmenuTitled(menu, title);
       SetEnabled(menu, change, Flag(change, @"every"), Flag(change, @"enabled"));
     }
@@ -4340,7 +4372,9 @@ extern "C" ArdiaBridgeStatus ardia_bridge_set_terminate_check_seconds(double sec
 extern "C" ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, char **out_json) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     MenuRoles roles;
-    NSMenu *bar = BuildMenuBar(Parse(json), roles);
+    NSDictionary *spec = Parse(json);
+    roles.held = HeldMenus(spec, nil);
+    NSMenu *bar = BuildMenuBar(spec, roles);
     NSMutableArray *menus = [NSMutableArray array];
     for (NSMenuItem *root in bar.itemArray)
       [menus addObject:@{@"title" : root.title ?: @"", @"items" : DescribeMenu(root.submenu)}];

@@ -58,7 +58,7 @@ fn settings_content_scrolls_under_a_fixed_toolbar(cx: &mut TestAppContext) {
     scroll.set_offset(gpui::point(gpui::px(0.), -toolbar.size.height));
     visual.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     assert!(scroll.offset().y < gpui::px(0.));
     assert_eq!(visual.debug_bounds("settings-toolbar"), Some(toolbar));
@@ -80,7 +80,7 @@ fn linked_rows_paint_their_own_inner_corners_on_hover(cx: &mut TestAppContext) {
         crate::sidebar::motion_clock::advance(super::support::CLICK_REACH);
         visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let inset = spacing(space::XS);
             let expected = row.inset(px(inset)).scale(scale);

@@ -10,6 +10,7 @@ mod panes;
 mod profiles;
 mod roundtrip;
 mod split_panes;
+mod split_restore;
 
 use super::common;
 use common::{T0, World, check_invariants};

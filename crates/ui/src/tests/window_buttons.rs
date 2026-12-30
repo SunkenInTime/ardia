@@ -1307,7 +1307,7 @@ fn windows_without_a_frame_never_ask_the_desktop_for_one(cx: &mut TestAppContext
 fn outer_corners(window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> [f32; 4] {
     VisualTestContext::from_window(window, cx).update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let r = window.rendered_scene().client_corner_radii;
         [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(|r| r.0 / scale)
@@ -1562,7 +1562,7 @@ fn assert_centered_light_marks(
         visual.run_until_parked();
         let hovered_sprites: Vec<_> = visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let dpi = window.scale_factor();
             let left = f32::from(circle.left()) * dpi - 0.5;
             let right = f32::from(circle.right()) * dpi + 0.5;
@@ -1626,7 +1626,7 @@ fn assert_centered_light_marks(
     visual.run_until_parked();
     let unhovered_visible: usize = visual.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let dpi = window.scale_factor();
         circles
             .iter()
@@ -2118,6 +2118,57 @@ const DESKTOP_LAYOUTS: [(&str, Option<ButtonSides>); 7] = {
 
 fn desktop_layout(layout: Option<ButtonSides>) -> Option<DesktopLayout> {
     layout.map(|(left, right)| DesktopLayout::of(left, right))
+}
+
+#[gpui::test]
+fn linux_utility_buttons_follow_each_desktop_edge_in_order(cx: &mut TestAppContext) {
+    use gpui::WindowButton as B;
+    let _linux = DrawnAsLinux::on();
+    let (host, settings) = super::support::open_settings(cx);
+    let (little, _) = super::little_ardia_counts::little_ardia(cx, &host, false);
+    for (desktop, layout) in DESKTOP_LAYOUTS {
+        let _desktop = desktop_layout(layout);
+        let (left, right) = layout.unwrap_or((&[], &[B::Minimize, B::Maximize, B::Close]));
+        for (handle, first, last) in [
+            (settings.into(), "settings-back", "settings-title"),
+            (little.into(), "little-back", "little-open"),
+        ] {
+            let mut visual = VisualTestContext::from_window(handle, cx);
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+            let width = visual.update(|window, _| window.viewport_size().width);
+            let start = visual.debug_bounds(first).expect(first).left();
+            let end = visual.debug_bounds(last).expect(last).right();
+            for (buttons, mut edge, limit) in [
+                (left, gpui::px(0.), start.min(width / 2.)),
+                (right, end.max(width / 2.), width),
+            ] {
+                for button in buttons {
+                    let selector = match button {
+                        B::Minimize => "caption-minimize",
+                        B::Maximize => "caption-maximize",
+                        B::Close => "caption-close",
+                    };
+                    let bounds = visual.debug_bounds(selector).expect(selector);
+                    assert!(
+                        edge <= bounds.left() && bounds.right() <= limit,
+                        "{desktop}, {first}: {selector} at {bounds:?} outside {edge:?}..{limit:?}"
+                    );
+                    edge = bounds.right();
+                }
+            }
+            for (button, selector) in [B::Minimize, B::Maximize, B::Close]
+                .into_iter()
+                .zip(CAPTIONS)
+            {
+                assert_eq!(
+                    visual.debug_bounds(selector).is_some(),
+                    left.contains(&button) || right.contains(&button),
+                    "{desktop}, {first}: {selector}"
+                );
+            }
+        }
+    }
 }
 
 #[gpui::test]

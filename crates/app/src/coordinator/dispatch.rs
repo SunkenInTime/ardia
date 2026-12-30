@@ -145,7 +145,10 @@ impl AppCoordinator {
             Action::UpdateSettings {
                 patch,
                 from_sync: false,
-            } => ui::settings::panes::note_settings_picks(patch),
+            }
+            | Action::ApplyConfigSettings { patch, .. } => {
+                ui::settings::panes::note_settings_picks(patch)
+            }
             Action::ClearRecentlyClosed { window } => {
                 let gone = state::closed::recently_closed_to_clear(
                     &self.store.snapshot(),
@@ -569,7 +572,8 @@ fn dispatched_counts(action: &Action) -> Vec<(&'static str, u64)> {
         Action::UpdateSettings {
             patch,
             from_sync: false,
-        } => match patch
+        }
+        | Action::ApplyConfigSettings { patch, .. } => match patch
             .get("busyTabWarnings")
             .and_then(serde_json::Value::as_bool)
         {

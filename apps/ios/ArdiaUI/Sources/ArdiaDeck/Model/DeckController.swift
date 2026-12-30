@@ -21,6 +21,15 @@ public final class DeckController {
     if let look = source.snapshot.currentSpace?.look { app.syncedLook = look }
   }
 
+  func enter() {
+    if case .landingInDeck = transition.phase {
+      deck.enter(focusing: transition.tabID)
+    } else {
+      deck.enter(focusing: deck.app.tabs.selectedId)
+    }
+    deck.app.followMode(incognito: deck.side.isIncognito)
+  }
+
   public func installSpaceRouting() {
     deck.app.moveTabToSpace = { [weak self] tabID, spaceID in
       guard let self, let space = source.snapshot.spaces.first(where: { $0.id == spaceID }),

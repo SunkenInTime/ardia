@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { earlierRuns, jobFingerprints, newest, notice, orRunEverything, passed } from "./check-reuse.mjs";
+import { earlierRuns, newest, notice, orRunEverything, passed } from "./check-reuse.mjs";
 
 const NOW = Date.parse("2026-12-26T12:00:00Z");
 const connection = (nodes) => ({ totalCount: nodes.length, nodes });
@@ -41,10 +41,7 @@ test("a skipped job looks further back, and a repeated check passes only when ev
   assert.deepEqual([passed(older, ["a"]), passed(older, ["a", "b"]), passed({ checks: [...older.checks, ...newer.checks] }, ["a"])], [true, false, false]);
 });
 
-test("a job with an unknown scope records nothing, and any error only warns", (t) => {
-  const jobs = { a: { reads: ["x"] }, b: { reads: ["y"] } };
-  assert.deepEqual(Object.keys(jobFingerprints(jobs, { x: "" }, (value) => value !== undefined)), ["a"]);
-  assert.deepEqual(jobFingerprints(jobs, { x: "" }, Boolean), {});
+test("scope notices list the entries or fallback, and any error only warns", (t) => {
   assert.deepEqual([notice("T", [["a", 1], ["b", 2]]), notice("T", []), notice("T", [], "none")], ["::notice title=T::a=1 b=2", "::notice title=T::", "::notice title=T::none"]);
   const log = t.mock.method(console, "log", () => {});
   orRunEverything("T", () => { throw new Error("first\nsecond"); });

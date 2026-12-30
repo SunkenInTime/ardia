@@ -6,6 +6,7 @@
     "loads_waiting": "desktop-only:webkit-engine-is-macos-only",
     "settings_changed": "desktop-only:webkit-engine-is-macos-only",
     "start": "desktop-only:webkit-engine-is-macos-only",
-    "user_filters_text": "desktop-only:webkit-engine-is-macos-only"
+    "user_filters_text": "desktop-only:webkit-engine-is-macos-only",
+    "user_filters_text_if": "desktop-only:webkit-engine-is-macos-only"
   }
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import "../lib/scratch-git.mjs";
-import { changedPaths, editsEngine, REPO, scope, suiteFiles, triggered } from "./linux-fixture-scope.mjs";
+import { REPO, scope, triggered } from "./linux-fixture-scope.mjs";
 
 const fake = new Map([
   ["engine/linux/tests/test_keys.py", "(REPO / 'crates/ui/src/keybindings.rs').read_text()"],

@@ -1676,6 +1676,7 @@ fn register_widgets(
     viewport: TabViewportWidget,
     webview: WebViewWidget,
 ) -> Result<(), String> {
+    registry.render_scope = Some(|cx| Box::new(crate::primitives::favicon::readers::begin(cx)));
     registry.register("NativeSlot", Arc::new(NativeSlotWidget))?;
     registry.register(
         "TabThumbnail",

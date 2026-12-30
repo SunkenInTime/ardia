@@ -707,6 +707,57 @@ spawn("/bin/sh", ["-c", "tail -f /dev/null & tail -f /dev/null & wait"], {}).the
 }
 
 #[test]
+fn login_path_lookup_leaves_the_plugin_turn_free_and_honors_shutdown() {
+    use super::host::process::module_with_path;
+    use shell::{HostModule, MemorySource, RuntimeConfig, ShellRuntime, Signature};
+    use std::sync::mpsc::channel;
+
+    let world = World::new();
+    world.plugin("probe", manifest("probe", json!({})), &[("main.ts", "")]);
+    world.approve("probe");
+    let ctx = world.manager.running("probe").unwrap().for_worker();
+    let (tell, told) = channel();
+    let probe = HostModule::new("test/probe").sync_fn("tell", Signature::new(), move |args| {
+        tell.send((std::thread::current().id(), args[0].clone()))
+            .unwrap();
+        Ok(Value::Null)
+    });
+    let (entered, running) = channel();
+    let (release, held) = channel();
+    let held = Arc::new(Mutex::new(held));
+    let process = module_with_path(&ctx, move || {
+        entered.send(std::thread::current().id()).unwrap();
+        held.lock().recv_timeout(WAIT).unwrap();
+        String::new()
+    });
+    let source = MemorySource::new().with(
+        "main.js",
+        r#"
+import { spawn } from "ardia/process";
+import { tell } from "test/probe";
+spawn("missing", []).catch(error => tell(error.message));
+tell("returned");
+"#,
+    );
+    let runtime = ShellRuntime::spawn(
+        RuntimeConfig::memory(source)
+            .host_module(process)
+            .host_module(probe),
+    )
+    .unwrap();
+    runtime.load_blocking("main.js", WAIT).unwrap();
+    let (caller, message) = told.recv_timeout(WAIT).unwrap();
+    assert_eq!(message, "returned");
+    assert_ne!(running.recv_timeout(WAIT).unwrap(), caller);
+    assert_eq!(ctx.running_processes.load(Ordering::Acquire), 1);
+    ctx.teardown.close();
+    release.send(()).unwrap();
+    assert_eq!(told.recv_timeout(WAIT).unwrap().1, super::host::STOPPED);
+    assert_eq!(ctx.running_processes.load(Ordering::Acquire), 0);
+    assert!(runtime.shutdown(WAIT));
+}
+
+#[test]
 fn subprocesses_run_directly_once_the_plugin_is_enabled() {
     let world = World::new();
     world.plugin(

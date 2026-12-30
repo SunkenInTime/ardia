@@ -140,7 +140,7 @@
     "chromium-linux-wayland-hosted-pages.patch": {"class": "retire-phase-4", "group": "wayland", "why": "One wl_display, event queue and subsurface tree shared by GPUI and Ozone", "gate": "The shell attaches the engine's DMA-BUF to its own wl_subsurface (#17720)"},
     "chromium-linux-wayland-hosted-pointer-lock.patch": {"class": "retire-phase-4", "group": "wayland", "why": "Pointer lock on a hosted Wayland subsurface", "gate": "The shell locks the pointer and forwards relative motion"},
     "chromium-linux-wayland-scroll-without-focus.patch": {"class": "retire-phase-4", "group": "wayland", "why": "Scroll events Ozone hears on the app's shared wl_pointer", "gate": "The shell owns the wl_pointer"},
-    "chromium-linux-wayland-tab-drag.patch": {"class": "retire-phase-4", "group": "wayland", "why": "Shared seat data device for tab drags over hosted pages", "gate": "The shell owns the data device and drags"},
+    "chromium-linux-wayland-tab-drag.patch": {"class": "retire-phase-4", "group": "wayland", "why": "Shared seat data device and pointer targeting over hosted pages", "gate": "The shell owns the data device, pointer and drags"},
     "chromium-linux-web-store-uninstall.patch": {"class": "permanent-core", "area": "extensions", "why": "Uninstall dialog in Ardia's UI"},
     "chromium-linux-wheel-zoom.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Wheel zoom switch"},
     "chromium-linux-widevine-component.patch": {"class": "permanent-core", "area": "media", "why": "Widevine CDM on Linux"},

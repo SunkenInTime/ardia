@@ -5,7 +5,7 @@ applies (no comments in code, no attribution, issues first).
 
 ## What this is
 
-This SwiftUI app is the one `ios-release.yml` ships, in place of the older Expo app. The native Android app in
+This SwiftUI app is the one `release-mobile.yml` ships, in place of the older Expo app. The native Android app in
 `apps/android` shares its Rust core. Use UIKit for features such as WKWebView hosting that need it.
 
 Logic shared with the Mac lives in Rust and reaches Swift through UniFFI. UniFFI is pinned to `=0.33.0` and uses proc
@@ -79,8 +79,10 @@ Rust and packaging
   profile `mobile`) and generates the Swift. It hashes its inputs and skips the build when nothing changed.
   `--force` rebuilds, `--device-only` skips the simulator slice, and `--check` builds nothing and fails when the
   framework is stale.
-- `.github/workflows/_mobile.yml`: fmt, clippy, tests and cargo-deny (a checksum-pinned binary) on Linux, then
-  the xcframework build and the `ArdiaMobileCore` simulator tests on macOS.
+- `.github/workflows/ci.yml`: fmt, clippy and tests on Linux in `checks`, and a checksum-pinned cargo-deny in `deny`
+  when a manifest, the workspace lockfile, the Rust toolchain, Cargo configuration or the check itself changes.
+  `.github/workflows/maintenance.yml` also checks workspace advisories daily.
+- `.github/workflows/_mobile.yml`: the xcframework build and the `ArdiaMobileCore` simulator tests on macOS.
 
 ## Build and test
 
@@ -94,7 +96,7 @@ cd apps/ios/ArdiaUI && swift test
 cd apps/ios/ArdiaRuntime && xcodebuild test -scheme ArdiaRuntime -destination 'platform=iOS Simulator,name=<iPhone>'
 cd mobile/core && xcodebuild test -scheme ArdiaMobileCore -destination 'platform=iOS Simulator,name=<iPhone>'
 cargo test -p mobile -p mobile-store -p mobile-sync -p omnibox -p sync-merge -p content-rules
-node apps/browser/src/conventions.test.mjs
+node tools/checks/conventions/conventions.test.mjs
 ```
 
 - The `Ardia` target's first build phase, "Check Mobile Core", runs `build-core.sh --check`. A missing or stale
@@ -139,8 +141,20 @@ Storage
   it is, and the next launch adds the old device ids. Connecting sync again before that passes them to the new pairing, and
   deletes `retire.json` only if it could be read. The ids in a `retire.json` that was kept wait for the next connect,
   because the Rust core takes old device ids only when a new pairing first starts.
+  If no pairing can be loaded at connect time, sync fills any remaining retirement slots after stopped devices
+  with ids from the Keychain. It reads them before saving the new key, ahead of Expo key cleanup (#15794).
+- A launch deletes Expo's sync keys only once `sync.json` is gone or was dealt with. Until then the phrase isn't moved
+  behind Face ID. Connecting deletes matching Expo keys after the new pairing is saved and sealed. Turning sync off
+  records the cleanup with the pending stop. If Expo holds the only key, Ardia saves and checks native sync material
+  before deleting matching keys. A failed cleanup retries before Expo import, retirement or a new connection (#16081).
+  Finishing an older turn-off at launch still deletes that device's Expo key without checking (#16080).
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
+  A changed Expo `sync.json` saves the previous device and its ghosts here before replacing it. An update of the same
+  device keeps the ghosts in the pairing itself. A stop saves them with the pending stop, ahead of any older stop
+  (#15930). A loss saves them before dropping the pairing. If a required write fails, the pairing stays on disk
+  and sync waits to retry without starting a session or moving the Expo key. Settings keeps Stop Syncing available
+  for that saved pairing without offering to reconnect its folder.
 - Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
   Only `retire.json` is oldest first on disk, as released builds write it.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
@@ -190,7 +204,7 @@ App identity
   `retire.json` so a later stop stays off. The ids stay there until the next connect, even if the pairing is replaced
   (#15838). A new loss resets the flag. Connecting before the file was dealt with, or while
   `sync.expo-handled` can't be read, gives its device ids to the new pairing to retire and marks it handled. If
-  `sync.json` can't be read then, the next launch that can read it adds the ids to the pairing, and they retire at the
+  `sync.json` can't be read then, the next launch that can read it adds any missing ids to the pairing for the
   next connect. If the file is the one the pairing has seen but isn't marked handled, each launch and turning sync off
   save its ids in the pairing first and then mark it. `LegacySyncPairingTests` proves `sync.json`
   keeps its bytes, inode and mtime through every outcome.
@@ -240,6 +254,9 @@ UI
   `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
   dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.
   Otherwise it saves the dropped load, and the tab reopens on it with that page one Back away (#15725).
+- After Back to a page that now needs its own process (COOP), WebKit commits it but keeps `isLoading` and the old `url`,
+  and its history entry stays old too. `StoppedLoad` ends that load when the page finishes, and `pageURL` reads WebKit's
+  `_committedURL` (SPI) from the commit on (#15758).
 - After Stop ends a Back or Forward to another site, WebKit's history stays on the page never reached. `WebTab` asks for
   that page again and refuses it, which puts history back without a reload; until then it shows the page's own address
   and holds the next Back, Forward, Reload or typed address (#15800).
@@ -261,6 +278,9 @@ UI
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
+- With no tabs left, Start is the home screen: closing the last tab, by any route, leaves Tabs for it, and a relaunch
+  doesn't reopen an empty Tabs. Start opens search by itself only when Ardia starts with no tabs, so closing the last
+  one shows the icon and not the keyboard (#3235).
 - The front card of a stack sits right of the centre on purpose, to leave room for the pile on its left. A card on its
   own is centred over the bar. Place the current deck's cards with `DeckModel.placed(_:)`, which glides between the two.
   A preview of another space goes by its own card count, and a card or page on its way out keeps the value it left with.
@@ -407,8 +427,8 @@ always the replacement identity.
   `crates/app/resources/ubol-webkit.sh` (the Mac app's converter) and copies the `.rules` files of the lists it
   enables by default plus `annoyances-cookies`. A Release build fails without them, a Debug build warns, and without
   the folder Block Ads falls back to the few dozen hosts in `BuiltInBlockRules.swift`.
-- `ios-release.yml` archives only this app: its `app` input takes `native` and nothing else. `release.yml` passes only
-  `mode`.
+- The `release` job in `release-mobile.yml` archives this app on GitHub's `xcode-27` runner. Keep its
+  `DEVELOPER_DIR` identical to the `ios` job in `_mobile.yml` when updating Xcode (#19426).
 - Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read
   them: `scripts/asc.mjs` (App Store Connect: next build, wait, public link, testers, certificates, preflight, listing,
   App Review) and its test, `scripts/check-privacy-keys`, `Config/release-version`, `Config/first-iphone-only-build`,
@@ -476,7 +496,7 @@ These are read only when `ArdiaTestBuild` is YES (the Debug configuration). Rele
 - A signed in-place upgrade over Expo and rollback to Expo have not been tested end to end on a real device.
 - Expo's `com.ardia.browser.ios.share-outbox` processing task and `processing` background mode are not carried
   over. What iOS does with a request Expo had already scheduled is untested.
-- `mobile-core.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
+- `_mobile.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
   One simulator runs all of `ArdiaRuntime`: each new simulator keeps 12 cores busy for over a minute while it sets
   itself up, so splitting the suites over three was slower and made tests time out. Six suites that load pages run at
   once (`PageTurns`), so give a page suite over about 30 s a second suite. Suites that clear website data run alone,

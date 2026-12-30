@@ -1266,7 +1266,7 @@ impl VisualTestContext {
         E: Element,
     {
         self.update(|window, cx| {
-            let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+            let _arena_scope = ElementArenaScope::enter(&cx.element_arena);
 
             crate::fast::retained::draw_outside_frames(window);
             window.invalidator.set_phase(DrawPhase::Prepaint);
@@ -1281,7 +1281,6 @@ impl VisualTestContext {
             window.refresh();
 
             drop(element);
-            arena_scope.exit(&cx.element_arena).clear(cx);
 
             (request_layout_state, prepaint_state)
         })

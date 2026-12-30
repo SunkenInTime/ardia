@@ -8,8 +8,8 @@ use crate::WebKitSink;
 
 pub use platform::presentation::*;
 pub use platform::{
-    HAS_STORES, adopt_held, capture_history, clear_browsing_data, close, close_left,
-    close_main_pump, closed_before_adoption, committed_document, copy_history, count,
+    HAS_STORES, adopt_held, after_form_state, capture_history, clear_browsing_data, close,
+    close_left, close_main_pump, closed_before_adoption, committed_document, copy_history, count,
     document_count, drop_held, end_private_session, evaluate, exit_fullscreen, find, flush_history,
     focus, focus_fullscreen_window, forget_external_asks, generation, go_back, go_forward, has,
     held_count, held_in_store, history_save_scheduled, history_saved_by, hold_retiring, holds,
@@ -252,6 +252,10 @@ pub fn disposition(command: bool, shift: bool, middle: bool, sized: bool) -> Dis
     } else {
         Disposition::Foreground
     }
+}
+
+pub fn is_middle_button(button_number: isize) -> bool {
+    button_number == 4
 }
 
 pub fn popup_blocked(disposition: Disposition, user_initiated: bool) -> bool {

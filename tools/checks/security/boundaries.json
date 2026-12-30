@@ -323,6 +323,17 @@
       ]
     },
     {
+      "id": "chromium-navigation:openLinkInIncognito",
+      "source": "frame",
+      "guard": "Only a user-initiated private navigation can open an HTTP, HTTPS or file link of up to 32 KiB. The app requires a live source tab or a known source profile.",
+      "checks": [
+        "engine/patches/chromium-linux-private-links.patch#!params->is_renderer_initiated && params->user_gesture",
+        "engine/desktop/tests/test_shared_ops.py#TestPrivateLinks",
+        "crates/app/src/peek_links.rs#fn private_link_url"
+      ],
+      "detected": false
+    },
+    {
       "id": "chromium-page-message:peek",
       "source": "frame",
       "guard": "Needs a native left mouse-up over this view with matching modifiers, used once; other-site peeks main frame only; http(s) only",
@@ -1128,6 +1139,21 @@
       "detected": false
     },
     {
+      "id": "native:windows-shell-open",
+      "source": "native",
+      "guard": "Windows sends absolute file paths and validated external links to the desktop Explorer process. Empty targets and embedded NULs are refused. The target is one UTF-16 string with the open verb and no arguments. A failed handoff never retries the handler inside Ardia.",
+      "checks": [
+        "crates/app/src/native_ui/shell.rs#pub fn open_file_path(",
+        "crates/app/src/native_ui/shell/links.rs#fn external_link(",
+        "crates/app/src/native_ui/shell/windows.rs#fn desktop_shell(",
+        "crates/app/src/native_ui/shell/windows.rs#fn shell_open(",
+        "crates/app/src/native_ui/shell/desktop_tests.rs#fn a_windows_download_hands_explorer_one_literal_path_and_returns_its_answer",
+        "crates/app/src/native_ui/shell/desktop_tests.rs#fn a_windows_download_never_opens_a_truncated_filename",
+        "tools/checks/invariants/windows-shell-open.mjs"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:desktop-relaunch",
       "source": "native",
       "guard": "Only a committed restart or update can start a waiter. The running executable selects an absolute app bundle, Linux executable or package launcher, or Windows executable. APPIMAGE must name an executable and APPDIR must match the running package. The Unix waiter receives separate arguments and waits for pipe closure. Windows waits on an inherited process handle and reads literal paths from its environment. Explicit data folders stay explicit and default profiles keep their native layout. Restart forwards only effective IPC suppression, safe mode and the explicit engine selector as literal arguments.",
@@ -1734,6 +1760,15 @@
       "detected": false
     },
     {
+      "id": "linux-wayland-fallback:launchArguments",
+      "source": "other-app",
+      "guard": "The X11 restart after a failed Wayland start carries the launch's own arguments, links from other apps among them, one per numbered --ardia-restart-launch-argument- switch. Only a browser marked --ardia-wayland-fell-back consumes those switches at startup. Only --app, --app-id, --guest, --incognito and the non-switch arguments go back onto Chromium's command line, the latter behind --, so a later restart repeats none of them",
+      "checks": [
+        "engine/linux/tests/test_launch_switches.py#test_the_x11_restart_after_a_failed_wayland_start_opens_what_was_asked_for_once"
+      ],
+      "detected": false
+    },
+    {
       "id": "linux-second-launch:profileLock",
       "source": "other-app",
       "guard": "Linux engine, every launch mode, before Chromium's process singleton and before the engine lock (ClaimArdiaEngine, ClaimLocks, ClaimProfile): <user data dir>/ardia-profile.lock is opened with OpenLockFile (O_NOFOLLOW|O_CLOEXEC|O_NOCTTY|O_NONBLOCK, created 0600 in 0700 folders, refused unless a regular file with one name owned by geteuid()), and flock LOCK_EX|LOCK_NB taken for the life of the process writes this pid; nothing unlinks it, unlike Chromium's SingletonLock. Where the file system has no flock (ENOLCK, EOPNOTSUPP or ENOSYS), a --headless or --ardia-shell=webui launch goes on without a profile lock as stock Chromium would, still subject to the legacy-owner check after the singleton, while an app-library launch is refused as the app's own instance::claim would; any other flock error refuses every mode. The engine lock is tried only once the profile lock is this launch's, before and after the singleton, so a launch holding only one never takes the other from a launch that is between the two. After the singleton (HandOffAfterSingleton), a launch that took the singleton while the profile lock is held elsewhere tries it and, in app-library mode, the engine lock again (and through the restart grace unless a live singleton owner that is still starting was seen, keeping each lock that frees), becomes the browser only holding both, hands off only when another engine holds its own data folder's lock, and otherwise releases the singleton once and exits PROFILE_IN_USE with one printable 'Ardia hand-off: ' line naming the profile folder and the pid read from the lock file (HolderPid: a decimal line, 24 bytes at most); it never opens the profile.",
@@ -2237,6 +2272,18 @@
         "crates/app/src/password_app_pairing.rs#the_told_file_is_read_only_as_a_small_regular_file",
         "crates/app/src/password_app_pairing.rs#saving_the_told_file_replaces_a_link_instead_of_writing_through_it"
       ]
+    },
+    {
+      "id": "other-app-file-dialog:linux",
+      "source": "other-app",
+      "guard": "A file dialog accepts a portal Response only from the unique D-Bus sender that returned its handle and only on that request path. Only URIs that convert to local paths reach the caller. A change of portal owner ends a pending request only when the departing owner accepted that request.",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/linux/file_dialog.rs#async fn wait_for_choice",
+        "third_party/gpui/gpui_linux/src/linux/file_dialog/tests.rs#only_the_service_and_handle_that_accepted_the_dialog_can_answer_or_end_it",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_paths_in",
+        "third_party/gpui/gpui_linux/src/linux/platform.rs#fn prompt_for_new_path"
+      ],
+      "detected": false
     },
     {
       "id": "other-app-drag:linux",
@@ -3898,6 +3945,19 @@
       "detected": false
     },
     {
+      "id": "programmable-plugin:windows-program-launchers",
+      "source": "plugin",
+      "guard": "A Windows program publishes in the checked account bin folder. Only a companion matching its recorded digest is managed. The native launcher requires the exact batch template, a plain version and an executable path under Programs or ProgramsV3, and passes arguments directly to the executable. Confined instances never change the account PATH. The registry transaction records which entry Ardia added and withdrawal leaves manual entries alone.",
+      "checks": [
+        "crates/app/src/plugins/programs/os/account.rs#fn edit(",
+        "crates/app/src/plugins/programs/os/account.rs#places.confined.is_some()",
+        "crates/app/src/plugins/programs/os/companion.rs#fn matches(",
+        "crates/app/src/plugins/programs/os/dispatch.rs#cmd::is_version",
+        "crates/app/src/plugins/programs/tests.rs#windows_native_launcher_preserves_arguments_and_follows_the_active_copy"
+      ],
+      "detected": false
+    },
+    {
       "id": "programmable-plugin:programs-module",
       "source": "plugin",
       "guard": "ardia/programs is only handed to a plugin that declares capabilities.programs and at least one program, and its status and relink calls take no arguments: both act on ctx.id, the calling plugin's own id, so a plugin can only read or relink the programs its own approved manifest declared, and relink is refused once the plugin is off",
@@ -4312,6 +4372,18 @@
         "crates/mobile-store/src/legacy.rs#pub const EXPO_SCHEMA_VERSION",
         "crates/mobile-store/src/legacy/read.rs#fn decode_state(",
         "crates/mobile-store/tests/integration/store.rs#fn a_corrupt_or_newer_or_missing_expo_database_is_left_alone("
+      ],
+      "detected": false
+    },
+    {
+      "id": "mobile-core:customSiteSearches",
+      "source": "phone-legacy",
+      "guard": "Imported site searches must fit a 256 KiB array. Only the first 100 readable searches with distinct IDs and shortcuts and valid HTTP(S) templates can become active. Configured engines keep their shortcuts. Editing the list preserves unreadable entries.",
+      "checks": [
+        "crates/browsing/src/settings/site_searches.rs#pub fn read(",
+        "crates/omnibox/src/site_search.rs#pub fn readable_site_searches",
+        "crates/mobile-store/tests/integration/sites.rs#fn an_unreadable_site_search_hides_only_itself_and_survives_every_save(",
+        "crates/mobile/src/browsing_tests.rs#fn recovered_site_searches_leave_configured_engine_shortcuts_alone("
       ],
       "detected": false
     },

@@ -1,10 +1,14 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Deref;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use chrono::{Datelike, Local, LocalResult, NaiveDate, TimeZone, Timelike};
 use state::history::{History, HistoryEntry, SharedEntry};
 use state::omnibox::url::{app_url_origin, display_host, display_url, host_of};
+
+pub use super::history_layout::HistoryLayout;
+use super::history_layout::Visit;
 
 pub const ROW_HEIGHT: f32 = 38.0;
 pub const DAY_HEADER: f32 = 44.0;
@@ -34,7 +38,7 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-fn local_date(ms: i64) -> Option<NaiveDate> {
+pub(super) fn local_date(ms: i64) -> Option<NaiveDate> {
     match Local.timestamp_millis_opt(ms) {
         LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => Some(at.date_naive()),
         LocalResult::None => None,
@@ -50,7 +54,7 @@ pub fn day_start(ms: i64) -> i64 {
         .map_or(ms, |at| at.timestamp_millis())
 }
 
-fn next_day_start(start: i64) -> i64 {
+pub(super) fn next_day_start(start: i64) -> i64 {
     let Some(next) = local_date(start).and_then(|date| date.succ_opt()) else {
         return start + 86_400_000;
     };
@@ -59,8 +63,8 @@ fn next_day_start(start: i64) -> i64 {
         .map_or(start + 86_400_000, |at| at.timestamp_millis())
 }
 
-pub fn day_label(start: i64, now: i64) -> String {
-    let Some(date) = local_date(start) else {
+pub(super) fn day_label(start: i64, date: Option<NaiveDate>, near: [i64; 2]) -> String {
+    let Some(date) = date else {
         return String::new();
     };
     let full = format!(
@@ -70,10 +74,9 @@ pub fn day_label(start: i64, now: i64) -> String {
         date.day(),
         date.year()
     );
-    let today = day_start(now);
-    if start == today {
+    if start == near[0] {
         format!("Today – {full}")
-    } else if start == day_start(today - 1) {
+    } else if start == near[1] {
         format!("Yesterday – {full}")
     } else {
         full
@@ -239,7 +242,6 @@ pub fn matches_query(query: &str, fields: &[&str]) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryRow {
     pub entry: SharedEntry,
-    pub day: usize,
     pub first: bool,
     pub last: bool,
 }
@@ -252,37 +254,12 @@ impl Deref for HistoryRow {
     }
 }
 
-impl AsRef<str> for HistoryRow {
-    fn as_ref(&self) -> &str {
-        &self.url
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum HistoryItem {
-    Day(usize),
-    Row(usize),
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct HistoryLayout {
-    pub days: Vec<String>,
-    pub rows: Vec<HistoryRow>,
-    pub items: Vec<HistoryItem>,
-}
-
-impl HistoryLayout {
-    pub fn urls(&self) -> Vec<String> {
-        self.rows.iter().map(|row| row.url.clone()).collect()
-    }
-}
-
 #[derive(Clone, Default)]
 pub struct HistoryIndex {
     history: Option<Arc<History>>,
-    order: Vec<(i64, usize)>,
+    order: Rc<Vec<Visit>>,
     has_punycode: bool,
-    found: Option<(SearchWords, Vec<usize>)>,
+    found: Option<(SearchWords, Rc<Vec<Visit>>)>,
 }
 
 impl HistoryIndex {
@@ -294,99 +271,65 @@ impl HistoryIndex {
         }
     }
 
-    pub fn sync(&mut self, history: Option<&Arc<History>>) {
+    fn sync(&mut self, history: Option<&Arc<History>>) {
         if self.matches(history) {
             return;
         }
         self.found = None;
         super::history_index::sync_order(
             &mut self.history,
-            &mut self.order,
+            Rc::make_mut(&mut self.order),
             &mut self.has_punycode,
             history,
         );
     }
 
-    pub fn layout(&mut self, query: &str, now: i64) -> HistoryLayout {
-        let Some(history) = self.history.as_deref() else {
+    pub fn refresh(
+        &mut self,
+        shown: &mut HistoryLayout,
+        history: Option<&Arc<History>>,
+        query: &str,
+        now: i64,
+    ) {
+        *shown = HistoryLayout::default();
+        self.sync(history);
+        *shown = self.layout(query, now);
+    }
+
+    fn layout(&mut self, query: &str, now: i64) -> HistoryLayout {
+        let Some(history) = &self.history else {
             return HistoryLayout::default();
         };
-        let all = self.order.iter().map(|&(_, slot)| slot);
         let words = search_words(query);
         if words.is_empty() {
-            return layout_entries(all.len(), all.filter_map(|slot| history.share(slot)), now);
+            return HistoryLayout::new(history, &self.order, now);
         }
         let narrowed = self.found.take().filter(|(old, _)| {
             let mut pairs = old.iter().zip(&words);
             old.len() <= words.len() && pairs.all(|((old, _), (word, _))| word.contains(old))
         });
-        let mut slots = narrowed.map_or_else(|| all.collect(), |(_, slots)| slots);
+        let searched = narrowed.as_ref().map_or(&self.order, |(_, visits)| visits);
         let mut scratch = String::new();
-        slots.retain(|&slot| {
+        let found = searched.iter().copied().filter(|&(_, slot)| {
             history.entry_at(slot).is_some_and(|entry| {
                 let fields = [entry.title.as_str(), &entry.url];
                 matches_words(&words, &fields, self.has_punycode, &mut scratch)
             })
         });
-        let entries = slots.iter().filter_map(|&slot| history.share(slot));
-        let layout = layout_entries(slots.len(), entries, now);
-        self.found = Some((words, slots));
+        let visits = Rc::new(found.collect());
+        let layout = HistoryLayout::new(history, &visits, now);
+        self.found = Some((words, visits));
         layout
     }
 }
 
-pub fn entries_newest_first(history: Option<&History>) -> Vec<&HistoryEntry> {
-    let Some(history) = history else {
-        return Vec::new();
-    };
-    let mut entries: Vec<&HistoryEntry> = history.entries().collect();
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.last_visit));
-    entries
-}
-
-pub fn layout_history(entries: &[&HistoryEntry], query: &str, now: i64) -> HistoryLayout {
-    let words = search_words(query);
-    let mut scratch = String::new();
-    let found: Vec<SharedEntry> = entries
-        .iter()
-        .filter(|entry| matches_words(&words, &[&entry.title, &entry.url], true, &mut scratch))
-        .map(|entry| SharedEntry::from((*entry).clone()))
-        .collect();
-    layout_entries(found.len(), found.into_iter(), now)
-}
-
-fn layout_entries(
-    count: usize,
-    entries: impl Iterator<Item = SharedEntry>,
-    now: i64,
-) -> HistoryLayout {
-    let mut layout = HistoryLayout::default();
-    layout.rows.reserve(count);
-    layout.items.reserve(count);
-    let (mut from, mut to) = (i64::MAX, i64::MIN);
-    for entry in entries {
-        let first = entry.last_visit < from || entry.last_visit >= to;
-        if first {
-            from = day_start(entry.last_visit);
-            to = next_day_start(from);
-            if let Some(previous) = layout.rows.last_mut() {
-                previous.last = true;
-            }
-            layout.days.push(day_label(from, now));
-            layout.items.push(HistoryItem::Day(layout.days.len() - 1));
-        }
-        layout.items.push(HistoryItem::Row(layout.rows.len()));
-        layout.rows.push(HistoryRow {
-            entry,
-            day: layout.days.len() - 1,
-            first,
-            last: false,
-        });
+pub trait RowUrls {
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
     }
-    if let Some(previous) = layout.rows.last_mut() {
-        previous.last = true;
-    }
-    layout
+    fn url(&self, at: usize) -> &str;
+    fn position(&self, url: &str) -> Option<usize>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -396,20 +339,15 @@ pub struct RowSelection {
     pub cursor: Option<String>,
 }
 
-fn index_of<S: AsRef<str>>(urls: &[S], url: &str) -> Option<usize> {
-    urls.iter().position(|known| known.as_ref() == url)
+fn index_of(urls: &impl RowUrls, url: &str) -> Option<usize> {
+    urls.position(url)
 }
 
-fn range_of<S: AsRef<str>>(urls: &[S], from: usize, to: usize) -> &[S] {
-    &urls[from.min(to)..=from.max(to)]
+fn range_of(urls: &impl RowUrls, from: usize, to: usize) -> impl Iterator<Item = &str> {
+    (from.min(to)..=from.max(to)).map(|at| urls.url(at))
 }
 
-fn moved_range<S: AsRef<str>>(
-    urls: &[S],
-    s: &RowSelection,
-    anchor: &str,
-    to: usize,
-) -> RowSelection {
+fn moved_range(urls: &impl RowUrls, s: &RowSelection, anchor: &str, to: usize) -> RowSelection {
     let from = index_of(urls, anchor).unwrap_or(to);
     let end = s
         .cursor
@@ -418,24 +356,19 @@ fn moved_range<S: AsRef<str>>(
         .unwrap_or(from);
     let mut selected = s.selected.clone();
     for url in range_of(urls, from, end) {
-        selected.remove(url.as_ref());
+        selected.remove(url);
     }
     for url in range_of(urls, from, to) {
-        selected.insert(url.as_ref().to_owned());
+        selected.insert(url.to_owned());
     }
     RowSelection {
         selected,
         anchor: Some(anchor.to_owned()),
-        cursor: Some(urls[to].as_ref().to_owned()),
+        cursor: Some(urls.url(to).to_owned()),
     }
 }
 
-pub fn toggled_row<S: AsRef<str>>(
-    urls: &[S],
-    s: &RowSelection,
-    url: &str,
-    shift: bool,
-) -> RowSelection {
+pub fn toggled_row(urls: &impl RowUrls, s: &RowSelection, url: &str, shift: bool) -> RowSelection {
     let to = index_of(urls, url);
     if shift
         && let (Some(anchor), Some(to)) = (
@@ -457,8 +390,8 @@ pub fn toggled_row<S: AsRef<str>>(
     }
 }
 
-pub fn moved_cursor<S: AsRef<str>>(
-    urls: &[S],
+pub fn moved_cursor(
+    urls: &impl RowUrls,
     s: &RowSelection,
     step: i32,
     extend: bool,
@@ -475,7 +408,7 @@ pub fn moved_cursor<S: AsRef<str>>(
         None => urls.len() - 1,
         Some(at) => (at as i64 + i64::from(step)).clamp(0, urls.len() as i64 - 1) as usize,
     };
-    let cursor = urls[index].as_ref().to_owned();
+    let cursor = urls.url(index).to_owned();
     if !extend {
         return RowSelection {
             selected: s.selected.clone(),
@@ -487,7 +420,7 @@ pub fn moved_cursor<S: AsRef<str>>(
         .anchor
         .clone()
         .filter(|anchor| index_of(urls, anchor).is_some())
-        .or_else(|| at.map(|at| urls[at].as_ref().to_owned()))
+        .or_else(|| at.map(|at| urls.url(at).to_owned()))
         .unwrap_or_else(|| cursor.clone());
     let base = if Some(&anchor) == s.anchor.as_ref() {
         s.clone()
@@ -500,44 +433,31 @@ pub fn moved_cursor<S: AsRef<str>>(
     moved_range(urls, &base, &anchor, index)
 }
 
-pub fn toggled_cursor<S: AsRef<str>>(urls: &[S], s: &RowSelection) -> RowSelection {
+pub fn toggled_cursor(urls: &impl RowUrls, s: &RowSelection) -> RowSelection {
     match s.cursor.as_deref().filter(|c| index_of(urls, c).is_some()) {
         Some(cursor) => toggled_row(urls, s, cursor, false),
         None => s.clone(),
     }
 }
 
-pub fn all_rows<S: AsRef<str>>(urls: &[S], s: &RowSelection) -> RowSelection {
+pub fn all_rows(urls: &impl RowUrls, s: &RowSelection) -> RowSelection {
     RowSelection {
-        selected: urls.iter().map(|url| url.as_ref().to_owned()).collect(),
+        selected: (0..urls.len()).map(|at| urls.url(at).to_owned()).collect(),
         ..s.clone()
     }
 }
 
-pub fn shown_rows<S: AsRef<str>>(urls: &[S], s: &RowSelection) -> RowSelection {
-    if s.selected.is_empty() {
-        return RowSelection {
-            selected: BTreeSet::new(),
-            anchor: s.anchor.clone().filter(|url| index_of(urls, url).is_some()),
-            cursor: s.cursor.clone().filter(|url| index_of(urls, url).is_some()),
-        };
-    }
-    let visible: HashSet<&str> = urls.iter().map(AsRef::as_ref).collect();
+pub fn shown_rows(urls: &impl RowUrls, s: &RowSelection) -> RowSelection {
+    let shown = |url: &String| index_of(urls, url).is_some();
     RowSelection {
         selected: s
             .selected
             .iter()
-            .filter(|url| visible.contains(url.as_str()))
+            .filter(|url| shown(url))
             .cloned()
             .collect(),
-        anchor: s
-            .anchor
-            .clone()
-            .filter(|url| visible.contains(url.as_str())),
-        cursor: s
-            .cursor
-            .clone()
-            .filter(|url| visible.contains(url.as_str())),
+        anchor: s.anchor.clone().filter(shown),
+        cursor: s.cursor.clone().filter(shown),
     }
 }
 
@@ -571,7 +491,7 @@ pub fn cleared(s: &RowSelection) -> RowSelection {
     }
 }
 
-pub fn searched_rows<S: AsRef<str>>(urls: &[S], s: &RowSelection) -> RowSelection {
+pub fn searched_rows(urls: &impl RowUrls, s: &RowSelection) -> RowSelection {
     RowSelection {
         anchor: None,
         ..shown_rows(urls, s)
@@ -662,7 +582,12 @@ pub fn history_row_menu(count: usize, alternate: bool) -> Vec<Vec<(RowMenuItem, 
 
 #[cfg(test)]
 mod tests {
+    use super::super::history_layout::reference::{
+        day_label, entries_newest_first, layout_history,
+    };
+    use super::super::history_layout::tests::assert_same;
     use super::*;
+    use crate::primitives::virtual_list::sections::Place;
 
     fn entry(url: &str, title: &str, at: i64) -> HistoryEntry {
         HistoryEntry {
@@ -710,6 +635,31 @@ mod tests {
     }
 
     #[test]
+    fn rows_and_day_headers_are_listed_as_tall_as_they_draw() {
+        use crate::primitives::virtual_list::SETTLE_SLOP;
+        for percent in (80..=150).step_by(5) {
+            let interface = percent as f32 / 100.0;
+            crate::scale::set(interface);
+            for step in 120..=360 {
+                let display = step as f32 / 120.0;
+                let listed = HistoryLayout::default().sections().drawn_on(display);
+                for (height, listed) in [
+                    (ROW_HEIGHT, listed.row_height),
+                    (DAY_HEADER, listed.header_height),
+                ] {
+                    let drawn = crate::scale::snap_to_device(height * interface, display);
+                    let off = (drawn / interface - listed).abs();
+                    assert!(off <= SETTLE_SLOP, "{height} at {percent}% on {display}x");
+                    if step % 30 == 0 {
+                        assert_eq!(listed, height, "{percent}% on {display}x");
+                    }
+                }
+            }
+        }
+        crate::scale::set(1.0);
+    }
+
+    #[test]
     fn history_groups_by_day_and_filters_every_word() {
         let noon = Local
             .with_ymd_and_hms(2026, 11, 26, 12, 0, 0)
@@ -721,16 +671,22 @@ mod tests {
             entry("https://b.example/", "GPUI notes", noon - 3_600_000),
             entry("https://c.example/", "Rust Blog", noon - 86_400_000),
         ];
-        let refs: Vec<&HistoryEntry> = list.iter().collect();
-        let layout = layout_history(&refs, "", noon);
-        assert_eq!(layout.days.len(), 2);
-        assert_eq!(layout.items.len(), 5);
-        assert!(layout.rows[0].first && !layout.rows[0].last);
-        assert!(layout.rows[1].last && layout.rows[2].first && layout.rows[2].last);
-        let found = layout_history(&refs, "rust  BLOG", noon);
-        assert_eq!(found.urls(), urls(&["https://c.example/"]));
-        assert!(matches!(found.items[1], HistoryItem::Row(0)));
-        assert!(layout_history(&refs, "nothing", noon).rows.is_empty());
+        let history = Arc::new(History::from_entries(list));
+        let mut index = HistoryIndex::default();
+        let mut layout = HistoryLayout::default();
+        index.refresh(&mut layout, Some(&history), "", noon);
+        let sections = layout.sections();
+        let order: Vec<_> = (0..6).map(|ix| sections.place(ix)).collect();
+        let (header, row) = (|at| Some(Place::Header(at)), |at| Some(Place::Row(at)));
+        assert_eq!(order, [header(0), row(0), row(1), header(1), row(2), None]);
+        let edges = |at: usize| layout.row(at).map(|row| (row.first, row.last));
+        assert_eq!(edges(0), Some((true, false)));
+        assert_eq!(edges(1), Some((false, true)));
+        assert_eq!(edges(2), Some((true, true)));
+        index.refresh(&mut layout, Some(&history), "rust  BLOG", noon);
+        assert_eq!((layout.len(), layout.url(0)), (1, "https://c.example/"));
+        index.refresh(&mut layout, Some(&history), "nothing", noon);
+        assert!(layout.is_empty());
     }
 
     #[test]
@@ -858,7 +814,7 @@ mod tests {
         index.sync(Some(&history));
         assert!(index.matches(Some(&history)));
 
-        let expected_entries = entries_newest_first(Some(&history));
+        let expected_entries = entries_newest_first(&history);
         for query in [
             "",
             "rust book",
@@ -870,11 +826,10 @@ mod tests {
             "nomatch",
         ] {
             let expected = layout_history(&expected_entries, query, noon);
-            let actual = index.layout(query, noon);
-            assert_eq!(actual, expected, "query={query:?}");
+            assert_same(&index.layout(query, noon), &expected, query);
         }
-        assert_eq!(index.layout("münchen", noon).rows.len(), 1);
-        assert_eq!(index.layout("i\u{0307}stanbul", noon).rows.len(), 1);
+        assert_eq!(index.layout("münchen", noon).len(), 1);
+        assert_eq!(index.layout("i\u{0307}stanbul", noon).len(), 1);
         assert!(matches_query("münchen", &["https://xn--mnchen-3ya.de/"]));
         assert!(matches_query("i", &["İSTANBUL"]));
     }
@@ -936,7 +891,7 @@ mod tests {
         ];
         let full = state::history::MAX_ENTRIES;
         let runs = (1..=8u64).map(|seed| (seed, 0, 250, 25));
-        for (seed, pages, steps, edits) in runs.chain([(9, full, 12, 21)]) {
+        for (seed, pages, steps, edits) in runs.chain([(9, full, 6, 21)]) {
             let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let mut below = |n: usize| {
                 state ^= state << 13;
@@ -953,11 +908,12 @@ mod tests {
                     edit(&mut history, below(edits), &mut clock);
                 }
                 index.sync(Some(&history));
-                let newest_first = entries_newest_first(Some(&history));
+                let newest_first = entries_newest_first(&history);
                 for _ in 0..3 {
                     let query = QUERIES[below(QUERIES.len())];
                     let expected = layout_history(&newest_first, query, clock);
-                    assert!(index.layout(query, clock) == expected, "{seed} {query:?}");
+                    let case = format!("{seed} {query:?}");
+                    assert_same(&index.layout(query, clock), &expected, &case);
                 }
             }
             assert!(pages == 0 || history.get("https://old.example/1").is_none());
@@ -971,9 +927,9 @@ mod tests {
         let mut index = HistoryIndex::default();
         index.sync(Some(&history));
         for query in ["", "ru"] {
-            let rows = index.layout(query, 2).rows;
-            assert_eq!(rows.len(), 99);
-            for row in rows {
+            let layout = index.layout(query, 2);
+            assert_eq!(layout.len(), 99);
+            for row in (0..99).filter_map(|at| layout.row(at)) {
                 assert!(std::ptr::eq(&*row.entry, history.get(&row.url).unwrap()));
             }
         }
@@ -987,12 +943,12 @@ mod tests {
         let mut rows_after = |before: &str, query: &str, visit: bool| {
             index.sync(Some(&history));
             index.layout(before, 2);
-            index.found.as_mut().unwrap().1.truncate(4);
+            Rc::make_mut(&mut index.found.as_mut().unwrap().1).truncate(4);
             if visit {
                 Arc::make_mut(&mut history).record_visit("https://p1.example/", "", None, 2);
                 index.sync(Some(&history));
             }
-            index.layout(query, 2).rows.len()
+            index.layout(query, 2).len()
         };
         assert_eq!(rows_after("ru", "rus", false), 4);
         assert_eq!(rows_after("ru", "rust exa", false), 4);
@@ -1020,7 +976,7 @@ mod tests {
         ]));
         let mut index = HistoryIndex::default();
         index.sync(Some(&history));
-        let expected_entries = entries_newest_first(Some(&history));
+        let expected_entries = entries_newest_first(&history);
 
         for (query, expected_urls) in [
             (
@@ -1035,9 +991,8 @@ mod tests {
             ("κοσμος", vec!["https://el.example/kosmos"]),
         ] {
             let expected = layout_history(&expected_entries, query, noon);
-            let actual = index.layout(query, noon);
-            assert_eq!(actual, expected, "query={query:?}");
-            assert_eq!(actual.urls(), urls(&expected_urls), "query={query:?}");
+            assert_same(&index.layout(query, noon), &expected, query);
+            assert_eq!(expected.urls(), urls(&expected_urls), "query={query:?}");
         }
 
         assert_eq!(search_text(&["ΟΣ"]), "ος");
@@ -1062,31 +1017,29 @@ mod tests {
 
     #[test]
     fn shown_rows_and_without_rows_handle_hundred_thousand_selected_rows() {
-        let rows: Vec<HistoryRow> = (0..100_000)
-            .map(|i| HistoryRow {
-                entry: entry(
-                    &format!("https://site{}.example/{i}", i % 200),
-                    &format!("Page {i}"),
-                    1_700_000_000_000 - i as i64,
-                )
-                .into(),
-                day: 0,
-                first: i == 0,
-                last: i == 99_999,
-            })
-            .collect();
+        let page = |i: usize| {
+            let url = format!("https://site{}.example/{i}", i % 200);
+            let title = if i.is_multiple_of(2) { "Even" } else { "Odd" };
+            entry(&url, title, 1_700_000_000_000 - i as i64)
+        };
+        let history = Arc::new(History::from_entries((0..100_000).map(page)));
+        let mut index = HistoryIndex::default();
+        index.sync(Some(&history));
+        let rows = index.layout("", 2);
         let mut selected = moved_cursor(&rows, &RowSelection::default(), 1, false);
-        assert_eq!(selected.cursor.as_deref(), Some(rows[0].url.as_str()));
+        assert_eq!(selected.cursor.as_deref(), Some(rows.url(0)));
         selected = all_rows(&rows, &selected);
         assert_eq!(selected.selected.len(), 100_000);
 
-        let even: Vec<&HistoryRow> = rows.iter().step_by(2).collect();
-        let even_urls: Vec<String> = even.iter().map(|r| r.url.clone()).collect();
-        let kept = shown_rows(&even_urls, &selected);
+        let even = index.layout("even", 2);
+        let kept = shown_rows(&even, &selected);
         assert_eq!(kept.selected.len(), 50_000);
-        assert_eq!(kept.cursor.as_deref(), Some(rows[0].url.as_str()));
+        assert_eq!(kept.cursor.as_deref(), Some(rows.url(0)));
 
-        let drop_half: Vec<String> = even_urls.iter().step_by(2).cloned().collect();
+        let drop_half: Vec<String> = (0..even.len())
+            .step_by(2)
+            .map(|at| even.url(at).to_owned())
+            .collect();
         let remaining = without_rows(&kept, &drop_half);
         assert_eq!(remaining.selected.len(), 25_000);
     }

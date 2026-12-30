@@ -75,7 +75,7 @@ strum = { version = "0.28", features = ["derive"] }
 sys-locale = "0.3"
 tempfile = "3"
 url = "2.2"
-uuid = { version = "1.1", features = ["serde"] }
+uuid = { version = "1.1", features = ["serde", "v4"] }
 
 # Always used
 oo7 = { git = "https://github.com/zed-industries/oo7", rev = "731c1215edb6905876c6137ab300428c7b8d7c13", version = "0.6", default-features = false, features = [ "async-std", "native_crypto", ] }

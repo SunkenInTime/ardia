@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfilePatch};
+use state::actions::{Action, GroupPatch, PageUpdate, ProfilePatch};
 use state::groups::{MAX_GROUP_DEPTH, TabGroup, pinned_group_members};
 use state::model::TabPin;
 use state::settings::SettingsPatch;
@@ -15,29 +15,13 @@ use super::apply::pinned_state;
 use super::ids::Ids;
 use super::{PIN_GROUP, PIN_HOME, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_TAB};
 use crate::rebase_tests::default_profile;
-use crate::tests::{Mac, mac, open_win, pstr, tmp};
+use crate::tests::{Mac, edit, mac, open_page as open, open_win, pstr, settle, tmp};
 
 const MAIL: &str = "https://mail.example/";
 const DOCS: &str = "https://docs.example/";
 const NEWS: &str = "https://news.example/";
 const CHANGED: &str = "https://changed.example/";
 const OTHER: &str = "https://other.example/";
-
-fn edit(m: &Mac, action: Action) {
-    let before = m.store.snapshot();
-    m.store.dispatch(action).unwrap();
-    m.engine.note_pin_choices(&before, &m.store.snapshot());
-}
-
-fn open(m: &Mac, window: &WindowId, url: &str) -> TabId {
-    let tab = NewTab {
-        url: Some(url.into()),
-        ..NewTab::default()
-    };
-    let window = window.clone();
-    let made = m.store.dispatch(Action::NewTab { window, tab }).unwrap();
-    made.tab.unwrap()
-}
 
 fn pin_and_folder(m: &Mac) {
     let window = open_win(&m.store, &default_profile(), Some(OTHER));
@@ -70,14 +54,6 @@ fn folder_inside_work(m: &Mac) {
         parent,
     };
     edit(m, nest);
-}
-
-fn settle(macs: &[&Mac]) {
-    for _ in 0..6 {
-        for m in macs {
-            m.cycles(1);
-        }
-    }
 }
 
 fn pins(s: &BrowserState) -> Vec<String> {

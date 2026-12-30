@@ -992,7 +992,25 @@ mod macos {
         let slot = view();
         let shown = view();
         let parked = view();
+        let widget_class =
+            objc2::runtime::ClassBuilder::new(c"RenderWidgetHostViewCocoa", class!(NSView))
+                .expect("no Chromium in the native window harness")
+                .register();
+        let widget: Retained<AnyObject> = unsafe { msg_send![widget_class, new] };
+        let root: Retained<AnyObject> = unsafe { msg_send![class!(CALayer), layer] };
+        let drawn: Retained<AnyObject> = unsafe { msg_send![class!(CALayer), layer] };
         unsafe {
+            let _: () = msg_send![&*parked, setFrame: rect(0.0, 0.0, 1081.0, 741.0)];
+            let _: () = msg_send![&*drawn, setGeometryFlipped: true];
+            let _: () = msg_send![&*drawn, setAnchorPoint: NSPoint::new(0.0, 0.0)];
+            let _: () = msg_send![&*drawn, setAutoresizingMask: 2u32 | 16];
+            let _: () = msg_send![&*root, addSublayer: &*drawn];
+            let _: () = msg_send![&*widget, setLayer: &*root];
+            let _: () = msg_send![&*widget, setWantsLayer: true];
+            let _: () = msg_send![&*widget, setAutoresizingMask: 2usize | 16];
+            let _: () = msg_send![&*widget, setFrame: framed(&parked)];
+            let _: () = msg_send![&*parked, addSubview: &*widget];
+            let _: () = msg_send![&*drawn, setFrame: rect(0.0, -0.5, 1081.0, 741.0)];
             let _: () = msg_send![&*area_host, setFrame: rect(0.0, 0.0, 1280.0, 800.0)];
             let _: () = msg_send![&*slot, setFrame: rect(199.0, 0.0, 1081.0, 741.0)];
             let _: () = msg_send![&*area_host, addSubview: &*slot];
@@ -1010,6 +1028,20 @@ mod macos {
             framed(&parked).size == NSSize::new(1081.0, 741.0)
                 && mac::shelf_frame(ptr(&area_host)) == Some(rect(199.0, 0.0, 1081.0, 741.0)),
         );
+        for step in (0..=42).chain((0..42).rev()) {
+            let height = 741.0 + f64::from(step) / 2.0;
+            unsafe {
+                let _: () = msg_send![&*slot, setFrame: rect(199.0, 0.0, 1081.0, height)];
+                let _: () = msg_send![&*root, layoutIfNeeded];
+            }
+            let bounds: NSRect = unsafe { msg_send![&*widget, bounds] };
+            assert!((bounds.size.height - height).abs() <= 0.5);
+            assert_eq!(
+                framed(&drawn),
+                bounds,
+                "parked drawing and hit testing must agree"
+            );
+        }
         unsafe {
             let _: () = msg_send![&*slot, setFrame: rect(240.0, 0.0, 801.0, 641.0)];
         }

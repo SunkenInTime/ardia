@@ -67,9 +67,28 @@ function queryFiles(dir) {
   return paths.sort();
 }
 
+const eventFilter = new RegExp([
+  /\b(where|prewhere|and|or)\b\s*(?:\(\s*)*/.source,
+  /(?:(?:\w+|"\w+"|`\w+`)\s*\.\s*)?(?:event\b|"event"|`event`)\s*/.source,
+  /(?:={1,2}\s*['"]([\w$]+)['"]|in\s*\(([^)]+)\))/.source,
+].join(""), "gi");
+
+function scopedEvents(query) {
+  const scoped = [];
+  const filters = [...query.matchAll(eventFilter)];
+  for (const [i, match] of filters.entries()) {
+    const [filter, clause, single, list] = match;
+    if (clause.toLowerCase() === "or" && !scoped.length) return [];
+    const following = query.slice(match.index + filter.length, filters[i + 1]?.index);
+    if (/^[\s)]*or\b/i.test(following)) return [];
+    if (single) scoped.push(single);
+    else for (const [, name] of list.matchAll(/['"]([\w$]+)['"]/g)) scoped.push(name);
+  }
+  return scoped;
+}
+
 function allowed(schema, query) {
-  const scoped = [...query.matchAll(/\b(?:where|prewhere|and)\s+(?:\w+\.)?event\s*(?:={1,2}\s*['"]([\w$]+)['"]|in\s*\(([^)]+)\))/gi)]
-    .flatMap(([, single, list]) => single ? [single] : Array.from(list.matchAll(/['"]([\w$]+)['"]/g), (m) => m[1]));
+  const scoped = scopedEvents(query);
   const events = scoped.length && scoped.every((e) => schema.has(e)) ? new Set(scoped) : new Set(schema.keys());
   const phoneOnly = ["app_crashed", "app_background_evicted"];
   if (scoped.some((event) => event !== "daily_active" && !phoneOnly.includes(event))) events.add("context");

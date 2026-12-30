@@ -17,7 +17,7 @@ class WaylandScrollTests(unittest.TestCase):
         steps = [line.split() for line in (PATCHES / 'series').read_text().splitlines() if PATCH in line]
         self.assertEqual(steps, [['chromium', PATCH, 'linux']])
 
-    def test_scrolling_over_another_window_never_reaches_the_page(self):
+    def test_scroll_and_fling_stay_with_the_focused_page_and_current_gesture(self):
         if shutil.which('git') is None:
             self.skipTest('git is unavailable')
         with tempfile.TemporaryDirectory(prefix='ardia-wayland-scroll-') as directory:

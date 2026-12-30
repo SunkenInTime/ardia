@@ -287,12 +287,7 @@ impl Tx<'_> {
             .values()
             .filter(|s| s.window_id == w.id)
             .filter_map(|s| {
-                let at: Option<Vec<TabId>> = s
-                    .tab_ids()
-                    .iter()
-                    .map(|t| index_of(t).map(|i| TabId::new(i.to_string())))
-                    .collect();
-                at.map(|at| SplitShape::of(&s.with_pane_ids(&at)))
+                SplitShape::of(s).remap(|t| index_of(t).map(|i| TabId::new(i.to_string())))
             })
             .collect();
         let shown = w.active_tab().and_then(|t| self.s.tabs.get(t));
@@ -346,7 +341,11 @@ impl Tx<'_> {
         let Some(w) = self.s.windows.get(window).cloned() else {
             return handed_over;
         };
-        let focused = self.s.focus_order.first() == Some(window);
+        let was_active_main = w.kind == WindowKind::Main
+            && self
+                .s
+                .last_active_main_window()
+                .is_some_and(|main| &main.id == window);
         let pins = self.pins_with_a_history(&w, &left);
         match w.kind {
             WindowKind::Main => {
@@ -405,26 +404,9 @@ impl Tx<'_> {
         if self.s.cleared.contains_key(window) {
             Arc::make_mut(&mut self.s.cleared).shift_remove(window);
         }
-        if focused && w.kind != WindowKind::Incognito {
-            let next = self
-                .s
-                .focus_order
-                .iter()
-                .filter_map(|f| self.s.windows.get(f))
-                .find(|o| o.kind != WindowKind::LittleArdia)
-                .map(|o| o.profile_id.clone());
-            if let Some(profile) = next
-                .map(|p| {
-                    if p.is_incognito() {
-                        p.incognito_original()
-                    } else {
-                        p
-                    }
-                })
-                .filter(|p| self.s.profiles.contains_key(p))
-            {
-                self.s.last_profile_id = Some(profile);
-            }
+        if was_active_main {
+            let next = self.s.last_active_main_window().unwrap_or(&w);
+            self.s.last_profile_id = Some(next.profile_id.clone());
         }
         if w.kind == WindowKind::Incognito {
             self.end_private_downloads(&w.profile_id);
@@ -605,12 +587,7 @@ impl Tx<'_> {
                 .values()
                 .filter(|v| v.window_id == w.id)
                 .filter_map(|v| {
-                    let keys: Option<Vec<TabId>> = v
-                        .tab_ids()
-                        .iter()
-                        .map(|t| pane_keys.get(t).map(|k| TabId::new(*k)))
-                        .collect();
-                    keys.map(|keys| SplitShape::of(&v.with_pane_ids(&keys)))
+                    SplitShape::of(v).remap(|t| pane_keys.get(t).map(|k| TabId::new(*k)))
                 })
                 .collect();
             let groups = pinned_groups
@@ -990,20 +967,18 @@ impl Tx<'_> {
         self.settle_groups();
         self.reorder_window(window);
         for shape in parked.splits.clone().unwrap_or_default() {
-            let view = shape.into_view(self.ids.split(), window.clone());
-            let panes: Option<Vec<TabId>> = view
-                .tab_ids()
-                .iter()
-                .map(|key| tab_of.get(key.as_str()).cloned())
-                .collect();
-            let Some(panes) = panes.filter(|p| {
-                p.len() >= 2
-                    && p.iter().collect::<HashSet<_>>().len() == p.len()
-                    && p.iter().all(|t| self.s.split_of(t.as_str()).is_none())
-            }) else {
+            let Some(view) = shape.restore(
+                self.ids.split(),
+                window.clone(),
+                |key| tab_of.get(key.as_str()).cloned(),
+                |g| {
+                    let key = g.pin_key.as_deref().unwrap_or(g.id.as_str());
+                    group_of.get(key).filter(|_| g.pinned).cloned()
+                },
+                |t| self.s.split_of(t.as_str()).is_some(),
+            ) else {
                 continue;
             };
-            let view = view.with_pane_ids(&panes).normalized();
             self.splits_mut().insert(view.id.clone(), Arc::new(view));
         }
         self.reorder_window(window);

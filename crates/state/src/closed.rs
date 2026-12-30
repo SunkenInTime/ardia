@@ -1,8 +1,7 @@
 use crate::groups::{ClosedGroupInfo, GroupColor, TabGroup};
-use crate::ids::{EntryId, GroupId, ProfileId, SplitId, TabId, WindowId};
+use crate::ids::{EntryId, GroupId, ProfileId, TabId, WindowId};
 use crate::json::{self, Fields};
-use crate::model::{Frame, Millis, Orientation, TabLayout};
-use crate::splits::{SplitSlot, SplitView};
+use crate::model::{Frame, Millis, TabLayout};
 use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -13,6 +12,7 @@ mod forgotten;
 mod history_keys;
 mod left_histories;
 mod shared_list;
+mod split_shape;
 mod whole_closes;
 pub(crate) use whole_closes::settle_closed_tabs;
 
@@ -25,6 +25,8 @@ pub use left_histories::{
     without_left_histories,
 };
 pub use shared_list::SharedList;
+pub use split_shape::SplitShape;
+use split_shape::split_shapes;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
@@ -225,53 +227,6 @@ pub struct ClosedWindowGroup {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SplitShape {
-    pub orientation: Orientation,
-    #[serde(deserialize_with = "slot_list", serialize_with = "slot_values")]
-    pub slots: Vec<SplitSlot>,
-}
-
-fn slot_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SplitSlot>, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    crate::splits::slots_from_disk(Some(&value))
-        .ok_or_else(|| serde::de::Error::custom("bad split slots"))
-}
-
-fn slot_values<S: serde::Serializer>(
-    slots: &[SplitSlot],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    Value::Array(slots.iter().map(SplitSlot::to_value).collect()).serialize(serializer)
-}
-
-fn split_shapes<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Vec<SplitShape>>, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    let Some(list) = value.as_array() else {
-        return Ok(None);
-    };
-    Ok(Some(
-        list.iter()
-            .filter_map(|v| SplitShape::deserialize(v).ok())
-            .collect(),
-    ))
-}
-
-impl SplitShape {
-    pub fn of(view: &SplitView) -> Self {
-        SplitShape {
-            orientation: view.orientation,
-            slots: view.slots.clone(),
-        }
-    }
-
-    pub fn into_view(self, id: SplitId, window: WindowId) -> SplitView {
-        SplitView::new(id, window, self.orientation, self.slots)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClosedWindow {
     #[serde(default, deserialize_with = "window_kind")]
@@ -335,19 +290,10 @@ impl ClosedWindow {
             .iter()
             .flatten()
             .filter_map(|shape| {
-                let view = shape.clone().into_view(SplitId::new(""), WindowId::new(""));
-                let panes: Option<Vec<TabId>> = view
-                    .tab_ids()
-                    .iter()
-                    .map(|t| {
-                        t.as_str()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(moved)
-                            .map(|i| TabId::new(i.to_string()))
-                    })
-                    .collect();
-                panes.map(|panes| SplitShape::of(&view.with_pane_ids(&panes)))
+                shape.clone().remap(|t| {
+                    let old = t.as_str().parse().ok()?;
+                    moved(old).map(|i| TabId::new(i.to_string()))
+                })
             })
             .collect();
         let tabs: Vec<ClosedWindowTab> = kept.iter().map(|i| self.tabs[*i].clone()).collect();

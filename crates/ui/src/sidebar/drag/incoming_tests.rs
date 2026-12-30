@@ -122,7 +122,7 @@ fn seen_in(window: &WindowId) -> Vec<Incoming> {
 fn draw(browser: &Browser, cx: &mut TestAppContext) {
     browser.visual(cx).update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
 }
 

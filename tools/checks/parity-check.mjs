@@ -189,9 +189,10 @@ function androidActionCalls(source) {
 }
 
 export function uncalledActionErrors(commands, sources) {
+  const iphone = maskSource(sources.iphone ?? "", "swift");
   const android = androidActionCalls(sources.android ?? "");
   const calls = {
-    iphone: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`).test(sources.iphone),
+    iphone: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`).test(iphone),
     android: (action) => android.has(action),
   };
   return Object.entries(commands ?? {}).flatMap(([id, entry]) =>
@@ -234,9 +235,37 @@ function maskSource(source, language) {
   let out = "";
   let i = 0;
   const len = source.length;
+  const swiftOpener = /(#*)("""|")/y;
+  const swiftStrings = [];
   while (i < len) {
     const ch = source[i];
     const next = source[i + 1];
+    if (language === "swift") {
+      const literal = swiftStrings.at(-1);
+      if (literal?.depth === 0) {
+        const start = i;
+        if (source.startsWith(literal.close, i)) {
+          i += literal.close.length;
+          swiftStrings.pop();
+        } else if (source.startsWith(literal.escape, i)) {
+          i += literal.escape.length;
+          if (source[i++] === "(") literal.depth = 1;
+        } else i++;
+        out += source.slice(start, i).replace(/[^\n]/g, " ");
+        continue;
+      }
+      if (literal && ch === "(") literal.depth++;
+      if (literal && ch === ")") literal.depth--;
+      swiftOpener.lastIndex = i;
+      const opener = swiftOpener.exec(source);
+      if (opener) {
+        const [delimiter, hashes, quotes] = opener;
+        swiftStrings.push({ close: quotes + hashes, escape: "\\" + hashes, depth: 0 });
+        out += delimiter;
+        i = swiftOpener.lastIndex;
+        continue;
+      }
+    }
     if (ch === "/" && next === "/") {
       out += "  ";
       i += 2;

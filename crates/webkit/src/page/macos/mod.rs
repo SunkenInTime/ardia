@@ -73,6 +73,7 @@ pub(super) mod presentation {
 mod commands;
 mod configuration;
 mod delegate;
+mod form_state;
 mod fullscreen;
 mod gate;
 mod leaving;
@@ -87,6 +88,7 @@ mod worker;
 pub use commands::*;
 pub use configuration::*;
 use delegate::PageDelegate;
+pub use form_state::after_form_state;
 pub use fullscreen::*;
 use gate::*;
 pub use leaving::*;
@@ -453,7 +455,7 @@ impl PageDelegate {
             && matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
         {
             let flags = unsafe { action.modifierFlags() };
-            let middle = unsafe { action.buttonNumber() } == 2;
+            let middle = middle_pressed(action);
             if flags.contains(NSEventModifierFlags::Command) || middle {
                 self.emit(WebKitEvent::OpenUrl {
                     url: text,

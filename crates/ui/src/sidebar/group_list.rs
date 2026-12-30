@@ -1636,7 +1636,7 @@ mod tests {
         cx.update_window(handle.into(), |_, window, cx| {
             let _ = crate::primitives::fade_label::take_painted_labels();
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let painted = crate::primitives::fade_label::take_painted_labels();
             assert_eq!(painted.len(), 1);
             assert_eq!(painted[0].1, gpui::white());

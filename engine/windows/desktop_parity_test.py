@@ -19,6 +19,7 @@ WINDOWS_ONLY_WINDOW_OPS = {
     'pageInFront': 'only the Windows host keeps every visible page in its own Browser, so only it must hear which is in front',
 }
 WINDOWS_ONLY_REGISTRY_CALLS = {
+    'WindowActivated': 'Windows may switch away from an owner or its page before the posted focus update runs',
     'FocusMoved': 'only on Windows is a page a top-level window that takes activation from the app window that owns it',
 }
 LINUX_ONLY_ENGINE_OPS = {
@@ -405,6 +406,31 @@ class DesktopHostParityTests(unittest.TestCase):
              'engine/linux/src', 'engine/windows/src'],
             cwd=REPO, capture_output=True, text=True, timeout=120)
         self.assertEqual(scan.returncode, 0, scan.stdout + scan.stderr)
+
+
+REGION_CALLS = ('SetWindowRgn|CombineRgn|ExtCreateRegion|CreateRectRgn|CreateRectRgnIndirect|'
+                'CreateRoundRectRgn|CreateEllipticRgn|CreatePolygonRgn')
+
+
+class PageRegionCallTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.sources = {str(path.relative_to(REPO)): strip_comments(path.read_text())
+                       for pattern in ('*.cc', '*.h') for path in sorted((HERE / 'src').rglob(pattern))}
+        cls.host = cls.sources['engine/windows/src/ardia/win/host.cc']
+
+    def test_no_region_call_drops_its_result(self):
+        dropped = re.compile(rf'(?:^|[;{{}}])\s*(?:::)?(?:{REGION_CALLS})\s*\(')
+        for name, text in self.sources.items():
+            with self.subTest(file=name):
+                self.assertEqual(
+                    [match.group(0).strip(' \n;{}') for match in dropped.finditer(text)], [],
+                    'a refused region leaks a GDI handle and leaves the page half cut when its result is ignored')
+
+    def test_tab_show_answers_with_whether_the_page_took_its_shape(self):
+        show_tab = body(self.host, r'base::DictValue Host::ShowTab\(')
+        self.assertRegex(show_tab, r'const bool shaped =\s*Shape\(')
+        self.assertRegex(show_tab, r'if \(!shaped\) \{\s*return Error\([^;]*;\s*\}\s*return Ok\(\);\s*$')
 
 
 if __name__ == '__main__':

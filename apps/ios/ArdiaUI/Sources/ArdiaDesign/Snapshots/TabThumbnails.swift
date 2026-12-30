@@ -11,7 +11,8 @@ nonisolated public final class TabThumbnails: Sendable {
   public static let freshWait = Duration.milliseconds(400)
 
   private struct Arrivals {
-    var expected: Set<String> = []
+    var expected: [String: UInt64] = [:]
+    var announced: UInt64 = 0
     var waiters: [String: [UUID: CheckedContinuation<CGImage?, Never>]] = [:]
   }
 
@@ -36,7 +37,14 @@ nonisolated public final class TabThumbnails: Sendable {
   }
 
   public func expect(_ id: String) {
-    arrivals.withLock { _ = $0.expected.insert(id) }
+    arrivals.withLock { arrivals in
+      arrivals.announced &+= 1
+      arrivals.expected[id] = arrivals.announced
+    }
+  }
+
+  func isExpected(_ id: String) -> Bool {
+    arrivals.withLock { $0.expected[id] != nil }
   }
 
   func isAwaited(_ id: String) -> Bool {
@@ -51,7 +59,7 @@ nonisolated public final class TabThumbnails: Sendable {
       }
     }
     let waiting = arrivals.withLock { arrivals in
-      arrivals.expected.remove(id)
+      arrivals.expected[id] = nil
       return arrivals.waiters.removeValue(forKey: id) ?? [:]
     }
     for continuation in waiting.values { continuation.resume(returning: image) }
@@ -84,7 +92,7 @@ nonisolated public final class TabThumbnails: Sendable {
 
   @concurrent
   public func load(_ id: String, maxPixel: Int) async -> CGImage? {
-    if arrivals.withLock({ $0.expected.contains(id) }), let arrived = await arrival(of: id) { return arrived }
+    if let capture = arrivals.withLock({ $0.expected[id] }), let arrived = await arrival(of: id, capture: capture) { return arrived }
     if let fresh = cache.withLock({ $0.value(for: Self.freshKey(id)) }) { return fresh }
     guard let url = file(for: id) else { return nil }
     let version = Self.version(of: url)
@@ -113,13 +121,13 @@ nonisolated public final class TabThumbnails: Sendable {
     return fallback.withLock { $0 }?(id)
   }
 
-  private func arrival(of id: String) async -> CGImage? {
+  private func arrival(of id: String, capture: UInt64) async -> CGImage? {
     let ticket = UUID()
     return await withTaskGroup(of: CGImage?.self) { group in
       group.addTask {
         await withCheckedContinuation { continuation in
           let waiting = self.arrivals.withLock { arrivals in
-            guard arrivals.expected.contains(id) else { return false }
+            guard !Task.isCancelled, arrivals.expected[id] != nil else { return false }
             arrivals.waiters[id, default: [:]][ticket] = continuation
             return true
           }
@@ -129,7 +137,7 @@ nonisolated public final class TabThumbnails: Sendable {
       group.addTask {
         await self.waitForCapture()
         let waiter = self.arrivals.withLock { arrivals in
-          arrivals.expected.remove(id)
+          if !Task.isCancelled, arrivals.expected[id] == capture { arrivals.expected[id] = nil }
           return arrivals.waiters[id]?.removeValue(forKey: ticket)
         }
         waiter?.resume(returning: nil)

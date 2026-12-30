@@ -243,10 +243,6 @@ impl AutoPip {
         self.reported_active
     }
 
-    pub fn picture_in_picture_frame_count(&self) -> usize {
-        self.picture_in_picture_frames.len()
-    }
-
     pub fn picture_in_picture_frames(&self) -> impl Iterator<Item = &str> {
         self.picture_in_picture_frames.iter().map(String::as_str)
     }
@@ -304,31 +300,6 @@ impl AutoPip {
         }
         self.full_screen = on;
         self.seen_in_full_screen = false;
-    }
-
-    pub fn answered(&mut self, request: u64, opened: bool) {
-        self.answered_with_retry(request, opened, false);
-    }
-
-    pub fn answered_with_retry(&mut self, request: u64, opened: bool, not_ready: bool) -> bool {
-        self.answered_with_retry_in_frame(request, opened, not_ready, None)
-    }
-
-    pub fn answered_with_retry_in_frame(
-        &mut self,
-        request: u64,
-        opened: bool,
-        not_ready: bool,
-        frame: Option<&str>,
-    ) -> bool {
-        let answer = if opened {
-            AutoPipAnswer::Opened
-        } else if not_ready {
-            AutoPipAnswer::NotReady
-        } else {
-            AutoPipAnswer::Failed
-        };
-        self.answered_open_in_frame(request, answer, frame)
     }
 
     pub fn answered_open_in_frame(
@@ -491,21 +462,6 @@ impl AutoPip {
         Some(false)
     }
 
-    pub fn reported(&mut self, active: bool, dismissed: bool) -> Reported {
-        self.reported_close(
-            active,
-            if dismissed {
-                PipClose::Dismissed
-            } else {
-                PipClose::Unloaded
-            },
-        )
-    }
-
-    pub fn reported_close(&mut self, active: bool, close: PipClose) -> Reported {
-        self.reported_close_in_frame(active, close, None)
-    }
-
     pub fn reported_close_in_frame(
         &mut self,
         active: bool,
@@ -601,6 +557,8 @@ mod tests {
 
     use serde_json::json;
 
+    use AutoPipAnswer::{Failed, NotReady, Opened};
+    use PipClose::{Dismissed, Unloaded};
     use SightAction::{
         Close, CloseHeldForFullScreen as CloseHeld, HeldForFullScreen as HeldFs, None as Nothing,
         Open,
@@ -630,11 +588,11 @@ mod tests {
             p
         }
 
-        fn fs_cancel(pre_ans: Option<bool>) -> Self {
+        fn fs_cancel(pre_ans: Option<AutoPipAnswer>) -> Self {
             let mut p = Self::default();
             p.sees(&[(false, Open)]);
-            if let Some(ok) = pre_ans {
-                p.ans(ok);
+            if let Some(answer) = pre_ans {
+                p.ans(answer);
             }
             p.fs(true, 1).sees(&[(false, CloseHeld)]);
             p
@@ -675,17 +633,19 @@ mod tests {
         }
 
         fn rep(&mut self, active: bool) -> &mut Self {
-            self.0.reported(active, true);
+            self.0.reported_close_in_frame(active, Dismissed, None);
             self
         }
 
         fn held(&mut self, active: bool, exp: bool) -> &mut Self {
-            assert_eq!(self.0.reported(active, true).held_now, exp);
+            let report = self.0.reported_close_in_frame(active, Dismissed, None);
+            assert_eq!(report.held_now, exp);
             self
         }
 
         fn again(&mut self, active: bool, exp: bool) -> &mut Self {
-            assert_eq!(self.0.reported(active, true).close_again, exp);
+            let report = self.0.reported_close_in_frame(active, Dismissed, None);
+            assert_eq!(report.close_again, exp);
             self
         }
 
@@ -694,8 +654,9 @@ mod tests {
             self
         }
 
-        fn ans(&mut self, ok: bool) -> &mut Self {
-            self.0.answered(self.0.open_requests(), ok);
+        fn ans(&mut self, answer: AutoPipAnswer) -> &mut Self {
+            self.0
+                .answered_open_in_frame(self.0.open_requests(), answer, None);
             self
         }
 
@@ -722,11 +683,6 @@ mod tests {
         fn reopened(&mut self, frame: &str) -> bool {
             let (_, r) = self.0.report(&json!({"active": true}), frame).unwrap();
             r.reopened_next_video
-        }
-
-        fn retry_in(&mut self, frame: &str) -> bool {
-            self.0
-                .answered_with_retry_in_frame(self.0.open_requests(), false, true, Some(frame))
         }
 
         fn answer_in(&mut self, answer: AutoPipAnswer, frame: &str) -> bool {
@@ -905,14 +861,14 @@ mod tests {
         let mut p = Pip::open_frame("frame");
         p.pips(&[("frame", false, Some(false))]);
         assert!(
-            !p.0.reported(false, false).held_now
+            !p.0.reported_close_in_frame(false, Unloaded, None).held_now
                 && !p.0.held_until_back()
                 && !p.0.reported_active()
         );
 
         let mut p = Pip::open_frame("dead");
         assert!(p.0.page_gone() && !p.0.held_until_back() && !p.0.reported_active());
-        assert_eq!(p.0.picture_in_picture_frame_count(), 0);
+        assert_eq!(p.0.picture_in_picture_frames().count(), 0);
         p.pips(&[("fresh", true, Some(true)), ("fresh", false, Some(false))]);
         assert!(!p.0.page_gone());
 
@@ -925,7 +881,7 @@ mod tests {
         }
         p.pips(&[("one too many", true, None), ("frame0", true, Some(true))]);
         assert_eq!(
-            p.0.picture_in_picture_frame_count(),
+            p.0.picture_in_picture_frames().count(),
             PICTURE_IN_PICTURE_FRAME_LIMIT
         );
 
@@ -1022,26 +978,26 @@ mod tests {
         Pip::fs_cancel(None)
             .sees(&[(true, Nothing)])
             .again(true, true);
-        Pip::fs_cancel(Some(true))
+        Pip::fs_cancel(Some(Opened))
             .looks(&[(false, true, true, Nothing), (false, true, false, Nothing)]);
         pip()
             .sees(&[(false, Open)])
-            .ans(false)
+            .ans(Failed)
             .fs(true, 1)
             .looks(&[(false, true, false, Nothing), (false, true, true, HeldFs)]);
         Pip::fs_cancel(None)
-            .ans(true)
+            .ans(Opened)
             .again(true, true)
             .again(true, false);
         pip()
             .sees(&[(false, Open)])
-            .ans(true)
+            .ans(Opened)
             .again(true, false)
             .fs(true, 1)
             .sees(&[(false, CloseHeld)])
             .again(false, false)
             .again(true, false);
-        Pip::fs_cancel(None).ans(false).again(true, false);
+        Pip::fs_cancel(None).ans(Failed).again(true, false);
         Pip::fs_cancel(None)
             .fs(false, 1)
             .sees(&[(true, Nothing)])
@@ -1051,7 +1007,7 @@ mod tests {
         p.sees(&[(false, Open)]);
         let older = p.0.open_requests();
         p.sees(&[(true, Close), (false, Open)]);
-        p.0.answered(older, false);
+        p.0.answered_open_in_frame(older, Failed, None);
         assert!(p.0.auto_opened);
         p.sees(&[(true, Close)]);
 
@@ -1105,7 +1061,7 @@ mod tests {
             assert_eq!(pip_report(&hostile), None, "{hostile}");
             assert_eq!(rule.report(&hostile, "frame"), None, "{hostile}");
         }
-        assert_eq!(rule.picture_in_picture_frame_count(), 0);
+        assert_eq!(rule.picture_in_picture_frames().count(), 0);
         assert_eq!(
             rule.report(&json!({"active": true}), "frame"),
             Some((true, Reported::default()))
@@ -1599,7 +1555,7 @@ process.stdout.write(JSON.stringify([
             .rep_ok("main", json!({"active": false, "ended": true}), false);
         assert!(!p.0.held_until_back() && p.0.awaiting_next_play());
         p.looks(&[(false, true, false, Nothing), (false, true, true, Open)]);
-        p.0.answered_with_retry(p.0.open_requests(), false, true);
+        p.ans(NotReady);
         assert!(p.0.awaiting_next_play());
         p.sees(&[(false, Open)]);
         assert!(!p.0.awaiting_next_play());
@@ -1657,17 +1613,17 @@ process.stdout.write(JSON.stringify([
     fn retry_cap_nothing_playing_and_iframe_unload_return_reset() {
         let mut initial = pip();
         initial.aways(&[(false, false, Open)]);
-        assert!(initial.retry_in("main"));
+        assert!(initial.answer_in(NotReady, "main"));
         initial.sees(&[(false, Open)]);
         assert!(!initial.reopened("main"));
 
         let mut capped = Pip::ended_away("main");
         for _ in 0..NOT_READY_MAX_RETRIES {
             capped.sees(&[(false, Open)]);
-            assert!(capped.retry_in("main"));
+            assert!(capped.answer_in(NotReady, "main"));
         }
         capped.sees(&[(false, Open)]);
-        assert!(!capped.retry_in("main"));
+        assert!(!capped.answer_in(NotReady, "main"));
         assert_eq!(capped.0.awaiting_next_play_frame(), Some("main"));
         capped.sees(&[(false, Open)]);
         assert!(capped.reopened("main") && !capped.reopened("other"));
@@ -1681,7 +1637,7 @@ process.stdout.write(JSON.stringify([
         for (frame, ans, unload) in [
             ("embed-1", AutoPipAnswer::NothingPlaying, false),
             ("embed-2", AutoPipAnswer::NothingPlaying, true),
-            ("main", AutoPipAnswer::Failed, false),
+            ("main", Failed, false),
         ] {
             let mut p = Pip::ended_away(frame);
             p.sees(&[(false, Open)]);

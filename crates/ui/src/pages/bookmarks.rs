@@ -656,6 +656,7 @@ impl BookmarksPage {
 
 impl RenderOnce for BookmarksPage {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::resume(window.current_view());
         let p = self.p;
         let search = search_field(
             format!("bookmarks-search:{}", self.tab),

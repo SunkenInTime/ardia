@@ -116,10 +116,7 @@ impl BrowserWindowView {
         if self.panel.is_open() || self.rename_input.read(cx).is_focused(window) {
             return;
         }
-        self.panel.incognito = self
-            .state
-            .window(self.window_id.as_str())
-            .is_some_and(|w| w.kind == WindowKind::Incognito);
+        self.panel.incognito = crate::pages::links::private_window(&self.state, &self.window_id);
         let style = field_style(&self.look, Variant::Hero);
         let state = std::sync::Arc::clone(&self.state);
         self.panel.warm_index(&state, &self.window_id, cx);

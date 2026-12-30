@@ -2807,6 +2807,53 @@ test("a picture whose crop moves in a transition is reported again once the tran
   assert.equal(page.themes().length, sent + 1);
 });
 
+test("a picture is reported again when it or an ancestor fades", () => {
+  for (const platform of ["Mac", "Linux"]) {
+    for (const tag of ["img", "div"]) {
+      const page = bandPage({ scriptPath: scriptOf(platform) });
+      const wrap = page.band({ height: 500 });
+      const hero = page.band({ height: 500, tag, parent: wrap, front: true, image: tag === "img" ? "none" : "url(hero.webp)" });
+      if (tag === "img") hero.currentSrc = "https://cdn.example/hero.webp";
+      assert.deepEqual(page.fresh(), { color: "#FFFFFF", source: "background", picture: true });
+      page.settle();
+      const sent = page.themes().length;
+      const endFade = (target, opacity, reports) => {
+        target._style.opacity = opacity;
+        page.env.sandbox.dispatchEvent(new page.env.sandbox.Event("transitionend", { target, propertyName: "opacity" }));
+        assert.deepEqual(page.settle(), { color: "#FFFFFF", source: "background", picture: true });
+        assert.equal(page.themes().length, sent + reports, `${platform} ${tag}: ${target === hero ? "picture" : "ancestor"} at ${opacity}`);
+      };
+
+      endFade(hero, "0.5", 1);
+      endFade(wrap, "0.5", 2);
+      endFade(wrap, "0.5", 2);
+      hero._style.opacity = "0.25";
+      endFade(wrap, "1", 2);
+    }
+  }
+});
+
+scrollTest("a transparent picture or ancestor stops the opacity walk", (scriptPath) => {
+  const page = bandPage({ scriptPath });
+  const outer = page.band({});
+  const wrap = page.band({ parent: outer });
+  const hero = page.band({ tag: "img", parent: wrap, opacity: "0" });
+  page.env.document.elementsFromPoint = () => [hero];
+  const styleOf = page.env.sandbox.getComputedStyle;
+  const reads = [];
+  page.env.sandbox.getComputedStyle = (el) => {
+    if (el === wrap || el === outer) reads.push(el);
+    return styleOf(el);
+  };
+  assert.deepEqual(page.fresh(), { color: "#FFFFFF", source: "background" });
+  assert.equal(reads.length, 0);
+  hero._style.opacity = "1";
+  wrap._style.opacity = "0";
+  assert.deepEqual(page.resample(), { color: "#FFFFFF", source: "background" });
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0], wrap);
+});
+
 test("a band that grows to full width in a transition colours the toolbar once the transition ends", () => {
   const page = bandPage();
   let width = 256;

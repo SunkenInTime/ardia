@@ -315,12 +315,9 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(super) fn write_settings(
-        &mut self,
-        patch: &SettingsPatch,
-        from_sync: bool,
-        inferring: bool,
-    ) {
+    pub(super) fn write_settings(&mut self, patch: &SettingsPatch, source: settings_ops::Source) {
+        let from_sync = source == settings_ops::Source::Sync;
+        let inferring = source == settings_ops::Source::Inferred;
         let patch_len = patch.0.len();
         let known = |value: &serde_json::Value| {
             value.as_str().is_some_and(|id| {
@@ -367,6 +364,17 @@ impl Tx<'_> {
                 ));
             }
             let (was_zoom, page_zoom) = (self.s.settings.page_zoom(), settings.page_zoom());
+            if source != settings_ops::Source::Config {
+                let before = &self.s.settings;
+                let was = &self.s.settings_meta;
+                for key in &applied.keys {
+                    if before.get(key) != settings.get(key)
+                        || was.choice_revision(key) != meta.choice_revision(key)
+                    {
+                        self.s.settings_edits.note(key);
+                    }
+                }
+            }
             self.s.settings = Arc::new(settings);
             self.s.settings_meta = Arc::new(meta);
             self.out.changes.note(Topics::SETTINGS, false);

@@ -28,6 +28,10 @@ pub fn user_filters_text(text: String) {
     let _ = text;
 }
 
+pub fn user_filters_text_if(text: String, current: impl FnOnce() -> bool + Send + 'static) {
+    let _ = (text, current);
+}
+
 pub fn state() -> Value {
     Value::Null
 }
