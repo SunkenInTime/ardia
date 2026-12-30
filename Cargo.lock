@@ -310,6 +310,7 @@ dependencies = [
  "shell",
  "shell-migration",
  "state",
+ "syn 2.0.119",
  "sync",
  "telemetry",
  "tempfile",

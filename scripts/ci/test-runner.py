@@ -2576,6 +2576,7 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
             ("popup_host::conformance", "native_host_matches_the_current_desktop"),
         })
     if platform == "windows" and package == "app":
+        src_prefixes.add("plugins::v3::command_line_stays_on_tests::")
         src_tests.update({
             ("hosted_desktop::tests", "nothing_starts_after_a_quit_that_ran_out_of_time_to_save"),
             ("hosted_desktop::tests", "what_starts_after_a_quit_starts_once_the_session_is_saved"),

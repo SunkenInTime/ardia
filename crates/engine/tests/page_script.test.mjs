@@ -4106,26 +4106,36 @@ test("a scripted click cancels a pending Linux site peek at window capture ahead
   assert.deepEqual(peeks, []);
 });
 
-test("iCloud Passwords manual popovers disable page CSS transitions and animations before opening", () => {
-  const env = loadPageScript({ top: true });
-  const { Node, HTMLElement, ToggleEvent } = env.sandbox;
-  for (const id of ["pejdijmoenmkgeppbflobdenhhabjlaj", "mfbcdcnpokpoajjciilocoachedjkima"]) {
-    const iframe = new HTMLElement({
-      localName: "iframe",
-      attrs: { src: `chrome-extension://${id}/completion_list.html?username=&isDark=true` },
-    });
-    const shadowRoot = new Node({ nodeType: 11, children: [iframe] });
-    const host = new HTMLElement({
-      localName: "div",
-      attrs: { popover: "manual" },
-      shadowRoot,
-    });
-    const event = new ToggleEvent("beforetoggle", { target: host, newState: "open", isTrusted: true });
-    env.dispatchAlong([env.sandbox, env.document, host], event);
-    assert.equal(host.style.getPropertyValue("transition"), "none");
-    assert.equal(host.style.getPropertyPriority("transition"), "important");
-    assert.equal(host.style.getPropertyValue("animation"), "none");
-    assert.equal(host.style.getPropertyPriority("animation"), "important");
+test("iCloud Passwords keeps its size and opens without page animations in regular and compact windows", () => {
+  for (const options of [{}, { viewport: { width: 420, height: 480 }, overrides: { opener: {} } }]) {
+    const env = loadPageScript(options);
+    const { Node, HTMLElement, ToggleEvent } = env.sandbox;
+    for (const id of ["pejdijmoenmkgeppbflobdenhhabjlaj", "mfbcdcnpokpoajjciilocoachedjkima"]) {
+      const iframe = new HTMLElement({
+        localName: "iframe",
+        attrs: { src: `chrome-extension://${id}/completion_list.html?username=&isDark=true` },
+      });
+      const shadowRoot = new Node({ nodeType: 11, children: [iframe] });
+      const host = new HTMLElement({
+        localName: "div",
+        attrs: { popover: "manual" },
+        shadowRoot,
+      });
+      host.style.setProperty("width", "320px", "important");
+      host.style.setProperty("height", "112px", "important");
+      const event = new ToggleEvent("beforetoggle", { target: host, newState: "open", isTrusted: true });
+      env.dispatchAlong([env.sandbox, env.document, host], event);
+      for (const property of ["transition", "animation", "max-width", "max-height"]) {
+        assert.equal(host.style.getPropertyValue(property), "none", property);
+        assert.equal(host.style.getPropertyPriority(property), "important", property);
+      }
+      for (const property of ["min-width", "min-height"]) {
+        assert.equal(host.style.getPropertyValue(property), "0", property);
+        assert.equal(host.style.getPropertyPriority(property), "important", property);
+      }
+      assert.equal(host.style.getPropertyValue("width"), "320px");
+      assert.equal(host.style.getPropertyValue("height"), "112px");
+    }
   }
 });
 
@@ -4163,6 +4173,9 @@ test("site popovers, spoofed iframes, closed toggles, and synthetic beforetoggle
     if (host.style) {
       assert.equal(host.style.getPropertyValue("transition"), "");
       assert.equal(host.style.getPropertyValue("animation"), "");
+      for (const property of ["min-width", "max-width", "min-height", "max-height"]) {
+        assert.equal(host.style.getPropertyValue(property), "");
+      }
     }
   }
   const subframe = loadPageScript({ top: false });

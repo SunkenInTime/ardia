@@ -688,6 +688,93 @@ fn launch_ordering_waits_for_focused_window_profile_and_plugin_discovery() {
     assert!(app.first_window_tabs_shown.load(Ordering::Acquire));
 }
 
+trait LaunchOrderOptIn {
+    #[allow(dead_code)]
+    fn open_the_front_window_last(&self) {}
+}
+
+impl LaunchOrderOptIn for AppCoordinator {}
+
+#[test]
+fn a_linux_restart_leaves_the_keyboard_in_the_window_that_was_in_front() {
+    for count in 2..=3 {
+        for front in 0..count {
+            let (app, mock) = unstarted_app_on(
+                "unit-linux-restore",
+                CoordinatorConfig::default(),
+                MockBrowserEngine::started().reporting(engine::EngineBackend::Linux),
+            );
+            app.show_windows_before_tabs();
+            app.open_the_front_window_last();
+            let urls: Vec<String> = (0..count)
+                .map(|n| format!("https://{n}.example/"))
+                .collect();
+            let windows: Vec<WindowId> = urls
+                .iter()
+                .map(|url| open_window(&app, WindowKind::Main, None, Some(url)))
+                .collect();
+            app.dispatch_action(Action::FocusWindow {
+                window: windows[front].clone(),
+            })
+            .expect("the window that was in front");
+            app.start();
+            for _ in 0..3 {
+                for window in opened_windows(&app) {
+                    app.follow_platform_focus(Some(&window));
+                    app.pump();
+                }
+                app.pump();
+            }
+            assert_eq!(
+                app.focused_window().as_ref(),
+                Some(&windows[front]),
+                "window {front} of {count} was in front"
+            );
+            let pages: Vec<String> = mock
+                .live_tabs()
+                .into_iter()
+                .map(|tab| mock.tab_info(tab).expect("a live tab").url)
+                .collect();
+            assert_eq!(pages.len(), count, "every window starts its page");
+            assert_eq!(
+                pages.first(),
+                Some(&urls[front]),
+                "window {front} of {count} starts its page first"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_linux_restart_opens_a_settings_window_only_after_the_front_window() {
+    let (app, _) = unstarted_app_on(
+        "unit-linux-restore-settings",
+        CoordinatorConfig::default(),
+        MockBrowserEngine::started().reporting(engine::EngineBackend::Linux),
+    );
+    app.show_windows_before_tabs();
+    app.open_the_front_window_last();
+    let front = open_window(&app, WindowKind::Main, None, Some("https://front.example/"));
+    open_window(&app, WindowKind::Settings, None, None);
+    app.dispatch_action(Action::FocusWindow {
+        window: front.clone(),
+    })
+    .expect("the window that was in front");
+    app.take_effects();
+    app.start();
+    for _ in 0..3 {
+        app.pump();
+    }
+    let effects = app.take_effects();
+    let browser = effects.iter().position(
+        |effect| matches!(effect, ShellEffect::OpenBrowserWindow { window, .. } if *window == front),
+    );
+    let settings = effects
+        .iter()
+        .position(|effect| matches!(effect, ShellEffect::OpenUtility(_)));
+    assert!(browser.expect("the front window") < settings.expect("the settings window"));
+}
+
 #[test]
 fn launch_warms_a_spare_renderer_for_the_restored_page_once_its_window_shows() {
     let (app, mock) = unstarted_app("unit-launch-spare");

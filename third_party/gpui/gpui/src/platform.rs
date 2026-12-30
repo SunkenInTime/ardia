@@ -594,6 +594,7 @@ pub trait Platform: 'static {
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
     fn on_session_end(&self, _callback: Box<dyn FnMut(SessionEnd)>) {}
     fn on_screen_lock(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_system_settings_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>);

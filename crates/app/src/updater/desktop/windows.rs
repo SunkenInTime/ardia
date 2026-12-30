@@ -15,7 +15,7 @@ use super::{
 use crate::coordinator::AppCoordinator;
 use crate::net::Transport;
 use crate::updater::{self, Updater};
-use crate::windows_updates::{self as updates, Backend, Install, Offer};
+use crate::windows_updates::{self as updates, Backend, Failure, Install, Offer};
 
 pub(crate) const INSTALL_FAILED_KEY: &str = "ACUpdateInstallFailedBuild";
 const INSTALL_RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -135,6 +135,15 @@ pub(crate) fn deliver(
 pub(super) use WindowsDriver as ActiveDriver;
 
 pub(crate) struct WindowsDriver;
+
+impl crate::windows_updates::TellsClickFailure for Backend {
+    fn tell_click_failed(&self, failure: &Failure, offered: bool) {
+        let notice = updates::fetch_failure_notice(failure, offered);
+        if let Some(coordinator) = attached_coordinator().upgrade() {
+            coordinator.tell_update_notice(notice);
+        }
+    }
+}
 
 impl DesktopUpdateDriver for WindowsDriver {
     type Backend = Backend;

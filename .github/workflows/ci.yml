@@ -43,6 +43,8 @@ jobs:
       rust: ${{ steps.plan.outputs.rust }}
       cli: ${{ steps.plan.outputs.cli }}
       deny: ${{ steps.plan.outputs.deny }}
+      mac_keyboard: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') || steps.mac-keyboard.outputs.mac == 'true' }}
+      mac_scripts: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') || steps.mac-scripts.outputs.mac == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -67,6 +69,26 @@ jobs:
         if: steps.vouch.outputs.run == 'true'
         id: plan
         run: node scripts/ci/plan.mjs
+      - name: Check whether macOS keyboard tests need a Mac runner
+        if: steps.vouch.outputs.run == 'true'
+        id: mac-keyboard
+        env:
+          MACOS: ${{ steps.plan.outputs.macos }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          if [ "$MACOS" = true ] && [ "$FULL_CI" != true ]; then
+            node scripts/ci/mac-keyboard-needed.mjs
+          fi
+      - name: Check whether macOS script tests need a Mac runner
+        if: steps.vouch.outputs.run == 'true'
+        id: mac-scripts
+        env:
+          MACOS: ${{ steps.plan.outputs.macos }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          if [ "$MACOS" = true ] && [ "$FULL_CI" != true ]; then
+            node scripts/ci/select-root-tests.mjs --plan-mac
+          fi
       - name: Check that tracked parity gaps point to open issues
         if: steps.vouch.outputs.run == 'true' && github.event_name == 'pull_request'
         timeout-minutes: 22
@@ -112,6 +134,8 @@ jobs:
     with:
       mode: ci
       arm64: ${{ needs.gate.outputs.arm64 == 'true' }}
+      mac_keyboard: ${{ needs.gate.outputs.mac_keyboard == 'true' }}
+      mac_scripts: ${{ needs.gate.outputs.mac_scripts == 'true' }}
 
   linux:
     needs: gate

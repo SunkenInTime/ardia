@@ -33,7 +33,8 @@ pub use at_quit::{
 };
 pub(crate) use at_quit::{START_LIMIT, answer_within};
 pub use blocks::{
-    blocked_notice, install_failure_notice, reopen_after_refused_install, take_blocked_note,
+    blocked_notice, fetch_failure_notice, install_failure_notice, reopen_after_refused_install,
+    take_blocked_note,
 };
 use blocks::{launch_failure, note_block};
 #[cfg(windows)]
@@ -191,6 +192,10 @@ const UP_TO_DATE: Checked = Checked::UpToDate {
     newer_than_latest: false,
 };
 
+pub trait TellsClickFailure {
+    fn tell_click_failed(&self, failure: &Failure, offered: bool);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     Unreachable(String),
@@ -221,6 +226,18 @@ impl Failure {
             Failure::Launch(problem) => format!("the installer didn't start ({problem})"),
             Failure::Blocked(code) => format!("Windows blocked the installer (error {code})"),
         }
+    }
+
+    pub fn sentence(&self) -> String {
+        let mut said = match self {
+            Failure::Checksum => "the download didn't match the signed release".to_owned(),
+            other => other.describe(),
+        };
+        if let Some(first) = said.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        said.push('.');
+        said
     }
 }
 

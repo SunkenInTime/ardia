@@ -1223,13 +1223,23 @@ impl WaylandClientState {
     }
 
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface, focus: bool) {
-        if let Some(token) = self.startup_activation_token.take() {
-            activate_surface(
-                self.globals.activation.as_ref().filter(|_| focus),
-                token,
-                surface,
-            );
-        }
+        activate_launch_surface(
+            &mut self.startup_activation_token,
+            focus,
+            self.globals.activation.as_ref(),
+            surface,
+        );
+    }
+}
+
+fn activate_launch_surface(
+    launch_token: &mut Option<String>,
+    focus: bool,
+    activation: Option<&xdg_activation_v1::XdgActivationV1>,
+    surface: &wl_surface::WlSurface,
+) {
+    if let Some(token) = launch_token.take_if(|_| focus) {
+        activate_surface(activation, token, surface);
     }
 }
 
@@ -5078,13 +5088,48 @@ mod tests {
         activate_surface(None, "ignored".into(), &surface);
         activate_surface(Some(&activation), "outside".into(), &surface);
         connection.flush().unwrap();
+        assert_eq!(
+            request_bytes(&mut server),
+            activate_request(&activation, b"outside\0", &surface)
+        );
+    }
+
+    #[test]
+    fn the_launch_token_waits_for_the_first_window_that_asks_for_focus() {
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        let queue = connection.new_event_queue::<SeatProbe>();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let compositor: wl_compositor::WlCompositor = registry.bind(1, 1, &qh, ());
+        let activation: xdg_activation_v1::XdgActivationV1 = registry.bind(2, 1, &qh, ());
+        let behind = compositor.create_surface(&qh, ());
+        let front = compositor.create_surface(&qh, ());
+        connection.flush().unwrap();
+        requests_sent(&mut server);
+        let mut launch = Some(String::from("started"));
+        activate_launch_surface(&mut launch, false, Some(&activation), &behind);
+        activate_launch_surface(&mut launch, true, Some(&activation), &front);
+        activate_launch_surface(&mut launch, true, Some(&activation), &behind);
+        connection.flush().unwrap();
+        assert_eq!(
+            request_bytes(&mut server),
+            activate_request(&activation, b"started\0", &front)
+        );
+    }
+
+    fn activate_request(
+        activation: &xdg_activation_v1::XdgActivationV1,
+        token: &[u8; 8],
+        surface: &wl_surface::WlSurface,
+    ) -> Vec<u8> {
         let mut expected = Vec::new();
         for word in [activation.id().protocol_id(), (24 << 16) | 2, 8] {
             expected.extend_from_slice(&word.to_ne_bytes());
         }
-        expected.extend_from_slice(b"outside\0");
+        expected.extend_from_slice(token);
         expected.extend_from_slice(&surface.id().protocol_id().to_ne_bytes());
-        assert_eq!(request_bytes(&mut server), expected);
+        expected
     }
 
     fn request_bytes(server: &mut std::os::unix::net::UnixStream) -> Vec<u8> {

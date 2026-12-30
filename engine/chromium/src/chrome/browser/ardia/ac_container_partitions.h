@@ -44,7 +44,8 @@ scoped_refptr<content::SiteInstance> ContainerSiteInstance(
 std::unique_ptr<content::WebContents> NewContainerContents(
     Profile* profile,
     std::string_view container,
-    const GURL& url);
+    const GURL& url,
+    bool initially_hidden = false);
 
 bool ClaimPageForContainer(Profile* profile,
                            std::string_view container,

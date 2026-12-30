@@ -231,7 +231,15 @@ impl Tx<'_> {
                 .changes
                 .note(Topics::HISTORY | Topics::BOOKMARKS, false);
         }
+        let windows = self
+            .s
+            .closed
+            .windows
+            .iter()
+            .filter_map(|w| w.without_profile(id).or_else(|| w.parked_pins_only(self.s)))
+            .collect();
         let closed = self.closed_mut();
+        closed.windows = windows;
         closed.tabs.retain(|c| c.tab.profile_id != *id);
         closed.cleaned_tabs.retain(|c| c.tab.profile_id != *id);
         closed.left_histories.retain_rows(|c| c.profile_id != *id);
@@ -241,11 +249,6 @@ impl Tx<'_> {
         closed
             .deleted_groups
             .retain(|c| c.tabs.iter().all(|t| t.profile_id != *id));
-        closed.windows = closed
-            .windows
-            .iter()
-            .filter_map(|c| c.without_profile(id))
-            .collect();
         let settings = Arc::make_mut(&mut self.s.settings);
         settings.default_profile_id = fallback.to_string();
         settings

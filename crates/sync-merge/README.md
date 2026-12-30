@@ -1,5 +1,7 @@
 # Sync verification
 
+For a history address move (#18674, #18690), `Clock::right_after` appends `!<moving device>` to the old stamp so the deletion beats the old record and leaves the next counter free for a visit.
+
 From the repository root, use Kani 0.68.0 with an isolated target. Keep unwinding assertions enabled.
 
 ```sh

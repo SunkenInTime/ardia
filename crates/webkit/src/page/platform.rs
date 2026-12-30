@@ -309,4 +309,4 @@ pub fn profile_of(_: &TabId) -> Option<String> {
 }
 
 pub(super) fn apply_fraud_warnings(_: bool) {}
-pub(super) fn follow_default_zoom(_: f64) {}
+pub(super) fn follow_default_zoom(_: f64, _: f64) {}

@@ -102,6 +102,21 @@ impl SettingsMeta {
         }
     }
 
+    pub(crate) fn restore_explicit_choice(&mut self, key: &str, at: Option<f64>, revision: u64) {
+        if !self.chosen.iter().any(|k| k == key) {
+            self.chosen.push(key.to_owned());
+        }
+        self.inferred.retain(|k| k != key);
+        self.chosen_at.shift_remove(key);
+        if let Some(at) = at {
+            self.chosen_at.insert(key.to_owned(), at);
+        }
+        self.choice_revisions.shift_remove(key);
+        if revision != 0 {
+            self.choice_revisions.insert(key.to_owned(), revision);
+        }
+    }
+
     pub fn choice_revision(&self, key: &str) -> u64 {
         self.choice_revisions.get(key).copied().unwrap_or_default()
     }

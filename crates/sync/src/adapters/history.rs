@@ -298,6 +298,12 @@ impl Adapter for HistoryAdapter {
                 return false;
             }
         }
+        let incoming = plan
+            .updates
+            .values()
+            .flatten()
+            .map(|entry| entry.url.as_str());
+        plan.remove = state::history::engine_deletions(Some(&history), &plan.remove, incoming);
         let removed = whole_pages(&plan.remove).into_iter().all(|urls| {
             let args = json!({ "urls": urls });
             data_engine::call(&self.cx, &self.profile, "ac_history_delete_urls", args).is_some()

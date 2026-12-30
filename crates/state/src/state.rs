@@ -306,43 +306,9 @@ impl BrowserState {
             discarded += saved_len - tabs.len();
         }
         let window_order = restore_order(data.window_order, &windows, &mut discarded);
-        let mut groups = Groups::new();
-        for (id, g) in groups_in {
-            let tab_ids: Vec<TabId> = g
-                .tab_ids
-                .iter()
-                .filter(|t| {
-                    tabs.get(*t).is_some_and(|tab| {
-                        tab.window_id == g.window_id
-                            && tab.profile_id == g.profile_id
-                            && tab.pin.is_none()
-                    })
-                })
-                .cloned()
-                .collect();
-            discarded += g.tab_ids.len() - tab_ids.len();
-            if tab_ids.is_empty() {
-                discarded += 1;
-                continue;
-            }
-            let mut g = (*g).clone();
-            g.tab_ids = tab_ids;
-            groups.insert(id, Arc::new(g));
-        }
-        let snapshot = groups.clone();
-        groups::reparent(&mut groups, &snapshot);
-        let nested = groups::nest_groups(&groups);
-        for (id, before) in &groups {
-            match nested.get(id) {
-                Some(after) if Arc::ptr_eq(before, after) => {}
-                Some(after) => {
-                    let kept: HashSet<_> = after.tab_ids.iter().collect();
-                    discarded += before.tab_ids.iter().filter(|t| !kept.contains(*t)).count()
-                }
-                None => discarded += before.tab_ids.len() + 1,
-            }
-        }
-        let mut groups = nested;
+        let (mut groups, group_losses) =
+            relisted::restored_groups(groups_in, |id| tabs.get(id).map(Arc::as_ref));
+        discarded += group_losses;
         for w in windows.values() {
             groups::sync_group_order(&mut groups, &w.id, &w.tab_ids);
         }

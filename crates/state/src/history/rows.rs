@@ -16,6 +16,7 @@ type Block = Arc<BlockRows>;
 #[derive(Clone, Debug, Default)]
 struct BlockRows {
     rows: Vec<Option<HistoryEntry>>,
+    may_have_aliases: bool,
     oldest: OnceLock<Option<(Millis, Reverse<u8>)>>,
 }
 
@@ -66,7 +67,7 @@ impl From<HistoryEntry> for SharedEntry {
         SharedEntry {
             block: Arc::new(BlockRows {
                 rows: vec![Some(entry)],
-                oldest: OnceLock::new(),
+                ..BlockRows::default()
             }),
             at: 0,
         }
@@ -160,6 +161,13 @@ impl Rows {
         self.blocks.iter().flat_map(|b| b.iter().flatten())
     }
 
+    pub fn possible_aliases(&self) -> impl Iterator<Item = &str> {
+        self.blocks
+            .iter()
+            .filter(|block| block.may_have_aliases)
+            .flat_map(|block| block.iter().flatten().map(|entry| entry.url.as_str()))
+    }
+
     pub fn changed_since<'a>(&'a self, old: &'a Rows) -> Option<HistoryDelta<'a>> {
         let appended = self.slots.checked_sub(old.slots)?;
         if appended > 64 || self.len < old.len {
@@ -230,8 +238,12 @@ impl Rows {
         edit: impl FnOnce(&HistoryEntry) -> bool,
     ) -> Option<&mut HistoryEntry> {
         let at = self.position(url)?;
-        if !edit(self.blocks[at / BLOCK][at % BLOCK].as_ref()?) {
+        let entry = self.entry_at(at)?;
+        if !edit(entry) {
             return None;
+        }
+        if entry.url != url {
+            Arc::make_mut(&mut self.blocks[at / BLOCK]).may_have_aliases = true;
         }
         self.slot_mut(at).as_mut()
     }
@@ -257,6 +269,12 @@ impl Rows {
             self.block_mut(at / BLOCK).push(None);
             self.slots += 1;
             self.len += 1;
+        }
+        let block = Arc::make_mut(&mut self.blocks[at / BLOCK]);
+        if !block.may_have_aliases
+            && url::Url::parse(&entry.url).is_ok_and(|url| !same_entry(url.as_str(), &entry.url))
+        {
+            block.may_have_aliases = true;
         }
         self.slot_mut(at).insert(entry)
     }

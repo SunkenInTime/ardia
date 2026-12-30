@@ -3507,6 +3507,10 @@
           if (!style) return;
           apply(setPopoverStyle, style, ["transition", "none", "important"]);
           apply(setPopoverStyle, style, ["animation", "none", "important"]);
+          apply(setPopoverStyle, style, ["min-width", "0", "important"]);
+          apply(setPopoverStyle, style, ["min-height", "0", "important"]);
+          apply(setPopoverStyle, style, ["max-width", "none", "important"]);
+          apply(setPopoverStyle, style, ["max-height", "none", "important"]);
         }),
         { capture: true, passive: true },
       );

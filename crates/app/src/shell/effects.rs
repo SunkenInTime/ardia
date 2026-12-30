@@ -70,7 +70,7 @@ impl Shell {
             }
             ShellEffect::OpenUtility(
                 kind @ (UtilityWindowKind::Onboarding | UtilityWindowKind::Intro),
-            ) if !self.presented_browser => {
+            ) if !self.ready_for_onboarding() => {
                 self.onboarding_waits = Some(kind);
             }
             ShellEffect::OpenUtility(kind) => self.open_utility(kind, cx),

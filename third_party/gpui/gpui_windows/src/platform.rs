@@ -178,6 +178,7 @@ struct PlatformCallbacks {
     system_wake: Cell<Option<Box<dyn FnMut()>>>,
     power_mode_change: Cell<Option<Box<dyn FnMut()>>>,
     displays_changed: Cell<Option<Box<dyn FnMut()>>>,
+    system_settings_changed: Cell<Option<Box<dyn FnMut()>>>,
 }
 
 impl WindowsPlatformState {
@@ -1006,6 +1007,14 @@ impl Platform for WindowsPlatform {
         self.inner.state.callbacks.quit.set(Some(callback));
     }
 
+    fn on_system_settings_changed(&self, callback: Box<dyn FnMut()>) {
+        self.inner
+            .state
+            .callbacks
+            .system_settings_changed
+            .set(Some(callback));
+    }
+
     fn on_session_end(&self, callback: Box<dyn FnMut(SessionEnd)>) {
         self.inner.state.callbacks.session_end.set(Some(callback));
     }
@@ -1510,6 +1519,7 @@ impl WindowsPlatformInner {
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_DISPLAYS_CHANGED
+            | WM_GPUI_SYSTEM_SETTINGS_CHANGED
             | WM_GPUI_ATTACHED_QUIT
             | WM_GPUI_GPU_DEVICE_LOST => {
                 crate::fast::app_borrow::handle_event(self, msg, wparam, lparam)
@@ -1529,7 +1539,10 @@ impl WindowsPlatformInner {
                 self.with_callback(|callbacks| &callbacks.screen_lock, |callback| callback());
                 Some(0)
             }
-            WM_DISPLAYCHANGE => self.handle_display_change(handle),
+            WM_DISPLAYCHANGE => self.post_change(handle, WM_GPUI_DISPLAYS_CHANGED),
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+                self.post_change(handle, WM_GPUI_SYSTEM_SETTINGS_CHANGED)
+            }
             WM_QUERYENDSESSION => self.tell_session_end(SessionEnd::Asked, 1),
             WM_ENDSESSION if wparam.0 != 0 => self.handle_end_session(),
             WM_ENDSESSION => self.tell_session_end(SessionEnd::Cancelled, 0),
@@ -1552,6 +1565,13 @@ impl WindowsPlatformInner {
             WM_GPUI_DOCK_MENU_ACTION => self.handle_dock_action_event(lparam.0 as _),
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_DISPLAYS_CHANGED => self.handle_displays_changed(),
+            WM_GPUI_SYSTEM_SETTINGS_CHANGED => {
+                self.with_callback(
+                    |callbacks| &callbacks.system_settings_changed,
+                    |callback| callback(),
+                );
+                Some(0)
+            }
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_ATTACHED_QUIT => {
                 if self.attached_quit.get() == AttachedQuit::Pending {
@@ -1563,13 +1583,13 @@ impl WindowsPlatformInner {
         }
     }
 
-    fn handle_display_change(&self, handle: HWND) -> Option<isize> {
+    fn post_change(&self, handle: HWND, message: u32) -> Option<isize> {
         // Broadcasts can be delivered while the app is mid-update, e.g. inside a
         // COM call, so report the change from the message loop instead.
         unsafe {
             PostMessageW(
                 Some(handle),
-                WM_GPUI_DISPLAYS_CHANGED,
+                message,
                 WPARAM(self.validation_number),
                 LPARAM(0),
             )
@@ -2473,6 +2493,35 @@ mod tests {
         let helper = platform.drop_target_helper.as_ref().unwrap();
         helper.finish_prewarm();
         platform
+    }
+
+    #[test]
+    fn accessibility_broadcasts_reach_the_app_after_the_synchronous_message_returns() {
+        use std::{cell::Cell, rc::Rc};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SendMessageW, WM_SETTINGCHANGE,
+            WM_SYSCOLORCHANGE, WM_THEMECHANGED,
+        };
+
+        let platform = platform_with_its_threads_done();
+        let calls = Rc::new(Cell::new(0));
+        let count = calls.clone();
+        platform.on_system_settings_changed(Box::new(move || count.set(count.get() + 1)));
+        let event = super::WM_GPUI_SYSTEM_SETTINGS_CHANGED;
+        for (before, message) in [WM_SETTINGCHANGE, WM_THEMECHANGED, WM_SYSCOLORCHANGE]
+            .into_iter()
+            .enumerate()
+        {
+            unsafe { SendMessageW(platform.handle, message, None, None) };
+            assert_eq!(calls.get(), before);
+            let mut msg = MSG::default();
+            assert!(
+                unsafe { PeekMessageW(&mut msg, Some(platform.handle), event, event, PM_REMOVE) }
+                    .as_bool()
+            );
+            unsafe { DispatchMessageW(&msg) };
+            assert_eq!(calls.get(), before + 1);
+        }
     }
 
     #[test]

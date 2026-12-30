@@ -2037,17 +2037,14 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             !services::page_loading(&tab)
                 && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
         };
-        let arrives = |path: &str, go: &dyn Fn()| {
-            let before = page::document_count(&tab);
-            go();
-            wait(60, || {
-                page::document_count(&tab) > before && settled_on(path)
-            })
+        let arrives = |path: &str, before| {
+            wait(60, || page::document_count(&tab) > before) && wait(60, || settled_on(path))
         };
-        let ready = opened
-            && window.is_some()
-            && wait(60, || settled_on(first))
-            && arrives(second, &|| page::load(&tab, &format!("{base}{second}")));
+        let ready = opened && window.is_some() && wait(60, || settled_on(first)) && {
+            let before = page::document_count(&tab);
+            page::load(&tab, &format!("{base}{second}"));
+            arrives(second, before)
+        };
         let steps: [(&str, bool, StepBy); 6] = [
             ("Back", false, |tab, _| page::go_back(tab)),
             ("Forward", true, |tab, _| page::go_forward(tab)),
@@ -2070,12 +2067,19 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let web = page::web_of(&tab).expect("an open page");
             let target = history_entry(&web, if forward { 1 } else { -1 });
             page::forget_lost_step_waits_for_test();
-            lose_kept_pages_at_the_next_decision();
-            let came = placed && arrives(path, &|| step(&tab, &web));
-            let lost = page::saw_lost_step_for_test();
+            let before = page::document_count(&tab);
+            page::hold_lost_step_waits_for_test();
+            if placed {
+                lose_kept_pages_at_the_next_decision();
+                step(&tab, &web);
+            }
+            let lost = placed
+                && wait(60, page::saw_lost_step_for_test)
+                && page::document_count(&tab) == before;
+            page::end_lost_step_waits_for_test();
+            let came = lost && arrives(path, before);
             let entry = history_entry(&web, 0);
             placed = came
-                && lost
                 && target.is_some()
                 && entry.as_ref().map(Retained::as_ptr) == target.as_ref().map(Retained::as_ptr);
             if !placed {
@@ -4550,6 +4554,59 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }),
         );
         page::set_zoom(&tab, 1.0);
+
+        let site_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let site_tab = TabId::new("native-default-zoom-site");
+        let blank_seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let blank_tab = TabId::new("native-default-zoom-blank");
+        let both_open = page::open(spec(&site_tab, format!("{base}/"), &site_seen)).is_some()
+            && page::open(spec(&blank_tab, "about:blank".into(), &blank_seen)).is_some();
+        let site_loaded = both_open && wait(20, titled(&site_seen, "Native test"));
+        let rendering = |tab: &TabId, zoom: f64| {
+            page::web_of(tab).is_some_and(|web| (unsafe { web.pageZoom() } - zoom).abs() < 0.001)
+        };
+        let reported_default = |seen: &Seen| {
+            any(
+                seen,
+                |event| matches!(event, WebKitEvent::Zoom(z) if (*z - 1.25).abs() < 0.001),
+            )
+        };
+        page::set_zoom(&tab, 1.5);
+        run.check(
+            "a site's new zoom reaches its other tab before the default changes",
+            site_loaded && rendering(&site_tab, 1.5) && rendering(&tab, 1.5),
+        );
+        page::set_default_zoom(1.25);
+        run.check(
+            "a page on a site with a saved zoom neither adopts nor reports the new default",
+            rendering(&site_tab, 1.5) && !reported_default(&site_seen),
+        );
+        run.check(
+            "a page without a host follows and reports the new default",
+            rendering(&blank_tab, 1.25) && reported_default(&blank_seen),
+        );
+        run.check(
+            "a page at its own zoom neither adopts nor reports the new default",
+            rendering(&tab, 1.5) && !reported_default(&seen),
+        );
+        let fresh_tab = TabId::new("native-default-zoom-fresh");
+        let fresh_seen: Seen = Arc::default();
+        run.check(
+            "a new tab on the same site still opens at its saved zoom",
+            page::open(spec(&fresh_tab, format!("{base}/"), &fresh_seen)).is_some()
+                && rendering(&fresh_tab, 1.5),
+        );
+        page::close(&fresh_tab);
+        page::set_zoom(&tab, 1.25);
+        page::set_default_zoom(1.0);
+        run.check(
+            "both pages on a site back at the default zoom follow the next default",
+            rendering(&site_tab, 1.0) && rendering(&tab, 1.0),
+        );
+        page::set_zoom(&tab, 1.0);
+        page::close(&site_tab);
+        page::close(&blank_tab);
+
         page::set_muted(&tab, true);
         page::set_muted(&tab, false);
         page::set_visible(&tab, false);

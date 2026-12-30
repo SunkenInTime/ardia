@@ -43,10 +43,11 @@ pub fn set_default_zoom(zoom: f64) -> bool {
     if !zoom.is_finite() || zoom <= 0.0 {
         return false;
     }
-    let changed =
-        DEFAULT_ZOOM.swap(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed) != zoom.to_bits();
+    let was =
+        f64::from_bits(DEFAULT_ZOOM.swap(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed));
+    let changed = was.to_bits() != zoom.to_bits();
     if changed {
-        platform::follow_default_zoom(zoom);
+        platform::follow_default_zoom(was, zoom);
     }
     changed
 }
@@ -63,6 +64,10 @@ pub fn opening_zoom(stored: Option<f64>, carried: f64, default: f64) -> (f64, bo
 
 pub fn without_default_zooms<K>(zooms: &mut std::collections::HashMap<K, f64>, default: f64) {
     zooms.retain(|_, kept| (*kept - default).abs() >= 0.001);
+}
+
+pub fn follows_default_zoom(page: f64, was: f64, now: f64) -> bool {
+    (page - was).abs() < 0.001 && (page - now).abs() >= 0.001
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

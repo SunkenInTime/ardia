@@ -120,6 +120,7 @@
     "crates/app/src/menu_bridge/macos/mod.rs": ["menu_bookmarks", "menu_context", "menu_extensions"],
     "crates/app/src/menu_marks.rs": ["menu_marks"],
     "crates/app/src/reconcile.rs": ["open_new_windows", "primary_browser_window"],
+    "crates/app/src/reconcile/launch_order.rs": ["launch_order", "opening_order"],
     "crates/app/src/shell/menu.rs": ["menu_sync_key"],
     "crates/app/src/tab_lifecycle.rs": ["recent_tabs_to_reload"]
   }

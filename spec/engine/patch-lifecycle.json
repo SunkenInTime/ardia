@@ -62,7 +62,7 @@
     "chromium-extension-window-asked-bounds.patch": {"class": "permanent-core", "area": "extensions", "why": "Ardia follows a new window's bounds only when the extension gave some"},
     "chromium-extension-window-hidden.patch": {"class": "permanent-core", "area": "extensions", "why": "Ardia's own windows stay out of extension APIs"},
     "chromium-favicon-peek-without-recovery.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "A private lookup never repairs the regular profile's database"},
-    "chromium-freeze-spares-live-connections.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Infinite tab freezing stops pages with live connections"},
+    "chromium-freeze-spares-live-connections.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Infinite tab freezing interrupts live connections and unmuted playback during quiet passages"},
     "chromium-fullscreen-ignores-own-capture.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "Full screen ignores Ardia's own captures"},
     "chromium-global-trace-id-64bit.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "32-bit trace ids repeat within a process"},
     "chromium-helium-bangs-off.patch": {"class": "permanent-core", "area": "privacy", "why": "No bang catalogue fetch"},
