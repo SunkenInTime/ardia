@@ -1224,7 +1224,7 @@ mod test {
             move |_, _| DropTarget { drops, scrolls }
         });
         cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         (drops, scrolls, cx)
     }

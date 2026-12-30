@@ -7,7 +7,11 @@ import "../libc-loaded.ts";
 import { removeDirAt, statAt, statBytesAt, swapAt } from "../../src/libc.ts";
 import { parseScripts } from "../../src/scripts/args.ts";
 import { findEsbuild, installed, packagedExecutable } from "../../src/scripts/build.ts";
+import { metaFromRecord } from "../../src/scripts/records.ts";
+import { Store } from "../../src/scripts/store.ts";
 import { exists, OsError, openDir, readFile, removeTree, StoreError, stagingDir, writeAtomic, writeFile } from "../../src/scripts/store-fs.ts";
+import { consistent } from "../../src/scripts/store-repair.ts";
+import { newMeta, urlRuns } from "../../src/scripts/userscript.ts";
 
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-scripts-store-")));
 const { O_RDONLY, O_DIRECTORY } = fs.constants;
@@ -18,6 +22,49 @@ function folder(name: string): [string, number] {
   fs.mkdirSync(dir);
   return [dir, fs.openSync(dir, O_RDONLY | O_DIRECTORY)];
 }
+
+test("editing a script under the same id replaces its URL rules across reloads", () => {
+  const root = path.join(scratch, "reload");
+  fs.mkdirSync(root);
+  const store = new Store(root);
+  try {
+    store.open(true);
+    for (const [name, port] of [["Docs Reader", 443], ["Docs-Reader", 8443]] as const) {
+      const meta = newMeta(name);
+      meta.matches = [`https://*.example.org:${port}/docs/*?view=full`];
+      meta.exclude_matches = ["https://private.example.org/*"];
+      store.apply({ meta, path: "/docs.js", source: name, js: JSON.stringify(name), sourcemap: null, warnings: [] });
+      store.close();
+      assert.ok(store.open(false));
+      const records = store.installed();
+      assert.equal(records.length, 1);
+      assert.ok(consistent(store, records));
+      const record = store.find("docs-reader");
+      assert.ok(record);
+      const saved = metaFromRecord(record);
+      assert.equal(saved.name, name);
+      for (const host of ["example.org", "a.b.example.org", "private.example.org", "otherexample.org"]) {
+        for (const suffix of ["", ":443", ":8443"]) {
+          for (const route of ["/docs/a", "/other/a"]) {
+            for (const query of ["?view=full", "?view=short", ""]) {
+              const url = `https://${host}${suffix}${route}${query}#top`;
+              const allowed = host === "example.org" || host === "a.b.example.org";
+              const effective = suffix === ":8443" ? 8443 : 443;
+              assert.equal(urlRuns(saved, url), allowed && port === effective && route === "/docs/a" && query === "?view=full", url);
+            }
+          }
+        }
+      }
+    }
+    store.apply(undefined, "docs-reader");
+    store.close();
+    assert.ok(store.open(false));
+    assert.deepEqual(store.installed(), []);
+    assert.equal(store.extensionPresent(), false);
+  } finally {
+    store.close();
+  }
+});
 
 test("one addon answers D7's statAt and removeDirAt call shapes and the store's raw-byte names, and swapAt exchanges folders", () => {
   const [dir, fd] = folder("addon");

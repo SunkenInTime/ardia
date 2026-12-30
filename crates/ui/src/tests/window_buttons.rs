@@ -275,6 +275,91 @@ fn linux_toolbar_and_top_tabs_follow_each_window_buttons_style(cx: &mut TestAppC
     }
 }
 
+#[gpui::test]
+fn narrow_tiled_refresh_reloads_and_close_still_closes(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    let _linux = DrawnAsLinux::on();
+    crate::window::client_frame::run_on_desktop("Hyprland");
+    let browser = Browser::open(cx);
+    frame_decorations(browser.handle.into(), cx, false);
+    set(&browser, cx, "addressBar", "toolbar");
+    for scale in [1.0, 1.5, 2.0] {
+        cx.simulate_window_scale_factor_change(browser.handle.into(), scale);
+        cx.simulate_window_resize(
+            browser.handle.into(),
+            gpui::size(gpui::px(328.), gpui::px(876.)),
+        );
+        browser.redraw(cx);
+        let point = gpui::point(gpui::px(283.), gpui::px(30.));
+        let reload = browser.drawn(cx, "toolbar-reload");
+        assert!(reload.contains(&point), "{scale}: {reload:?}");
+        let tab = browser.active();
+        browser.host.take_calls();
+        browser.click_at(cx, point);
+        let calls = browser.host.take_calls();
+        assert!(
+            calls.contains(&HostCall::Reload { tab, hard: false })
+                && !calls
+                    .iter()
+                    .any(|call| matches!(call, HostCall::CloseWindow(_))),
+            "{scale}: click at {point:?} on {reload:?} sent {calls:?}"
+        );
+    }
+    browser.click(cx, "caption-close");
+    assert!(
+        browser
+            .host
+            .take_calls()
+            .contains(&HostCall::CloseWindow(browser.window.clone()))
+    );
+}
+
+#[gpui::test]
+fn narrow_tiled_window_controls_clear_every_navigation_button(cx: &mut TestAppContext) {
+    let _linux = DrawnAsLinux::on();
+    let browser = Browser::open(cx);
+    set(&browser, cx, "addressBar", "toolbar");
+    for (desktop, layout) in DESKTOP_LAYOUTS {
+        let _desktop = desktop_layout(layout);
+        for compact in [false, true] {
+            browser.patch(cx, SettingsPatch::new().set("compactToolbar", compact));
+            for width in [328., 400., 447., 448., 500.] {
+                cx.simulate_window_resize(
+                    browser.handle.into(),
+                    gpui::size(gpui::px(width), gpui::px(876.)),
+                );
+                browser.redraw(cx);
+                let case = format!("{desktop}, compact {compact}, width {width}");
+                if layout.is_some_and(|(left, right)| left.is_empty() && right.is_empty()) {
+                    assert!(browser.bounds(cx, "caption-corner").is_none(), "{case}");
+                    continue;
+                }
+                let corner = browser.drawn(cx, "caption-corner");
+                for id in [
+                    "toolbar-sidebar",
+                    "toolbar-back",
+                    "toolbar-forward",
+                    "toolbar-reload",
+                ] {
+                    let button = browser.drawn(cx, id);
+                    assert!(
+                        !overlap(button, corner),
+                        "{case}: {id} {button:?} overlaps {corner:?}"
+                    );
+                }
+                assert_off_the_page(&browser, cx, &case);
+                if width >= 448. {
+                    let reload = browser.drawn(cx, "toolbar-reload");
+                    assert!(
+                        (corner.center().y - reload.center().y).abs() <= gpui::px(1.),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn press(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
     browser.click(cx, selector);
 }
@@ -1222,7 +1307,7 @@ fn windows_without_a_frame_never_ask_the_desktop_for_one(cx: &mut TestAppContext
 fn outer_corners(window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> [f32; 4] {
     VisualTestContext::from_window(window, cx).update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let r = window.rendered_scene().client_corner_radii;
         [r.top_left, r.top_right, r.bottom_right, r.bottom_left].map(|r| r.0 / scale)
@@ -1477,7 +1562,7 @@ fn assert_centered_light_marks(
         visual.run_until_parked();
         let hovered_sprites: Vec<_> = visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let dpi = window.scale_factor();
             let left = f32::from(circle.left()) * dpi - 0.5;
             let right = f32::from(circle.right()) * dpi + 0.5;
@@ -1541,7 +1626,7 @@ fn assert_centered_light_marks(
     visual.run_until_parked();
     let unhovered_visible: usize = visual.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let dpi = window.scale_factor();
         circles
             .iter()
@@ -2036,6 +2121,57 @@ fn desktop_layout(layout: Option<ButtonSides>) -> Option<DesktopLayout> {
 }
 
 #[gpui::test]
+fn linux_utility_buttons_follow_each_desktop_edge_in_order(cx: &mut TestAppContext) {
+    use gpui::WindowButton as B;
+    let _linux = DrawnAsLinux::on();
+    let (host, settings) = super::support::open_settings(cx);
+    let (little, _) = super::little_ardia_counts::little_ardia(cx, &host, false);
+    for (desktop, layout) in DESKTOP_LAYOUTS {
+        let _desktop = desktop_layout(layout);
+        let (left, right) = layout.unwrap_or((&[], &[B::Minimize, B::Maximize, B::Close]));
+        for (handle, first, last) in [
+            (settings.into(), "settings-back", "settings-title"),
+            (little.into(), "little-back", "little-open"),
+        ] {
+            let mut visual = VisualTestContext::from_window(handle, cx);
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+            let width = visual.update(|window, _| window.viewport_size().width);
+            let start = visual.debug_bounds(first).expect(first).left();
+            let end = visual.debug_bounds(last).expect(last).right();
+            for (buttons, mut edge, limit) in [
+                (left, gpui::px(0.), start.min(width / 2.)),
+                (right, end.max(width / 2.), width),
+            ] {
+                for button in buttons {
+                    let selector = match button {
+                        B::Minimize => "caption-minimize",
+                        B::Maximize => "caption-maximize",
+                        B::Close => "caption-close",
+                    };
+                    let bounds = visual.debug_bounds(selector).expect(selector);
+                    assert!(
+                        edge <= bounds.left() && bounds.right() <= limit,
+                        "{desktop}, {first}: {selector} at {bounds:?} outside {edge:?}..{limit:?}"
+                    );
+                    edge = bounds.right();
+                }
+            }
+            for (button, selector) in [B::Minimize, B::Maximize, B::Close]
+                .into_iter()
+                .zip(CAPTIONS)
+            {
+                assert_eq!(
+                    visual.debug_bounds(selector).is_some(),
+                    left.contains(&button) || right.contains(&button),
+                    "{desktop}, {first}: {selector}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn linux_window_buttons_never_sit_on_the_page_on_any_desktop(cx: &mut TestAppContext) {
     let _linux = DrawnAsLinux::on();
     let browser = Browser::open(cx);
@@ -2283,10 +2419,19 @@ fn linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar(cx: &mut Test
     for (desktop, layout) in DESKTOP_LAYOUTS {
         let _desktop = desktop_layout(layout);
         for (tabs, hidden) in [("sidebar", false), ("sidebar", true), ("top", true)] {
-            for (compact, scale, side_panel) in
-                [(false, 1.0, false), (true, 1.0, false), (false, 1.25, true)]
-            {
+            for (compact, scale, side_panel, narrow) in [
+                (false, 1.0, false, false),
+                (true, 1.0, false, false),
+                (false, 1.25, true, false),
+                (false, 1.0, false, true),
+            ] {
                 let browser = Browser::open(cx);
+                if narrow {
+                    cx.simulate_window_resize(
+                        browser.handle.into(),
+                        gpui::size(gpui::px(328.), gpui::px(876.)),
+                    );
+                }
                 let tab = browser.active();
                 browser.patch(
                     cx,
@@ -2313,7 +2458,7 @@ fn linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar(cx: &mut Test
                 }
                 hide_sidebar(&browser, cx, hidden);
                 let case = format!(
-                    "{desktop}, {tabs} tabs, sidebar hidden {hidden}, compact {compact}, scale {scale}, side panel {side_panel}"
+                    "{desktop}, {tabs} tabs, sidebar hidden {hidden}, compact {compact}, scale {scale}, side panel {side_panel}, narrow {narrow}"
                 );
                 assert_off_the_page(&browser, cx, &format!("{case}, toolbar shown"));
                 let cornered = browser.bounds(cx, "caption-corner").is_some();
@@ -2365,6 +2510,10 @@ fn linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar(cx: &mut Test
                     "{case}: the toolbar's peek brings back the corner it had"
                 );
                 if let Some(corner) = peek_corner {
+                    assert!(
+                        !overlap(corner, browser.drawn(cx, "toolbar-reload")),
+                        "{case}"
+                    );
                     browser.visual(cx).simulate_mouse_move(
                         gpui::point(corner.right() - gpui::px(10.0), corner.center().y),
                         None,

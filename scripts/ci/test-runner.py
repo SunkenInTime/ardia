@@ -425,7 +425,7 @@ GPUI_WINDOWS_CHECKS = (
     ("foreign window shade", "foreign_window_shade::", ("--test-threads=1",), 11),
     ("window frame", "window_frame::", ("--test-threads=1",), 15),
     ("taskbar icon", "taskbar_icon::", ("--test-threads=1",), 7),
-    ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 14),
+    ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 16),
     ("real clipboard", "clipboard::native_tests::", ("--ignored", "--test-threads=1"), 5),
     ("shadow knockout", "fast::layers::tests::a_knocked_out_shadow", (), 1),
 )
@@ -2576,6 +2576,7 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
             ("popup_host::conformance", "native_host_matches_the_current_desktop"),
         })
     if platform == "windows" and package == "app":
+        src_prefixes.add("plugins::v3::command_line_stays_on_tests::")
         src_tests.update({
             ("hosted_desktop::tests", "nothing_starts_after_a_quit_that_ran_out_of_time_to_save"),
             ("hosted_desktop::tests", "what_starts_after_a_quit_starts_once_the_session_is_saved"),

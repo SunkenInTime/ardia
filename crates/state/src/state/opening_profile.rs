@@ -1,4 +1,6 @@
 use crate::ids::{ProfileId, TabId, WindowId};
+use crate::windows::{BrowserWindow, WindowKind};
+use std::sync::Arc;
 
 use super::BrowserState;
 
@@ -12,6 +14,14 @@ impl BrowserState {
         window
             .and_then(|id| self.windows.get(id))
             .map_or_else(|| self.new_window_profile(), |w| w.profile_id.clone())
+    }
+
+    pub(crate) fn last_active_main_window(&self) -> Option<&BrowserWindow> {
+        self.focus_order
+            .iter()
+            .filter_map(|id| self.windows.get(id))
+            .find(|w| w.kind == WindowKind::Main && self.profiles.contains_key(&w.profile_id))
+            .map(Arc::as_ref)
     }
 
     pub fn new_window_profile(&self) -> ProfileId {

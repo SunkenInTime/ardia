@@ -268,9 +268,8 @@ impl Clock {
     }
 
     pub fn right_after(&self, h: &str, oldest: Millis) -> Option<Hlc> {
-        let (wall, counter) = parse_hlc(h).filter(|(wall, _)| *wall as Millis >= oldest)?;
-        let (wall, counter) = next_stamp(wall, counter, 0);
-        Some(format_hlc(wall as Millis, counter, &self.device))
+        parse_hlc(h).filter(|(wall, _)| *wall as Millis >= oldest)?;
+        Some(format!("{h}!{}", self.device))
     }
 
     pub fn observe(&mut self, h: &str) {
@@ -310,7 +309,8 @@ mod tests {
             let known = format_hlc(wall, counter, "AAAA");
             let after = clock.right_after(&known, 0).unwrap();
             assert!(after > known);
-            assert!(after < format_hlc(wall + 1, 1, "AAAA"));
+            assert!(clock.accepts(&after));
+            assert!(after < Clock::with_now("AAAA", Some(&known), || 0).tick());
             assert!(after < format_hlc(9_000, 0, "AAAA"));
         }
         assert_eq!(clock.right_after("no stamp", 0), None);

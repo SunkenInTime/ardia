@@ -2807,6 +2807,53 @@ test("a picture whose crop moves in a transition is reported again once the tran
   assert.equal(page.themes().length, sent + 1);
 });
 
+test("a picture is reported again when it or an ancestor fades", () => {
+  for (const platform of ["Mac", "Linux"]) {
+    for (const tag of ["img", "div"]) {
+      const page = bandPage({ scriptPath: scriptOf(platform) });
+      const wrap = page.band({ height: 500 });
+      const hero = page.band({ height: 500, tag, parent: wrap, front: true, image: tag === "img" ? "none" : "url(hero.webp)" });
+      if (tag === "img") hero.currentSrc = "https://cdn.example/hero.webp";
+      assert.deepEqual(page.fresh(), { color: "#FFFFFF", source: "background", picture: true });
+      page.settle();
+      const sent = page.themes().length;
+      const endFade = (target, opacity, reports) => {
+        target._style.opacity = opacity;
+        page.env.sandbox.dispatchEvent(new page.env.sandbox.Event("transitionend", { target, propertyName: "opacity" }));
+        assert.deepEqual(page.settle(), { color: "#FFFFFF", source: "background", picture: true });
+        assert.equal(page.themes().length, sent + reports, `${platform} ${tag}: ${target === hero ? "picture" : "ancestor"} at ${opacity}`);
+      };
+
+      endFade(hero, "0.5", 1);
+      endFade(wrap, "0.5", 2);
+      endFade(wrap, "0.5", 2);
+      hero._style.opacity = "0.25";
+      endFade(wrap, "1", 2);
+    }
+  }
+});
+
+scrollTest("a transparent picture or ancestor stops the opacity walk", (scriptPath) => {
+  const page = bandPage({ scriptPath });
+  const outer = page.band({});
+  const wrap = page.band({ parent: outer });
+  const hero = page.band({ tag: "img", parent: wrap, opacity: "0" });
+  page.env.document.elementsFromPoint = () => [hero];
+  const styleOf = page.env.sandbox.getComputedStyle;
+  const reads = [];
+  page.env.sandbox.getComputedStyle = (el) => {
+    if (el === wrap || el === outer) reads.push(el);
+    return styleOf(el);
+  };
+  assert.deepEqual(page.fresh(), { color: "#FFFFFF", source: "background" });
+  assert.equal(reads.length, 0);
+  hero._style.opacity = "1";
+  wrap._style.opacity = "0";
+  assert.deepEqual(page.resample(), { color: "#FFFFFF", source: "background" });
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0], wrap);
+});
+
 test("a band that grows to full width in a transition colours the toolbar once the transition ends", () => {
   const page = bandPage();
   let width = 256;
@@ -4059,26 +4106,36 @@ test("a scripted click cancels a pending Linux site peek at window capture ahead
   assert.deepEqual(peeks, []);
 });
 
-test("iCloud Passwords manual popovers disable page CSS transitions and animations before opening", () => {
-  const env = loadPageScript({ top: true });
-  const { Node, HTMLElement, ToggleEvent } = env.sandbox;
-  for (const id of ["pejdijmoenmkgeppbflobdenhhabjlaj", "mfbcdcnpokpoajjciilocoachedjkima"]) {
-    const iframe = new HTMLElement({
-      localName: "iframe",
-      attrs: { src: `chrome-extension://${id}/completion_list.html?username=&isDark=true` },
-    });
-    const shadowRoot = new Node({ nodeType: 11, children: [iframe] });
-    const host = new HTMLElement({
-      localName: "div",
-      attrs: { popover: "manual" },
-      shadowRoot,
-    });
-    const event = new ToggleEvent("beforetoggle", { target: host, newState: "open", isTrusted: true });
-    env.dispatchAlong([env.sandbox, env.document, host], event);
-    assert.equal(host.style.getPropertyValue("transition"), "none");
-    assert.equal(host.style.getPropertyPriority("transition"), "important");
-    assert.equal(host.style.getPropertyValue("animation"), "none");
-    assert.equal(host.style.getPropertyPriority("animation"), "important");
+test("iCloud Passwords keeps its size and opens without page animations in regular and compact windows", () => {
+  for (const options of [{}, { viewport: { width: 420, height: 480 }, overrides: { opener: {} } }]) {
+    const env = loadPageScript(options);
+    const { Node, HTMLElement, ToggleEvent } = env.sandbox;
+    for (const id of ["pejdijmoenmkgeppbflobdenhhabjlaj", "mfbcdcnpokpoajjciilocoachedjkima"]) {
+      const iframe = new HTMLElement({
+        localName: "iframe",
+        attrs: { src: `chrome-extension://${id}/completion_list.html?username=&isDark=true` },
+      });
+      const shadowRoot = new Node({ nodeType: 11, children: [iframe] });
+      const host = new HTMLElement({
+        localName: "div",
+        attrs: { popover: "manual" },
+        shadowRoot,
+      });
+      host.style.setProperty("width", "320px", "important");
+      host.style.setProperty("height", "112px", "important");
+      const event = new ToggleEvent("beforetoggle", { target: host, newState: "open", isTrusted: true });
+      env.dispatchAlong([env.sandbox, env.document, host], event);
+      for (const property of ["transition", "animation", "max-width", "max-height"]) {
+        assert.equal(host.style.getPropertyValue(property), "none", property);
+        assert.equal(host.style.getPropertyPriority(property), "important", property);
+      }
+      for (const property of ["min-width", "min-height"]) {
+        assert.equal(host.style.getPropertyValue(property), "0", property);
+        assert.equal(host.style.getPropertyPriority(property), "important", property);
+      }
+      assert.equal(host.style.getPropertyValue("width"), "320px");
+      assert.equal(host.style.getPropertyValue("height"), "112px");
+    }
   }
 });
 
@@ -4116,6 +4173,9 @@ test("site popovers, spoofed iframes, closed toggles, and synthetic beforetoggle
     if (host.style) {
       assert.equal(host.style.getPropertyValue("transition"), "");
       assert.equal(host.style.getPropertyValue("animation"), "");
+      for (const property of ["min-width", "max-width", "min-height", "max-height"]) {
+        assert.equal(host.style.getPropertyValue(property), "");
+      }
     }
   }
   const subframe = loadPageScript({ top: false });

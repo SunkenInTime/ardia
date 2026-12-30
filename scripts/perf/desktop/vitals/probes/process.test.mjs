@@ -18,6 +18,7 @@ test("acperf physical footprint and PID accounting include all six process group
   const before = { pid: 1, started: "1", at: 1000, cpuNs: 0, idleWakeups: 1, interruptWakeups: 0, energyNj: 0 };
   const after = { ...before, at: 3000, cpuNs: 1e8, idleWakeups: 5, interruptWakeups: 2, energyNj: 6e6 };
   assert.deepEqual(usageDelta([before], [after]).total, { cpu: 5, wakeups: 3, milliwatts: 3 });
+  assert.deepEqual(usageDelta([before], [{ ...after, energyNj: 0 }]).total, { cpu: 5, wakeups: 3 });
   assert.throws(() => usageDelta([before], [{ ...after, started: 2 }]), /no matching/);
 });
 

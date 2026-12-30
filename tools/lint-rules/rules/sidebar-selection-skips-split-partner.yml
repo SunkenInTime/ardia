@@ -1,0 +1,11 @@
+id: sidebar-selection-skips-split-partner
+language: rust
+severity: error
+message: "is_selected() alone leaves the other pane of a shown split looking like a separate tab (#13635)"
+note: "Ask sidebar::pinned_split::row_selected or tile_selected, which also mark a split partner that has no shared sidebar row."
+files:
+  - crates/ui/src/sidebar/*.rs
+ignores:
+  - crates/ui/src/sidebar/pinned_split.rs
+rule:
+  pattern: $CHROME.is_selected($TAB)

@@ -2307,11 +2307,12 @@
     }
     return false;
   };
-  const hasZeroOpacityAncestor = (el, styleOf) => {
+  const shownOpacity = (el, opacity, styleOf) => {
     for (let node = el.parentElement; node; node = node.parentElement) {
-      if (+styleOf(node).opacity === 0) return true;
+      opacity *= +styleOf(node).opacity;
+      if (opacity === 0) return 0;
     }
-    return false;
+    return opacity;
   };
   let nonBandScrollers = new WeakMap();
   let bandScrollers = new WeakSet();
@@ -2353,7 +2354,7 @@
         if (!layers.length && layer.pictureKey === undefined) {
           const { replaced, cs, box } = layer;
           const source = (replaced && (el.currentSrc || el.src)) || (cs.backgroundImage !== "none" && cs.backgroundImage) || el.localName;
-          layer.pictureKey = [source, cs.backgroundPosition, cs.backgroundSize, cs.objectPosition, cs.objectFit, boxOf(box), String(cs.backgroundAttachment).includes("fixed") ? `${innerWidth} ${innerHeight}` : ""].join("|");
+          layer.pictureKey = [source, cs.backgroundPosition, cs.backgroundSize, cs.objectPosition, cs.objectFit, boxOf(box), layer.shown, String(cs.backgroundAttachment).includes("fixed") ? `${innerWidth} ${innerHeight}` : ""].join("|");
         }
         if (!layers.length) underPicture = layer.pictureKey;
         sampled.add(el);
@@ -2380,12 +2381,14 @@
       if (!isBand(box, width)) return null;
       const cs = styleOf(el);
       const opacity = +cs.opacity;
-      if (cs.visibility === "hidden" || cs.visibility === "collapse" || opacity === 0 || hasZeroOpacityAncestor(el, styleOf)) return null;
+      if (cs.visibility === "hidden" || cs.visibility === "collapse" || opacity === 0) return null;
+      const shown = shownOpacity(el, opacity, styleOf);
+      if (shown === 0) return null;
       const replaced = PICTURE_ELEMENTS.has(el.localName);
       const c = replaced ? null : parse(cs.backgroundColor);
       if (c && c.a > 0) return { r: c.r, g: c.g, b: c.b, a: c.a * (opacity >= 0 && opacity < 1 ? opacity : 1) };
       if (!replaced && (!cs.backgroundImage || cs.backgroundImage === "none")) return null;
-      return { picture: true, replaced, cs, box };
+      return { picture: true, replaced, cs, box, shown };
     });
     const xs = [0, width / 4, width / 2, (3 * width) / 4];
     const votes = new Map();

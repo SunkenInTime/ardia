@@ -136,7 +136,7 @@ fn an_upload_redraws_but_a_gpu_write_presents_the_cached_view() {
     let platform = cx.test_window(window.into());
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     assert_eq!(paints.get(), 1, "the first draw paints the view");
@@ -160,7 +160,7 @@ fn an_upload_redraws_but_a_gpu_write_presents_the_cached_view() {
     .unwrap();
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     assert_eq!(

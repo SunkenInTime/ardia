@@ -1006,7 +1006,7 @@ pub(super) unsafe fn attach(
             }
         } else {
             container.addSubview(&view);
-            fit_render_widget_layers(&view);
+            fit_page_layers(&view);
         }
         if !defer_mount {
             mount_container(&container, gpui_view, &placeholders, held_elsewhere);
@@ -2472,6 +2472,10 @@ pub(super) fn install_full_size_sublayer_fit(layer: &AnyObject) -> bool {
     }
     fit_full_size_sublayers(layer);
     true
+}
+
+pub fn fit_page_layers(page: &NSView) {
+    fit_render_widget_layers(page);
 }
 
 fn fit_render_widget_layers(root: &NSView) -> smallvec::SmallVec<[Retained<AnyObject>; 2]> {

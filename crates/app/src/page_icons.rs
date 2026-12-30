@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use state::ProfileId;
 use theme::IconTheme;
+use ui::primitives::favicon::readers::{self, IconKey};
 
 use crate::coordinator::{AppCoordinator, Bridge};
 use crate::favicons::{self, DataIconThemes};
@@ -110,27 +111,22 @@ fn spawn_page_icon_worker() -> std::io::Result<PageIconSender> {
         mpsc::sync_channel::<crate::counted::Counted<PageIconJob>>(MAX_PAGE_ICON_JOBS);
     crate::counted::utility_under("ardia-page-icons", None, move || {
         for job in inbox {
-            job.run(|job| {
-                if job.coordinator.strong_count() == 0 {
-                    return;
-                }
-                let prepared = prepare_page_icons(&job.profile, &job.answer);
-                if prepared.is_empty() {
-                    return;
-                }
-                if let Some(coordinator) = job.coordinator.upgrade() {
-                    coordinator.post(move |coordinator| {
-                        coordinator.apply_prepared_page_icons(
-                            &job.profile,
-                            job.generation,
-                            prepared,
-                        );
-                    });
-                }
-            });
+            job.run(process_page_icon_job);
         }
     })?;
     Ok(sender)
+}
+
+fn process_page_icon_job(job: PageIconJob) {
+    if job.coordinator.strong_count() == 0 {
+        return;
+    }
+    let prepared = prepare_page_icons(&job.profile, &job.answer);
+    if let Some(coordinator) = job.coordinator.upgrade() {
+        coordinator.post(move |coordinator| {
+            coordinator.apply_prepared_page_icons(&job.profile, job.generation, prepared);
+        });
+    }
 }
 
 fn page_icon_worker() -> Option<&'static PageIconSender> {
@@ -167,7 +163,7 @@ fn enqueue_page_icon_job(
         None => false,
     };
     if !queued {
-        coordinator.forget_unanswered_page_icons(profile, asked, Some(generation));
+        coordinator.defer_unanswered_page_icons(profile, asked, generation);
     }
     queued
 }
@@ -226,13 +222,13 @@ pub fn inked_page_icon_key(key: &str) -> String {
     format!("page|{key}")
 }
 
-fn forget_unanswered(asked: &mut PageIcons, profile: &ProfileId, pages: &[String]) -> bool {
-    let mut forgot = false;
+fn forget_unanswered(asked: &mut PageIcons, profile: &ProfileId, pages: &[String]) -> Vec<IconKey> {
+    let mut forgot = Vec::new();
     for page in pages {
         let key = page_icon_key(profile, page);
         if matches!(asked.get(&key), Some(None)) {
             asked.remove(&key);
-            forgot = true;
+            forgot.push(IconKey::Page(key));
         }
     }
     forgot
@@ -289,8 +285,12 @@ impl AppCoordinator {
             return None;
         }
         let key = page_icon_key(profile, url);
+        readers::track(IconKey::Page(key.clone()));
         {
             let mut bridge = self.bridge.lock();
+            if bridge.profiles.engine_of(profile).is_none() {
+                readers::track(IconKey::Profile(profile.clone()));
+            }
             if let Some(found) = bridge.page_icons.get(&key) {
                 let found = found.as_ref().filter(|icon| wanted(icon));
                 return found.map(|icon| Arc::clone(&icon.image));
@@ -375,10 +375,18 @@ impl AppCoordinator {
         profile: &ProfileId,
         pages: &[String],
         generation: Option<u64>,
-    ) -> bool {
+    ) -> Vec<IconKey> {
         let mut bridge = self.bridge.lock();
-        generation.is_none_or(|expected| bridge.profile_generation(profile) == expected)
-            && forget_unanswered(&mut bridge.page_icons, profile, pages)
+        if generation.is_some_and(|expected| bridge.profile_generation(profile) != expected) {
+            return Vec::new();
+        }
+        forget_unanswered(&mut bridge.page_icons, profile, pages)
+    }
+
+    fn defer_unanswered_page_icons(&self, profile: &ProfileId, pages: &[String], generation: u64) {
+        for key in self.forget_unanswered_page_icons(profile, pages, Some(generation)) {
+            readers::defer(key);
+        }
     }
 
     pub(crate) fn recheck_missing_page_icon(&self, tab: &state::TabId, waiting_page: Option<&str>) {
@@ -396,17 +404,14 @@ impl AppCoordinator {
             .map(str::to_owned)
             .collect();
         let replaced = self.forget_other_page_icon(listed);
-        let unanswered = self.forget_unanswered_page_icons(&listed.profile_id, &pages, None);
+        let mut changes = self.forget_unanswered_page_icons(&listed.profile_id, &pages, None);
         if replaced {
-            self.refresh_favicon_windows();
-        } else if unanswered {
-            self.touch(listed.window_id.clone());
-            self.wake();
+            changes.push(IconKey::Page(page_icon_key(
+                &listed.profile_id,
+                &listed.url,
+            )));
         }
-    }
-
-    pub(crate) fn page_icons_profile_opened(&self) {
-        self.refresh_favicon_windows();
+        self.icons_changed(changes);
     }
 
     fn apply_prepared_page_icons(
@@ -415,24 +420,22 @@ impl AppCoordinator {
         generation: u64,
         prepared: Vec<PreparedPageIcon>,
     ) {
-        if prepared.is_empty() {
-            return;
-        }
+        let mut changes = readers::retry_deferred(|key| matches!(key, IconKey::Page(_)));
         {
             let mut bridge = self.bridge.lock();
-            if bridge.profile_generation(profile) != generation {
-                return;
-            }
-            for icon in prepared {
-                if matches!(bridge.page_icons.get(&icon.key), Some(None)) {
-                    bridge.remember_page_icon(Arc::clone(&icon.key), icon.entry);
-                    if let Some(Some(stored)) = bridge.page_icons.get_mut(&icon.key) {
-                        stored.address = icon.address;
+            if bridge.profile_generation(profile) == generation {
+                for icon in prepared {
+                    if matches!(bridge.page_icons.get(&icon.key), Some(None)) {
+                        bridge.remember_page_icon(Arc::clone(&icon.key), icon.entry);
+                        if let Some(Some(stored)) = bridge.page_icons.get_mut(&icon.key) {
+                            stored.address = icon.address;
+                            changes.push(IconKey::Page(icon.key));
+                        }
                     }
                 }
             }
         }
-        self.refresh_favicon_windows();
+        self.icons_changed(changes);
     }
 
     fn look_up_page_icons(&self) {
@@ -463,7 +466,7 @@ impl AppCoordinator {
                         Err(problem) => {
                             log::debug!("page icons weren't read: {problem}");
                             if let Some(me) = me.upgrade() {
-                                me.forget_unanswered_page_icons(&profile, &asked, Some(generation));
+                                me.defer_unanswered_page_icons(&profile, &asked, generation);
                             }
                             return;
                         }
@@ -681,8 +684,15 @@ mod tests {
                 entry: Some(colorful),
             }],
         );
-        let little = state::WindowId::new(ui::little_search::WINDOW_ID);
-        assert!(coordinator.pump().repaint.contains(&little));
+        let report = coordinator.pump();
+        assert!(report.repaint.is_empty());
+        assert_eq!(
+            report.icon_changes,
+            vec![IconKey::Page(page_icon_key(
+                &profile,
+                "https://a.example/#fragment"
+            ))]
+        );
         assert_eq!(coordinator.bridge.lock().icons.revision(), remote);
         assert_ne!(coordinator.favicon_revision(), before);
     }
@@ -1086,6 +1096,58 @@ mod tests {
             coordinator.bridge.lock().page_icons.get(&blank),
             Some(None)
         ));
+    }
+
+    #[gpui::test]
+    fn failed_lookups_retry_once_when_an_empty_or_stale_job_frees_space(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+
+        let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let mock = Arc::new(engine::MockBrowserEngine::started());
+        mock.set_service_handler("ac_favicons_get", |_, _| {
+            Err(engine::EngineError::failed("busy"))
+        });
+        let coordinator = AppCoordinator::new(
+            Arc::new(state::BrowserStore::in_memory(
+                ui::mock::fresh_state(),
+                state::ids::IdGen::with_launch("page-icon-retry"),
+            )),
+            mock,
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        coordinator.start();
+        coordinator.pump();
+        let profile = coordinator.store().snapshot().profile_order[0].clone();
+        let page = "https://retry.example/";
+        let key = page_icon_key(&profile, page);
+        let generation = coordinator.bridge.lock().profile_generation(&profile);
+        let view = cx.new(|_| ());
+        for job_generation in [generation, generation.wrapping_add(1)] {
+            view.update(cx, |_, cx| {
+                let _reading = readers::begin(cx);
+                assert!(coordinator.page_favicon(&profile, page).is_none());
+            });
+            assert!(coordinator.pump().icon_changes.is_empty());
+            coordinator.poll_parked();
+            assert!(!coordinator.bridge.lock().page_icons.contains_key(&key));
+            assert!(coordinator.pump().icon_changes.is_empty());
+
+            process_page_icon_job(PageIconJob {
+                generation: job_generation,
+                coordinator: coordinator.weak(),
+                profile: profile.clone(),
+                answer: json!({"pages": {"https://broken.example/": {"png": "!"}}}),
+            });
+            assert_eq!(
+                coordinator.pump().icon_changes,
+                [IconKey::Page(key.clone())]
+            );
+            coordinator.apply_prepared_page_icons(&profile, generation, Vec::new());
+            assert!(coordinator.pump().icon_changes.is_empty());
+        }
     }
 
     #[test]

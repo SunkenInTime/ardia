@@ -111,6 +111,13 @@ impl Transport for MemoryTransport {
     }
 }
 
+pub fn joined() -> ScopeState {
+    ScopeState {
+        joined: true,
+        ..ScopeState::default()
+    }
+}
+
 pub fn run_cycle(
     transport: &MemoryTransport,
     scope: &str,

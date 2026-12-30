@@ -682,6 +682,7 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
                 y: 0.0,
                 w: 400.0,
                 h: 400.0,
+                scale: 1.0,
             },
         );
         strip_drag::note_bounds(
@@ -691,6 +692,7 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
                 y: 0.0,
                 w: 500.0,
                 h: 400.0,
+                scale: 1.0,
             },
         );
         strip_drag::moved(&front, &tab, (200.0, 50.0));
@@ -1135,7 +1137,7 @@ fn omnibox_tab_to_search_hint_stays_visible_beside_remove_button(cx: &mut TestAp
         let _ = crate::primitives::fade_label::take_painted_labels();
         cx.in_window(window, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
         crate::primitives::fade_label::take_painted_labels()
             .into_iter()

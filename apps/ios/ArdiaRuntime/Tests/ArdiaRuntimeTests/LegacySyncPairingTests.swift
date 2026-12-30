@@ -38,6 +38,82 @@ struct LegacySyncPairingTests {
     try LegacySyncPairing.migrate(directory: sync, defaultDeviceName: "iPhone", readEntropy: entropy)
   }
 
+  @Test(
+    "A changed Expo file preserves cleanup ids at the migration boundary",
+    arguments: ["replace", "update", "stop", "loss"], [false, true])
+  func cleanupAtMigration(change: String, blocked: Bool) throws {
+    defer { scratch.remove() }
+    let store = SyncPairingStore(directory: sync)
+    let id = change == "replace" ? "previous" : Self.deviceId
+    let current = SyncPairing(
+      deviceId: id, deviceName: "Phone", folderBookmark: Data([1]), folderName: "Sync", folderIdentity: "old",
+      ghosts: ["older"], expoSeen: "")
+    try store.save(current)
+    let stopping = change == "stop"
+    try writeExpo(try expoMeta(enabled: !stopping, retiring: stopping ? id : Self.retiringId, outOfSync: change == "loss"))
+    let slots = SyncStopping.files.map { sync.appending(path: $0) }
+    if blocked {
+      for slot in slots { try FileManager.default.createDirectory(at: slot, withIntermediateDirectories: false) }
+    }
+    func adopt() throws -> LegacySyncPairing.Outcome {
+      try LegacySyncPairing.migrate(directory: sync, defaultDeviceName: "Phone", replacing: current) { _ throws(KeychainProblem) in
+        Data(count: 32)
+      }
+    }
+    if blocked && change != "update" {
+      #expect(try adopt() == .later)
+      #expect(try store.load() == current)
+      #expect(try !LegacySyncPairing.unhandledExpo(directory: sync).isHandled)
+      for slot in slots { try FileManager.default.removeItem(at: slot) }
+    }
+    let outcome = try adopt()
+    #expect(try LegacySyncPairing.unhandledExpo(directory: sync).isHandled)
+    let saved = try store.load()
+    let queued = SyncStopping.load(directory: sync)
+    switch (change, outcome) {
+    case ("replace", .migrated(let next)):
+      #expect(saved == next)
+      #expect(queued?.ghosts == [id, "older"])
+    case ("update", .migrated(let next)):
+      #expect(saved == next)
+      #expect(next.ghosts == [Self.retiringId, "older"])
+      #expect(queued == nil)
+    case ("stop", .stopping(let pending)):
+      #expect(queued?.pending == pending)
+      #expect(queued?.ghosts == ["older"])
+    case ("loss", .lost):
+      #expect(saved == nil)
+      #expect(try LegacySyncPairing.retiring(directory: sync) == [id, Self.retiringId])
+      #expect(queued?.ghosts == ["older"])
+    default:
+      Issue.record("Unexpected outcome for \(change): \(outcome)")
+    }
+  }
+
+  @Test("An Expo stop uses the pending slot and keeps the newest ghosts first", arguments: [false, true])
+  func stopWithFullQueue(previousStop: Bool) throws {
+    defer { scratch.remove() }
+    let full = (0..<SyncStopping.mostGhosts).map { "old\($0)" }
+    var current = SyncPairing(
+      deviceId: Self.deviceId, deviceName: "Phone", folderBookmark: Data([1]), folderName: "Sync", folderIdentity: "old")
+    if previousStop {
+      var pending = current
+      pending.deviceId = "pending"
+      try SyncStopping.record(pending, directory: sync)
+      current.ghosts = full
+    } else {
+      try SyncStopping.ghost(full, directory: sync)
+    }
+    try SyncPairingStore(directory: sync).save(current)
+    try writeExpo(try expoMeta(enabled: false, retiring: current.deviceId))
+    _ = try LegacySyncPairing.migrate(directory: sync, defaultDeviceName: "Phone", replacing: current) { _ throws(KeychainProblem) in
+      throw .missing
+    }
+    #expect(SyncStopping.load(directory: sync)?.deviceIds == [current.deviceId] + full)
+    try SyncStopping.landed(current.deviceId, directory: sync)
+    #expect(SyncStopping.load(directory: sync)?.ghosts == full)
+  }
+
   @Test("A paired Expo install keeps its device id, folder and chain state")
   func migratesPairing() throws {
     defer { scratch.remove() }

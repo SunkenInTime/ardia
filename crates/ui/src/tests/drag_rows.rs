@@ -66,7 +66,7 @@ fn drag_frame(visual: &mut VisualTestContext, at: Point<Pixels>) -> (u64, Durati
     let started = Instant::now();
     visual.update(|window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     (rows_built() - before, started.elapsed())
 }

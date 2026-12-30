@@ -397,3 +397,235 @@ fn a_woken_tab_on_screen_in_a_split_or_held_by_a_script_stays_awake_too() {
     pair.world.pump();
     assert_eq!(pair.slept_after_three_hours(), [true; 2]);
 }
+
+#[test]
+fn a_delayed_wake_cannot_hide_unsaved_work_after_the_next_wake() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = World::without_worker(1);
+    let tab = &world.hidden[0];
+    let page = put_to_sleep(&world, tab);
+    world.activate(tab);
+    world.activate(&world.front);
+    assert_eq!(put_to_sleep(&world, tab), page);
+    world.engine.emit(woke(page));
+    world
+        .app
+        .apply_counted_events(world.app.feed.take_counted());
+    assert!(world.asleep(tab));
+    assert!(world.app.bridge.lock().runtime(tab).asleep());
+    assert!(world.app.bridge.lock().media.waiting_for_wake.contains(tab));
+
+    assert!(world.engine.wake_if_sleeping(page).unwrap());
+    world.pump();
+    world.engine.set_soft_keeps(page, vec![26]);
+    assert!(world.app.without_unsaved_work(vec![tab.clone()]).is_empty());
+    assert_eq!(page_kind(&world, tab), PageKind::Loaded);
+}
+
+#[test]
+fn a_delayed_discard_cannot_hide_unsaved_work_after_a_wake() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = World::without_worker(1);
+    let tab = &world.hidden[0];
+    let page = put_to_sleep(&world, tab);
+    assert!(world.engine.wake_if_sleeping(page).unwrap());
+    world.pump();
+    world.engine.set_soft_keeps(page, vec![26]);
+    world.engine.emit(EngineEvent::DiscardedChanged {
+        tab: page,
+        discarded: true,
+        reason: Some("proactive".into()),
+    });
+    world.pump();
+    assert!(world.app.without_unsaved_work(vec![tab.clone()]).is_empty());
+    assert_eq!(page_kind(&world, tab), PageKind::Loaded);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Wake,
+    Report(bool),
+    Switch,
+    Navigate,
+    Reload,
+    Close,
+}
+
+#[test]
+fn every_order_of_a_wake_a_delayed_report_and_a_tab_action_keeps_the_live_page() {
+    use Step::*;
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for action in [Switch, Navigate, Reload, Close] {
+        for report in [Report(true), Report(false)] {
+            for order in [
+                [Wake, report, action],
+                [Wake, action, report],
+                [report, Wake, action],
+                [report, action, Wake],
+                [action, Wake, report],
+                [action, report, Wake],
+            ] {
+                for drains in 0..4 {
+                    check_order(order, drains);
+                }
+            }
+        }
+    }
+}
+
+fn check_order(order: [Step; 3], drains: usize) {
+    let world = World::without_worker(1);
+    let tab = &world.hidden[0];
+    let page = put_to_sleep(&world, tab);
+    let typed = "https://typed.example/";
+    let mut closed = false;
+    for (i, step) in order.into_iter().enumerate() {
+        match step {
+            Step::Wake if closed => world.engine.emit(woke(page)),
+            Step::Wake => {
+                world.engine.wake_if_sleeping(page).unwrap();
+            }
+            Step::Report(discarded) => world.engine.emit(EngineEvent::DiscardedChanged {
+                tab: page,
+                discarded,
+                reason: discarded.then(|| "proactive".into()),
+            }),
+            Step::Switch => {
+                world
+                    .app
+                    .dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
+            }
+            Step::Navigate => {
+                world
+                    .app
+                    .dispatch_action(Action::Navigate {
+                        tab: tab.clone(),
+                        input: typed.into(),
+                    })
+                    .unwrap();
+            }
+            Step::Reload => world
+                .engine
+                .tab_command(page, engine::TabCommand::Reload)
+                .unwrap(),
+            Step::Close => {
+                world.app.dispatch_quietly(Action::CloseTabs {
+                    tabs: vec![tab.clone()],
+                    last_closes_window: false,
+                });
+                closed = true;
+            }
+        }
+        if drains & (1 << i) != 0 {
+            world.pump();
+        }
+    }
+    world.pump();
+    let state = world.app.store().snapshot();
+    if closed {
+        assert!(!state.tabs.contains_key(tab), "{order:?} {drains}");
+        assert_eq!(world.app.engine_tab(tab), None, "{order:?} {drains}");
+        return;
+    }
+    let listed = &state.tabs[tab];
+    assert_eq!(listed.page.kind, PageKind::Loaded, "{order:?} {drains}");
+    assert!(!listed.live.discarded, "{order:?} {drains}");
+    assert_eq!(
+        world.app.engine_media_tab(page).as_ref(),
+        Some(tab),
+        "{order:?} {drains}"
+    );
+    assert!(
+        !world.engine.tab_info(page).unwrap().discarded,
+        "{order:?} {drains}"
+    );
+    if order.contains(&Step::Navigate) {
+        assert_eq!(listed.url, typed, "{order:?} {drains}");
+        assert_eq!(world.engine.tab_info(page).unwrap().url, typed);
+    }
+    if order.contains(&Step::Switch) {
+        assert_eq!(state.windows[&listed.window_id].active_tab(), Some(tab));
+    }
+}
+
+#[test]
+fn cleanup_checks_for_edits_even_before_the_wake_report_arrives() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = World::without_worker(1);
+    let tab = &world.hidden[0];
+    let page = put_to_sleep(&world, tab);
+    assert!(world.engine.wake_if_sleeping(page).unwrap());
+    assert!(world.asleep(tab));
+    for code in [26, 27, 100, 102] {
+        world.engine.set_soft_keeps(page, vec![code]);
+        assert!(
+            world.app.without_unsaved_work(vec![tab.clone()]).is_empty(),
+            "{code}"
+        );
+    }
+    world.engine.set_soft_keeps(page, Vec::new());
+    assert_eq!(
+        world.app.without_unsaved_work(world.hidden.clone()),
+        world.hidden
+    );
+}
+
+#[test]
+fn a_discard_and_wake_in_one_batch_retire_only_the_old_media() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = World::without_worker(1);
+    let tab = &world.hidden[0];
+    let page = world.engine_tab(tab);
+    playing_events(&world, page);
+    assert!(world.engine.discard(page).unwrap());
+    playing_events(&world, page);
+    assert!(world.engine.wake_if_sleeping(page).unwrap());
+    world.pump();
+    assert_media_ended(&world, tab);
+    playing_events(&world, page);
+    world.pump();
+    assert!(world.app.media_session_of(tab).is_some());
+    assert!(world.app.store().snapshot().tabs[tab].live.audible);
+}
+
+#[test]
+fn a_woken_page_keeps_its_protections_even_under_critical_pressure() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for code in [26, 27, 100, 101, 102, 104, 106] {
+        let world = World::without_worker(3);
+        let [protected, playing, ordinary] = [&world.hidden[0], &world.hidden[1], &world.hidden[2]];
+        let page = put_to_sleep(&world, protected);
+        world.engine.emit(woke(page));
+        world.pump();
+        assert!(world.engine.wake_if_sleeping(page).unwrap());
+        world
+            .engine
+            .simulate_audio(world.engine_tab(playing), true)
+            .unwrap();
+        world.pump();
+        let state = world.app.store().snapshot();
+        let awake = world.app.awake_engine_tabs(&state);
+        let mut rules = sleep_rules(
+            &state.settings,
+            Some(&SystemState {
+                memory_pressure: MemoryPressure::Critical,
+                ..system(8)
+            }),
+        )
+        .unwrap();
+        rules.tabs = 1;
+        let now = lifecycle_now() + 3 * 60 * MINUTE_MS;
+        world.engine.set_soft_keeps(page, vec![code]);
+        world.app.sweep(&state, &awake, &rules, now, None);
+        assert_eq!(
+            world.app.bridge.lock().lifecycle.kept_at.get(protected),
+            Some(&now),
+            "{code}"
+        );
+        world.pump();
+        assert!(!world.asleep(protected), "{code}");
+        assert!(!world.asleep(playing));
+        assert!(!world.asleep(&world.front));
+        assert!(world.asleep(ordinary));
+    }
+}

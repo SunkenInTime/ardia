@@ -1200,6 +1200,9 @@ class DiscoveryTest(unittest.TestCase):
             "platform::doorbell_prompt::tests::the_desktop_prompt_offers_the_mac_choices_with_the_last_one_as_cancel",
             "platform::native_shell::tests::windows::a_failed_com_start_never_leaves_an_apartment_it_never_entered",
             "platform::native_shell::helpers::tests::a_helper_no_thread_could_watch_is_reaped_where_it_was_started",
+            "plugins::v3::command_line_stays_on_tests::a_persons_stop_survives_restarts_a_crash_and_a_rebuilt_plugin",
+            "plugins::v3::command_line_stays_on_tests::orders::after_every_order_of_steps_the_next_launch_follows_the_persons_last_choice",
+            "plugins::v3::command_line_stays_on_tests::restores::a_tampered_plugin_never_restores_control",
         ):
             self.assertTrue(gpui.is_selected(selectors, "app", test), test)
         self.assertFalse(gpui.is_selected(selectors, "app", "race_lab::wakes::wakes_once"))

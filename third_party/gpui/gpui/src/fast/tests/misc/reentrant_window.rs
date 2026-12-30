@@ -9,8 +9,9 @@ use std::{
 
 use crate::{
     Context, DisplayId, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
-    MouseDownEvent, PlatformInput, Render, RequestFrameOptions, Styled as _, Subscription,
-    TestAppContext, Window, WindowHandle, div, point, px, size,
+    MouseDownEvent, ParentElement as _, PlatformInput, Render, RequestFrameOptions, Styled as _,
+    Subscription, TestAppContext, VisualTestContext, Window, WindowControlArea, WindowHandle, div,
+    point, px, size,
 };
 
 struct Recorder {
@@ -170,4 +171,38 @@ fn a_frame_request_during_a_borrow_is_skipped_and_drawn_after_it(cx: &mut TestAp
         drawn + 1,
         "the frame asked for is drawn once"
     );
+}
+
+struct CloseButton;
+
+impl Render for CloseButton {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div()
+                .size(px(32.))
+                .window_control_area(WindowControlArea::Close),
+        )
+    }
+}
+
+#[crate::test]
+fn a_window_control_is_found_at_the_asked_point_not_under_the_pointer(cx: &mut TestAppContext) {
+    let window = cx.add_window(|_, _| CloseButton);
+    cx.run_until_parked();
+    let platform = cx.test_window(window.into());
+    let (on_button, elsewhere) = (point(px(16.), px(16.)), point(px(64.), px(64.)));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    for pointer in [on_button, elsewhere] {
+        visual.simulate_mouse_move(pointer, None, Modifiers::default());
+        assert_eq!(
+            platform.hit_test_window_control(on_button),
+            Some(WindowControlArea::Close),
+            "pointer at {pointer:?}"
+        );
+        assert_eq!(
+            platform.hit_test_window_control(elsewhere),
+            None,
+            "pointer at {pointer:?}"
+        );
+    }
 }

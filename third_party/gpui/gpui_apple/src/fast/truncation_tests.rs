@@ -47,7 +47,7 @@ fn chinese_with_full_width_punctuation_truncates_within_its_box() {
             layout: Default::default(),
         });
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         let (text, line_widths) = window

@@ -50,9 +50,9 @@ impl<'a> Ids<'a> {
 
     pub(super) fn address_of(&self, key: &str) -> Option<String> {
         let page = self.arrives_with(&[PIN_TAB], key, "u");
-        let is_in_folder = !self.folders_around(key).is_empty();
+        let has_separate_home = self.arrives_with(&[PIN_TAB], key, "g").is_some();
         let saved = self.records.record(&format!("{PIN_HOME}{key}"));
-        let saved = synced_home(saved.map(|record| &record.v)).filter(|_| is_in_folder);
+        let saved = synced_home(saved.map(|record| &record.v)).filter(|_| has_separate_home);
         saved.or_else(|| page.map(|page| app_new_tab_address(page.to_owned())))
     }
 

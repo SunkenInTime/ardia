@@ -1557,6 +1557,9 @@ impl<A: Adapter> Adapter for BorrowAdapter<'_, A> {
     ) -> bool {
         self.0.apply(visible, changed, records)
     }
+    fn accepts_single_upsert(&self) -> bool {
+        self.0.accepts_single_upsert()
+    }
     fn apply_waits(&self) -> bool {
         self.0.apply_waits()
     }

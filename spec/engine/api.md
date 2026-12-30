@@ -453,7 +453,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | Verb | Args | Reply | Serves | Mac equivalent | Status |
 |---|---|---|---|---|---|
 | `tab.create` | `{key, url?, profile?, container?, background?}` or `{key, adopt}`; `container` is the container id within `profile` (null for the profile's default storage; a request without the field never checks the page's partition); window = parent | `{tab}`, the Chromium tab id as an int32 | `open_tab`, `adopt_tab`, `adopt_offer` | `window_call {op:"openTab", container?}` / `{op:"adoptTab"}` | Win, Linux and Mac, container tabs included |
-| `tab.show` | `{key, visible, x?, y?, width?, height?, unit?, radius?, holes?}`; frame in the window's DIPs unless `unit:"px"`; `radius` rounds the page's corners; `holes` is a list of `[x, y, width, height, radius?]` in the same units, cut out of the page so app content over it shows through | `{ok: true}` | `show_tab`, `NoteShown`, `ActivateTab`, `PlaceTab` | the tab's view is placed by the app on the Mac | Win |
+| `tab.show` | `{key, visible, x?, y?, width?, height?, unit?, radius?, holes?}`; frame in the window's DIPs unless `unit:"px"`; `radius` rounds the page's corners; `holes` is a list of `[x, y, width, height, radius?]` in the same units, cut out of the page so app content over it shows through | `{ok: true}`; on Windows an `{error}` when the page window couldn't take the cut (the engine frees every region it built and asks the window to drop its region; the answer is `{error}` whether or not the window accepts that, and the app retries) | `show_tab`, `NoteShown`, `ActivateTab`, `PlaceTab` | the tab's view is placed by the app on the Mac | Win |
 | `tab.close` | `{key}` | `{ok}` | `Close`, `CloseNow`, `WindowCommand::Close` | `tab_call {op:"close"}` | Win |
 | `window.hidden` | `{}` | `{window}`, a decimal string in `[2^62, 2^63)` | `create_window` on Linux: a host-side hidden parent that `tab.create` accepts on X11 and Wayland and that is never mapped; `window.op {op:"setInternal"}` and `window.op {op:"setAutomation"}` answer `{ok}` for it and `window.op {op:"close"}` force-closes the pages it still owns and releases it | an engine window the app never shows | Linux |
 | `tab.discard` | `{adopt}` | `{ok}` | `refuse_offer`, a failed adopt | refusing a `windowCreatedByEngine` tab | Win |
@@ -788,8 +788,13 @@ Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY
 | Titles | `shownTitle` | `ShownTitleChanged` |
 | Picture in picture | `pip`, `pipActivity` | `PipChanged`, `PipActivity` |
 | Page | `pageMessage`, `appUrl`, `preferredSize`, `activation`, `blockedRequests` | `PageMessage`, `AppUrlRequested`, `PreferredSizeChanged`, `ActivationRequested`, `RequestsBlocked` |
-| Context menu | `contextMenuCommand`, `contextMenuShown`, `shareFromContextMenu` | the same names |
+| Context menu | `contextMenuCommand`, `contextMenuShown`, `shareFromContextMenu`, `hideElementFromContextMenu` | the same names |
+| Private links without a bound tab (Linux and Windows) | `openPrivateLink` with `profile` and `url` | `PrivateLinkRequested` uses the original profile of the source WebContents. Unknown profiles are dropped. Bound tabs use `tab.openWindow` with disposition `incognito` and require a live source tab. |
 | App | `openUrls`, `openWindow`, `continueActivity`, `reopen`, `menuCommand` | `OpenUrls`, `WindowRequested`, `ContinuedActivity`, `DockReopen`, `MenuCommand` |
+
+Windows sends `hideElementFromContextMenu` for the bundled blocker's command. The tab's `key`, `url` and
+`documentCount` identify the page that opened the menu. The optional `pointer` is an [x, y] pair in CSS pixels
+from the top left of the main frame. For subframes the picker starts without a highlighted element.
 
 `preferredSize` carries an extension popup's autoresized `width` and `height` in Chromium DIPs and, from v2 Windows and Linux
 engines, the `scale` Chromium draws the popup at (`RenderWidgetHostView::GetDeviceScaleFactor`). On Windows that
@@ -823,7 +828,7 @@ the yes/no questions, and the schemas below for the rest.
 | `windowShouldClose` | bool | `window_should_close` |
 | `extensionActionPopup`, `extensionActionShortcut` | bool | `takes_extension_popup`, `takes_extension_shortcut` |
 | `holdsTerminate` | bool | `holds_terminate` |
-| `validateMenuItem` | bool | `menu_item_enabled` |
+| `validateMenuItem` | bool | `menu_shortcut_enabled` while AppKit matches a key equivalent (`shortcut: true`), otherwise `menu_item_enabled` |
 | `armedFilePanel` (asked with `window`, `save`, `multiple`, `files`, `message`, `accessory`, `name`; the macOS engine asks only for save panels) | `null` when no panel is armed, and the engine shows its own; `{"handled": true, "paths": [string]}` to answer the panel with those paths, `"paths": []` to cancel it. Any other value counts as `null`. | `armed_file_panel` (`ArmedPanel::to_answer`) |
 | `armedFileChooser` (asked with `tab`, `window` when the tab is in a native window, `mode`: `"open"`, `"openMultiple"` or `"folder"`, `mainFrame`, `origin`: the asking frame's committed origin, `""` when opaque, and `documents`: the tab's main-frame document count; ArdiaCore's `-tab:answerFileChooser:`, from `RunFileChooser` for an active, non-fenced frame of the tab's primary page) | the same answers as `armedFilePanel`: `null` lets Chromium run its chooser, `"paths"` picks those files, `[]` cancels. `open`, `openMultiple` and `folder` with a `documents` count reach the policy; `folder` cancels a matching upload arm (`wantsFolder`) instead of falling through | `armed_file_chooser` (`FileChooserAsk::from_question`) |
 | `contextMenuItems` (asked with `tab`, `on`: `"selection"` or `"page"`, and `value`: the selected text or the page URL) | an array of `{"id": string, "title": string}` items the engine adds to its menu; an item missing either string is skipped, and `[]` or anything that isn't an array adds nothing | `context_menu_items` |

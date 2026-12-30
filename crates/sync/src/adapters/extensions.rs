@@ -1093,7 +1093,7 @@ pub fn reconcile(cx: &CycleContext, profile: &ProfileId, visible: &IndexMap<Stri
 mod tests {
     use super::*;
     use crate::adapters::data_engine::fake;
-    use crate::adapters::tests_support::{MemoryTransport, run_cycle};
+    use crate::adapters::tests_support::{MemoryTransport, joined, run_cycle};
     use parking_lot::Mutex;
     use state::BrowserState;
     use state::sync_engine::scope::{ScopeOptions, ScopeState, compact};
@@ -1153,13 +1153,6 @@ mod tests {
         let applied: Applied = Arc::new(Mutex::new(Vec::new()));
         serve(&engine, list.clone(), applied.clone());
         (cx, list, applied)
-    }
-
-    fn joined() -> ScopeState {
-        ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        }
     }
 
     fn joining() -> ScopeState {

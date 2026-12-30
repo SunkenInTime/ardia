@@ -433,9 +433,6 @@ mod tests {
             4,
             |&v| {
                 seen.fetch_add(1, Ordering::Relaxed);
-                if v > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
                 v
             },
             |&v| v == 0,

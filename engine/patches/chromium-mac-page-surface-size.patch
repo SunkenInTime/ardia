@@ -1,0 +1,25 @@
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+@@ -479,13 +479,12 @@
+   NSRect viewBoundsInView = [self bounds];
+   NSWindow* enclosingWindow = [self window];
+-  if (!enclosingWindow) {
+-    _host->OnBoundsInWindowChanged(gfx::Rect(viewBoundsInView), false);
+-    return;
+-  }
+-
+-  NSRect viewBoundsInWindow = [self convertRect:viewBoundsInView toView:nil];
+-  gfx::Rect gfxViewBoundsInWindow(viewBoundsInWindow);
+-  gfxViewBoundsInWindow.set_y(NSHeight([enclosingWindow frame]) -
+-                              NSMaxY(viewBoundsInWindow));
+-  _host->OnBoundsInWindowChanged(gfxViewBoundsInWindow, true);
++  NSRect rect = enclosingWindow ? [self convertRect:viewBoundsInView toView:nil]
++                                : viewBoundsInView;
++  gfx::Rect bounds(rect);
++  bounds.set_width(base::ClampCeil(NSWidth(rect)));
++  bounds.set_height(base::ClampCeil(NSHeight(rect)));
++  if (enclosingWindow) {
++    bounds.set_y(NSHeight([enclosingWindow frame]) - NSMaxY(rect));
++  }
++  _host->OnBoundsInWindowChanged(bounds, enclosingWindow != nil);
+ }

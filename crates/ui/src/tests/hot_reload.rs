@@ -36,7 +36,7 @@ fn frame(b: &Browser, cx: &mut TestAppContext) -> [(u64, u64); 3] {
     let root = b.handle.entity(cx).unwrap();
     cx.update_window(b.handle.into(), |_, window, cx| {
         window.invalidate_view_cache(root.entity_id());
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         root.read(cx).pane_render_counts(cx)
     })
     .unwrap()

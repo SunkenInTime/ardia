@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync } from "node:fs";
 
 const ACTIONS_APP_ID = 15368;
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -28,13 +27,6 @@ export const queryFor = (scopeJob) => `query($owner: String!, $name: String!, $n
 fragment Record on CheckRunConnection { nodes { annotations(first: 10) { nodes { title message } } } }`;
 
 export const fingerprint = (covers) => createHash("sha256").update(JSON.stringify(covers)).digest("hex").slice(0, 16);
-
-export function jobFingerprints(jobs, scope, known) {
-  return Object.fromEntries(Object.entries(jobs).flatMap(([job, { reads }]) => {
-    const values = reads.map((name) => scope[name]);
-    return values.every(known) ? [[job, fingerprint(values)]] : [];
-  }));
-}
 
 export const notice = (title, scopes, empty = "") => `::notice title=${title}::${scopes.map((entry) => entry.join("=")).join(" ") || empty}`;
 
@@ -69,18 +61,6 @@ export function passed(run, names) {
   });
 }
 
-export function reusableJobs({ jobs, runs, wanted, checksOf, covers, planned = () => true }) {
-  const names = Object.keys(jobs);
-  const green = {};
-  for (const name of names) {
-    const run = newest(runs, (check) => covers(jobs[name], check));
-    if (run && passed(run, checksOf(jobs[name])) && wanted[name] && run.scopes[name] === wanted[name]) green[name] = run;
-  }
-  const tested = (name) => Boolean(green[name] && green[jobs[name].build] && passed(green[name], checksOf(jobs[jobs[name].build])));
-  const testsOf = (build) => names.filter((name) => jobs[name].build === build && planned(jobs[name]));
-  return names.filter((name) => (jobs[name].build ? tested(name) : green[name] && testsOf(name).every(tested)));
-}
-
 export function lookUp(env, { workflow, workflowPath, scopeJob, title }) {
   const [owner, name] = env.GITHUB_REPOSITORY.split("/");
   const fields = Object.entries({ owner, name, sha: env.HEAD_SHA, query: queryFor(scopeJob) }).flatMap(([key, value]) => ["-f", `${key}=${value}`]);
@@ -88,12 +68,6 @@ export function lookUp(env, { workflow, workflowPath, scopeJob, title }) {
   return earlierRuns({
     workflow, workflowPath, title, repository: data.repository, sha: env.HEAD_SHA, number: Number(env.PR), defaultBranch: env.DEFAULT_BRANCH, runId: Number(env.GITHUB_RUN_ID), now: Date.now(),
   });
-}
-
-export function saveOutputs(env, outputs) {
-  const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`);
-  console.log(lines.length ? `Already passed on ${env.HEAD_SHA}: ${lines.join(" ")}` : `Nothing to reuse on ${env.HEAD_SHA}`);
-  if (lines.length) appendFileSync(env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
 }
 
 export function orRunEverything(what, main) {

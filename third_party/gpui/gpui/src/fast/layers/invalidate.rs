@@ -76,11 +76,11 @@ pub(crate) struct ScrollLog {
     /// Whether each list about to be laid out this frame, by the address of
     /// its state's version counter, is scrolled to its end, for the reads of
     /// only that to be judged by it. See [`note_at_end_read`].
-    list_ends: FxHashMap<usize, Option<bool>>,
+    list_ends: FxHashMap<usize, (Option<bool>, u64)>,
     /// The animation frames asked for while this frame was being drawn, and
     /// while the last one was. See [`note_animation_frame`].
-    animation_frames: RefCell<FxHashSet<AnimationRequest>>,
-    animation_frames_before: FxHashSet<AnimationRequest>,
+    animation_frames: RefCell<FxHashMap<AnimationRequest, u64>>,
+    animation_frames_before: FxHashMap<AnimationRequest, u64>,
     /// Where anchored elements were prepainted this frame, by the id of the
     /// element around them. See [`note_anchored`].
     pub(crate) anchored: Vec<GlobalElementId>,
@@ -88,7 +88,7 @@ pub(crate) struct ScrollLog {
 
 /// An animation frame asked for while a frame was drawn: by which view, and
 /// from where. See [`note_animation_frame`].
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct AnimationRequest {
     /// The view current when it was asked for, which it notifies.
     view: EntityId,
@@ -110,7 +110,7 @@ impl AnimationRequest {
 }
 
 /// What [`ScrollLog`] keeps of a scroll container it saw painted.
-struct PaintedContainer {
+pub(crate) struct PaintedContainer {
     source: ScrollSource,
     /// The view that painted it, which a scroll of it notifies.
     view: EntityId,
@@ -146,6 +146,38 @@ impl ScrollLog {
             && OFFSETS_SET.with_borrow(Vec::is_empty)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn restore_splice(&mut self, anchored_len: usize, splice_token: u64) {
+        let frames = self.animation_frames.get_mut();
+        if !frames.is_empty() {
+            frames.retain(|_, token| *token < splice_token);
+        }
+        if !self.list_ends.is_empty() {
+            self.list_ends.retain(|_, (_, token)| *token < splice_token);
+        }
+        self.anchored.truncate(anchored_len);
+    }
+
+    pub(crate) fn restore_list_end(&mut self, version_id: usize, previous: (Option<bool>, u64)) {
+        self.list_ends.insert(version_id, previous);
+    }
+
+    pub(crate) fn restore_container(
+        &mut self,
+        id: GlobalElementId,
+        previous: Option<PaintedContainer>,
+    ) {
+        match previous {
+            Some(previous) => {
+                self.containers.insert(id, previous);
+            }
+            None => {
+                self.containers.remove(&id);
+            }
+        }
+    }
+
     /// The scroll containers painted lately.
     #[cfg(test)]
     pub(crate) fn containers(&self) -> impl Iterator<Item = &GlobalElementId> {
@@ -178,6 +210,10 @@ impl ScrollLog {
                 _ => {}
             }
         }
+        self.replace(container, frame);
+    }
+
+    fn replace(&mut self, container: &Container, frame: u64) -> Option<PaintedContainer> {
         let version = container
             .version
             .as_ref()
@@ -190,7 +226,7 @@ impl ScrollLog {
                 version,
                 frame,
             },
-        );
+        )
     }
 
     /// Takes in the offsets code set since the last time (a scrollbar being
@@ -327,18 +363,59 @@ pub(crate) fn note_list_scrolled(
 /// a programmatic scroll) is taken for a change of its content, not for a
 /// scroll: the version counts both.
 pub(crate) fn painted_list(window: &mut Window, id: &GlobalElementId, version: &StateVersion) {
+    let frame = window.fast_layers.frame;
+    let view = window.current_view();
+    if let Some(existing) = window.fast_layers.scrolls.containers.get_mut(id)
+        && existing.view == view
+        && matches!(existing.source, ScrollSource::Container(_))
+        && let Some((existing_version, painted_at)) = existing.version.as_mut()
+        && existing_version.id() == version.id()
+    {
+        *painted_at = version.get();
+        existing.frame = frame;
+        return;
+    }
+    painted_list_slow(window, id, version, view, frame);
+}
+
+#[cold]
+#[inline(never)]
+fn painted_list_slow(
+    window: &mut Window,
+    id: &GlobalElementId,
+    version: &StateVersion,
+    view: EntityId,
+    frame: u64,
+) {
     let container = Container {
         id: id.clone(),
         source: ScrollSource::Container(id.clone()),
         version: Some(version.clone()),
-        view: window.current_view(),
+        view,
     };
-    let frame = window.fast_layers.frame;
-    window.fast_layers.scrolls.remember(&container, frame);
+    let previous = window.fast_layers.scrolls.replace(&container, frame);
+    if window.retained_state.retryable_splice {
+        window.retained_state.splice_layer_undo.push(
+            crate::fast::layers::reuse::UndoPrepaint::ScrollContainer {
+                id: id.clone(),
+                previous: previous.map(Box::new),
+            },
+        );
+    }
 }
 
 pub(crate) fn forget_list(window: &mut Window, id: &GlobalElementId) {
-    window.fast_layers.scrolls.containers.remove(id);
+    let previous = window.fast_layers.scrolls.containers.remove(id);
+    if window.retained_state.retryable_splice
+        && let Some(previous) = previous
+    {
+        window.retained_state.splice_layer_undo.push(
+            crate::fast::layers::reuse::UndoPrepaint::ScrollContainer {
+                id: id.clone(),
+                previous: Some(Box::new(previous)),
+            },
+        );
+    }
 }
 
 /// Whether the scroll container `id` is a `list`, which has no id of its
@@ -531,11 +608,45 @@ fn note_read(version: &StateVersion, read: Read) {
 /// be laid out, is scrolled to its end, for what read only that to be told
 /// apart from what read its offset while its layer is decided on.
 pub(crate) fn note_list_at_end(window: &mut Window, version: &StateVersion, at_end: Option<bool>) {
-    window
+    let token = window.retained_state.active_splice_token;
+    let version_id = version.id();
+    if let Some(previous) = window
         .fast_layers
         .scrolls
         .list_ends
-        .insert(version.id(), at_end);
+        .insert(version_id, (at_end, token))
+    {
+        note_list_at_end_overwrite(window, version_id, previous, at_end, token);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn note_list_at_end_overwrite(
+    window: &mut Window,
+    version_id: usize,
+    previous: (Option<bool>, u64),
+    at_end: Option<bool>,
+    token: u64,
+) {
+    let (prev_at_end, prev_token) = previous;
+    if prev_at_end == at_end {
+        if prev_token < token {
+            window
+                .fast_layers
+                .scrolls
+                .list_ends
+                .insert(version_id, previous);
+        }
+        return;
+    }
+    if token != 0 && prev_token < token {
+        crate::fast::layers::reuse::record_list_end_undo(
+            &mut window.retained_state.splice_layer_undo,
+            version_id,
+            previous,
+        );
+    }
 }
 
 pub(crate) fn without_offset_reads<R>(f: impl FnOnce() -> R) -> R {
@@ -718,9 +829,9 @@ impl OffsetReads {
         let scrolled = &scrolls.scrolled_sources;
         self.iter().any(|read| {
             if let Read::AtEnd(at_end) = read.read
-                && let Some(now) = scrolls.list_ends.get(&read.version.id())
+                && let Some(&(now, _)) = scrolls.list_ends.get(&read.version.id())
             {
-                return *now != at_end;
+                return now != at_end;
             }
             read.version.get() != read.read_at
                 || (!scrolled.is_empty()
@@ -892,14 +1003,16 @@ pub(crate) fn animation_frame_requested(window: &Window, id: &GlobalElementId) -
     if requested.is_empty() && scrolls.animation_frames_before.is_empty() {
         return false;
     }
-    let mut requests = requested.iter().chain(&scrolls.animation_frames_before);
+    let mut requests = requested
+        .keys()
+        .chain(scrolls.animation_frames_before.keys());
     if requests.any(|request| request.inside(id)) {
         return true;
     }
     let animating = |view: EntityId| {
         requested
-            .iter()
-            .chain(&scrolls.animation_frames_before)
+            .keys()
+            .chain(scrolls.animation_frames_before.keys())
             .any(|request| request.view == view)
     };
     any_content_view(window, id, animating)
@@ -928,8 +1041,8 @@ pub(crate) fn owner_animating(window: &Window, id: &GlobalElementId) -> bool {
         return false;
     };
     requested
-        .iter()
-        .chain(&scrolls.animation_frames_before)
+        .keys()
+        .chain(scrolls.animation_frames_before.keys())
         .any(|request| request.view == owner && !request.inside(id))
 }
 
@@ -948,7 +1061,8 @@ pub(crate) fn note_animation_frame(window: &Window, view: EntityId) {
             .scrolls
             .animation_frames
             .borrow_mut()
-            .insert(request);
+            .entry(request)
+            .or_insert(window.retained_state.active_splice_token);
     }
 }
 

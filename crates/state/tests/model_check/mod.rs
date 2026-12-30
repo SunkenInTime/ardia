@@ -6,10 +6,13 @@ mod closed_pins;
 mod desktop;
 mod group_edits;
 mod lifecycle;
+mod pane_focus;
 mod panes;
+mod pin_batches;
 mod profiles;
 mod roundtrip;
 mod split_panes;
+mod split_restore;
 
 use super::common;
 use common::{T0, World, check_invariants};
@@ -59,7 +62,7 @@ fn canonical(s: &BrowserState) -> String {
                 &w.emptied_profiles,
                 &w.chrome.strip_returns,
                 &w.chrome.strip_detours,
-                &w.chrome.folder_opening
+                &w.chrome.folder_openings
             )
         )
         .unwrap();

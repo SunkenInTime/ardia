@@ -55,7 +55,9 @@ mod tests {
     use state::ids::IdGen;
 
     use super::*;
+    use crate::held_clock_tests::HeldClock;
     use crate::host_window::fake::{DesktopProfile, FakeHostWindowBridge};
+    use crate::telemetry::test_client::count_field as field;
 
     fn app() -> Arc<AppCoordinator> {
         let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
@@ -69,16 +71,8 @@ mod tests {
     }
 
     fn settle_and_take(app: &AppCoordinator) -> serde_json::Map<String, serde_json::Value> {
-        std::thread::sleep(SETTLE + Duration::from_millis(300));
         app.pump();
         telemetry::counts::take(telemetry::consent_now().as_ref())
-    }
-
-    fn field(counts: &serde_json::Map<String, serde_json::Value>, name: &str) -> u64 {
-        counts
-            .get(name)
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0)
     }
 
     #[test]
@@ -92,8 +86,10 @@ mod tests {
             shown_on_screen: true,
         }));
         let _bridge = crate::host_window::install_test_bridge(bridge);
+        let clock = HeldClock::for_posts();
         let _ = telemetry::counts::take(telemetry::consent_now().as_ref());
         app.follow_platform_focus(Some(&window));
+        clock.advance(SETTLE - Duration::from_nanos(1));
         app.pump();
         assert_eq!(
             field(
@@ -103,6 +99,7 @@ mod tests {
             0,
             "nothing is checked before the focus settles"
         );
+        clock.advance(Duration::from_nanos(1));
         let counts = settle_and_take(&app);
         assert_eq!(field(&counts, "focused_window_checks"), 1, "{counts:?}");
         assert_eq!(field(&counts, "focused_window_pages_occluded"), 1);
@@ -119,7 +116,9 @@ mod tests {
             shown_on_screen: false,
         }));
         let _bridge = crate::host_window::install_test_bridge(bridge);
+        let clock = HeldClock::for_posts();
         app.follow_platform_focus(Some(&window));
+        clock.advance(SETTLE);
         let counts = settle_and_take(&app);
         assert_eq!(field(&counts, "focused_window_checks"), 1, "{counts:?}");
         assert_eq!(field(&counts, "focused_window_pages_occluded"), 0);
@@ -147,8 +146,10 @@ mod tests {
             shown_on_screen: true,
         }));
         let _bridge = crate::host_window::install_test_bridge(bridge);
+        let clock = HeldClock::for_posts();
         app.follow_platform_focus(Some(&first));
         app.follow_platform_focus(Some(&second));
+        clock.advance(SETTLE);
         let counts = settle_and_take(&app);
         assert_eq!(field(&counts, "focused_window_checks"), 1, "{counts:?}");
         assert_eq!(field(&counts, "focused_window_pages_occluded"), 0);

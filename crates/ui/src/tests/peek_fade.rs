@@ -33,7 +33,7 @@ fn peek_at(browser: &Browser, cx: &mut TestAppContext, shown: f32) -> Material {
     let fill = browser.bounds(cx, "peek-sidebar-fill").is_some();
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene();
         let attached: HashSet<_> = scene.attached_native_views().map(|view| view.id).collect();
@@ -163,7 +163,7 @@ fn pinned_glass_at(browser: &Browser, cx: &mut TestAppContext, shown: f32) -> Ve
     let panel = browser.drawn(cx, "peek-sidebar");
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene();
         let panel = panel.scale(scale);

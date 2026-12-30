@@ -363,13 +363,17 @@ The UI never learns about a hang by blocking on it. The sequence on a hang:
 
 The live test `crates/engine-ipc/tests/sigstop_engine_freeze_immunity.rs` proves this on a real child process:
 it runs a 120 Hz loop (8.33 ms cadence) that submits two commands and polls events every tick, `SIGSTOP`s the engine
-for at least 300 ms, and requires every tick's client calls to finish in under 75 ms, the client calls made during the
-freeze to add up to less than a fifth of it, backpressure observed, the frozen process and its group gone with no
-zombie, epoch 2 current with a fresh pid, and no event delivered out of epoch order. During the freeze each tick submits
-64 navigations instead of one, more than the queues and socket can hold, so a single tick is enough to see `Full`. Fewer
-than 64 may be accepted over the whole freeze, because a host that dropped commands instead of stalling would also
-return `Full`. The test measures time inside client calls, not how many ticks ran, because sleep wake-ups on CI Macs are
-late even when nothing holds the UI (#15505).
+for at least 300 ms, and requires every tick's client calls to finish in under 75 ms. During the freeze, client calls
+must take less than a fifth of the freeze in total and each burst less than half that budget. The window ends at
+the configured hang timeout (400 ms) or when the UI observes the hang, whichever comes first. Late wake-ups on
+CI Macs neither extend the budget nor count as client work (#15505, #19270).
+
+Each frozen tick submits 64 navigations instead of one, more than the queues and socket can hold, so a single tick
+is enough to see `Full`. Fewer than 64 may be accepted over the whole freeze. A separate host test blocks a
+one-slot writer queue, fills the stalled command slot and the client queue, then drains the writer one frame at
+a time. Every accepted navigation must reach the writer in order, even if the live test ran only one frozen tick.
+The live test also checks that the frozen process and its group are gone with no zombie, epoch 2 is current with
+a fresh pid, and no event arrived out of epoch order.
 
 ## Formal verification
 

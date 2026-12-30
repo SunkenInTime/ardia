@@ -11,6 +11,7 @@ use crate::host_data::ExtensionPopupView;
 use crate::msg::MenuTarget;
 use crate::popovers::menu_items::link_text;
 use crate::popovers::{cast, extensions};
+use crate::primitives::text_input::copy_text;
 use crate::sidebar::motion_clock;
 use crate::site::seat::PanelColumn;
 use crate::window::chrome::Chrome;
@@ -152,26 +153,25 @@ impl BrowserWindowView {
         else {
             return;
         };
-        if !cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)) {
-            return;
-        }
-        telemetry::counts::count("url_copies");
-        if self.host.awaits_first_page(&tab.id) {
-            telemetry::counts::count("url_copies_while_pending");
-        }
-        if !markdown {
-            if clean_url(&tab.url) != tab.url {
-                telemetry::counts::count("url_copies_cleaned");
+        let id = tab.id.clone();
+        let pending = self.host.awaits_first_page(&id);
+        let cleaned = clean_url(&tab.url) != tab.url;
+        let message = crate::popovers::menu_items::copied_link_message(&tab.url);
+        copy_text(text, self, window, cx, move |view, window, cx| {
+            telemetry::counts::count("url_copies");
+            if pending {
+                telemetry::counts::count("url_copies_while_pending");
             }
-            let message = crate::popovers::menu_items::copied_link_message(&tab.url);
-            if !self
-                .host
-                .toast_copied_url(tab.id.clone(), message.to_owned())
-            {
-                let toast = crate::popovers::toast::copied(message, motion_clock::now_ms());
-                self.push_toast(toast, window, cx);
+            if !markdown {
+                if cleaned {
+                    telemetry::counts::count("url_copies_cleaned");
+                }
+                if !view.host.toast_copied_url(id, message.to_owned()) {
+                    let toast = crate::popovers::toast::copied(message, motion_clock::now_ms());
+                    view.push_toast(toast, window, cx);
+                }
             }
-        }
+        });
     }
 
     pub(super) fn toggle_toolbar_popover(

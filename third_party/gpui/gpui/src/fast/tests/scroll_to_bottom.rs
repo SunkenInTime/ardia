@@ -48,7 +48,7 @@ impl Render for Reader {
 }
 
 fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
-    cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window, |_, window, cx| window.draw(cx))
         .unwrap();
 }
 

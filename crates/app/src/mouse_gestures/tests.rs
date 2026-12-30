@@ -448,12 +448,7 @@ impl App {
     }
 
     fn pump(&self) {
-        for _ in 0..12 {
-            self.app.poll_parked();
-            if self.app.pump().rounds == 0 && self.app.poll_parked() == 0 {
-                break;
-            }
-        }
+        crate::test_fixtures::settle(&self.app);
     }
 
     fn open(&self, window: &WindowId, url: &str) -> TabId {

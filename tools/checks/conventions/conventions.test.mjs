@@ -24,11 +24,12 @@ import {
   shellSleeps,
   shellUncheckedFolders,
   swiftSkipMarkers,
+  swiftTimeoutSucceeds,
 } from "./houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "./scanners.mjs";
 import { unusedScripts } from "./unusedScripts.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "process-exit", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "process-exit", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest", "iphone-app-storage"];
 const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
@@ -575,6 +576,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   const sourced = new Set([...src.matchAll(SOURCES_HELP)].map((match) => match[1]).filter((name) => helpPrinters.has(name)));
   const { stray, codeAndStrings, code, parts } = scanFile(src, lang, { codeInStrings: structural, helpPrinters: sourced, path });
   add("comments", path, stray.length);
+  if (lang === "swift" && path.startsWith("apps/ios/")) add("iphone-app-storage", path, count(code, /@(?:SwiftUI\.)?AppStorage\b/g));
   if (lang === "docker") {
     const stages = new Set(["scratch"]);
     for (const [, image, alias] of src.matchAll(/^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim)) {
@@ -911,6 +913,11 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED: the build applies it\nimpl Clone for A {}\n// TRUSTED(From<u8>): widening\nimpl From<u8> for A {}\n/// pdd_spot: one plus one is two.\nfn spot() {}\n"), {});
     assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED\n// trusted: lower case\n/// pdd_spotted\nfn f() {}\n"), { comments: 3 });
   });
+  test("iOS preferences use the settings bridge even with a qualified SwiftUI attribute", () => {
+    const path = "apps/ios/App/Reader.swift";
+    assert.deepEqual(violationsOf(path, '@AppStorage("reader.step") var step = 2\n@SwiftUI.AppStorage("reader.serif") var serif = true'), { "iphone-app-storage": 2 });
+    assert.deepEqual(violationsOf(path, 'let description = "@AppStorage"'), {});
+  });
   test("a Swift package manifest's tools version line is a compiler directive", () => {
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\nimport PackageDescription\n"), {});
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\n// a note\nimport PackageDescription\n"), { comments: 1 });
@@ -928,6 +935,31 @@ if (ARGS.includes("--expired")) {
       );
     });
   }
+
+  test("an iPhone test's time limit fails instead of handing back what arrived so far as a success (#15539)", () => {
+    const succeeds = (text) => swiftTimeoutSucceeds(scanFile(text, "swift").code);
+    for (const text of [
+      "queue.asyncAfter(deadline: .now() + 3) { reader.finishWithBuffer() }",
+      "queue.asyncAfter(deadline: t) { lock.withLock { if once.take() { continuation.resume(returning: buffer) } } }",
+      "queue.asyncAfter(deadline: clock.next(delay(for: .seconds(3))), execute: { lock.withLock { if once.take() { reader.finishWithBuffer() } } })",
+      "queue.asyncAfter(deadline: .now() + 3) {\n  if once.take() { continuation.resume(returning: buffer) }\n}",
+      "queue.asyncAfter(deadline: .now() + 3) { reader.finish(.success(buffer)) }",
+      "queue.asyncAfter(deadline: t, execute: { reader.finishWithBuffer() })",
+    ]) assert.ok(succeeds(text), text);
+    for (const text of [
+      "queue.asyncAfter(deadline: .now() + .seconds(30)) { reader.finish(.failure(timeout)) }",
+      "queue.asyncAfter(deadline: .now() + 3) {\n  if once.take() { continuation.resume(throwing: timeout) }\n}",
+      "queue.asyncAfter(deadline: .now() + 3) { continuation.resume() }\nreader.finishWithBuffer()",
+      "queue.asyncAfter(deadline: .now() + 3) { connection.cancel() }",
+      "queue.asyncAfter(deadline: t) { stream.finish(throwing: e) }",
+      "queue.asyncAfter(deadline: t) { lock.withLock { if once.take() { reader.finish(.failure(timeout)) } } }\nreader.finishWithBuffer()",
+      "queue.asyncAfter(deadline: t) { continuation.resume(with: Result.failure(e)) }",
+      "queue.asyncAfter(deadline: t, execute: item)\nif isDone() { reader.finishWithBuffer() }",
+    ]) assert.ok(!succeeds(text), text);
+    const files = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/ios/*.swift"]).toString().split("\0").filter((path) => path.includes("/Tests/") && existsSync(REPO + path));
+    assert.ok(files.length > 5);
+    assert.deepEqual(files.filter((path) => succeeds(readFileSync(REPO + path, "utf8"))), [], "finish with a timeout error when the limit expires");
+  });
 
   test("a closing JSX tag doesn't hide a comment after it", () => {
     assert.deepEqual(violationsOf("packages/phone/src/Hello.tsx", "<Text>Hello</Text>; // comment\n"), { comments: 1 });
@@ -1661,7 +1693,7 @@ if (ARGS.includes("--expired")) {
     };
     assert.deepEqual(writers("func rename() {\n  try? pairingStore.save(updated)\n  self.pairing = updated\n}\nfunc move() { pairing=updated }\nfunc keep() {\n  pairingStore\n    .save(updated)\n}"), ["rename", "rename", "move", "keep"]);
     assert.deepEqual(writers("func read() {\n  let pairing = load()\n  guard var pairing = self.pairing, self.pairing == pairing else { return }\n  updatePairing(of: id) { $0.deviceName = name }\n}"), []);
-    const allowed = ["performStart", "stamped", "adoptExpo", "adoptExpo", "updatePairing", "updatePairing", "connect", "connect", "stop"];
+    const allowed = ["performStart", "stamped", "adoptExpo", "updatePairing", "updatePairing", "connect", "connect", "stop"];
     assert.deepEqual(writers(readFileSync(REPO + "apps/ios/ArdiaRuntime/Sources/ArdiaRuntime/SyncCoordinator.swift", "utf8")), allowed, "change the current pairing with updatePairing");
   });
   test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
@@ -1765,6 +1797,13 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(unlisted(allowed.slice(1)), []);
     assert.ok(found.includes("DeckRoot.swift actions.cleanLink = cleaned"), "DeckCardActions.cleanLink returns the address unchanged until DeckRoot sets it");
     assert.deepEqual(unlisted(found), [], "Copy, share and drag page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
+  });
+  test("an Android sync cycle never saves the pairing it read, because a rename or folder change can land while it saves (#15466)", () => {
+    const source = readFileSync(REPO + "apps/android/app/src/main/kotlin/com/ardia/android/sync/AndroidSync.kt", "utf8");
+    const [cycle] = source.match(/^ {4}private suspend fun runCycle\([\s\S]*?^ {4}\}$/m) ?? [];
+    assert.ok(cycle, "runCycle moved: point this check at the code that marks the chain seen");
+    assert.doesNotMatch(cycle, /\bpairingStore\s*\.\s*save\(/, "Change the stored pairing with a SyncPairingStore function that reads it again first, such as markChainSeen");
+    assert.match(cycle, /stateFlow\.update\s*\{\s*it\.withChainSeen\(/, "Check the current pairing inside the state update after the save");
   });
   test("Android code saves a core with shutdown(), because close() returns before the last changes are written", () => {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);

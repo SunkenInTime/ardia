@@ -220,7 +220,7 @@ fn watch_path(
         Duration::from_millis(100),
         Box::new(move |paths| on_change(paths)),
     );
-    watcher.watch(vec![root]);
+    watcher.watch_entries(root);
     *initial = Watched::starting_at(Seen::at(&path));
     let whole = initial.whole();
     drop(initial);
@@ -608,6 +608,52 @@ mod tests {
             assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
             let piped = read(&fifo, "utf8").unwrap_err();
             assert!(piped.contains("isn't a regular file"), "{piped}");
+        }
+    }
+
+    #[test]
+    fn a_plugin_watches_only_direct_entries_even_when_the_folder_appears_later() {
+        for present in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("watched");
+            let staged = dir.path().join("staged");
+            std::fs::create_dir_all(staged.join("child/deeper")).unwrap();
+            if present {
+                std::fs::rename(&staged, &root).unwrap();
+            }
+            let (send, recv) = std::sync::mpsc::channel();
+            let watcher = watch_path(root.clone(), move |path, kind| {
+                let _ = send.send((path, kind));
+            })
+            .unwrap();
+            let expect = |path: &Path, kind| {
+                let until = std::time::Instant::now() + Duration::from_secs(60);
+                loop {
+                    let left = until.saturating_duration_since(std::time::Instant::now());
+                    let (changed, reported) = recv.recv_timeout(left).unwrap();
+                    if changed == path {
+                        assert_eq!(reported, kind, "{path:?}");
+                        break;
+                    }
+                }
+            };
+            if !present {
+                std::fs::rename(&staged, &root).unwrap();
+                expect(&root, "created");
+            }
+            watcher.assert_watches_entries(&root);
+            let file = root.join("file");
+            std::fs::write(&file, "").unwrap();
+            expect(&file, "created");
+            std::fs::write(&file, "longer").unwrap();
+            expect(&file, "modified");
+            let replacement = dir.path().join("replacement");
+            std::fs::write(&replacement, "second").unwrap();
+            std::fs::rename(replacement, &file).unwrap();
+            expect(&file, "modified");
+            std::fs::remove_file(&file).unwrap();
+            expect(&file, "removed");
+            assert!(watcher.stop());
         }
     }
 

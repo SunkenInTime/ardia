@@ -2,6 +2,8 @@
 
 #include <unistd.h>
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "ardia/core/ac_launch_switches.h"
@@ -113,11 +115,29 @@ void ResizeFromNearestCorner(const std::string& socket,
                        window->bounds.height);
   const auto* display =
       display::FindDisplayNearestPoint(displays, from.CenterPoint());
-  if (!display || from.size() == size) {
+  if (!display || size.width() <= 0 || size.height() <= 0) {
     return;
   }
   const gfx::Rect work_area = display->work_area();
-  gfx::Rect to(from.origin(), size);
+  if (work_area.width() <= 0 || work_area.height() <= 0) {
+    return;
+  }
+  gfx::Size fitted = size;
+  if (fitted.width() > work_area.width() ||
+      fitted.height() > work_area.height()) {
+    const double scale = std::min(
+        static_cast<double>(work_area.width()) / fitted.width(),
+        static_cast<double>(work_area.height()) / fitted.height());
+    fitted = gfx::Size(
+        std::clamp(static_cast<int>(std::lround(fitted.width() * scale)), 1,
+                   work_area.width()),
+        std::clamp(static_cast<int>(std::lround(fitted.height() * scale)), 1,
+                   work_area.height()));
+  }
+  if (from.size() == fitted) {
+    return;
+  }
+  gfx::Rect to(from.origin(), fitted);
   if (from.CenterPoint().x() >= work_area.CenterPoint().x()) {
     to.set_x(from.right() - to.width());
   }
