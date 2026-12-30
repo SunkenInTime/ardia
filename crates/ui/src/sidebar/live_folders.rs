@@ -400,7 +400,10 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         .is_some_and(|t| crate::sidebar::hover_card::away_from_pin(t));
     let unread = x.data.unread.contains(&item.id);
     let completion = x.data.completing.get(&item.id).copied();
-    let fill = row_look::row_fill(c, active, false);
+    let partner = tab
+        .as_ref()
+        .is_some_and(|t| crate::sidebar::pinned_split::partners_active(c, t));
+    let fill = crate::sidebar::pinned_split::marked_row_fill(c, active, partner);
     let title_color = if completion.is_some() {
         p.text_secondary
     } else {
@@ -1551,7 +1554,7 @@ mod ui_tests {
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(browser.handle.into(), |_, window, cx| {
                 window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window.debug_bounds("clear-divider").unwrap().top()
                     - window.debug_bounds("live-folder-header").unwrap().bottom()
             })

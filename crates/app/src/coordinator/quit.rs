@@ -282,7 +282,14 @@ impl AppCoordinator {
             log::info!("the system quit was answered after the engine had already ended it");
             return;
         }
-        saving::then_answer(self, attempt.id);
+        let me = self.weak();
+        crate::webkit::page::after_form_state(move || {
+            if let Some(app) = me.upgrade()
+                && app.system_quit.lock().is_saving_for(attempt.id)
+            {
+                saving::then_answer(&app, attempt.id);
+            }
+        });
     }
 
     fn mark_quit_handed(&self, id: u64) {
@@ -580,7 +587,14 @@ impl AppCoordinator {
     pub fn quit_now(&self) {
         self.hold_for_quit();
         self.store.flush_soon();
-        self.effect(ShellEffect::Quit);
+        let me = self.weak();
+        crate::webkit::page::after_form_state(move || {
+            if let Some(app) = me.upgrade()
+                && app.is_shutting_down()
+            {
+                app.effect(ShellEffect::Quit);
+            }
+        });
     }
 
     pub fn downloads_in_progress(&self) -> u32 {

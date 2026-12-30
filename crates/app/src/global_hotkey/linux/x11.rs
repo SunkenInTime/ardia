@@ -179,6 +179,8 @@ impl X11 {
 impl GlobalShortcut for X11 {
     type Handle = u64;
 
+    fn commit(&mut self) {}
+
     fn register(&mut self, role: HotKeyRole, chord: Chord) -> Option<u64> {
         let (keycode, shifted) = self.keycode(chord.key_code)?;
         let mods = x_modifiers(chord.modifiers) | if shifted { SHIFT } else { 0 };

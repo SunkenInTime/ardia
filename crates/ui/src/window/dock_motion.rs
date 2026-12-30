@@ -175,7 +175,7 @@ impl BrowserWindowView {
             .active_tab(self.window_id.as_str())
             .is_some_and(|tab| !tab.url.is_empty());
         if layout.layout == EffectiveLayout::TopStrip && web_page && self.dock.running(now) {
-            (layout.card.y - layout.frame.inset).max(0.0)
+            (layout.unreserved_card.y - layout.frame.inset).max(0.0)
         } else {
             0.0
         }

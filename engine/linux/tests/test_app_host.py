@@ -349,6 +349,16 @@ class LinuxAppHostTests(unittest.TestCase):
         self.assertLess(whole, moved)
         self.assertIn('left->second.owner_key.clear();', place[moved:])
 
+    def test_moving_a_shown_tab_with_its_browser_hides_it_whoever_placed_it(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        place = method(host, 'bool PlaceTabInParent(')
+        whole = method(place, 'if (owns_browser && from->GetTabStripModel()->count() == 1)')
+        whole = ' '.join(whole.split())
+        hides = ('if (!current->second.shown.empty()) { '
+                 'HidePage(from, current->second, !current->second.app_owned_placement); }')
+        self.assertIn(hides, whole)
+        self.assertLess(whole.index(hides), whole.index('current->second.parent = parent;'))
+
     def test_showing_a_tab_that_shares_a_browser_leaves_the_tab_shown_before_it_hidden(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         show = host[host.index('base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {'):]

@@ -30,6 +30,7 @@ use crate::adapters::CycleContext;
 
 #[derive(Clone, Debug)]
 struct PinValue {
+    has_separate_home: bool,
     g: Option<String>,
     u: String,
     t: Option<String>,
@@ -52,8 +53,10 @@ fn text(v: &Value, key: &str) -> Option<String> {
 }
 
 fn pin_value(v: &Value) -> PinValue {
+    let g = text(v, "g");
     PinValue {
-        g: text(v, "g"),
+        has_separate_home: g.is_some(),
+        g,
         u: state::tabs::app_new_tab_address(text(v, "u").unwrap_or_default()),
         t: text(v, "t"),
         i: text(v, "i"),
@@ -797,10 +800,7 @@ pub fn pinned_state(
         noted.insert(key.to_owned(), entry);
     };
     for (id, v) in &pins {
-        let group =
-            v.g.as_ref()
-                .filter(|g| all.contains(*g))
-                .and_then(|g| s.groups.get(g.as_str()).cloned());
+        let group = v.g.as_ref().and_then(|g| s.groups.get(g.as_str()).cloned());
         if let Some(old) = s.tabs.get(id.as_str()).cloned() {
             let key = old.pin_key().to_owned();
             let home_synced = synced_home(base(&format!("{PIN_HOME_KEY}{key}")).as_ref());
@@ -818,7 +818,7 @@ pub fn pinned_state(
                     })
                 })
             };
-            tab.pinned_url = if group.is_some() {
+            tab.pinned_url = if v.has_separate_home {
                 member_home(
                     old.pinned_url.as_deref(),
                     home_synced,
@@ -870,7 +870,7 @@ pub fn pinned_state(
         if key != *id {
             tab.pin_key = Some(key.to_owned());
         }
-        let home_synced = if group.is_some() {
+        let home_synced = if v.has_separate_home {
             synced_home(base(&format!("{PIN_HOME_KEY}{key}")).as_ref())
         } else {
             None

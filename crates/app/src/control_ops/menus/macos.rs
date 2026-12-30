@@ -107,6 +107,7 @@ fn classify(items: &[MenuItem], shown: &[MenuItem], live: &HashSet<String>) -> (
     for item in items {
         match item {
             MenuItem::Separator => out.push(Node::Separator),
+            MenuItem::Held(_) => {}
             MenuItem::Command(command) if command.hidden => {}
             MenuItem::Command(command)
                 if listed.contains(command.command.as_str())

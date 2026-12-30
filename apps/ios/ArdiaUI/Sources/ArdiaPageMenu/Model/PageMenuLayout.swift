@@ -43,7 +43,7 @@ nonisolated public enum PageMenuLayout {
 
   public static func groups(for facts: PageMenuFacts) -> [[PageMenuRow]] {
     guard facts.isWebPage else { return [] }
-    var rows: [PageMenuRow] = [.copyLinkAsMarkdown]
+    var rows: [PageMenuRow] = []
     if facts.offersPasswords { rows.append(.fillPassword) }
     rows.append(.openInApp)
     if facts.offersDefaultBrowser { rows.append(.openInDefaultBrowser) }

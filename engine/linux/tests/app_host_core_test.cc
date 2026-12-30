@@ -301,9 +301,20 @@ void TestLaunchPolicyAndGeometry() {
                             "") == "/tmp/second");
   assert(DataDirSwitchValue({"ardia", "--", "--data-dir", "/tmp/after"}, "") ==
          "");
+  assert(DataDirSwitchValue({"ardia", " -- ", "--data-dir", "/tmp/after"}, "") ==
+         "");
+  assert(DataDirSwitchValue({"ardia", "\t--\n", "--data-dir=/tmp/after"}, "") ==
+         "");
+  assert(DataDirSwitchValue({"ardia", "--data-dir=/tmp/before", " -- ",
+                             "--data-dir", "/tmp/after"},
+                            "") == "/tmp/before");
   assert(DataDirSwitchValue({"ardia", "--data-dir", "--", "--data-dir=/tmp/after"},
                             "") == "");
+  assert(DataDirSwitchValue({"ardia", "--data-dir", " -- ", "--data-dir=/tmp/after"},
+                            "") == "");
   assert(DataDirSwitchValue({"ardia", "--data-dir", "--background"}, "") == "");
+  assert(DataDirSwitchValue({"ardia", "--data-dir", " /tmp/padded "}, "") ==
+         " /tmp/padded ");
   assert(DataDirSwitchValue({"ardia"}, "/tmp/fallback") == "/tmp/fallback");
 
   assert(ResolveAppDataDir("/tmp/cli/", "/tmp/env", "/tmp/xdg", "/home/u") ==

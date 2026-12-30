@@ -144,3 +144,15 @@ pub fn plain_mode(meta: &Metadata) -> bool {
 pub fn link_count(file: &File) -> Option<u64> {
     file.metadata().ok().map(|meta| meta.nlink())
 }
+
+pub fn sync_companion(_bin: &Path, _name: &str, _target: Option<&[u8]>) -> bool {
+    true
+}
+
+pub fn sync_path(
+    _places: &super::super::Places,
+    _bin: &super::super::Bin,
+    _linked: bool,
+) -> Result<(), String> {
+    Ok(())
+}

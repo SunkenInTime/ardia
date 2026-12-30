@@ -405,6 +405,7 @@ pub(crate) fn now_millis() -> i64 {
 
 impl Render for GroupPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         self.follow_card(window, cx);
         self.favicons.refresh_pending();
         let p = self.p;

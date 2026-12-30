@@ -9,6 +9,7 @@ use state::ids::IdGen;
 use state::settings::SettingsPatch;
 
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+use crate::telemetry::test_client::count_field as count;
 
 const DEADLINE: &str = "The control server didn't start.";
 const WINDOWS_STUB: &str = "the ardia command is not on Windows yet";
@@ -132,10 +133,6 @@ impl Launch {
     fn counts(&self) -> serde_json::Map<String, Value> {
         telemetry::counts::take(crate::counted::current_period().as_ref())
     }
-}
-
-fn count(counts: &serde_json::Map<String, Value>, field: &str) -> u64 {
-    counts.get(field).and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn stopped_itself(app: &AppCoordinator) -> bool {

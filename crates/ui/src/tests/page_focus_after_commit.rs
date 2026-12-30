@@ -5,6 +5,7 @@ use state::model::Orientation;
 use state::windows::Popover;
 use state::{Action, NewTab, TabId};
 
+use super::extension_popup_focus::{popup, show_popup};
 use super::support::{
     Browser, activate, advance_frames as frames, outlast_page_focus_wait, page_holds_focus,
     send_and_park as send,
@@ -217,6 +218,49 @@ fn a_popover_opened_during_the_delay_keeps_the_page_from_being_refocused(cx: &mu
         asks.is_empty(),
         "the deferred request is checked again and an open popover keeps the keyboard"
     );
+}
+
+type Act = fn(&Browser, &mut TestAppContext);
+
+#[gpui::test]
+fn a_page_handed_the_keyboard_back_after_a_commit_is_asked_once(cx: &mut TestAppContext) {
+    let covers: [(&str, Act, Act); 3] = [
+        (
+            "command bar",
+            |browser, cx| browser.keys(cx, "cmd-l"),
+            |browser, cx| send(browser, cx, Msg::CloseOverlays),
+        ),
+        (
+            "extension popup",
+            |browser, cx| show_popup(browser, cx, Some(popup(true))),
+            |browser, cx| show_popup(browser, cx, None),
+        ),
+        (
+            "Downloads panel closed by leaving the window",
+            |browser, cx| browser.set_popover(cx, Some(Popover::Downloads)),
+            |browser, cx| {
+                deactivate(browser, cx);
+                activate(cx, browser.handle.into());
+            },
+        ),
+    ];
+    for (cover, open, close) in covers {
+        let (browser, tab) = shown_page(cx);
+        let asks = asks_after_commit_while(&browser, cx, &tab, |browser, cx| {
+            open(browser, cx);
+            browser.redraw(cx);
+        });
+        assert!(asks.is_empty(), "{cover}: it keeps the keyboard: {asks:?}");
+        let before = browser.host.page_focus_asks().len();
+        close(&browser, cx);
+        frames(&browser, cx, 8);
+        assert!(page_holds_focus(&browser, cx, &tab), "{cover}");
+        assert_eq!(
+            browser.host.page_focus_asks().split_off(before),
+            vec![tab],
+            "{cover}"
+        );
+    }
 }
 
 #[gpui::test]

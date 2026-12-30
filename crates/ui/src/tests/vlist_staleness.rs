@@ -264,7 +264,7 @@ fn settings_virtual_lists_skip_rebuilds_and_invalidate_on_filter_changes(cx: &mu
     for _ in 0..3 {
         cx.in_window(handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     assert_eq!(virtual_list::sync_builds(shortcuts_key), builds);
@@ -292,7 +292,7 @@ fn settings_virtual_lists_skip_rebuilds_and_invalidate_on_filter_changes(cx: &mu
     for _ in 0..3 {
         cx.in_window(handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         });
     }
     assert_eq!(virtual_list::sync_builds(results_key), res_builds);

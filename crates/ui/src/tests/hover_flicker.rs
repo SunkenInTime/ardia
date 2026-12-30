@@ -324,7 +324,7 @@ impl Film<'_> {
                 window.dispatch_event(input, cx);
             }
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             snapshot_from_window(window, frame, phase, spec)
         });
         self.frames.push(snapshot);

@@ -152,6 +152,7 @@ mod tests {
         app.bridge.lock().popups.insert(
             window.clone(),
             crate::extensions::PopupEntry {
+                profile: state::ProfileId::default_profile(),
                 extension_id: "sample".into(),
                 anchor: None,
                 name: "Sample".into(),

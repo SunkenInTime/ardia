@@ -36,7 +36,7 @@ function killRecorded(pidFile) {
   } catch {}
 }
 
-function fakeApp(quitExit = 0, { replyToQuit = true, quitting = "true", handOff = null, headlessExit = 21, headlessLine = "Another Ardia (pid 7) is using the profile in ", timeoutHello = 0, timeoutStatus = 0, timeoutFrame = 0, framesUntilDrawn = 0, timeoutNewTab = 0 } = {}) {
+function fakeApp(quitExit = 0, { replyToQuit = true, quitting = "true", handOff = null, headlessExit = 21, headlessLine = "Another Ardia (pid 7) is using the profile in ", timeoutHello = 0, timeoutStatus = 0, timeoutFrame = 0, framesUntilDrawn = 0, timeoutNewTab = 0, timeoutOpenUrl = 0 } = {}) {
   return `#!/usr/bin/env node
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import http from "node:http";
@@ -71,7 +71,7 @@ let helloTimeouts = ${timeoutHello};
 let statusTimeouts = ${timeoutStatus};
 let frameTimeouts = ${timeoutFrame};
 let framesUntilDrawn = ${framesUntilDrawn === Infinity ? "Infinity" : framesUntilDrawn};
-let newTabTimeouts = ${timeoutNewTab};
+const openTimeouts = { new_tab: ${timeoutNewTab}, open_url: ${timeoutOpenUrl} };
 const server = net.createServer((socket) => {
   let buf = "";
   socket.setEncoding("utf8");
@@ -104,8 +104,8 @@ const server = net.createServer((socket) => {
           socket.write(JSON.stringify({ id: req.id, result: { windows: [{ category: "main", first_frame_drawn: framesUntilDrawn <= 0 }] } }) + "\\n");
           framesUntilDrawn -= 1;
         }
-      } else if (req.method === "new_tab" && newTabTimeouts > 0) {
-        newTabTimeouts -= 1;
+      } else if (openTimeouts[req.method] > 0) {
+        openTimeouts[req.method] -= 1;
         socket.write(JSON.stringify({ id: req.id, error: { code: "failed", message: "Ardia didn't answer in time; the request may still run." } }) + "\\n");
       } else if (req.method === "new_tab") {
         const tab = { id: "tab-1", url: req.params.url, title: "", loading: true };

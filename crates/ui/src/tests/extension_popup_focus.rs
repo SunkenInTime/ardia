@@ -12,7 +12,7 @@ use crate::window::close_question::CloseQuestion;
 const POPUP_VIEW: usize = 0x5100;
 const REPLACEMENT_VIEW: usize = 0x5200;
 
-fn popup(sized: bool) -> ExtensionPopupView {
+pub(super) fn popup(sized: bool) -> ExtensionPopupView {
     popup_of(POPUP_VIEW, sized)
 }
 
@@ -46,7 +46,11 @@ fn shown_page(cx: &mut TestAppContext) -> (Browser, TabId) {
     (browser, tab)
 }
 
-fn show_popup(browser: &Browser, cx: &mut TestAppContext, popup: Option<ExtensionPopupView>) {
+pub(super) fn show_popup(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    popup: Option<ExtensionPopupView>,
+) {
     browser
         .host
         .set_extension_popup(browser.window.clone(), popup);

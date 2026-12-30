@@ -81,8 +81,6 @@ pub(crate) use crate::platform::boot as launch;
 
 pub(crate) const DESKTOP_OS: Option<::platform::OsKind> = Some(::platform::OsKind::Windows);
 
-pub(crate) fn observe_contrast(_: std::sync::Weak<crate::coordinator::AppCoordinator>) {}
-
 pub(crate) use no_update_flags::{UpdateFlags, update_flags};
 pub(crate) use update_relaunch::take_update;
 

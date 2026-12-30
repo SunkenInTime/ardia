@@ -210,6 +210,40 @@ function nativePage({ start, host = "light.example", ...options }) {
   return page;
 }
 
+for (const phone of ["iPhone", "Android"]) {
+  test(`Night Shade on ${phone} reads modern backgrounds and ignores faint or unavailable pixels`, () => {
+    const start = { host: "modern.example", mode: "always" };
+    const source = phone === "iPhone"
+      ? bake(pageScript(NATIVE_SOURCE), "__ARDIA_NIGHT_SHADE_START__", start)
+      : `(${readFileSync(`${ROOT}${ANDROID_SOURCE}`, "utf8")})(${JSON.stringify(start)})`;
+    const inlineBackground = "oklch(0.19 0.02 235.5)";
+    const shaded = (getContext) => {
+      const page = createPage({ host: start.host, inlineBackground });
+      page.context.document.createElement = (tag) => tag === "canvas" ? { getContext } : new FakeElement(tag);
+      page.run(source);
+      page.startHead();
+      page.startBody();
+      page.domContentLoaded();
+      return page.isShaded();
+    };
+    const pixel = (alpha) => () => ({
+      fillRect() {
+        this.painted = this.fillStyle;
+      },
+      getImageData() {
+        return { data: Uint8ClampedArray.of(10, 21, 28, this.painted === inlineBackground ? alpha : 0) };
+      },
+    });
+    assert.equal(shaded(pixel(255)), false);
+    assert.equal(shaded(pixel(25)), true);
+    assert.equal(shaded(() => null), true);
+    assert.equal(shaded(() => ({
+      fillRect() {},
+      getImageData() { throw new Error("blocked"); },
+    })), true);
+  });
+}
+
 describe("the native iPhone app's Night Shade script", () => {
   const light = { host: "light.example", mode: "always", knownDark: false };
 

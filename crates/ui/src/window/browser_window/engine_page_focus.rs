@@ -15,12 +15,13 @@ pub(super) fn after_two_frames(
 
 impl BrowserWindowView {
     pub(super) fn focus_engine_page(
-        &self,
+        &mut self,
         tab: TabId,
         restore: FocusRestore,
         window: &mut Window,
         cx: &Context<Self>,
     ) {
+        self.owed_page_focus = Default::default();
         let host = Arc::clone(&self.host);
         let page_focus = self.natives.focus_handle(&tab, cx);
         let viewless = self
@@ -72,7 +73,7 @@ mod tests {
         let visual = cx.add_empty_window();
         for dirty in 0..4 {
             visual.update(|window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let restored = Rc::new(Cell::new(false));
                 let signal = Rc::clone(&restored);
                 if dirty & 1 != 0 {
@@ -84,7 +85,7 @@ mod tests {
                 assert!(first.next_frame_callbacks > 0);
                 assert!(!restored.get());
                 if first.dirty {
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 }
                 if dirty & 2 != 0 {
                     window.request_redraw();

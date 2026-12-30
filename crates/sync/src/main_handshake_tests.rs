@@ -206,9 +206,10 @@ fn a_sync_setting_without_a_thread_is_saved_by_the_sync_loop_as_it_ends() {
             thread::sleep(Duration::from_millis(1));
         }
     }));
-    only.engine.start_loop();
     assert!(only.engine.sync_now());
+    only.engine.start_loop();
     inside.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(only.engine.doc.try_lock().is_none());
     only.engine.hooks.lock().settings_thread_refused = true;
     only.engine.queue_type_synced("history", false);
     assert!(only.engine.shutdown_within(Duration::from_secs(60)));

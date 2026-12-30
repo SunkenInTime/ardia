@@ -25,6 +25,7 @@ pub struct SafariData {
     pub bookmarks: Option<BookmarkNode>,
     pub bookmarks_problems: Vec<String>,
     pub credentials: Vec<Credential>,
+    pub skipped_logins: usize,
     pub cards: Vec<crate::ImportedCard>,
     pub profiles: Vec<SafariProfile>,
     pub warnings: Vec<String>,
@@ -337,7 +338,10 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> SafariData {
                 out.is_export = true;
                 let text = String::from_utf8_lossy(&data);
                 match crate::csv::passwords(&text) {
-                    Ok((found, _)) => out.credentials.extend(found),
+                    Ok((found, skipped)) => {
+                        out.credentials.extend(found);
+                        out.skipped_logins += skipped;
+                    }
                     Err(problem) => out
                         .warnings
                         .push(format!("Couldn't read {name}: {problem}")),
@@ -579,7 +583,8 @@ mod tests {
                 data.bookmarks.as_ref().is_some_and(|b| b.link_count() > 0),
                 "{path}"
             );
-            assert!(!data.credentials.is_empty());
+            assert_eq!(data.credentials.len(), 2);
+            assert_eq!(data.skipped_logins, 1);
             assert!(data.history().iter().all(|e| is_web_url(&e.url)));
             assert!(
                 !data

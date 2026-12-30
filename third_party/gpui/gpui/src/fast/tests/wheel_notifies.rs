@@ -101,7 +101,7 @@ fn open(cx: &mut TestAppContext, update: bool, layers: bool) -> WindowHandle<Pag
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.set_scroll_layers(layers);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     window
@@ -145,7 +145,7 @@ fn scroll_both(cx: &mut TestAppContext, update: bool, events: usize) -> usize {
                         cx,
                     );
                 }
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 window.painted_primitives()
             })
             .unwrap()
@@ -240,7 +240,7 @@ fn a_wheel_that_cannot_move_its_container_does_not_build_its_view() {
         move |_, cx| StripPage(cx.new(|_| Strip { renders, handle }))
     });
     let draw = |cx: &mut TestAppContext| {
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
     };
     draw(&mut cx);

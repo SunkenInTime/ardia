@@ -1,3 +1,4 @@
+import ArdiaShell
 import Foundation
 
 nonisolated public enum PageMenuTile: String, Hashable, Sendable, CaseIterable, Identifiable {
@@ -25,6 +26,20 @@ nonisolated public enum PageMenuTile: String, Hashable, Sendable, CaseIterable, 
     case .share: "square.and.arrow.up"
     }
   }
+
+  public var alternate: PageMenuTileAlternate? {
+    switch self {
+    case .copyLink:
+      PageMenuTileAlternate(title: String(localized: "Copy Link as Markdown"), systemImage: "link", action: .copyLinkAsMarkdown)
+    case .reader, .find, .share: nil
+    }
+  }
+}
+
+nonisolated public struct PageMenuTileAlternate: Hashable, Sendable {
+  public let title: String
+  public let systemImage: String
+  public let action: PageMenuAction
 }
 
 extension PageMenuTile {

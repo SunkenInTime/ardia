@@ -88,7 +88,7 @@ fn draw<V: 'static + gpui::Render>(handle: WindowHandle<V>, cx: &mut TestAppCont
     cx.run_until_parked();
     cx.in_window(handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     });
     cx.run_until_parked();
 }

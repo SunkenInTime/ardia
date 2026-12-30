@@ -112,6 +112,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   static double ZoomFactor(content::WebContents* contents);
 
   const std::string& key() const { return key_; }
+  int document_count() const { return document_count_; }
   void ReleaseKey(bool notify_close = false);
   const std::string& profile_name() const { return profile_name_; }
   void set_profile_name(std::string profile_name) {

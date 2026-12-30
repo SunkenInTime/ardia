@@ -338,10 +338,11 @@ issue.
   build and test it (once a maintainer starts it, if you aren't vouched), and add screenshots or a video once you
   or a maintainer can build it.
 - **Handle the review bots.** CodeRabbit reviews every PR and must finish cleanly on your latest push with all of its threads resolved before it can land (a clean Codex review on the head is also accepted); Greptile may comment too. Fix or answer each comment and resolve its thread.
-- **`ready` and `incomplete`.** A PR is `ready` when it has a screenshot or video, no open bot threads, no conflicts
-  with `main` and no failed check (the Land gate doesn't count: it only says whether a maintainer can land the PR).
-  Otherwise it is `incomplete`. The labels update on every push and once a day;
-  comment `/recheck` to update them now. We look at `ready` PRs first.
+- **`ready` and `incomplete`.** A PR is `ready` once it leaves draft, includes a screenshot or video in its body,
+  and has no unresolved bot review threads, merge conflicts or failed checks. The Land gate doesn't count.
+  A PR also waits if it exceeds the open PR limit or closes an issue someone else has claimed.
+  If the PR is `incomplete`, Vouch lists the reasons in one comment. It updates the labels and that comment
+  on edits, pushes and a daily sweep. Comment `/recheck` to refresh them now. We look at `ready` PRs first.
 - **3 open PRs per person**, unless you're vouched. A fourth gets `over-limit` and waits until one of your earlier
   ones is merged or closed.
 - **Keep it mergeable.** `main` moves fast and the owner commits straight to it. A PR that conflicts gets

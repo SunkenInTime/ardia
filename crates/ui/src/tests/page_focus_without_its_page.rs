@@ -25,7 +25,7 @@ fn own_view() -> NativeViewHandle {
 fn draw(cx: &mut TestAppContext, window: WindowHandle<BrowserWindowView>) {
     cx.update_window(window.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("the window draws");
 }

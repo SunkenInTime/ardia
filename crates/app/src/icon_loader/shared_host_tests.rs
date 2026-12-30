@@ -248,10 +248,7 @@ fn a_guess_is_dropped_once_the_page_reports_its_own_icon() {
             url: Some(icon_of(app)),
         });
         let repainted = world.app.pump().repaint.contains(&another);
-        assert!(
-            repainted || app == "document",
-            "the other window, for {app}"
-        );
+        assert!(!repainted, "the unrelated window repainted for {app}");
         world.wait_for("the tab shows the icon its page reported", || {
             shows(world.drawn_tab(&tab), app).then_some(())
         });

@@ -7,7 +7,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -453,21 +453,42 @@ fn ask_login_shell() -> Option<String> {
     ask_shell(&shell, LOGIN_PATH_TIMEOUT)
 }
 
+struct LoginPath {
+    current: String,
+    attempt: Mutex<Arc<OnceLock<Option<String>>>>,
+}
+
+impl LoginPath {
+    fn new(current: String) -> Self {
+        Self {
+            current,
+            attempt: Default::default(),
+        }
+    }
+
+    fn attempt(&self) -> Arc<OnceLock<Option<String>>> {
+        let mut attempt = self.attempt.lock();
+        if matches!(attempt.get(), Some(None)) {
+            *attempt = Arc::default();
+        }
+        Arc::clone(&attempt)
+    }
+
+    fn resolve(&self, ask: impl FnOnce() -> Option<String>) -> String {
+        self.attempt()
+            .get_or_init(|| ask().map(|login| merged(&login, &self.current)))
+            .clone()
+            .unwrap_or_else(|| self.current.clone())
+    }
+}
+
 pub fn login_path() -> Option<String> {
-    static LOGIN: OnceLock<Option<String>> = OnceLock::new();
-    LOGIN
-        .get_or_init(|| {
-            let current = std::env::var("PATH").unwrap_or_default();
-            if cfg!(test) || std::env::var_os("ARDIA_BACKGROUND").is_some_and(|value| value == "1")
-            {
-                return Some(current);
-            }
-            Some(match ask_login_shell() {
-                Some(login) => merged(&login, &current),
-                None => current,
-            })
-        })
-        .clone()
+    static LOGIN: LazyLock<LoginPath> =
+        LazyLock::new(|| LoginPath::new(std::env::var("PATH").unwrap_or_default()));
+    if cfg!(test) || std::env::var_os("ARDIA_BACKGROUND").is_some_and(|value| value == "1") {
+        return Some(LOGIN.current.clone());
+    }
+    Some(LOGIN.resolve(ask_login_shell))
 }
 
 #[cfg(test)]
@@ -571,6 +592,57 @@ pub(crate) mod tests {
     #[test]
     fn the_merged_search_path_keeps_order_and_drops_repeats() {
         assert_eq!(merged("/a:/b", "/b:/c::"), "/a:/b:/c");
+    }
+
+    #[test]
+    fn login_path_retries_failures_and_reuses_the_first_success() {
+        for outcomes in 0..8 {
+            let path = LoginPath::new("/bin:/usr/bin".into());
+            let mut expected = None;
+            for step in 0..3 {
+                let succeeds = outcomes & (1 << step) != 0;
+                let actual = path.resolve(|| {
+                    assert!(expected.is_none(), "queried the shell after success");
+                    succeeds.then(|| format!("/tools{step}:/bin"))
+                });
+                if succeeds && expected.is_none() {
+                    expected = Some(format!("/tools{step}:/bin:/usr/bin"));
+                }
+                assert_eq!(actual, expected.as_deref().unwrap_or("/bin:/usr/bin"));
+            }
+        }
+    }
+
+    #[test]
+    fn login_path_waiters_share_a_failed_attempt_even_after_a_retry() {
+        let path = LoginPath::new("/bin".into());
+        let attempt = Arc::downgrade(&path.attempt.lock());
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let limit = Duration::from_secs(10);
+        std::thread::scope(|scope| {
+            let path = &path;
+            let first = scope.spawn(move || {
+                path.resolve(|| {
+                    assert!(path.attempt.try_lock().is_some());
+                    entered.send(()).unwrap();
+                    held.recv_timeout(limit).unwrap();
+                    None
+                })
+            });
+            started.recv_timeout(limit).unwrap();
+            let waiter = scope.spawn(move || path.resolve(|| panic!("second shell lookup")));
+            let deadline = Instant::now() + limit;
+            while attempt.strong_count() < 3 {
+                assert!(Instant::now() < deadline, "waiter never joined the lookup");
+                std::thread::yield_now();
+            }
+            release.send(()).unwrap();
+            assert_eq!(first.join().unwrap(), "/bin");
+            assert_eq!(path.resolve(|| Some("/tools".into())), "/tools:/bin");
+            assert_eq!(waiter.join().unwrap(), "/bin");
+            assert_eq!(path.resolve(|| panic!("success not cached")), "/tools:/bin");
+        });
     }
 
     fn pid_gone(pid: i32) -> bool {

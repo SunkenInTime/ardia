@@ -18,6 +18,7 @@ use super::support::{Browser, settings_window};
 use super::theme_pad_bursts::{hue, live_look, open_settings_pad};
 use crate::UiHost;
 use crate::media::mini_player::now_ms;
+use crate::media::session::FrameReports;
 use crate::primitives::a11y::Scale;
 use crate::primitives::controls::Slider;
 use crate::theme_editor::preset_starting_theme;
@@ -241,9 +242,9 @@ fn volume_held_at(
     crate::sidebar::motion_clock::step_by_hand();
     let browser = Browser::open(cx);
     let tab = playing_in_background(cx, &browser, 1, |_| None).remove(0);
-    browser
-        .host
-        .set_now_playing(&tab, Some(voiced(0.5)), now_ms());
+    let mut frames = FrameReports::default();
+    let main = frames.note("main", Some(voiced(0.5)), true);
+    browser.host.set_now_playing(&tab, main, now_ms());
     browser.redraw(cx);
     let rest = browser.drawn(cx, "sidebar-player");
     hover(&browser, cx, rest.center());
@@ -271,6 +272,60 @@ fn silence_asked_for_during_a_volume_drag_is_kept_when_letting_go(cx: &mut TestA
     );
     browser.redraw(cx);
     assert!(filled(&browser, cx) < 0.02);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+fn switch_media_frame(browser: &Browser, tab: &TabId) {
+    let mut frames = FrameReports::default();
+    frames.note("main", Some(voiced(0.63)), true);
+    frames.note("iframe", Some(voiced(0.76)), false);
+    browser
+        .host
+        .set_now_playing(tab, frames.note("main", None, true), now_ms());
+}
+
+fn unmuted_volume(browser: &Browser, tab: &TabId, cx: &mut TestAppContext) -> f64 {
+    assert!(tab_muted(browser, tab));
+    browser.act(
+        cx,
+        Action::SetMuted {
+            tab: tab.clone(),
+            muted: false,
+        },
+    );
+    value(&mut browser.visual(cx), "Volume")
+}
+
+#[gpui::test]
+fn silence_during_a_drag_restores_the_last_requested_level(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.63);
+    set(&mut visual, "Volume", 20.);
+    set(&mut visual, "Volume", 0.);
+    let_go(&mut visual, at_level(track, 0.63));
+    assert_eq!(unmuted_volume(&browser, &tab, cx), 20.);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn silence_during_a_drag_keeps_the_new_frames_volume(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.63);
+    switch_media_frame(&browser, &tab);
+    set(&mut visual, "Volume", 0.);
+    let_go(&mut visual, at_level(track, 0.63));
+    assert_eq!(unmuted_volume(&browser, &tab, cx), 76.);
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.63]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn silence_during_a_drag_does_not_restore_a_request_to_a_later_frame(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.63);
+    set(&mut visual, "Volume", 20.);
+    set(&mut visual, "Volume", 0.);
+    switch_media_frame(&browser, &tab);
+    let_go(&mut visual, at_level(track, 0.63));
+    assert_eq!(unmuted_volume(&browser, &tab, cx), 76.);
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.63, 0.2]);
     crate::sidebar::motion_clock::run_freely();
 }
 

@@ -1,7 +1,9 @@
+mod held;
 mod installed;
 mod profiles;
 mod shared_bookmarks;
 
+pub use held::{HeldMenu, InstallSpec};
 pub use installed::{ItemEnabled, set_items_enabled};
 pub use profiles::ProfileEntry;
 pub use shared_bookmarks::{MenuBookmarks, SharedBookmarks};
@@ -84,6 +86,7 @@ pub enum MenuItem {
     Command(CommandItem),
     Standard(StandardItem),
     Submenu(Menu),
+    Held(HeldMenu),
     Separator,
 }
 
@@ -116,6 +119,7 @@ pub struct MenuContext {
     pub recently_closed_groups: Vec<MenuEntry>,
     pub extensions: Vec<MenuEntry>,
     pub bookmarks: SharedBookmarks,
+    pub held_bookmarks: Option<[HeldMenu; 2]>,
     pub bookmarks_hidden: bool,
     pub show_onboarding: bool,
     pub video_tour: bool,
@@ -278,13 +282,13 @@ fn bookmark_rows(nodes: &[MenuBookmark], holds_arc_holders: bool) -> Vec<MenuIte
     nodes
         .iter()
         .map(|node| match &node.children {
-            Some(children) => bookmark_folder(
+            Some(children) => MenuItem::Submenu(bookmark_folder(
                 &node.title,
                 children,
                 Some(&node.id),
                 holds_arc_holders && node.title.ends_with(" (Arc)"),
                 false,
-            ),
+            )),
             None => {
                 let title = if node.title.is_empty() {
                     node.url.as_deref().unwrap_or("")
@@ -303,7 +307,7 @@ fn bookmark_folder(
     id: Option<&str>,
     arc_holder: bool,
     holds_arc_holders: bool,
-) -> MenuItem {
+) -> Menu {
     let mut items = bookmark_rows(children, holds_arc_holders);
     if children.is_empty() {
         items.push(header("Empty"));
@@ -326,30 +330,27 @@ fn bookmark_folder(
             );
         }
     }
-    submenu(title, items)
+    menu(title, None, items)
 }
 
-fn bookmark_lists(bookmarks: &MenuBookmarks) -> Vec<MenuItem> {
+pub fn bookmark_folders(bookmarks: &MenuBookmarks) -> [Menu; 2] {
+    [
+        bookmark_folder("Bookmarks Bar", &bookmarks.bar, None, false, true),
+        bookmark_folder("Other Bookmarks", &bookmarks.other, None, false, false),
+    ]
+}
+
+fn bookmark_lists(bookmarks: &MenuBookmarks, held: Option<&[HeldMenu; 2]>) -> Vec<MenuItem> {
     let mut items = vec![sep()];
     if !bookmarks.recent.is_empty() {
         items.push(header("Recent Bookmarks"));
         items.extend(bookmark_rows(&bookmarks.recent, false));
         items.push(sep());
     }
-    items.push(bookmark_folder(
-        "Bookmarks Bar",
-        &bookmarks.bar,
-        None,
-        false,
-        true,
-    ));
-    items.push(bookmark_folder(
-        "Other Bookmarks",
-        &bookmarks.other,
-        None,
-        false,
-        false,
-    ));
+    match held {
+        Some(held) => items.extend(held.iter().cloned().map(MenuItem::Held)),
+        None => items.extend(bookmark_folders(bookmarks).map(MenuItem::Submenu)),
+    }
     items
 }
 
@@ -827,7 +828,10 @@ pub fn app_menu_bar(context: &MenuContext) -> MenuBar {
             command("Export Bookmarks…", "exportBookmarks").item(),
         ]
         .into_iter()
-        .chain(bookmark_lists(&context.bookmarks))
+        .chain(bookmark_lists(
+            &context.bookmarks,
+            context.held_bookmarks.as_ref(),
+        ))
         .collect(),
     );
     let bookmarks = Menu {
@@ -958,7 +962,7 @@ impl MenuBar {
                 match item {
                     MenuItem::Command(command) => out.push(command),
                     MenuItem::Submenu(menu) => walk(&menu.items, out),
-                    MenuItem::Standard(_) | MenuItem::Separator => {}
+                    MenuItem::Standard(_) | MenuItem::Held(_) | MenuItem::Separator => {}
                 }
             }
         }
@@ -986,7 +990,7 @@ impl MenuBar {
                         walk(&menu.items, seen, conflicts);
                         continue;
                     }
-                    MenuItem::Separator => continue,
+                    MenuItem::Held(_) | MenuItem::Separator => continue,
                 };
                 let Some(shortcut) = shortcut.filter(|s| !s.key.is_empty()) else {
                     continue;
@@ -1015,7 +1019,7 @@ impl MenuBar {
     pub fn build_and_describe(&self) -> EngineResult<Value> {
         call_json(
             |json: *const c_char, out| unsafe { ffi::ardia_bridge_menu_build_describe(json, out) },
-            self,
+            &self.install_spec(&[]),
             false,
             || EngineError::NotStarted,
         )

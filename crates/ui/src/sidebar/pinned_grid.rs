@@ -647,7 +647,7 @@ fn tile(
     let joined = seat.is_some();
     let frame_lit = seat.is_some_and(|seat| seat.open);
     let lit_face = active || frame_lit;
-    let selected = pinned_split::draws_selected(c.is_selected(&tab.id), active, joined);
+    let selected = pinned_split::tile_selected(c, &tab.id, active, joined);
     let bare = row_look::closed_top_app(c.state, tab);
     let theme = icon_theme(c, tab);
     let selection = (active && !quiet && !joined).then(|| selected_face(theme, c.look, style.mode));
@@ -857,7 +857,7 @@ fn tile(
             );
             ghost.tile_art = folder_drag
                 .is_none()
-                .then(|| ghost_look::tile_art(&c, &dragged, width));
+                .then(|| ghost_look::tile_art(&c, &dragged, width, joined));
             let folder = folder_drag.as_ref().map(|(folder, members)| {
                 (
                     &folder.id,
@@ -1079,18 +1079,17 @@ fn folder_tile(
     });
     let key = c.window.id.as_str().to_owned();
     let open = folders::folder_open(&c.window.id, &folder.id);
+    let lit = open
+        || members
+            .iter()
+            .any(|t| pinned_split::partners_active(c, &t.id));
     let hover_key = folders::folder_hover_key(&folder.id);
     let hovered = row_look::is_hovered(&key, &hover_key);
     let hover_redraw = crate::window::panes::redraw_part();
     let hover_window = key.clone();
     TileStyle::of(c)
         .control(c.look, glass_group)
-        .folder(
-            row_id("folder-tile", &folder.id),
-            width,
-            open,
-            Some(hovered),
-        )
+        .folder(row_id("folder-tile", &folder.id), width, lit, Some(hovered))
         .a11y_button(folders::folder_label(folder))
         .aria_expanded(open)
         .debug_selector(|| "folder-tile".into())

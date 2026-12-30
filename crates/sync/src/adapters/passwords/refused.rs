@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use state::sync_engine::IndexSet;
+use state::sync_engine::clocks::through_sleep_ms;
 use state::sync_engine::scope::ApplyRecords;
 
 use super::{PasswordsAdapter, QUIET_MS};
@@ -62,13 +63,13 @@ impl Writes {
 
 impl PasswordsAdapter {
     pub(super) fn rests(&self, targets: &Targets) -> bool {
-        let now = state::store::now_ms();
+        let now = through_sleep_ms();
         !self.forced && self.with_memory(|m| m.refused.rests(targets, now))
     }
 
     pub(super) fn were_all_refused(&self, writes: &Writes, targets: Targets) -> bool {
         let refused = writes.refused > 0 && writes.taken == 0;
-        let now = state::store::now_ms();
+        let now = through_sleep_ms();
         self.with_memory(|m| {
             if refused {
                 m.quiet_until = now + QUIET_MS;

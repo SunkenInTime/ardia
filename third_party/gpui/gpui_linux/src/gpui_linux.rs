@@ -9,4 +9,4 @@ pub use linux::{
     settle_native_view_notices,
 };
 #[cfg(feature = "wayland")]
-pub use linux::{WaylandShellSurfaces, wayland_shell_surfaces};
+pub use linux::{WaylandShellSurfaces, wayland_pointer_target, wayland_shell_surfaces};

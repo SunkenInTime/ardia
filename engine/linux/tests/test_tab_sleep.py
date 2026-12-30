@@ -137,6 +137,23 @@ class PageDiscardingHelper {
 
 
 class TabSleepTests(unittest.TestCase):
+    def test_infinite_tab_freezing_after_recent_audibility_expires(self):
+        patch = (ROOT.parent / 'patches/chromium-freeze-spares-live-connections.patch').read_text()
+        policy = patch.split('--- a/content/browser/BUILD.gn')[0]
+        added = '\n'.join(line[1:] for line in policy.splitlines() if line.startswith('+'))
+        helpers = added[added.index('bool ArdiaPage'):added.index('  bool has_live_connection')]
+        decision = '\n'.join(line[1:] for line in policy.splitlines() if line.startswith((' ', '+')))
+        condition = decision.split('FreezingType::kInfiniteTabs) &&', 1)[1].split(') {', 1)[0]
+        with tempfile.TemporaryDirectory(prefix='ardia-freeze-') as directory:
+            include = pathlib.Path(directory)
+            weak = 'base/memory/weak_ptr.h'
+            (include / weak).parent.mkdir(parents=True)
+            (include / weak).write_text(STUBS[weak])
+            (include / 'page.inc').write_text(helpers)
+            (include / 'decision.inc').write_text(f'return {condition};\n')
+            compile_and_run(self, 'infinite-freeze', [ROOT / 'tests/fixtures/infinite_tab_freezing.cc'],
+                            extra_includes=[include])
+
     def test_a_hidden_tab_sleeps_only_when_chrome_allows_it(self):
         with tempfile.TemporaryDirectory(prefix='ardia-tab-sleep-') as directory:
             include = pathlib.Path(directory) / 'include'

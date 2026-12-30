@@ -3,12 +3,7 @@ use state::TabId;
 
 pub use crate::platform::services::*;
 
-const SHARED_PAGE_SCRIPT_BLOCKS: [(&str, &str, &str); 5] = [
-    (
-        "ARDIA_APP_BADGE",
-        "if (isTop && window.isSecureContext && window.Navigator) {",
-        "const PO = window.PerformanceObserver;",
-    ),
+const SHARED_PAGE_SCRIPT_BLOCKS: [(&str, &str, &str); 3] = [
     (
         "ARDIA_CSS_COLOR_PARSE",
         "const parse = (css) => {",
@@ -23,11 +18,6 @@ const SHARED_PAGE_SCRIPT_BLOCKS: [(&str, &str, &str); 5] = [
         "ARDIA_SELECTION_POPOVER",
         "let selectionShown = false;",
         "if (isTop) try {",
-    ),
-    (
-        "ARDIA_FIELD_PROVIDER_KIT",
-        "const fieldProviderKit = (env) => {",
-        "const nativeMutationObserver",
     ),
 ];
 
@@ -48,9 +38,7 @@ fn with_shared_page_script_blocks(script: &str) -> String {
 pub static WORLD_SCRIPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     with_shared_page_script_blocks(include_str!("../../assets/webkit/world.js"))
 });
-pub static PAGE_MEDIA_SCRIPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    with_shared_page_script_blocks(include_str!("../../assets/webkit/page_media.js"))
-});
+pub const PAGE_MEDIA_SCRIPT: &str = include_str!("../../assets/webkit/page_media.js");
 pub const LOGINS_SCRIPT: &str = include_str!("../../assets/webkit/logins.js");
 pub const AUTOFILL_SCRIPT: &str = include_str!("../../assets/webkit/autofill.js");
 pub const NOTIFY_WORLD_SCRIPT: &str = include_str!("../../assets/webkit/notify_world.js");
@@ -162,7 +150,7 @@ mod tests {
     #[test]
     fn the_page_media_scripts_streaming_list_matches_the_apps() {
         assert_eq!(
-            streaming_sites_in(&super::PAGE_MEDIA_SCRIPT, "const sites = ["),
+            streaming_sites_in(super::PAGE_MEDIA_SCRIPT, "const sites = ["),
             state::engines::PROTECTED_VIDEO_SITES
         );
     }
@@ -254,52 +242,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_message_a_page_script_sends_has_a_receiver() {
-        const DROPPED_UNTIL_17173: [&str; 7] = [
-            "appBadge",
-            "fieldFocus",
-            "fieldProvider",
-            "fieldProviderHello",
-            "fieldProviderHint",
-            "linkDrop",
-            "verificationCode",
-        ];
-        let mut unheard: Vec<&str> = [
+    fn page_scripts() -> [&'static str; 6] {
+        [
             WORLD_SCRIPT.as_str(),
-            PAGE_MEDIA_SCRIPT.as_str(),
-            LOGINS_SCRIPT,
-            AUTOFILL_SCRIPT,
-        ]
-        .into_iter()
-        .flat_map(|script| ["post(\"", "send(\""].map(|call| script.split(call).skip(1)))
-        .flatten()
-        .filter_map(|rest| rest.split('"').next())
-        .filter(|kind| !OWNED_KINDS.contains(kind) && !["icons", "theme"].contains(kind))
-        .collect();
-        unheard.sort_unstable();
-        unheard.dedup();
-        assert_eq!(unheard, DROPPED_UNTIL_17173, "the app never hears these");
-    }
-
-    #[test]
-    fn scripts_are_bundled() {
-        for script in [
-            WORLD_SCRIPT.as_str(),
-            PAGE_MEDIA_SCRIPT.as_str(),
+            PAGE_MEDIA_SCRIPT,
             LOGINS_SCRIPT,
             AUTOFILL_SCRIPT,
             NOTIFY_WORLD_SCRIPT,
             NOTIFY_PAGE_SCRIPT,
-        ] {
+        ]
+    }
+
+    #[test]
+    fn every_message_a_page_script_sends_has_a_receiver() {
+        use std::collections::BTreeSet;
+
+        let sent: BTreeSet<_> = page_scripts()
+            .into_iter()
+            .flat_map(|script| {
+                ["post(\"", "send(\"", "postMessage({ kind: \""]
+                    .map(|call| script.split(call).skip(1))
+            })
+            .flatten()
+            .filter_map(|rest| rest.split_once('"').map(|(kind, _)| kind))
+            .collect();
+        let received: BTreeSet<_> = OWNED_KINDS
+            .iter()
+            .copied()
+            .chain(["icons", "theme"])
+            .collect();
+        assert_eq!(sent, received);
+    }
+
+    #[test]
+    fn scripts_are_bundled() {
+        for script in page_scripts() {
             assert!(script.trim_start().starts_with("(() =>"));
         }
-        let raw = [
-            include_str!("../../assets/webkit/world.js"),
-            include_str!("../../assets/webkit/page_media.js"),
-        ]
-        .concat();
-        let expanded = [WORLD_SCRIPT.as_str(), PAGE_MEDIA_SCRIPT.as_str()].concat();
+        let raw = include_str!("../../assets/webkit/world.js");
+        let expanded = WORLD_SCRIPT.as_str();
         for (placeholder, start, end) in SHARED_PAGE_SCRIPT_BLOCKS {
             let block = engine::page_script_block(start, end);
             assert!(
