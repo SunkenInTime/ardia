@@ -51,14 +51,14 @@ FOLD_MS = 150
 MIN_FOLD_FRAMES = int(FOLD_MS / FRAME_BUDGET_MS * 0.85)
 TRIAGE = [
     ("hold-to-group, minimalism", {"layout": "sidebar", "sidebar": "docked", "minimalism": "on", "theme": "light", "page": "site"}, "hold"),
-    ("hold-to-group, Arc address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar"}, "hold"),
+    ("hold-to-group, sidebar address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar"}, "hold"),
     ("scroll, minimalism", {"layout": "sidebar", "sidebar": "docked", "minimalism": "on", "theme": "light", "page": "site", "tabs": 40}, "scroll"),
-    ("scroll, Arc address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar", "tabs": 40}, "scroll"),
-    ("pin, Arc address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar"}, "pin"),
+    ("scroll, sidebar address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar", "tabs": 40}, "scroll"),
+    ("pin, sidebar address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar"}, "pin"),
     ("new tab, minimalism", {"layout": "sidebar", "sidebar": "docked", "minimalism": "on", "theme": "light", "page": "site"}, "newtab"),
     ("new tab, top strip", {"layout": "top", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site"}, "newtab"),
     ("strip reorder drag", {"layout": "top", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site"}, "strip-drag"),
-    ("zoom popover glass, Arc address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar"}, "zoom"),
+    ("zoom popover glass, sidebar address bar", {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "light", "page": "site", "address": "sidebar"}, "zoom"),
 ]
 
 

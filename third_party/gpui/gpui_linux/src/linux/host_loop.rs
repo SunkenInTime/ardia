@@ -79,6 +79,10 @@ pub trait HostLoop {
     fn write_clipboard_text(&self, _text: String) -> bool {
         false
     }
+
+    fn write_concealed_clipboard_text(&self, _text: String, copied: Box<dyn FnOnce(bool)>) {
+        copied(false)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

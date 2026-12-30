@@ -314,6 +314,7 @@ mod tests {
         category_result: HRESULT,
         folders: SmallVec<[PathBuf; 2]>,
     ) -> (anyhow::Result<()>, Vec<String>) {
+        crate::fast::winrt_factory::keep_factories_loaded();
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
             .unwrap();

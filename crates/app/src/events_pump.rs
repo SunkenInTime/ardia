@@ -505,7 +505,7 @@ impl AppCoordinator {
             self.settle_pending_link(&event);
             self.note_typed_redirect_event(&event);
             self.note_resize_ack_event(&event);
-            crate::pointer_hold::forget_ended(&event);
+            self.pointer_holds.lock().forget_ended(&event);
             self.note_link_page_event(&event);
             let event = self.keep_stopped_address(event);
             if self.swallowed_by_internal_page(&event) {

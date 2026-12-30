@@ -16,6 +16,7 @@ MACOS_ONLY_LAUNCH_FEATURES = {
     'MacAppCodeSignClone': 'macOS code signature clone only',
     'MacOcclusionForceShutoff': 'macOS occlusion only',
     'TimerSlackMac': 'macOS timers only',
+    'PersistFailedLaunchState': 'macOS sandboxes the network service by default (#15979)',
     'PwaNavigationCapturing': 'macOS opens links in installed apps itself (#10038)',
     'HoldCompositorWhileOccluded': 'patched only in the mac series',
     'SuppressFullscreenFromUnfocusedView': 'macOS key window full screen only',

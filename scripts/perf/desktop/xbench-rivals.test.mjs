@@ -11,16 +11,16 @@ const stored = () => ({
   harness: 1,
   browsers: {
     ardia: { name: "Ardia", version: "0.2.38-nightly.8", chromium: "155", measured: "2026-10-19" },
-    dia: { name: "Dia", version: "1.53.0", chromium: "155", measured: "2026-10-16" },
+    rival: { name: "Rival", version: "1.53.0", chromium: "155", measured: "2026-10-16" },
     helium: { name: "Helium", version: "0.19.3.1", chromium: "155" },
   },
   rows: [
     { id: "newtab", label: "New tab → first paint", unit: "ms", lowerIsBetter: true, best: "ardia",
-      browsers: { ardia: entry("Ardia", "0.2.38-nightly.8", 55), dia: entry("Dia", "1.53.0", 89), helium: entry("Helium", "0.19.3.1", 71) } },
+      browsers: { ardia: entry("Ardia", "0.2.38-nightly.8", 55), rival: entry("Rival", "1.53.0", 89), helium: entry("Helium", "0.19.3.1", 71) } },
     { id: "launch-restore", label: "Cold launch → restored tab painted", unit: "ms", lowerIsBetter: true, best: "helium",
-      browsers: { ardia: entry("Ardia", "0.2.38-nightly.8", 360), dia: entry("Dia", "1.53.0", null, { n: 0, note: "start view" }), helium: entry("Helium", "0.19.3.1", 355) } },
+      browsers: { ardia: entry("Ardia", "0.2.38-nightly.8", 360), rival: entry("Rival", "1.53.0", null, { n: 0, note: "start view" }), helium: entry("Helium", "0.19.3.1", 355) } },
     { id: "speedometer", label: "Speedometer 3", unit: "score", lowerIsBetter: false, best: "ardia",
-      browsers: { ardia: entry("Ardia", "0.2.38-nightly.7", 59.1, { measured: "2026-10-18" }), helium: entry("Helium", "0.19.3.1", 58.5), dia: entry("Dia", "1.53.0", 58.2) } },
+      browsers: { ardia: entry("Ardia", "0.2.38-nightly.7", 59.1, { measured: "2026-10-18" }), helium: entry("Helium", "0.19.3.1", 58.5), rival: entry("Rival", "1.53.0", 58.2) } },
   ],
   method: "scripts/perf/vs-browsers.md",
   notes: ["stored note"],
@@ -46,12 +46,12 @@ test("rivals keep their figures, version and own measured date; Ardia is replace
   assert.equal(m.date, "2026-11-09");
   assert.deepEqual(Object.fromEntries(Object.entries(m.browsers).map(([k, b]) => [k, [b.version, b.measured]])), {
     ardia: ["0.2.46", "2026-11-09"],
-    dia: ["1.53.0", "2026-10-16"],
+    rival: ["1.53.0", "2026-10-16"],
     helium: ["0.19.3.1", "2026-10-19"],
   });
   const newtab = m.rows.find((r) => r.id === "newtab");
   assert.deepEqual(newtab.browsers.ardia, { ...entry("Ardia", "0.2.46", 80), measured: "2026-11-09" });
-  assert.deepEqual(newtab.browsers.dia, { ...entry("Dia", "1.53.0", 89), measured: "2026-10-16" });
+  assert.deepEqual(newtab.browsers.rival, { ...entry("Rival", "1.53.0", 89), measured: "2026-10-16" });
   assert.deepEqual(newtab.browsers.helium, { ...entry("Helium", "0.19.3.1", 71), measured: "2026-10-19" });
   assert.equal(newtab.best, "helium");
   assert.equal(m.machine.macOS, "27.3 (26C10)");
@@ -61,8 +61,8 @@ test("rivals keep their figures, version and own measured date; Ardia is replace
 
 test("a rival's note and null median survive; best is taken again over the merged row", () => {
   const restore = mergeRivals(fresh(), stored()).rows.find((r) => r.id === "launch-restore");
-  assert.equal(restore.browsers.dia.median, null);
-  assert.equal(restore.browsers.dia.note, "start view");
+  assert.equal(restore.browsers.rival.median, null);
+  assert.equal(restore.browsers.rival.note, "start view");
   assert.equal(restore.best, "ardia");
 });
 
@@ -70,7 +70,7 @@ test("a row the Ardia run didn't measure keeps every entry, Ardia's included, at
   const speedometer = mergeRivals(fresh(), stored()).rows.find((r) => r.id === "speedometer");
   assert.equal(speedometer.browsers.ardia.version, "0.2.38-nightly.7");
   assert.equal(speedometer.browsers.ardia.measured, "2026-10-18");
-  assert.equal(speedometer.browsers.dia.measured, "2026-10-16");
+  assert.equal(speedometer.browsers.rival.measured, "2026-10-16");
   assert.equal(speedometer.browsers.helium.measured, "2026-10-19");
 });
 
@@ -99,10 +99,10 @@ test("another harness revision, or none recorded, is refused", () => {
 
 test("rivals over 60 days old or with a new major or minor version flag a full rerun", () => {
   const merged = mergeRivals(fresh({ date: "2026-12-20" }), stored());
-  const warnings = rivalWarnings(merged, { installed: { dia: "1.54.0", helium: "0.19.4.2" } });
+  const warnings = rivalWarnings(merged, { installed: { rival: "1.54.0", helium: "0.19.4.2" } });
   assert.equal(warnings.length, 3);
-  assert.match(warnings[0], /^Dia was measured 65 days ago/);
-  assert.match(warnings[1], /^Dia is now 1\.54\.0, measured on 1\.53\.0: a new minor version/);
+  assert.match(warnings[0], /^Rival was measured 65 days ago/);
+  assert.match(warnings[1], /^Rival is now 1\.54\.0, measured on 1\.53\.0: a new minor version/);
   assert.match(warnings[2], /^Helium was measured 62 days ago/);
   assert.deepEqual(rivalWarnings(mergeRivals(fresh(), stored()), { installed: { helium: "0.19.4.2" } }), []);
   assert.match(rivalWarnings(mergeRivals(fresh(), stored()), { installed: { helium: "1.0.0" } })[0], /a new major version/);
@@ -137,11 +137,11 @@ test("a fast profile cannot silently reuse full idle windows", () => {
 
 test("a stored rival's failed close stays invalid in a partial rerun", () => {
   const prior = stored();
-  prior.rows.push({ id: "memory-closed", lowerIsBetter: true, browsers: { dia: { median: 100, warning: "INVALID (3 pages leaked)" } } });
+  prior.rows.push({ id: "memory-closed", lowerIsBetter: true, browsers: { rival: { median: 100, warning: "INVALID (3 pages leaked)" } } });
   const result = mergeRivals(fresh(), prior);
   assert.equal(result.valid, false);
   assert.equal(result.rows.find((r) => r.id === "memory-closed").best, null);
-  assert.match(result.warnings.join(), /dia memory-closed · INVALID/);
+  assert.match(result.warnings.join(), /rival memory-closed · INVALID/);
 });
 
 test("repeated launches are paired by complete round before bootstrapping", () => {
@@ -160,29 +160,29 @@ test("repeated launches are paired by complete round before bootstrapping", () =
 });
 
 test("a stored failed session follows the retained measurements until that browser and phase are replaced", () => {
-  const failure = { browser: "dia", kind: "session", key: "r2/session/dia", failed: "lost DevTools" };
+  const failure = { browser: "rival", kind: "session", key: "r2/session/rival", failed: "lost DevTools" };
   const prior = { ...stored(), valid: false, failures: [failure] };
   const first = mergeRivals(fresh(), prior);
   assert.equal(first.valid, false);
   assert.deepEqual(first.failures, [failure]);
-  assert.ok(first.warnings.includes("INVALID r2/session/dia · lost DevTools"));
-  const dia = { dia: prior.browsers.dia };
-  const restore = { ...prior.rows[1], browsers: { dia: entry("Dia", "1.53.0", 400) } };
-  const launchOnly = mergeRivals(fresh({ browsers: dia, rows: [restore] }), first);
+  assert.ok(first.warnings.includes("INVALID r2/session/rival · lost DevTools"));
+  const rival = { rival: prior.browsers.rival };
+  const restore = { ...prior.rows[1], browsers: { rival: entry("Rival", "1.53.0", 400) } };
+  const launchOnly = mergeRivals(fresh({ browsers: rival, rows: [restore] }), first);
   assert.equal(launchOnly.valid, false);
   assert.deepEqual(launchOnly.failures, [failure]);
-  const newtab = { ...prior.rows[0], browsers: { dia: entry("Dia", "1.53.0", 81) } };
-  const rerun = mergeRivals(fresh({ browsers: dia, rows: [newtab] }), launchOnly);
+  const newtab = { ...prior.rows[0], browsers: { rival: entry("Rival", "1.53.0", 81) } };
+  const rerun = mergeRivals(fresh({ browsers: rival, rows: [newtab] }), launchOnly);
   assert.equal(rerun.valid, true);
   assert.deepEqual(rerun.failures, []);
   assert.doesNotMatch(rerun.warnings.join(), /lost DevTools/);
 });
 
 test("fresh and retained rival failures both survive without duplicate warnings", () => {
-  const earlier = { browser: "dia", key: "r2/session/dia", aborted: "input" };
+  const earlier = { browser: "rival", key: "r2/session/rival", aborted: "input" };
   const current = { browser: "ardia", key: "r0/session/ardia", failed: "timeout" };
   const m = mergeRivals(fresh({ failures: [current], warnings: ["INVALID r0/session/ardia · timeout"] }), { ...stored(), failures: [earlier] });
   assert.equal(m.valid, false);
   assert.deepEqual(m.failures, [current, earlier]);
-  assert.deepEqual(m.warnings.filter((w) => w.startsWith("INVALID")), ["INVALID r0/session/ardia · timeout", "INVALID r2/session/dia · input"]);
+  assert.deepEqual(m.warnings.filter((w) => w.startsWith("INVALID")), ["INVALID r0/session/ardia · timeout", "INVALID r2/session/rival · input"]);
 });

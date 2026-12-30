@@ -529,7 +529,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
     let item_row = crate::sidebar::tab_row::paint_row(
         crate::sidebar::tab_row::row_frame(row_id("live-row", &hover_key), indent)
             .debug_selector(|| "live-item-row".into())
-            .gap(px(sidebar::DIA_ROW_TITLE_GAP)),
+            .gap(px(sidebar::ROW_TITLE_TEXT_GAP)),
         fill,
         if fill.glow {
             row_look::selected_glow(c)

@@ -4,7 +4,9 @@ mod bundle;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{AnyThread, class, define_class, msg_send, sel};
@@ -18,7 +20,8 @@ use super::{
 };
 use crate::bundle_icon::WRITTEN_KEY;
 use crate::control_scope::PerScope;
-use crate::dock_default::{DefaultDock, DockDraws, LaunchIcon};
+use crate::dock_default::{DefaultDock, LaunchIcon};
+use crate::dock_draws::DockDraws;
 use bundle::{helper_writers, icns_decodes, stored_pairs, writer};
 use theme::winter_icon::WinterIconThemeKey;
 
@@ -100,14 +103,15 @@ fn bundle_path() -> Option<PathBuf> {
 }
 
 const DOCK_ICON_PIXELS: u32 = 512;
+const DOCK_ICON_POINTS: f64 = DOCK_ICON_PIXELS as f64 / 2.0;
 
 fn dock_pixels(bytes: &[u8]) -> Option<CFRetained<CGImage>> {
     let pixels = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
     crate::native_ui::platform::premultiplied_image(pixels.into_rgba8())
 }
 
-fn dock_image(pixels: &CGImage) -> Retained<NSImage> {
-    NSImage::initWithCGImage_size(NSImage::alloc(), pixels, NSSize::new(0.0, 0.0))
+fn icon_image(pixels: &CGImage, points: f64) -> Retained<NSImage> {
+    NSImage::initWithCGImage_size(NSImage::alloc(), pixels, NSSize::new(points, points))
 }
 
 fn artwork(id: &str) -> Option<&'static [u8]> {
@@ -115,7 +119,7 @@ fn artwork(id: &str) -> Option<&'static [u8]> {
 }
 
 fn image_of(id: &str) -> Option<Retained<NSImage>> {
-    dock_pixels(artwork(id)?).as_deref().map(dock_image)
+    dock_pixels(artwork(id)?).map(|pixels| icon_image(&pixels, 0.0))
 }
 
 fn resource_icon() -> Option<Retained<AnyObject>> {
@@ -328,20 +332,20 @@ pub fn note_launch() {
 
 static DOCK_DRAWS: DockDraws = DockDraws::new();
 
-pub fn show(id: &str) {
+pub fn show(id: &str, sliding: impl Fn() -> bool + Clone + Send + 'static) {
     let draw = DOCK_DRAWS.begin();
     LAUNCH_ICON.note_shown(id);
     match (id, LAUNCH_ICON.for_default()) {
         ("default", DefaultDock::LeaveUsersIcon) => {}
         ("default", default_dock) => {
-            match crate::platform::active_icon_theme::active_theme_override() {
-                Some(key) => draw_dock(draw, default_dock, move || tinted_pixels(key)),
-                None => show_untinted(default_dock),
-            }
+            let key = crate::platform::active_icon_theme::active_theme_override();
+            draw_dock(draw, default_dock, sliding, move || tinted_pixels(key?));
         }
         _ => {
             let bytes = artwork(id);
-            draw_dock(draw, DefaultDock::Reset, move || dock_pixels(bytes?));
+            draw_dock(draw, DefaultDock::Reset, sliding, move || {
+                dock_pixels(bytes?)
+            });
         }
     }
 }
@@ -381,8 +385,19 @@ fn tinted_pixels(key: WinterIconThemeKey) -> Option<CFRetained<CGImage>> {
 fn draw_dock(
     draw: u64,
     fallback: DefaultDock,
+    sliding: impl Fn() -> bool + Clone + Send + 'static,
     prepare: impl FnOnce() -> Option<CFRetained<CGImage>> + Send + 'static,
 ) {
+    let queue_draw = move |pixels: Option<CFRetained<CGImage>>| {
+        DispatchQueue::main().exec_async(move || {
+            let show = move || match pixels {
+                Some(pixels) => set_app_icon(Some(&icon_image(&pixels, DOCK_ICON_POINTS))),
+                None => show_untinted(fallback),
+            };
+            DOCK_DRAWS.draw_once_still(draw, Duration::ZERO, on_main_later, sliding, show);
+        });
+    };
+    let queue_fallback = queue_draw.clone();
     let carried = crate::counted::carried();
     let drawing = std::thread::Builder::new()
         .name("ardia-dock-icon".into())
@@ -391,24 +406,20 @@ fn draw_dock(
             if !DOCK_DRAWS.is_latest(draw) {
                 return;
             }
-            let pixels = prepare();
-            dispatch2::DispatchQueue::main().exec_async(move || {
-                if !DOCK_DRAWS.is_latest(draw) {
-                    return;
-                }
-                match pixels {
-                    Some(pixels) => set_app_icon(Some(&dock_image(&pixels))),
-                    None => show_untinted(fallback),
-                }
-            });
+            queue_draw(prepare());
         });
     if drawing.is_err() {
-        show_untinted(fallback);
+        queue_fallback(None);
     }
 }
 
+fn on_main_later(by: Duration, look: Box<dyn FnOnce() + Send>) {
+    let next = DispatchTime::try_from(by).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(next, look);
+}
+
 pub fn apply(id: &str, picked: Option<&str>) {
-    show(id);
+    show(id, || false);
     if !super::changes_the_bundle() {
         return;
     }

@@ -11,6 +11,8 @@ using DesktopClipboardReply = base::OnceCallback<void(base::Value)>;
 void ReadDesktopClipboardText(DesktopClipboardReply reply);
 void WriteDesktopClipboardText(const base::DictValue& args,
                                DesktopClipboardReply reply);
+void WriteConcealedDesktopClipboardText(const base::DictValue& args,
+                                        DesktopClipboardReply reply);
 
 }
 

@@ -55,7 +55,7 @@ runs:
             fi
           elif [ "${RUNNER_OS:-}" = Windows ]; then
             if [ -d target ]; then
-              find target -type f \( \( -name '*.pdb' ! -name 'ardia_app_host.pdb' \) -o -name '*.ilk' -o -name '*.exp' \) -delete 2>/dev/null || true
+              find target -type f \( \( -name '*.pdb' ! -name 'ardia_app_host.pdb' ! -name 'ardia_update_verify.pdb' \) -o -name '*.ilk' -o -name '*.exp' \) -delete 2>/dev/null || true
             fi
             rm -f target/debug/*.d target/debug/*.rcgu.o target/debug/*.rcgu.obj || true
           fi

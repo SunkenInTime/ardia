@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex};
 
 use engine::{EngineEvent, EngineTabId, PageMessage};
 use serde_json::Value;
@@ -51,23 +50,19 @@ impl PointerHolds {
         self.frames.remove(&tab);
     }
 
+    pub fn forget_ended(&mut self, event: &EngineEvent) {
+        if let EngineEvent::TabRemoved { tab, .. }
+        | EngineEvent::RendererGone { tab, .. }
+        | EngineEvent::TabWillClose { tab } = event
+        {
+            self.forget(*tab);
+        }
+    }
+
     pub fn holds(&self, tab: EngineTabId) -> bool {
         self.frames
             .get(&tab)
             .is_some_and(|frames| !frames.is_empty())
-    }
-}
-
-pub static HOLDS: LazyLock<Mutex<PointerHolds>> =
-    LazyLock::new(|| Mutex::new(PointerHolds::default()));
-
-pub fn forget_ended(event: &EngineEvent) {
-    if let EngineEvent::TabRemoved { tab, .. }
-    | EngineEvent::RendererGone { tab, .. }
-    | EngineEvent::TabWillClose { tab } = event
-        && let Ok(mut holds) = HOLDS.lock()
-    {
-        holds.forget(*tab);
     }
 }
 

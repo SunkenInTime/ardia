@@ -35,7 +35,9 @@ void ReadOutsideTheCaller(DesktopClipboardReply reply) {
           std::move(reply)));
 }
 
-void WriteOutsideTheCaller(std::u16string text, DesktopClipboardReply reply) {
+void WriteOutsideTheCaller(std::u16string text,
+                           bool confidential,
+                           DesktopClipboardReply reply) {
   if (!ui::Clipboard::GetForCurrentThread()) {
     std::move(reply).Run(base::Value(ErrorDict("no clipboard")));
     return;
@@ -43,8 +45,25 @@ void WriteOutsideTheCaller(std::u16string text, DesktopClipboardReply reply) {
   {
     ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
     writer.WriteText(std::move(text));
+    if (confidential) {
+      writer.MarkAsConfidential();
+    }
   }
   std::move(reply).Run(base::Value(OkDict()));
+}
+
+void PostWrite(const base::DictValue& args,
+               bool confidential,
+               DesktopClipboardReply reply) {
+  const std::string* text = args.FindString("text");
+  if (!text) {
+    std::move(reply).Run(base::Value(ErrorDict("no text")));
+    return;
+  }
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&WriteOutsideTheCaller, base::UTF8ToUTF16(*text),
+                     confidential, std::move(reply)));
 }
 
 }
@@ -56,14 +75,12 @@ void ReadDesktopClipboardText(DesktopClipboardReply reply) {
 
 void WriteDesktopClipboardText(const base::DictValue& args,
                                DesktopClipboardReply reply) {
-  const std::string* text = args.FindString("text");
-  if (!text) {
-    std::move(reply).Run(base::Value(ErrorDict("no text")));
-    return;
-  }
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&WriteOutsideTheCaller,
-                                base::UTF8ToUTF16(*text), std::move(reply)));
+  PostWrite(args, false, std::move(reply));
+}
+
+void WriteConcealedDesktopClipboardText(const base::DictValue& args,
+                                        DesktopClipboardReply reply) {
+  PostWrite(args, true, std::move(reply));
 }
 
 }

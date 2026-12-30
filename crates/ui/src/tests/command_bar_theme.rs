@@ -24,7 +24,7 @@ fn theme_file() -> Option<theme::theme_file::ThemeRoles> {
         "light": {"commandBarSelected": SELECTED[1], "panel": PANEL[1]}
     })
     .to_string();
-    let parsed = parse_theme_file("arc.json", &text);
+    let parsed = parse_theme_file("custom.json", &text);
     assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
     parsed.roles
 }

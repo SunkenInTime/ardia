@@ -109,7 +109,7 @@ fn header_menu_room(c: &Chrome) -> f32 {
 }
 
 fn header_actions_crowded(c: &Chrome) -> bool {
-    let overhang = dia_leading_overhang(c);
+    let overhang = leading_overhang(c);
     let corner = corner_claim(c);
     if overhang.max(corner) <= 0.0 || c.layout.strip.is_some() {
         return false;
@@ -150,15 +150,15 @@ pub(super) fn reserve_downloads_space(c: &Chrome) -> bool {
 }
 
 fn caption_row(c: &Chrome) -> f32 {
-    if c.layout.layout == state::model::EffectiveLayout::ArcSidebar {
+    if c.layout.layout == state::model::EffectiveLayout::FieldSidebar {
         (c.layout.header - sidebar::HEADER).max(0.0)
     } else {
         crate::window::layout::caption_row_height(true, c.layout.window_frame)
     }
 }
 
-fn arc_row_y(c: &Chrome) -> f32 {
-    lights::ARC_CENTER[1] + caption_row(c)
+fn nav_row_y(c: &Chrome) -> f32 {
+    lights::FIELD_CENTER[1] + caption_row(c)
 }
 
 fn header_menu(c: &Chrome) -> bool {
@@ -182,7 +182,7 @@ fn mac_indicator_overhang() -> f32 {
     (mac_lights_end() - INDICATOR_X).max(0.0)
 }
 
-fn dia_leading_overhang(c: &Chrome) -> f32 {
+fn leading_overhang(c: &Chrome) -> f32 {
     if crate::window::caption_buttons::platform() == Platform::Mac {
         if c.layout.trailing {
             return 0.0;
@@ -196,7 +196,7 @@ fn dia_leading_overhang(c: &Chrome) -> f32 {
     }
     crate::window::caption_buttons::leading_overhang(
         crate::window::caption_buttons::platform(),
-        crate::window::caption_buttons::Spot::DiaSidebar,
+        crate::window::caption_buttons::Spot::ToolbarSidebar,
         c.layout.window_frame,
     )
 }
@@ -232,7 +232,7 @@ fn header_menu_button(c: &Chrome, center: [f32; 2]) -> Option<AnyElement> {
 
 fn lights_y(c: &Chrome) -> f32 {
     if c.layout.sidebar_shows_address() {
-        arc_row_y(c)
+        nav_row_y(c)
     } else {
         lights::center(c.layout.frame.inset, c.state.settings.compact_toolbar)[1]
     }
@@ -594,13 +594,13 @@ pub fn nav_buttons_fitting(
     (nav_buttons_for_count(count), step)
 }
 
-fn shows_arc_toggle(c: &Chrome) -> bool {
+fn shows_nav_toggle(c: &Chrome) -> bool {
     c.state.settings.show_sidebar_button
         && !minimal_parts_hidden(c)
         && !theme::theme_look::hides("sidebarButton")
 }
 
-fn arc_lights_hidden(c: &Chrome) -> bool {
+fn nav_lights_hidden(c: &Chrome) -> bool {
     use crate::window::caption_buttons::{Spot, placement, platform};
     let platform = platform();
     if platform == Platform::Mac {
@@ -622,7 +622,7 @@ fn nav_last_center(width: f32) -> f32 {
     width - TOOLS_EDGE - TOOLS_BUTTON / 2.0
 }
 
-struct ArcNav {
+struct SidebarNav {
     toggle: bool,
     at: f32,
     indicator_left: f32,
@@ -631,7 +631,7 @@ struct ArcNav {
     plate: f32,
 }
 
-fn arc_incognito_left(toggle: bool, at: f32, native: bool) -> f32 {
+fn nav_incognito_left(toggle: bool, at: f32, native: bool) -> f32 {
     if toggle {
         (at + TOOLS_PLATE / 2.0 + 6.0).max(INDICATOR_X)
     } else if native {
@@ -666,13 +666,13 @@ fn nav_buttons_fitting_from(width: f32, left_bound: f32) -> (Vec<HeaderButton>, 
     (nav_buttons_for_count(count), step, plate)
 }
 
-fn arc_nav_layout(c: &Chrome, show_incognito: bool) -> ArcNav {
+fn nav_layout(c: &Chrome, show_incognito: bool) -> SidebarNav {
     let width = nav_width(c);
-    let toggle = shows_arc_toggle(c);
-    let clear = arc_lights_hidden(c);
+    let toggle = shows_nav_toggle(c);
+    let clear = nav_lights_hidden(c);
     let native = !clear && crate::window::caption_buttons::platform() == Platform::Mac;
     let at = toggle_x(clear);
-    let indicator_left = arc_incognito_left(toggle, at, native);
+    let indicator_left = nav_incognito_left(toggle, at, native);
     let (buttons, step, plate) = if show_incognito {
         nav_buttons_fitting_from(width, indicator_left + INDICATOR_ICON_WIDTH + 6.0)
     } else if native {
@@ -689,7 +689,7 @@ fn arc_nav_layout(c: &Chrome, show_incognito: bool) -> ArcNav {
         let plate = nav_plate(step, first_from_toggle);
         (buttons, step, plate)
     };
-    ArcNav {
+    SidebarNav {
         toggle,
         at,
         indicator_left,
@@ -699,11 +699,11 @@ fn arc_nav_layout(c: &Chrome, show_incognito: bool) -> ArcNav {
     }
 }
 
-fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
+fn header_tools(c: &Chrome, nav: SidebarNav) -> Vec<AnyElement> {
     let p = c.p;
     let width = c.layout.sidebar_width;
     let minimal = minimal_parts_hidden(c);
-    let ArcNav {
+    let SidebarNav {
         toggle,
         at,
         buttons,
@@ -713,7 +713,7 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
     } = nav;
     let right = c.layout.trailing;
     let last = nav_last_center(nav_width(c));
-    let y = arc_row_y(c);
+    let y = nav_row_y(c);
     let place = |center, plate| NavPlace {
         left: center - plate / 2.0,
         top: y - plate / 2.0,
@@ -722,7 +722,7 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
         glyph: TOOLS_GLYPH,
     };
     let menu_y = if menu_in_caption_row(c) {
-        lights::ARC_CENTER[1]
+        lights::FIELD_CENTER[1]
     } else {
         y
     };
@@ -733,7 +733,7 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
         let toggle_place = place(at, TOOLS_PLATE);
         out.push(
             div()
-                .debug_selector(|| "arc-sidebar-toggle".into())
+                .debug_selector(|| "side-toggle".into())
                 .when(c.layout.peek.is_none(), |this| {
                     this.on_mouse_down(MouseButton::Right, window_menu::control_press)
                 })
@@ -742,7 +742,7 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
                 .top(px(toggle_place.top))
                 .child(
                     IconButton::new(
-                        "arc-sidebar-toggle",
+                        "side-toggle",
                         if right {
                             Icon::SidebarRight
                         } else {
@@ -776,9 +776,9 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
         let element = match button {
             HeaderButton::Back | HeaderButton::Forward => {
                 let (id, direction, command) = if button == HeaderButton::Back {
-                    ("arc-back", HistoryDirection::Back, "back")
+                    ("side-back", HistoryDirection::Back, "back")
                 } else {
-                    ("arc-forward", HistoryDirection::Forward, "forward")
+                    ("side-forward", HistoryDirection::Forward, "forward")
                 };
                 HistoryButton {
                     id,
@@ -797,7 +797,7 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
                 .into_any_element()
             }
             HeaderButton::Reload => ReloadButton {
-                id: "arc-reload",
+                id: "side-reload",
                 tab: Some(Arc::clone(tab)),
                 loading: tab.live.loading,
                 place,
@@ -816,7 +816,7 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
 }
 
 pub fn header(c: &Chrome) -> AnyElement {
-    let arc = c.layout.sidebar_shows_address();
+    let with_field = c.layout.sidebar_shows_address();
     let downloads_here = has_downloads(c) && !downloads_in_footer(c);
     let base = window_drag(div())
         .id("sidebar-header")
@@ -843,10 +843,10 @@ pub fn header(c: &Chrome) -> AnyElement {
     if c.layout.header <= sidebar::INSET {
         return base.into_any_element();
     }
-    if arc {
+    if with_field {
         let show_incognito = crate::content::toolbar::incognito_cue_placement(c)
             == crate::content::toolbar::IncognitoCuePlacement::SidebarHeader;
-        let nav = arc_nav_layout(c, show_incognito);
+        let nav = nav_layout(c, show_incognito);
         let left = nav.indicator_left;
         let has_nav = c.active.is_some()
             && !minimal_parts_hidden(c)
@@ -868,7 +868,7 @@ pub fn header(c: &Chrome) -> AnyElement {
                     div()
                         .absolute()
                         .left(px(left))
-                        .top(px(arc_row_y(c) - INDICATOR_HEIGHT / 2.0))
+                        .top(px(nav_row_y(c) - INDICATOR_HEIGHT / 2.0))
                         .child(profile_indicator(c, room)),
                 )
             })
@@ -886,11 +886,7 @@ pub fn header(c: &Chrome) -> AnyElement {
             0.0
         }
     };
-    let overhang = if centred {
-        0.0
-    } else {
-        dia_leading_overhang(c)
-    };
+    let overhang = if centred { 0.0 } else { leading_overhang(c) };
     let [corner_room, row_y] = corner_over_peek(c.layout).unwrap_or_else(|| [0.0, lights_y(c)]);
     let buttons_room = if centred {
         centred_indicator_room(c.layout.sidebar_width, downloads_here)
@@ -1005,7 +1001,7 @@ mod tests {
     #[test]
     fn the_incognito_icon_fits_beside_the_sidebar_button_in_the_narrowest_sidebar() {
         let width = theme::layout::SIDEBAR_MIN_WIDTH;
-        let left = arc_incognito_left(true, TOOLS_TOGGLE_X, true);
+        let left = nav_incognito_left(true, TOOLS_TOGGLE_X, true);
         let (buttons, _, _) = nav_buttons_fitting_from(width, left + INDICATOR_ICON_WIDTH + 6.0);
         assert!(buttons.is_empty());
         let room = width - HEADER_RIGHT - left;
@@ -1045,7 +1041,7 @@ mod tests {
 
     #[test]
     fn incognito_header_keeps_reload_before_back_and_forward() {
-        let left = arc_incognito_left(true, TOOLS_TOGGLE_X, true) + INDICATOR_ICON_WIDTH + 6.0;
+        let left = nav_incognito_left(true, TOOLS_TOGGLE_X, true) + INDICATOR_ICON_WIDTH + 6.0;
         let (one, _, _) = nav_buttons_fitting_from(left + TOOLS_EDGE + TOOLS_PLATE, left);
         assert_eq!(one, vec![HeaderButton::Reload]);
         let (two, _, _) = nav_buttons_fitting_from(left + TOOLS_EDGE + 2.0 * TOOLS_PLATE, left);
@@ -1108,7 +1104,7 @@ mod tests {
     fn header_controls_clear_the_green_light_in_window_points(cx: &mut gpui::TestAppContext) {
         use crate::primitives::theme_bridge::traffic_light_origin;
         use crate::window::layout::{LayoutInput, chrome_layout};
-        use state::model::EffectiveLayout::{ArcSidebar, Sidebar};
+        use state::model::EffectiveLayout::{FieldSidebar, Sidebar};
 
         for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
             let _platform = crate::tests::support::DrawnPlatform::on(cx, platform);
@@ -1117,20 +1113,20 @@ mod tests {
                 if platform != Platform::Mac {
                     assert_eq!(toggle_x(false), 102.75);
                     assert_eq!(nav_left_bound(false, false), 63.75);
-                    assert_eq!(arc_incognito_left(false, toggle_x(false), false), 84.0);
+                    assert_eq!(nav_incognito_left(false, toggle_x(false), false), 84.0);
                     return;
                 }
                 let overhang = mac_indicator_overhang();
                 assert_eq!(nav_left_bound(false, false), 63.75 + overhang);
-                let indicator = arc_incognito_left(false, toggle_x(false), true);
+                let indicator = nav_incognito_left(false, toggle_x(false), true);
                 assert_eq!(indicator, 84.0 + overhang);
                 let room = indicator_room(236.0, false) - overhang;
                 assert!((indicator + room - 228.0).abs() < 0.001);
                 for (layout, trailing, dock) in [
-                    (ArcSidebar, false, 1.0),
-                    (ArcSidebar, true, 1.0),
-                    (ArcSidebar, false, 0.0),
-                    (ArcSidebar, true, 0.0),
+                    (FieldSidebar, false, 1.0),
+                    (FieldSidebar, true, 1.0),
+                    (FieldSidebar, false, 0.0),
+                    (FieldSidebar, true, 0.0),
                     (Sidebar, false, 1.0),
                     (Sidebar, false, 0.0),
                     (Sidebar, true, 1.0),
@@ -1149,12 +1145,12 @@ mod tests {
                     };
                     let origin = traffic_light_origin(chrome.lights.unwrap());
                     let green = f32::from(origin.x) + 60.0;
-                    let center_y = if layout == ArcSidebar { 24.0 } else { 30.0 };
+                    let center_y = if layout == FieldSidebar { 24.0 } else { 30.0 };
                     assert_eq!(f32::from(origin.y), (y + center_y) * scale - 7.0);
                     assert_eq!(f32::from(origin.x), (x + 25.0) * scale - 7.0);
                     let gap = |left| f32::from(px(x + left)) - green;
                     assert!((gap(mac_lights_end()) - 6.0).abs() < 0.001);
-                    if layout == ArcSidebar {
+                    if layout == FieldSidebar {
                         let expected = (62.75 * scale - 53.0).max(6.0);
                         let toggle = toggle_x(false) - TOOLS_PLATE / 2.0;
                         assert!((gap(toggle) - expected).abs() < 0.001);

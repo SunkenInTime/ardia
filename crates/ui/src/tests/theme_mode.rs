@@ -770,3 +770,124 @@ fn close_tabs_wraps_the_warning_in_the_browser_palette(cx: &mut TestAppContext) 
         assert_eq!(answer.try_recv(), Ok(Some(0)));
     }
 }
+
+#[gpui::test]
+fn bright_saturated_custom_color_uses_dark_ink_for_window_controls_and_report_dialog(
+    cx: &mut TestAppContext,
+) {
+    use crate::report::state::ReportView;
+    use crate::window::caption_buttons;
+    use state::shortcuts::Platform;
+
+    let orange = [244.0 / 255.0, 118.0 / 255.0, 45.0 / 255.0];
+    let browser = Browser::open_with(cx, |host| seed_color(host, "dark", "dark", orange));
+    caption_buttons::draw_as(Some(Platform::Linux));
+    caption_buttons::lay_out_as(Some(Some(gpui::WindowButtonLayout {
+        left: [
+            Some(gpui::WindowButton::Close),
+            Some(gpui::WindowButton::Minimize),
+            Some(gpui::WindowButton::Maximize),
+        ],
+        right: [None, None, None],
+    })));
+    browser.host.set_report(Some(ReportView {
+        window: Some(browser.window.clone()),
+        ..ReportView::default()
+    }));
+    browser.redraw(cx);
+
+    let close_bounds = browser
+        .bounds(cx, "caption-close")
+        .expect("top-left close button laid out");
+    let close_colors: Vec<Hsla> = browser.update(cx, |_, window, _| {
+        let scale = window.scale_factor();
+        let target = close_bounds.scale(scale);
+        window
+            .rendered_scene()
+            .flatten_groups()
+            .monochrome_sprites
+            .iter()
+            .filter(|sprite| sprite.bounds.intersects(&target) && sprite.color.a > 0.1)
+            .map(|sprite| sprite.color)
+            .collect()
+    });
+    let report_text = browser.handle.read_view(cx, |view, app| {
+        view.report_sheet
+            .as_ref()
+            .expect("report sheet mounted")
+            .read(app)
+            .title_input_style(app)
+            .text
+    });
+    let dialog_palette = cx.in_window(browser.handle.into(), |_, window, cx| {
+        crate::alert::window_palette(window, cx)
+    });
+    caption_buttons::lay_out_as(None);
+    caption_buttons::draw_as(None);
+
+    assert!(
+        !close_colors.is_empty() && close_colors.iter().all(|c| c.l < 0.2),
+        "top-left window controls on #F4762D use dark ink, not low-contrast white: {close_colors:?}"
+    );
+    assert!(
+        report_text.l < 0.2,
+        "report dialog text on classic #F4762D sheet uses dark ink: {report_text:?}"
+    );
+    assert!(
+        dialog_palette.text.l < 0.2,
+        "window_palette on classic #F4762D sheet uses dark ink: {:?}",
+        dialog_palette.text
+    );
+
+    browser.visual(cx).composite_mac_glass(true);
+    crate::look::note_liquid_glass_available(true);
+    browser.patch(cx, SettingsPatch::new().set("interfaceStyle", "glass"));
+    browser.redraw(cx);
+    let glass_report_text = browser.handle.read_view(cx, |view, app| {
+        view.report_sheet
+            .as_ref()
+            .expect("report sheet mounted")
+            .read(app)
+            .title_input_style(app)
+            .text
+    });
+    let glass_dialog_palette = cx.in_window(browser.handle.into(), |_, window, cx| {
+        crate::alert::window_palette(window, cx)
+    });
+    assert!(
+        glass_report_text.l > 0.8 && glass_dialog_palette.text.l > 0.8,
+        "glass sheets keep light text on dark glass: report={glass_report_text:?} dialog={:?}",
+        glass_dialog_palette.text
+    );
+    browser.remove_window(cx);
+
+    for (appearance, want_light_ink) in [("dark", true), ("light", false)] {
+        let preset = Browser::open_with(cx, |host| {
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new()
+                    .set("appearance", appearance)
+                    .set("interfaceStyle", "classic"),
+                from_sync: false,
+            });
+        });
+        preset.host.set_report(Some(ReportView {
+            window: Some(preset.window.clone()),
+            ..ReportView::default()
+        }));
+        preset.redraw(cx);
+        let text = preset.handle.read_view(cx, |view, app| {
+            view.report_sheet
+                .as_ref()
+                .expect("report sheet mounted")
+                .read(app)
+                .title_input_style(app)
+                .text
+        });
+        assert_eq!(
+            text.l > 0.5,
+            want_light_ink,
+            "preset {appearance} report dialog text: {text:?}"
+        );
+        preset.remove_window(cx);
+    }
+}

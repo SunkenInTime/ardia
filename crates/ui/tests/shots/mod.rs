@@ -515,8 +515,8 @@ pub fn main() {
             sidebar::shoot_the_sidebar_edge_double_clicked_under_a_theme_width,
         ),
         (
-            "arc-scrolled-hidden-field",
-            sidebar::shoot_a_scrolled_arc_sidebar_with_its_field_hidden,
+            "side-scrolled-hidden-field",
+            sidebar::shoot_a_scrolled_field_sidebar_with_its_field_hidden,
         ),
         (
             "sidebar-field-path",
