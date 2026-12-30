@@ -12,7 +12,6 @@
   "harness": 1,
   "profile": "full",
   "warnings": [
-    "dia strip state unknown",
     "helium strip state unknown",
     "chrome strip state unknown"
   ],
@@ -35,12 +34,6 @@
       "name": "Ardia",
       "chromium": "159.0.8154.112",
       "measured": "2026-12-20"
-    },
-    "dia": {
-      "name": "Dia",
-      "version": "1.57.1",
-      "chromium": "157.0.8103.79",
-      "measured": "2026-11-13"
     },
     "helium": {
       "name": "Helium",
@@ -72,16 +65,6 @@
           "max": 819,
           "n": 6,
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 2603,
-          "min": 2308,
-          "max": 3212,
-          "n": 10,
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -125,16 +108,6 @@
           "n": 6,
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 1811,
-          "min": 1675,
-          "max": 1914,
-          "n": 10,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -176,17 +149,6 @@
           "max": 707,
           "n": 6,
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": null,
-          "min": null,
-          "max": null,
-          "n": 0,
-          "note": "Dia opens on its start view at launch; the restored tab stays hidden until it's chosen, so it never paints on its own",
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -230,16 +192,6 @@
           "n": 3,
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 89.7,
-          "min": 84.9,
-          "max": 92.9,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -282,16 +234,6 @@
           "n": 3,
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 27.5,
-          "min": 24.5,
-          "max": 29,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -333,16 +275,6 @@
           "max": 78.9,
           "n": 3,
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 450,
-          "min": 410,
-          "max": 453,
-          "n": 5,
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -395,16 +327,6 @@
           },
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 361,
-          "min": 360,
-          "max": 362,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -455,16 +377,6 @@
             "N": 7
           },
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 709,
-          "min": 708,
-          "max": 712,
-          "n": 5,
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -517,16 +429,6 @@
           },
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 1002,
-          "min": 1002,
-          "max": 1006,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -578,16 +480,6 @@
           },
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 447,
-          "min": 444,
-          "max": 450,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -629,16 +521,6 @@
           "max": 0.2,
           "n": 3,
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 0.9,
-          "min": 0.67,
-          "max": 0.97,
-          "n": 5,
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -682,16 +564,6 @@
           "n": 3,
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 1.14,
-          "min": 0.95,
-          "max": 1.46,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -733,16 +605,6 @@
           "max": 4.86,
           "n": 3,
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 19.45,
-          "min": 14.23,
-          "max": 21.98,
-          "n": 5,
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -786,16 +648,6 @@
           "n": 3,
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 44.34,
-          "min": 41.98,
-          "max": 50.35,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -837,16 +689,6 @@
           "max": 0.05,
           "n": 3,
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 0.67,
-          "min": 0.57,
-          "max": 0.74,
-          "n": 5,
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -890,16 +732,6 @@
           "n": 3,
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 1.02,
-          "min": 0.87,
-          "max": 1.26,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -942,16 +774,6 @@
           "n": 3,
           "measured": "2026-12-20"
         },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 16.97,
-          "min": 13.64,
-          "max": 17.98,
-          "n": 5,
-          "measured": "2026-11-13"
-        },
         "helium": {
           "name": "Helium",
           "version": "0.21.2.1",
@@ -993,16 +815,6 @@
           "max": 3.73,
           "n": 3,
           "measured": "2026-12-20"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.57.1",
-          "chromium": "157.0.8103.79",
-          "median": 38.68,
-          "min": 37.87,
-          "max": 44.07,
-          "n": 5,
-          "measured": "2026-11-13"
         },
         "helium": {
           "name": "Helium",
@@ -1055,16 +867,6 @@
           "max": 59.3,
           "n": 6,
           "measured": "2026-10-19"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.53.0",
-          "chromium": "155.0.8059.80",
-          "median": 58.2,
-          "min": 57.5,
-          "max": 60.7,
-          "n": 6,
-          "measured": "2026-10-16"
         }
       },
       "best": "ardia",
@@ -1102,16 +904,6 @@
           "max": 4.2,
           "n": 2,
           "measured": "2026-10-19"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.53.0",
-          "chromium": "155.0.8059.80",
-          "median": 848,
-          "min": 274,
-          "max": 1421,
-          "n": 2,
-          "measured": "2026-10-16"
         }
       },
       "best": "ardia",
@@ -1149,16 +941,6 @@
           "max": 3.2,
           "n": 2,
           "measured": "2026-10-19"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.53.0",
-          "chromium": "155.0.8059.80",
-          "median": 1223,
-          "min": 959,
-          "max": 1487,
-          "n": 2,
-          "measured": "2026-10-16"
         }
       },
       "best": "helium",
@@ -1196,16 +978,6 @@
           "max": 52.6,
           "n": 2,
           "measured": "2026-10-19"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.53.0",
-          "chromium": "155.0.8059.80",
-          "median": 626,
-          "min": 297,
-          "max": 954,
-          "n": 2,
-          "measured": "2026-10-16"
         }
       },
       "best": "ardia",
@@ -1243,16 +1015,6 @@
           "max": 178,
           "n": 2,
           "measured": "2026-10-19"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.53.0",
-          "chromium": "155.0.8059.80",
-          "median": 763,
-          "min": 423,
-          "max": 1104,
-          "n": 2,
-          "measured": "2026-10-16"
         }
       },
       "best": "ardia",
@@ -1290,16 +1052,6 @@
           "max": 92.3,
           "n": 2,
           "measured": "2026-10-19"
-        },
-        "dia": {
-          "name": "Dia",
-          "version": "1.53.0",
-          "chromium": "155.0.8059.80",
-          "median": 779,
-          "min": 432,
-          "max": 1126,
-          "n": 2,
-          "measured": "2026-10-16"
         }
       },
       "best": "ardia",
@@ -1314,11 +1066,11 @@
   ],
   "method": "scripts/perf/vs-browsers.md",
   "notes": [
-    "One harness drives all four from outside the app over CDP, the same local test pages served from 127.0.0.1, one instance at a time, browsers interleaved per run and rotated each round.",
+    "One harness drives the browsers from outside the app over CDP, the same local test pages served from 127.0.0.1, one instance at a time, browsers interleaved per run and rotated each round.",
     "Every run starts from its own copy of a template profile made once per browser (one launch, the test page open, 90 s to settle, quit), with HOME pointed into it; default settings, built-in ad blockers as shipped.",
-    "Chrome and Helium get --restore-last-session so all four restore the same one-tab session (Ardia and Dia restore by default).",
-    "Window 1280×800 at the same place for every browser that takes --window-size; Ardia's window frame is set in its session to the same size; Dia ignores --window-size and opens full-screen-sized (1512×949).",
-    "Chrome runs as shipped and brings itself to the front at launch and on a tab switch; Helium runs from a copy marked background-only (LSBackgroundOnly), so it can't take focus. Both fetch their Finch (variations) seed and components as usual. Dia runs in view without taking focus, signed in with a throwaway account. Ardia runs in its background test mode: it can't become the active app, its windows sit behind the owner's and report themselves as not occluded, and App Nap is off for it.",
+    "Chrome and Helium get --restore-last-session so the browsers restore the same one-tab session (Ardia restores by default).",
+    "Window 1280×800 at the same place for every browser that takes --window-size; Ardia's window frame is set in its session to the same size.",
+    "Chrome runs as shipped and brings itself to the front at launch and on a tab switch; Helium runs from a copy marked background-only (LSBackgroundOnly), so it can't take focus. Both fetch their Finch (variations) seed and components as usual. Ardia runs in its background test mode: it can't become the active app, its windows sit behind the owner's and report themselves as not occluded, and App Nap is off for it.",
     "Memory is phys_footprint summed over every process of the browser (app, helpers, GPU, renderers, utilities, anything running from its bundle); CPU and wakeups are rusage over the same processes.",
     "Measured on the owner's working Mac, in normal use: browsers interleaved run by run and rotated each round so the owner's activity falls on all of them alike; each figure is the median of the runs, with min–max and n.",
     "Median, min–max and n over runs; a row is a win when the ranges don't overlap.",

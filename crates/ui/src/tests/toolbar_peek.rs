@@ -656,7 +656,7 @@ fn floating_incognito_badge_slides_below_a_peeked_hidden_strip(cx: &mut TestAppC
     );
     browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
-    let resting = browser.drawn(cx, "arc-hidden-incognito");
+    let resting = browser.drawn(cx, "side-hidden-incognito");
     assert!(resting.top() < px(theme::layout::tab_strip::CARD_TOP));
 
     browser
@@ -665,7 +665,7 @@ fn floating_incognito_badge_slides_below_a_peeked_hidden_strip(cx: &mut TestAppC
     motion_clock::advance(crate::sidebar::tab_strip::PEEK_IN);
     browser.redraw(cx);
 
-    let slid = browser.drawn(cx, "arc-hidden-incognito");
+    let slid = browser.drawn(cx, "side-hidden-incognito");
     assert!(
         slid.top() >= px(theme::layout::tab_strip::CARD_TOP),
         "floating incognito badge at {:?} overlapped the peeked strip",

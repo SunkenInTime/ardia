@@ -265,7 +265,6 @@ impl Element for Stationary {
                         && scene.attached_native_views().next().is_none()
                         && scene.fast_rounded_clip.scopes.is_empty()
                         && scene.surfaces.is_empty()
-                        && scene.animations.is_empty()
                         && scene.layers.frames.is_empty()
                         && !window.next_frame.scene.effects_active();
                     let scene = scene.into_snapshot();

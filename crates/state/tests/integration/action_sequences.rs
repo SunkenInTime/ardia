@@ -1147,8 +1147,26 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                     && !was.in_pinned_container(tabs[0].as_str())
                     && let Some(reading) = was.active_tab(window.as_str())
                 {
-                    let now = w.state.active_tab(window.as_str()).map(|t| &t.id);
-                    prop_assert_eq!(now, Some(&reading.id), "{} changed the page shown", shown);
+                    let now = w.state.active_tab(window.as_str());
+                    let expected = match &reading.page.kind {
+                        PageKind::Frozen { holder } if tabs.contains(holder) => {
+                            prop_assert!(
+                                now.is_some_and(
+                                    |t| t.page.has_page() && t.profile_id == reading.profile_id
+                                ),
+                                "{} did not bring back the live page",
+                                shown
+                            );
+                            holder
+                        }
+                        _ => &reading.id,
+                    };
+                    prop_assert_eq!(
+                        now.map(|t| &t.id),
+                        Some(expected),
+                        "{} changed the page shown",
+                        shown
+                    );
                 }
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);

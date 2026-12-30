@@ -32,7 +32,8 @@ nonisolated public struct SyncPairing: Codable, Hashable, Sendable {
     self.expoSeen = expoSeen
   }
 
-  public static func identity(of folder: URL) -> String {
+  public static func identity(of scope: URL, subfolder: String? = nil) -> String {
+    let folder = subfolder.map { scope.appending(path: $0, directoryHint: .isDirectory) } ?? scope
     let digest = SHA256.hash(data: Data(folder.standardizedFileURL.path(percentEncoded: false).utf8))
     return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
   }

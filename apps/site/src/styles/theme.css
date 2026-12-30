@@ -324,9 +324,6 @@
     color: var(--ink);
   }
 
-  & section:not(.sponsors-page) > .wrap #sponsors-title br {
-    display: none;
-  }
   & main .btn:not(.hero *) {
     background-image: none;
   }

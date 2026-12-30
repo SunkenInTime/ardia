@@ -218,6 +218,20 @@ fn with_reduced_motion_a_profile_shortcut_shows_the_page_at_once(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn with_reduced_motion_a_profile_dot_shows_the_page_at_once(cx: &mut TestAppContext) {
+    let (browser, order) = three_profiles(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dot = browser.drawn(cx, super::support::dot_selector(&order[1]));
+    let seen = pages_seen(&browser, cx, |browser, cx| {
+        let mut visual = browser.visual(cx);
+        visual.simulate_click(dot.center(), Modifiers::none());
+    });
+    motion_clock::run_freely();
+    assert_eq!(browser.profile(), order[1]);
+    assert!(seen.is_empty(), "the sidebar slid through {seen:?}");
+}
+
+#[gpui::test]
 fn the_window_losing_key_mid_switch_keeps_the_profile_cross_fade_running(cx: &mut TestAppContext) {
     let (browser, order) = three_profiles(cx);
     let theme: std::sync::Arc<theme::ProfileTheme> = std::sync::Arc::new(

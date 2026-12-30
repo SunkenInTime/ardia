@@ -1184,8 +1184,8 @@ function chromiumOf(app) {
     const dotted = versions.find((v) => /^\d+\.\d+\.\d+\.\d+$/.test(v));
     if (dotted) return dotted;
   }
-  const arc = join(app, "Contents/Frameworks/ArcCore.framework/Resources/Info.plist");
-  return existsSync(arc) ? spawnSync("plutil", ["-extract", "CFBundleShortVersionString", "raw", arc], { encoding: "utf8" }).stdout.trim() : null;
+  const corePlist = join(app, "Contents/Frameworks/ArcCore.framework/Resources/Info.plist");
+  return existsSync(corePlist) ? spawnSync("plutil", ["-extract", "CFBundleShortVersionString", "raw", corePlist], { encoding: "utf8" }).stdout.trim() : null;
 }
 
 const NOTES = [

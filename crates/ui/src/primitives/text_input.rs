@@ -423,11 +423,11 @@ impl InputStyle {
 impl Default for InputStyle {
     fn default() -> Self {
         use crate::primitives::theme_bridge::hsla as ink;
-        use theme::tokens::{CARET_DARK, DIA_DARK, system::INPUT_SELECTION_HSLA};
+        use theme::tokens::{CARET_DARK, CHROME_DARK, system::INPUT_SELECTION_HSLA};
         let (h, s, l, a) = INPUT_SELECTION_HSLA;
         InputStyle {
-            text: ink(DIA_DARK.command_bar_primary_text),
-            placeholder: ink(DIA_DARK.command_bar_placeholder),
+            text: ink(CHROME_DARK.command_bar_primary_text),
+            placeholder: ink(CHROME_DARK.command_bar_placeholder),
             caret: ink(CARET_DARK),
             selection: hsla(h, s, l, a),
             font_size: crate::primitives::tokens::type_size::body(),

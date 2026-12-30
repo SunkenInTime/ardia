@@ -39,9 +39,9 @@ const results = [
 
 const featureRows = [
   { label: "Privacy foundation", ardia: "Helium’s privacy patches + full uBlock Origin built in", helium: "Helium privacy patches + uBlock Origin" },
-  { label: "Tabs and workspaces", ardia: "Arc vertical sidebar, spaces, nested folders, favorites, 3-pane Split View, Peek, Little Ardia", helium: "Classic horizontal tabs" },
-  { label: "Import from Arc", ardia: "Spaces, pinned tabs, nested folders, splits, themes, passwords, cookies, ATC rules", helium: "Standard Chromium import" },
-  { label: "Layout and themes", ardia: "Gradient themes for each profile and an optional Arc layout", helium: "Minimal Chromium chrome" },
+  { label: "Tabs and workspaces", ardia: "Vertical sidebar, profiles, nested folders, favorites, 3-pane Split View, Peek, Little Ardia", helium: "Classic horizontal tabs" },
+  { label: "Browser import", ardia: "Spaces, pinned tabs, nested folders, splits, themes, passwords, cookies, link rules", helium: "Standard Chromium import" },
+  { label: "Layout and themes", ardia: "Gradient themes for each profile and an optional sidebar address bar", helium: "Minimal Chromium chrome" },
   { label: "End-to-end encrypted Sync", ardia: "iCloud Drive or a folder you choose", helium: "Local only" },
   { label: "Agent automation", ardia: "Official ardia CLI (ardia browse & ardia computer) for Claude Code & Codex", helium: "Manual DevTools" },
   { label: "Mobile companion apps", ardia: "iPhone & iPad (TestFlight) + Android (signed APK)", helium: "Desktop only" },
@@ -61,7 +61,7 @@ const faq = [
   {
     question: "What does Ardia add to Helium’s foundation?",
     answer:
-      "Ardia adds a sidebar with nested folders, Arc import and encrypted sync with your phone. The optional CLI lets you automate browser tasks.",
+      "Ardia adds a sidebar with nested folders, split views and encrypted sync with your phone. The optional CLI lets you automate browser tasks.",
   },
 ];
 
@@ -79,12 +79,10 @@ const jsonLd = [
       <div class="wrap">
         <h1 class="poster" id="vs-helium-title">Ardia vs Helium.</h1>
         <p class="lede">
-          Both browsers include uBlock Origin and share Helium’s privacy patches. Ardia adds vertical tabs, Arc import and encrypted sync with your phone. Ardia led in {cmp.wins} of {cmp.total} tests on the same Mac.
+          Both browsers include uBlock Origin and share Helium’s privacy patches. Ardia adds vertical tabs, split views and encrypted sync with your phone. Ardia led in {cmp.wins} of {cmp.total} tests on the same Mac.
         </p>
         <div class="cta">
           <DownloadButton location="vs_helium" />
-          <a class="link" href={pagePath("vsDia")}>Ardia vs Dia →</a>
-          <a class="link" href={pagePath("arc")}>Moving from Arc →</a>
         </div>
         <ul class="highlights" role="list">
           {

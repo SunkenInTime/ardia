@@ -250,7 +250,7 @@ test("a page with neither a meta nor a header sends its background", () => {
   assert.deepEqual(run({ bodyColor: "rgb(30, 90, 60)" }), [{ color: "#1E5A3C", source: "background" }]);
 });
 
-test("a theme-color meta is ignored and the page's own colour is sent, as Dia 1.60.1 does", () => {
+test("a theme-color meta is ignored and the page's own colour is sent", () => {
   assert.deepEqual(run({ metas: [{ content: "rgb(30, 35, 40)" }], bodyColor: "rgb(13, 17, 23)" }), [{ color: "#0D1117", source: "background" }]);
   assert.deepEqual(
     run({ metas: [{ content: "rgb(30, 35, 40)" }], headerColor: "rgb(1, 4, 9)", bodyColor: "rgb(13, 17, 23)" }),
@@ -510,7 +510,8 @@ test("a page is read again when its window or tab is shown", () => {
 const SHARED = [
   "parse",
   "hex",
-  "backgroundOf",
+  "oncePerElement",
+  "rootPicture",
   "pageBackground",
   "blend",
   "LINEAR_SRGB_FROM",

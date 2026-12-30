@@ -33,4 +33,4 @@ body:
     id: reference
     attributes:
       label: Reference or screenshots
-      description: Drag files in. If Dia or Arc already does it, a recording of how they do it is the best spec.
+      description: Drag files in. A recording or sketch can help show how the feature would work.

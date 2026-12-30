@@ -1206,7 +1206,7 @@ impl Platform for WindowsPlatform {
             let Some(window) = window_from_hwnd(handle.as_raw()) else {
                 continue;
             };
-            if window.state.hovered.get() {
+            if window.state.mouse_tracking.get().is_some() {
                 unsafe { SetCursor(None) };
                 break;
             }
@@ -2030,6 +2030,7 @@ pub(crate) fn new_open_dialog(options: &PathPromptOptions) -> Result<IFileOpenDi
 pub(crate) fn new_save_dialog(
     directory: &Path,
     suggested_name: Option<&str>,
+    shows_extensions: bool,
 ) -> Result<IFileSaveDialog> {
     let dialog: IFileSaveDialog = unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)? };
     unsafe { dialog.SetOptions(save_dialog_options(dialog.GetOptions()?))? };
@@ -2056,8 +2057,17 @@ pub(crate) fn new_save_dialog(
             dialog
                 .SetFileName(&HSTRING::from(suggested_name))
                 .context("failed to set file name")
-                .log_err()
-        };
+                .log_err();
+        }
+        if let Some(extension) = crate::dialog::default_extension(suggested_name, shows_extensions)
+        {
+            unsafe {
+                dialog
+                    .SetDefaultExtension(&HSTRING::from(extension))
+                    .context("failed to set default extension")
+                    .log_err();
+            }
+        }
     }
 
     unsafe {
@@ -2077,7 +2087,7 @@ pub(crate) fn show_file_dialog(dialog: &IFileDialog, owner: Option<HWND>) -> Res
     }
 }
 
-fn file_system_path(item: &IShellItem) -> Result<PathBuf> {
+pub(crate) fn file_system_path(item: &IShellItem) -> Result<PathBuf> {
     let path = unsafe {
         let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
         let path = name.to_string();
@@ -2116,7 +2126,11 @@ pub(crate) fn file_save_dialog(
     suggested_name: Option<String>,
     owner: Option<HWND>,
 ) -> Result<Option<PathBuf>> {
-    let dialog = new_save_dialog(&directory, suggested_name.as_deref())?;
+    let dialog = new_save_dialog(
+        &directory,
+        suggested_name.as_deref(),
+        crate::dialog::shows_extensions(),
+    )?;
     if !show_file_dialog(&dialog, owner)? {
         return Ok(None);
     }
