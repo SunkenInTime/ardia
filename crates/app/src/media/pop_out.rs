@@ -414,11 +414,9 @@ mod tests {
         settle(&app);
         {
             let mut bridge = app.bridge.lock();
-            let now = ui::media::session::NowPlaying {
-                has_video: true,
-                playback: Playback::Playing,
-                ..Default::default()
-            };
+            let mut now = ui::media::session::NowPlaying::default();
+            now.has_video = true;
+            now.playback = Playback::Playing;
             let session = ui::media::session::Session {
                 now,
                 played_at: 1.0,
