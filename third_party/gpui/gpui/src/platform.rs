@@ -723,6 +723,9 @@ pub trait Platform: 'static {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem) -> bool;
+    fn write_concealed_to_clipboard(&self, _text: String, copied: Box<dyn FnOnce(bool)>) {
+        copied(false)
+    }
 
     /// Reads the clipboard, resolving once its contents are available.
     ///

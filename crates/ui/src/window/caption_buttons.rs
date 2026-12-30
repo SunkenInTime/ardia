@@ -1137,11 +1137,18 @@ pub fn corner_captions(
     if shown.is_empty() {
         return Vec::new();
     }
-    let ink = corner_caption_ink(
-        &crate::content::toolbar::corner_ink(c),
-        plate.is_some(),
-        c.p,
-    );
+    let in_strip = corner_in_strip(c.layout);
+    let strip_chrome = in_strip.then(|| c.ink());
+    let menu_p = strip_chrome.as_ref().map_or(c.p, |chrome| chrome.p);
+    let ink = if let Some(chrome) = &strip_chrome {
+        CaptionInk::of_palette(chrome.p)
+    } else {
+        corner_caption_ink(
+            &crate::content::toolbar::corner_ink(c),
+            plate.is_some(),
+            c.p,
+        )
+    };
     let m = corner_metrics();
     let left = first[0] - m.button / 2.0;
     let top = first[1] - m.height / 2.0;
@@ -1164,7 +1171,7 @@ pub fn corner_captions(
         .children(shown.into_iter().enumerate().map(|(index, control)| {
             let center = [m.button / 2.0 + index as f32 * m.pitch, m.height / 2.0];
             if control == Control::Menu {
-                menu_element(c.emit, c.p, menu_look, center, [left, top], window, cx)
+                menu_element(c.emit, menu_p, menu_look, center, [left, top], window, cx)
                     .into_any_element()
             } else {
                 inked_caption_button(control, center, ink, m, closes_the_browser_window(c))

@@ -3261,6 +3261,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
           args, AppValueReply(std::move(reply)));
       return;
     }
+    if (op == "writeConcealedClipboardText") {
+      ardia::desktop::WriteConcealedDesktopClipboardText(
+          args, AppValueReply(std::move(reply)));
+      return;
+    }
     if (op == "askBeforeTerminating") {
       ask_before_terminating_ = args.FindBool("enabled").value_or(false);
       reply.SendDict(OkDict());

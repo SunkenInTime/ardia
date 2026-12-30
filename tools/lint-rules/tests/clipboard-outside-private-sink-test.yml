@@ -5,8 +5,10 @@ valid:
   - "fn copy(engine: &ActionContext, text: String) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() && clipboard::copy_concealed(&text))\n}"
   - "fn copy(engine: &ActionContext, kit: TempKit) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() && kit.path().is_some_and(clipboard::copy_file))\n}"
   - "#[cfg(test)]\nmod tests {\n    fn copied(effect: ShellEffect) -> Option<String> {\n        match effect {\n            ShellEffect::Copy(text) => Some(text),\n            _ => None,\n        }\n    }\n}"
+  - "impl App {\n    pub fn write_concealed_to_clipboard(&self, text: String) -> bool {\n        match &self.private_clipboard {\n            Some(private) => {\n                private.clipboard.write(ClipboardItem::new_string(text));\n                true\n            }\n            None => self.platform.write_concealed_to_clipboard(text),\n        }\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::Copy(text) => {\n            cx.write_to_clipboard(ClipboardItem::new_string(text));\n        }\n        ShellEffect::CopyImage(copy) => copy.write(|item| cx.write_to_clipboard(item)),\n    }\n}"
 invalid:
+  - "impl App {\n    pub fn write_concealed_to_clipboard(&self, text: String) -> bool {\n        self.platform.write_concealed_to_clipboard(text)\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::CopyImage(copy) => copy.write(|item| native::set_clipboard(item)),\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::CopyImage(copy) => copy.write(|item| cx.write_to_clipboard(item) && native::set_clipboard(item)),\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::CopyImage(copy) => {\n            copy.write(|item| cx.write_to_clipboard(item));\n            native::set_clipboard(image);\n        }\n    }\n}"

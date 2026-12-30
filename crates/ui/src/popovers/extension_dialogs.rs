@@ -20,7 +20,7 @@ pub const NO_PERMISSIONS: &str = "This extension requires no special permissions
 pub const PIN_SUBTITLE: &str = "Pinned extensions appear in the toolbar, next to the address.";
 
 pub fn install_dialog(c: &Chrome, install: &ExtensionInstallView) -> AnyElement {
-    let p = c.p;
+    let p = &c.look.panel_look().p;
     let cancel = Msg::ResolveInstall {
         request: install.request_id.clone(),
         accepted: false,
@@ -137,7 +137,7 @@ impl RenderOnce for PinList {
 }
 
 pub fn pin_dialog(c: &Chrome, list: &ExtensionList) -> AnyElement {
-    let p = c.p;
+    let p = &c.look.panel_look().p;
     let enabled = list.menu();
     let mut body =
         vec![dialog_title("Pin Extensions", Some(PIN_SUBTITLE.into()), None, p).into_any_element()];

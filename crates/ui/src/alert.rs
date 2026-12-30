@@ -330,9 +330,9 @@ pub fn window_palette(window: &Window, cx: &App) -> Palette {
     if let Some(Some(view)) = window.root::<crate::settings::SettingsWindowView>() {
         view.read(cx).look.p
     } else if let Some(Some(view)) = window.root::<crate::BrowserWindowView>() {
-        view.read(cx).look.p
+        view.read(cx).look.panel_look().p
     } else if let Some(Some(view)) = window.root::<crate::little_ardia::LittleArdiaWindowView>() {
-        view.read(cx).look.p
+        view.read(cx).look.panel_look().p
     } else if let Some(Some(view)) = window.root::<crate::import::ImportWindowView>() {
         view.read(cx).look.p
     } else if let Some(Some(view)) = window.root::<crate::onboarding::OnboardingWindowView>() {

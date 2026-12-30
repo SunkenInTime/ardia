@@ -509,6 +509,14 @@ impl Look {
             tinted.p.tooltip_text = look.p.tooltip_text;
             tinted.p.tooltip_ring = look.p.tooltip_ring;
             tinted.p.glass_panel_tint = look.p.glass_panel_tint;
+            tinted.p.theme_panel = look.p.theme_panel;
+            tinted.p.theme_backdrop = look.p.theme_backdrop;
+            tinted.p.panel_text = PanelText::resolve(
+                &tinted.theme.roles,
+                tinted.theme.high_contrast_text,
+                look.p.theme_panel,
+                hsla(look.treatment.content_fill),
+            );
             tinted.surface = Some(Rc::new(look.clone()));
             look.ink = Some(Rc::new(tinted));
         }
@@ -554,6 +562,14 @@ impl Look {
 
     pub fn surface(&self) -> &Look {
         self.surface.as_deref().unwrap_or(self)
+    }
+
+    pub fn panel_look(&self) -> &Look {
+        if self.glass {
+            self.surface()
+        } else {
+            self.ink()
+        }
     }
 
     pub fn is_current(
