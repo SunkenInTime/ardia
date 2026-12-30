@@ -456,26 +456,24 @@ impl<'a> Tx<'a> {
             .collect();
         for window in touched {
             let w = self.s.windows[&window].clone();
-            if w.active_tab().is_some_and(|t| {
-                self.s
-                    .tabs
-                    .get(t)
-                    .is_some_and(|t| t.window_id == window && t.profile_id == w.profile_id)
-            }) {
+            if let Some(active) = w.active_tab()
+                && let Some(tab) = self.s.tabs.get(active)
+                && tab.window_id == window
+                && tab.profile_id == w.profile_id
+            {
+                if tab.page.is_asleep() {
+                    self.activate_in_place(active);
+                }
                 continue;
             }
-            let shown = w
-                .tab_ids
-                .iter()
-                .find(|t| {
-                    self.s
-                        .tabs
-                        .get(*t)
-                        .is_some_and(|t| t.profile_id == w.profile_id)
-                })
-                .cloned();
+            let shown = w.tab_ids.iter().find(|t| {
+                self.s
+                    .tabs
+                    .get(*t)
+                    .is_some_and(|t| t.profile_id == w.profile_id)
+            });
             match shown {
-                Some(tab) => self.activate(&tab),
+                Some(tab) => self.activate(tab),
                 None if w.tab_ids.is_empty() => {
                     self.close_window(&window, false);
                 }

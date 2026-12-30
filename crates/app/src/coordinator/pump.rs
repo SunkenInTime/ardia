@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -13,6 +14,11 @@ use crate::links::Batch;
 mod first_visible;
 
 const MAX_PUMP_ROUNDS: usize = 16;
+
+thread_local! {
+    pub(crate) static IN_NEXT_BROWSER_WINDOW: Cell<Option<Job>> =
+        const { Cell::new(None) };
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PumpReport {
@@ -340,6 +346,13 @@ impl AppCoordinator {
             .push(crate::counted::Counted::new(Box::new(job)));
     }
 
+    pub(crate) fn release_window_notices(&self) {
+        self.release_approval_notices();
+        if let Some(job) = IN_NEXT_BROWSER_WINDOW.take() {
+            job(self);
+        }
+    }
+
     pub(crate) fn window_became_visible(&self) {
         let waiting = self.until_window_visible.lock().take();
         for job in waiting.into_iter().flatten() {
@@ -357,6 +370,10 @@ impl AppCoordinator {
     pub fn show_windows_before_tabs(&self) {
         self.shows_windows_before_tabs
             .store(true, Ordering::Release);
+    }
+
+    pub fn open_the_front_window_last(&self) {
+        self.front_window_opens_last.store(true, Ordering::Release);
     }
 
     pub fn is_started(&self) -> bool {

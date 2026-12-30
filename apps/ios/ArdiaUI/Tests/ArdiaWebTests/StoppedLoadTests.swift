@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ArdiaWeb
 
@@ -13,6 +14,7 @@ import Testing
     var owes = false
     var arriving = false
     var showsCommitted = false
+    var useCurrentItem = false
   }
 
   static func expected(_ history: [Event]) -> Seen {
@@ -25,7 +27,8 @@ import Testing
     let isOver = load.indices.contains { load[$0] == .settled || (load[$0] == .stopEnded && $0 < lost ?? load.count) }
     let asked = load.lastIndex(of: .loadAsked) ?? 0
     let owes = filled < load.count && lost == nil && load.indices.contains { $0 >= asked && $0 < filled && load[$0] == .stopStillLoading }
-    return Seen(dropped: !isOver && lost != nil, owes: !isOver && owes, showsCommitted: !isOver && lost != nil)
+    let dropped = !isOver && lost != nil
+    return Seen(dropped: dropped, owes: !isOver && owes, showsCommitted: dropped, useCurrentItem: dropped)
   }
 
   static func expected(_ load: [Event], from commit: Int) -> Seen {
@@ -40,6 +43,12 @@ import Testing
     seen += 1
     let now = expected(history)
     if load.isDropped != now.dropped || load.owesStop != now.owes || load.showsCommitted != now.showsCommitted { Issue.record("wrong after \(history)") }
+    let state = Data([0, 1, 255])
+    let saved = load.savedState(state)
+    let restored = StoppedLoad.restoration(of: saved)
+    if restored.state != state || restored.useCurrentItem != now.useCurrentItem || (!now.useCurrentItem && saved != state) {
+      Issue.record("wrong session after \(history)")
+    }
     guard left > 0 else { return }
     for event in events {
       var next = load

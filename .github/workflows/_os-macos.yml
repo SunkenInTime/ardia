@@ -15,6 +15,12 @@ on:
       engine_floor:
         type: string
         default: ''
+      mac_keyboard:
+        type: boolean
+        default: false
+      mac_scripts:
+        type: boolean
+        default: false
     secrets:
       MACOS_CERTIFICATE_P12:
         required: false
@@ -251,7 +257,7 @@ jobs:
     needs:
       - build
       - sign
-    if: '!cancelled() && needs.build.result == ''success'' && (inputs.mode == ''ci'' || needs.sign.result == ''success'')'
+    if: "!cancelled() && needs.build.result == 'success' && ((inputs.mode == 'release' && needs.sign.result == 'success') || (inputs.mode == 'ci' && (inputs.mac_keyboard || inputs.mac_scripts)))"
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -263,18 +269,17 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - if: inputs.mode == 'ci'
+      - if: inputs.mode == 'ci' && inputs.mac_scripts
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - name: Install dependencies
-        if: inputs.mode == 'ci'
+        if: inputs.mode == 'ci' && inputs.mac_scripts
         run: pnpm install --frozen-lockfile
-      - id: mac-scripts
-        if: inputs.mode == 'ci'
-        run: node scripts/ci/select-root-tests.mjs --plan-mac
       - name: macOS script tests
-        if: inputs.mode == 'ci' && steps.mac-scripts.outputs.mac == 'true'
+        if: inputs.mode == 'ci' && inputs.mac_scripts
+        env:
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: node scripts/ci/select-root-tests.mjs --run-mac
-      - if: inputs.mode == 'ci'
+      - if: inputs.mode == 'ci' && inputs.mac_keyboard
         uses: ./.github/actions/rust-env
         id: rust
         with:
@@ -284,14 +289,14 @@ jobs:
           target: ${{ matrix.cpu == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
       - name: AppKit keyboard and activation regressions
         timeout-minutes: 15
-        if: inputs.mode == 'ci'
+        if: inputs.mode == 'ci' && inputs.mac_keyboard
         env:
           ARDIA_REQUIRE_KEYBOARD: '1'
         run: |
           scripts/ci/desktop.sh keyboard
           cargo test --locked -p engine --test appkit_main_thread
       - uses: ./.github/actions/rust-cache-save
-        if: inputs.mode == 'ci' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: inputs.mode == 'ci' && inputs.mac_keyboard && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           key_prefix: ${{ steps.rust.outputs.key_prefix }}
           lock: ${{ steps.rust.outputs.lock }}

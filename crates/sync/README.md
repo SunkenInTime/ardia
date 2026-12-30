@@ -124,6 +124,10 @@ The history lists `docs`, `docs/` and `docs#part` as one entry, but each address
 - An address that was deleted doesn't remove the entry while another one is live. The browser engine keeps its visits, too: when
   the engine reports a deleted address, the app drops the whole entry. Once the last address goes, the engine deletes all of them.
   That includes the one with or without the last slash, for which there may be no record any more.
+- Different entries can share a Chromium address (#19320). For example, a phone can send `https://a.example?x=1` and
+  Chromium stores `https://a.example/?x=1`. Before deleting engine rows, sync, the history window and the CLI keep
+  addresses used by a surviving entry, including one arriving in the same sync. Otherwise Chromium's deletion report
+  would remove that entry and send another deletion on the next sync.
 - All addresses of a page go to the engine in one delete call, even if that makes the call longer than usual. When a call fails,
   the next sync only asks for pages that are still in history (#18739). For the same reason, Recently Closed and typed redirects are cleaned after the
   calls even if one failed.

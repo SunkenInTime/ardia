@@ -32,6 +32,10 @@ impl ShellBackend for Shell {
     const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
     const QUIT_QUESTIONS_ARE_APP_WIDE: bool = true;
 
+    fn new_windows_take_the_keyboard() -> bool {
+        false
+    }
+
     fn install_identity(_: &mut App) {}
 
     fn install_controls(cx: &mut App, mode: ShellMode, coordinator: &Arc<AppCoordinator>) {

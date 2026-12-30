@@ -34,9 +34,11 @@ public final class WebTab: NSObject {
   private var pendingURL: URL?
   private var insets = UIEdgeInsets.zero
   private var heldInsets: UIEdgeInsets?
+  private var endRoom: CGFloat = 0
   private var steadyOffsetY: CGFloat?
   private var applyingInsets = false
   private var pendingState: Data?
+  private var restoringDroppedState: Data?
   private var refusedSite: UntrustedSite?
   private var committedGeneration = 0
   private var startedGeneration = 0
@@ -61,10 +63,12 @@ public final class WebTab: NSObject {
   private var approvedTraversal: URL?
   private var historyRepair: HistoryRepair?
   let lostStep = LostStepWatch()
+  var lastSwipe: ContinuousClock.Instant?
   private var historyStep: (navigation: WKNavigation, item: WKBackForwardListItem)?
   private(set) var lastCommittedURL: URL?
   public var pageURL: URL? {
     if historyRepair != nil { return state.url }
+    if restoringDroppedState != nil { return webView?.backForwardList.currentItem?.url }
     return stoppedLoad.showsCommitted ? webView?.committedURL : webView?.url
   }
   var lastNavigationCommit: Task<Void, Never>?
@@ -150,9 +154,12 @@ public final class WebTab: NSObject {
     if let restore = pendingState {
       pendingState = nil
       pendingTransition = .restored
-      view.interactionState = restore
+      let saved = StoppedLoad.restoration(of: restore)
+      restoringDroppedState = saved.useCurrentItem ? restore : nil
+      view.interactionState = saved.state
       loadStart = .restoring()
       if view.url == nil, let pendingURL {
+        restoringDroppedState = nil
         session?.blocker.prepare(view.configuration.userContentController, forHost: pendingURL.host(), isPrivate: isPrivate)
         requested(view.load(URLRequest(url: pendingURL)))
       }
@@ -175,6 +182,7 @@ public final class WebTab: NSObject {
     guard NavigationPolicy.isWebPage(url) else { return }
     session?.model?.personActed()
     state.failure = nil
+    restoringDroppedState = nil
     pendingTransition = .typed
     restoring?.cancel()
     restoring = nil
@@ -233,6 +241,7 @@ public final class WebTab: NSObject {
   }
 
   public func stopLoading() {
+    restoringDroppedState = nil
     lostStep.replaced()
     if let blockerWait {
       blockerWait.cancel()
@@ -515,9 +524,11 @@ public final class WebTab: NSObject {
 
   @discardableResult
   func saveState(forUnload: Bool = false) -> Data? {
+    if let restoringDroppedState { return forUnload ? restoringDroppedState : nil }
     let persistent = !isPrivate && !isPeek
     guard persistent || forUnload, historyRepair == nil, !(stoppedLoad.isDropped && isPageSaved), let webView, webView.url != nil,
-      let data = webView.interactionState as? Data else { return nil }
+      let state = webView.interactionState as? Data else { return nil }
+    let data = stoppedLoad.savedState(state)
     if persistent, session?.sessions.save(data, for: id) == true {
       savedNavigation = webView.url == lastCommittedURL ? navigationCounter : nil
     }
@@ -604,7 +615,8 @@ public final class WebTab: NSObject {
     }
   }
 
-  func setInsets(top: CGFloat, bottom: CGFloat, held: UIEdgeInsets? = nil) {
+  func setInsets(top: CGFloat, bottom: CGFloat, endRoom: CGFloat? = nil, held: UIEdgeInsets? = nil) {
+    self.endRoom = endRoom ?? bottom
     heldInsets = held.flatMap { PageSideInsets(safeArea: $0).laysOutInsideSides ? nil : $0 }
     let wanted = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
     let previousTop = insets.top
@@ -631,10 +643,12 @@ public final class WebTab: NSObject {
     let adjustment = heldInsets == nil ? sides.adjustment : .never
     let changesAdjustment = scroll.contentInsetAdjustmentBehavior != adjustment
     let offset = scroll.contentOffset
+    let previousEnd = Self.endOffsetY(of: scroll)
     if changesAdjustment { scroll.contentInsetAdjustmentBehavior = adjustment }
     let previousContentInsetTop = scroll.contentInset.top
-    let contentInset = heldInsets.map { UIEdgeInsets(top: wanted.top, left: $0.left, bottom: $0.bottom, right: $0.right) }
-      ?? sides.contentInset(top: wanted.top)
+    let systemBottom = scroll.adjustedContentInset.bottom - scroll.contentInset.bottom
+    let contentInset = heldInsets.map { UIEdgeInsets(top: wanted.top, left: $0.left, bottom: max($0.bottom, endRoom), right: $0.right) }
+      ?? sides.contentInset(top: wanted.top, endRoom: endRoom, systemBottom: systemBottom)
     let indicatorTop = sides.indicatorTop(wanted: wanted.top)
     let wasAtTop = scroll.contentOffset.y <= -previousTop + 1
     if scroll.contentInset != contentInset {
@@ -655,10 +669,22 @@ public final class WebTab: NSObject {
       interacting: Self.interacting(with: scroll)
     ) {
       scroll.contentOffset.y = restored
+    } else if heldInsets == nil, let end = PageSideInsets.followedEndY(
+      current: scroll.contentOffset.y,
+      top: wanted.top,
+      previousEnd: previousEnd,
+      newEnd: Self.endOffsetY(of: scroll),
+      interacting: Self.interacting(with: scroll)
+    ) {
+      scroll.contentOffset.y = end
     }
     if abs(scroll.adjustedContentInset.top - wanted.top) <= 0.5 {
       steadyOffsetY = scroll.contentOffset.y
     }
+  }
+
+  private static func endOffsetY(of scroll: UIScrollView) -> CGFloat {
+    scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom
   }
 
   public func expandBar() {
@@ -722,6 +748,7 @@ public final class WebTab: NSObject {
     blockerWait?.cancel()
     blockerWait = nil
     historyRepair = nil
+    restoringDroppedState = nil
     stopFloatingVideo()
     observations.forEach { $0.invalidate() }
     observations.removeAll()
@@ -731,6 +758,7 @@ public final class WebTab: NSObject {
       view.closeAllMediaPresentations { [weak view] in view?.removeFromSuperview() }
     }
     hasAllowedPage = false
+    isProvisional = false
     view.stopLoading()
     view.navigationDelegate = nil
     view.uiDelegate = nil
@@ -848,6 +876,15 @@ public final class WebTab: NSObject {
   private func loadingChanged(_ loading: Bool) {
     if historyRepair != nil {
       if !loading { endHistoryRepairOnceListIsBack() }
+      return
+    }
+    if !loading, restoringDroppedState != nil, let webView {
+      Task { [weak self, weak webView] in
+        guard let self, let webView, self.webView === webView, self.restoringDroppedState != nil, !webView.isLoading else { return }
+        self.restoringDroppedState = nil
+        let history = webView.interactionState
+        webView.interactionState = history
+      }
       return
     }
     if loading, !state.isLoading { state.loadGeneration &+= 1 }
@@ -1073,12 +1110,19 @@ extension WebTab: WKNavigationDelegate {
   ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
     guard webView === self.webView else { return (.cancel, preferences) }
     let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+    if isMainFrame, restoringDroppedState != nil {
+      if navigationAction.navigationType == .other, let current = webView.backForwardList.currentItem, navigationAction.request.url != current.url {
+        return (.cancel, preferences)
+      }
+      restoringDroppedState = nil
+    }
     var stepTarget: WKBackForwardListItem?
     if isMainFrame {
       if navigationAction.navigationType == .backForward {
         stepTarget = lostStep.target(at: navigationAction.request.url, in: webView.backForwardList)
       } else {
         lostStep.replaced()
+        if !isProvisional { lastSwipe = nil }
       }
     }
     if isMainFrame, let historyRepair {
@@ -1159,6 +1203,17 @@ extension WebTab: WKNavigationDelegate {
       if processEnds == earlierEnds { session?.downloadAnswered(self, starts: false) }
       return .cancel
     }
+  }
+
+  public func webView(
+    _ webView: WKWebView, shouldGoTo item: WKBackForwardListItem, willUseInstantBack: Bool, completionHandler: @escaping (Bool) -> Void
+  ) {
+    guard webView === self.webView else { return completionHandler(false) }
+    if let lastSwipe, lastSwipe.duration(to: .now) < .seconds(1), historyRepair == nil, isProvisional || hasAllowedPage {
+      stopUnshownPage(ifCanStep: true)
+    }
+    lastSwipe = nil
+    completionHandler(true)
   }
 
   public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {

@@ -460,10 +460,11 @@ test("a check in its own file counts for the test that runs it", () => {
   const checks = globSync("tools/checks/invariants/*.mjs").map((file) => file.replace(/\\/g, "/"));
   assert.ok(checks.length > 0);
   const named = namedPaths(testFile, testSource(testFile));
+  const macTest = "tools/checks/mac-invariants.test.mjs";
   const macSource = `${testSource(testFile)}\nprocess.platform === ${JSON.stringify("darwin")}`;
   for (const check of checks) {
     assert.ok(named.has(check), `a change to ${check} doesn't run it`);
-    assert.deepEqual(macTestFiles({ changedFiles: [check], sources: new Map([[testFile, macSource]]) }), [testFile], `a change to ${check} doesn't run it on the Mac`);
+    assert.deepEqual(macTestFiles({ changedFiles: [check], sources: new Map([[macTest, macSource]]) }), [macTest], `a change to ${check} doesn't run it on the Mac`);
   }
   assert.ok(named.has("scripts/lib/gpui-source.mjs") && !named.has("lib/gpui-source.mjs"), "a path in a check is relative to the check's own folder");
   assert.match(readFileSync("scripts/ci/select-root-tests.mjs", "utf8"), /macSkipLeftOut\(file, testSource\(file\), reason\)/);
@@ -633,7 +634,7 @@ test("ordinary crate edits run the fast embed test without the full workflow-pat
   }
 });
 
-const macSources = () => new Map(rootTests().map((file) => [file, readFileSync(file, "utf8")]).filter(([file, source]) => needsMac(file, source)));
+const macSources = () => new Map(rootTests().map((file) => [file, testSource(file)]).filter(([file, source]) => needsMac(file, source)));
 
 test("a pull request runs the Mac-only tests it changes or whose scripts it changes, and starts no Mac otherwise", () => {
   const sources = macSources();
@@ -646,7 +647,8 @@ test("a pull request runs the Mac-only tests it changes or whose scripts it chan
   assert.ok(picked("scripts/mobile/build-core.sh").includes("scripts/lib/cargo-path.test.mjs"), "a file named outside the script folders counts too");
   assert.ok(picked("engine/prebuilt/macos-arm64.tsv").includes("engine/tests/engine-match.test.mjs"));
   assert.ok(picked("engine/core/src/ardia/core/ac_video_upscaling.mm").includes("engine/tests/video-upscaling.test.mjs"));
-  for (const file of ["scripts/release/README.md", "crates/ui/src/lib.rs", "scripts/ci/promises.test.mjs", "scripts/lib/new.test.mjs"]) assert.deepEqual(picked(file), [], file);
+  for (const file of ["scripts/release/README.md", "crates/ui/src/lib.rs", "crates/app/src/shell/mod.rs", "scripts/ci/promises.test.mjs", "scripts/lib/new.test.mjs"]) assert.deepEqual(picked(file), [], file);
+  assert.ok(selectGlobs({ eventName: "pull_request", fullCi: "false", allGlobs: readRootTestGlobs(), changedFiles: ["crates/app/src/shell/mod.rs"] }).globs.includes("tools/checks/invariants.test.mjs"), "Linux checks still run invariants.test.mjs for Rust changes");
   const all = picked(".github/workflows/_os-macos.yml");
   assert.ok(all.length > 25);
   assert.deepEqual(macTestFiles({ changedFiles: null, sources }), all, "an unreadable diff runs them all");

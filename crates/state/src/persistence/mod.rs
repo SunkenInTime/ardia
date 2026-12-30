@@ -216,8 +216,11 @@ fn sync_file(file: &fs::File, _path: &Path) -> io::Result<()> {
     file.sync_all()
 }
 
-fn stage(temp: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<fs::File> {
-    let mut file = new_private_file(temp)?;
+fn stage(
+    temp: &mut PathBuf,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<fs::File> {
+    let mut file = durable::create_temp(temp, true)?;
     fill(&mut file)
         .and_then(|()| sync_file(&file, temp))
         .inspect_err(|_| {
@@ -340,12 +343,12 @@ impl DataDir {
         profile::strict::blocking(profile::strict::Blocking::File);
         let target = self.path(name)?;
         create_private_root(&self.root)?;
-        let temp = self.root.join(format!(
+        let mut temp = self.root.join(format!(
             ".{name}.{}.{}.tmp",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let staged = stage(&temp, |file| file.write_all(bytes))?;
+        let staged = stage(&mut temp, |file| file.write_all(bytes))?;
         #[cfg(any(test, feature = "test-hooks"))]
         pause_here(&PAUSE_BEFORE_RENAME, &self.root);
         let written = self.fence.commit(|| {
@@ -415,12 +418,12 @@ impl DataDir {
         profile::strict::blocking(profile::strict::Blocking::File);
         let target = self.path(name)?;
         create_private_root(&self.root)?;
-        let temp = self.root.join(format!(
+        let mut temp = self.root.join(format!(
             ".{name}.new.{}.{}.tmp",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let staged = stage(&temp, |file| file.write_all(bytes))?;
+        let staged = stage(&mut temp, |file| file.write_all(bytes))?;
         let created = self.publish_staged_new_with(&staged, &temp, &target, link, rename_excl);
         drop(staged);
         let _ = fs::remove_file(&temp);
@@ -475,12 +478,12 @@ impl DataDir {
         let Some(mut source) = self.locks.open(&self.path(name)?)? else {
             return Ok(None);
         };
-        let temp = self.root.join(format!(
+        let mut temp = self.root.join(format!(
             ".{name}.aside.{}.{}.tmp",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let staged = stage(&temp, |copy| io::copy(&mut source, copy).map(|_| ()))?;
+        let staged = stage(&mut temp, |copy| io::copy(&mut source, copy).map(|_| ()))?;
         let placed = (|| {
             for _ in 0..ASIDE_ATTEMPTS {
                 let aside =

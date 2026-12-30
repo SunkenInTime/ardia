@@ -356,6 +356,7 @@ impl Tx<'_> {
                 t.title = entry.tab.title.clone();
                 t.favicon = entry.tab.favicon.clone();
                 t.muted = entry.tab.muted;
+                t.zoom = entry.tab.zoom;
                 t.page = TabPage {
                     kind: PageKind::Idle,
                     wake: Some(crate::model::restore_id(&TabId::new(

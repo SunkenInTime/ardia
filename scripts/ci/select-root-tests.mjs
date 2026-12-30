@@ -31,6 +31,7 @@ const SAME_ON_LINUX = new Set([
   "scripts/ci/promises.test.mjs",
   "scripts/ci/workflow-paths.test.mjs",
   "scripts/build/linux/release-assets.test.mjs",
+  "tools/checks/invariants.test.mjs",
 ]);
 const MAC_WORKFLOW = ".github/workflows/_os-macos.yml";
 const MAC_SOURCE_PATTERN = /^(?:scripts|tools\/checks|engine|\.agents\/skills)\/(?!.*\.(?:md|json|tsv|patch)$)/s;
@@ -478,7 +479,8 @@ export function macTestFiles({ changedFiles, sources }) {
 function selectedMacTests() {
   const files = expandFromGitTree(readRootTestGlobs());
   if (!files) throw new Error("git couldn't list this checkout's files");
-  return macTestFiles({ changedFiles: readChangedFiles(), sources: new Map(files.map((file) => [file, testSource(file)])) });
+  const changedFiles = process.env.FULL_CI === "true" ? null : readChangedFiles();
+  return macTestFiles({ changedFiles, sources: new Map(files.map((file) => [file, testSource(file)])) });
 }
 
 const CHECK_FOLDERS = new Map([["tools/checks/invariants.test.mjs", "tools/checks/invariants"]]);
