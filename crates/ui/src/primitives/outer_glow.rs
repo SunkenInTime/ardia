@@ -270,7 +270,7 @@ mod tests {
         });
         cx.update_window(handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scale = window.scale_factor();
             let shadows = &window.rendered_scene().shadows;
             assert_eq!(shadows.len(), 1);
@@ -305,7 +305,7 @@ mod tests {
         });
         cx.update_window(handle.into(), |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let shadows = &window.rendered_scene().shadows;
             assert!(shadows.len() > 4);
             assert!(shadows.iter().all(|s| s.knocked_out_box().is_none()));

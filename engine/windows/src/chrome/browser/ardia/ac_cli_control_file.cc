@@ -47,6 +47,9 @@ static_assert(policy::kDirectoryAttribute == FILE_ATTRIBUTE_DIRECTORY &&
               policy::kDenyAce == ACCESS_DENIED_ACE_TYPE &&
               policy::kInheritOnlyAce == INHERIT_ONLY_ACE &&
               policy::kFileAllAccess == FILE_ALL_ACCESS);
+static_assert(policy::kErrorAccessDenied == ERROR_ACCESS_DENIED &&
+              policy::kErrorSharingViolation == ERROR_SHARING_VIOLATION &&
+              policy::kErrorLockViolation == ERROR_LOCK_VIOLATION);
 static_assert(policy::kFolderWriteAccess ==
               (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_EA |
                FILE_DELETE_CHILD | FILE_WRITE_ATTRIBUTES | DELETE | WRITE_DAC |
@@ -423,21 +426,31 @@ std::string WriteControlFile(const base::FilePath& path,
   const std::optional<policy::Entry> made =
       ::GetFileType(file.get()) == FILE_TYPE_DISK ? EntryOf(file.get())
                                                   : std::nullopt;
+  const auto publishes = [generation] {
+    return policy::Publishes(g_live_generation.load(std::memory_order_seq_cst),
+                             generation);
+  };
+  const auto rename = [&] {
+    return RenameInto(dir.get(), file.get(), name) ? ERROR_SUCCESS
+                                                   : ::GetLastError();
+  };
+  const auto dispose_temp = [&] {
+    if (!Dispose(file.get())) {
+      PLOG(ERROR) << "[ardia] can't delete temporary control file";
+    }
+  };
   std::string error;
   if (!made || !policy::OwnerOnlyFile(*made, *who)) {
     error = "it couldn't be made readable only by you";
   } else if (!WriteAll(file.get(), contents)) {
     error = LastErrorText();
-  } else if (!policy::Publishes(
-                 g_live_generation.load(std::memory_order_seq_cst),
-                 generation)) {
-    Dispose(file.get());
+  } else if (const auto renamed = policy::RenameWhenFree(publishes, rename,
+                                                         ::Sleep, dispose_temp);
+             renamed == policy::RenameResult::kStopped) {
     return "The control server stopped.";
-  } else if (!RenameInto(dir.get(), file.get(), name)) {
+  } else if (renamed == policy::RenameResult::kFailed) {
     error = LastErrorText();
-  } else if (!policy::Publishes(
-                 g_live_generation.load(std::memory_order_seq_cst),
-                 generation)) {
+  } else if (!publishes()) {
     if (!Dispose(file.get())) {
       base::AutoLock hold(FolderLock());
       PublishedFolder() = std::move(dir);
@@ -448,7 +461,7 @@ std::string WriteControlFile(const base::FilePath& path,
     PublishedFolder() = std::move(dir);
     return std::string();
   }
-  Dispose(file.get());
+  dispose_temp();
   return failed + error;
 }
 

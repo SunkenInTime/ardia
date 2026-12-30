@@ -559,6 +559,82 @@ fn a_window_whose_page_asks_before_closing_stays_or_goes_on_the_answer() {
 }
 
 #[test]
+fn beforeunload_and_permission_answers_stay_with_their_page_after_cancellation() {
+    for close_window in [false, true] {
+        for retry_window in [false, true] {
+            for dismiss_first in [false, true] {
+                let _scope = app::control_scope::ControlScope::isolated();
+                let h = Harness::new("prompt-order");
+                h.settings(SettingsPatch::new().set("warnBeforeClosingWindow", false));
+                let first = h.window();
+                let peer = h.open(&first, "https://draft.example/peer");
+                h.act(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://other.example/".into()),
+                    frame: None,
+                });
+                let window = h
+                    .windows(WindowKind::Main)
+                    .into_iter()
+                    .find(|w| *w != first)
+                    .unwrap();
+                let tab = h.open(&window, "https://draft.example/edit");
+                let live = h.live(&tab);
+                h.engine.set_asks_before_leaving(live, true).unwrap();
+                let prompts = |tab: &TabId| h.state().tab(tab.as_str()).unwrap().live.prompts.len();
+                for (owner, id) in [(&tab, "draft"), (&peer, "peer")] {
+                    h.engine.emit(EngineEvent::PermissionRequested {
+                        tab: Some(h.live(owner)),
+                        request: engine::PermissionRequest {
+                            id: id.into(),
+                            origin: "https://draft.example".into(),
+                            permissions: vec!["camera".into()],
+                            ..Default::default()
+                        },
+                    });
+                }
+                h.pump();
+                assert_eq!((prompts(&tab), prompts(&peer)), (1, 1));
+                let close = |whole: bool| {
+                    if whole {
+                        h.app.request_window_close(window.clone());
+                        h.pump();
+                    } else {
+                        h.close(&tab);
+                    }
+                    assert_eq!(h.engine.leave_prompts(), vec![live]);
+                };
+                let dismiss = || {
+                    h.engine.emit(EngineEvent::PermissionDismissed {
+                        request_id: "draft".into(),
+                    });
+                    h.pump();
+                };
+                close(close_window);
+                if dismiss_first {
+                    dismiss();
+                    assert_eq!(h.engine.leave_prompts(), vec![live]);
+                }
+                assert!(h.engine.answer_leave_prompt(live, false));
+                h.pump();
+                assert!(h.engine.leave_prompts().is_empty());
+                assert_eq!(prompts(&tab), usize::from(!dismiss_first));
+                assert_eq!(prompts(&peer), 1);
+                close(retry_window);
+                assert!(h.engine.answer_leave_prompt(live, true));
+                h.pump();
+                dismiss();
+                assert!(h.engine.leave_prompts().is_empty());
+                assert!(h.state().tab(tab.as_str()).is_none());
+                assert_eq!(h.state().window(window.as_str()).is_none(), retry_window);
+                assert_eq!(prompts(&peer), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn duplicating_a_large_group_opens_only_the_copy_that_is_activated() {
     let _scope = app::control_scope::ControlScope::isolated();
     let h = Harness::new("duplicate-group");

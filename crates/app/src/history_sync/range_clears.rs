@@ -14,7 +14,8 @@ pub(super) type ClearedRange = (Millis, Millis);
 
 struct RangeClear {
     engine: String,
-    still_listed: Option<ClearedRange>,
+    range: ClearedRange,
+    still_listed: bool,
     ticket: Arc<()>,
     reported: bool,
     reports_until: Option<Instant>,
@@ -30,23 +31,34 @@ enum Wait {
 pub(crate) struct RangeClears(Vec<RangeClear>);
 
 impl RangeClears {
-    pub(super) fn claim_all(
+    pub(super) fn resolve(
         &mut self,
         engine: &str,
-        reports: usize,
+        reports: &[(Millis, Option<Millis>)],
         now: Instant,
-    ) -> Option<Vec<ClearedRange>> {
+    ) -> (Vec<ClearedRange>, bool) {
         self.forget_settled(now);
-        let mut unclaimed = reports;
         let mut ranges = Vec::new();
-        for clear in &mut self.0 {
-            if unclaimed > 0 && clear.engine == engine && !clear.reported {
-                unclaimed -= 1;
+        let mut external = false;
+        for &(since, before) in reports {
+            if before.is_none()
+                && let Some(clear) = self.0.iter_mut().find(|clear| {
+                    clear.engine == engine && !clear.reported && clear.range.0 == since
+                })
+            {
                 clear.reported = true;
-                ranges.extend(clear.still_listed);
+                if clear.still_listed {
+                    ranges.push(clear.range);
+                }
+            } else {
+                external = true;
+                ranges.push((
+                    since,
+                    before.map_or(Millis::MAX, |end| end.saturating_sub(1)),
+                ));
             }
         }
-        (unclaimed == 0).then_some(ranges)
+        (ranges, external)
     }
 
     fn forget_settled(&mut self, now: Instant) {
@@ -69,10 +81,11 @@ impl RangeClears {
     }
 
     fn unlist(&mut self, engine: &str, range: ClearedRange) {
-        let listed =
-            |clear: &&mut RangeClear| clear.engine == engine && clear.still_listed == Some(range);
+        let listed = |clear: &&mut RangeClear| {
+            clear.engine == engine && clear.still_listed && clear.range == range
+        };
         if let Some(clear) = self.0.iter_mut().find(listed) {
-            clear.still_listed = None;
+            clear.still_listed = false;
         }
     }
 }
@@ -88,7 +101,8 @@ impl RunningRangeClear {
         let ticket = Arc::new(());
         app.bridge.lock().range_clears.0.push(RangeClear {
             engine: engine.to_owned(),
-            still_listed: Some(range),
+            range,
+            still_listed: true,
             ticket: ticket.clone(),
             reported: false,
             reports_until: None,

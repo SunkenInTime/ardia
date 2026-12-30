@@ -11,10 +11,15 @@ use futures::future::Either;
 
 use super::{hop, pressed, revoked};
 use crate::coordinator::AppCoordinator;
+use crate::counted;
 use crate::global_hotkey::registry::{GlobalShortcut, Presses};
 use crate::global_hotkey::search::HotKeyRole;
 use crate::global_hotkey::{self, Chord};
 
+#[path = "kde.rs"]
+mod kde;
+
+#[derive(Clone, Copy)]
 enum Op {
     Register {
         ticket: u64,
@@ -34,8 +39,52 @@ pub struct KeySignal {
     pub token: Option<String>,
 }
 
-struct Live {
+type Batch = Vec<counted::Counted<Op>>;
+
+struct Binding {
+    consent: counted::Carried,
+    role: HotKeyRole,
     ticket: u64,
+    id: String,
+    chord: Chord,
+}
+
+impl Binding {
+    fn refuse(&self, coordinator: &Weak<AppCoordinator>) {
+        let _counting = self.consent.enter();
+        refuse(coordinator, self.role, self.ticket);
+    }
+}
+
+fn update(bindings: &mut Vec<Binding>, ops: &[counted::Counted<Op>], kde: bool) {
+    for op in ops {
+        let _counting = op.enter();
+        match *op.get() {
+            Op::Unregister { role } => bindings.retain(|binding| binding.role != role),
+            Op::Register {
+                ticket,
+                role,
+                chord,
+            } => {
+                let id = if kde {
+                    kde::id(role, chord)
+                } else {
+                    shortcut_id(role).to_owned()
+                };
+                bindings.push(Binding {
+                    consent: counted::carried(),
+                    role,
+                    ticket,
+                    id,
+                    chord,
+                });
+            }
+        }
+    }
+}
+
+struct Live {
+    bindings: Vec<Binding>,
     path: String,
     session: Session<GlobalShortcuts>,
 }
@@ -49,13 +98,19 @@ fn session_path(session: &Session<GlobalShortcuts>) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub fn ticket_for(live: Option<(u64, &str)>, signal: &KeySignal) -> Option<u64> {
-    let (ticket, path) = live?;
-    (path == signal.session).then_some(ticket)
+fn target(bindings: &[Binding], path: &str, signal: &KeySignal) -> Option<(HotKeyRole, u64)> {
+    if signal.session != path {
+        return None;
+    }
+    bindings
+        .iter()
+        .find(|binding| binding.id == signal.id)
+        .map(|binding| (binding.role, binding.ticket))
 }
 
 pub struct Portal {
-    ops: UnboundedSender<Op>,
+    ops: UnboundedSender<Batch>,
+    pending: Vec<counted::Counted<Op>>,
     next: u64,
 }
 
@@ -71,7 +126,11 @@ impl Portal {
             log::warn!("the global shortcut portal thread didn't start: {problem}");
             return None;
         }
-        Some(Portal { ops, next: 0 })
+        Some(Portal {
+            ops,
+            next: 0,
+            pending: Vec::new(),
+        })
     }
 }
 
@@ -79,20 +138,31 @@ impl GlobalShortcut for Portal {
     type Handle = u64;
 
     fn register(&mut self, role: HotKeyRole, chord: Chord) -> Option<u64> {
+        if self.ops.is_closed() {
+            return None;
+        }
         self.next += 1;
         let ticket = self.next;
-        self.ops
-            .unbounded_send(Op::Register {
-                ticket,
-                role,
-                chord,
-            })
-            .ok()?;
+        self.pending.push(counted::Counted::new(Op::Register {
+            ticket,
+            role,
+            chord,
+        }));
         Some(ticket)
     }
 
     fn unregister(&mut self, role: HotKeyRole, _: u64) {
-        if self.ops.unbounded_send(Op::Unregister { role }).is_err() {
+        self.pending
+            .push(counted::Counted::new(Op::Unregister { role }));
+    }
+
+    fn commit(&mut self) {
+        if !self.pending.is_empty()
+            && self
+                .ops
+                .unbounded_send(std::mem::take(&mut self.pending))
+                .is_err()
+        {
             log::debug!("the global shortcut portal thread has stopped");
         }
     }
@@ -110,12 +180,6 @@ const fn description(role: HotKeyRole) -> &'static str {
         HotKeyRole::Little => "New Little Ardia Window",
         HotKeyRole::Search => "Search with Little Ardia",
     }
-}
-
-fn role_of(id: &str) -> Option<HotKeyRole> {
-    HotKeyRole::ALL
-        .into_iter()
-        .find(|role| shortcut_id(*role) == id)
 }
 
 fn key_name(keysym: u32) -> Option<String> {
@@ -141,41 +205,50 @@ pub fn trigger(chord: Chord) -> Option<String> {
 
 async fn bind(
     portal: &GlobalShortcuts,
-    role: HotKeyRole,
-    chord: Chord,
-) -> ashpd::Result<Option<Session<GlobalShortcuts>>> {
+    bindings: &mut Vec<Binding>,
+    coordinator: &Weak<AppCoordinator>,
+) -> ashpd::Result<Option<Live>> {
     let session = portal
         .create_session(CreateSessionOptions::default())
         .await?;
-    let preferred = trigger(chord);
-    let shortcut = NewShortcut::new(shortcut_id(role), description(role))
-        .preferred_trigger(preferred.as_deref());
+    let shortcuts: Vec<_> = bindings
+        .iter()
+        .map(|binding| {
+            NewShortcut::new(&binding.id, description(binding.role))
+                .preferred_trigger(trigger(binding.chord).as_deref())
+        })
+        .collect();
     let answer = portal
-        .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
-        .await?
-        .response();
-    let bound = answer.is_ok_and(|bound| {
-        bound
-            .shortcuts()
-            .iter()
-            .any(|shortcut| shortcut.id() == shortcut_id(role))
-    });
-    if bound {
-        return Ok(Some(session));
+        .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
+        .await
+        .and_then(|request| request.response());
+    if let (Ok(bound), Some(path)) = (&answer, session_path(&session)) {
+        bindings.retain(|binding| {
+            let accepted = bound
+                .shortcuts()
+                .iter()
+                .any(|shortcut| shortcut.id() == binding.id);
+            if !accepted {
+                binding.refuse(coordinator);
+            }
+            accepted
+        });
+        if !bindings.is_empty() {
+            return Ok(Some(Live {
+                bindings: std::mem::take(bindings),
+                path,
+                session,
+            }));
+        }
     }
     close(&session).await;
+    answer?;
     Ok(None)
 }
 
 async fn close(session: &Session<GlobalShortcuts>) {
     if let Err(problem) = session.close().await {
         log::debug!("the global shortcut portal didn't close a session: {problem}");
-    }
-}
-
-async fn release(bound: &mut Bound) {
-    if let Some(live) = bound.take() {
-        close(&live.session).await;
     }
 }
 
@@ -220,16 +293,31 @@ pub fn admit(presses: &mut Presses, role: HotKeyRole, signal: &KeySignal) -> boo
     }
 }
 
-async fn refuse_everything(coordinator: &Weak<AppCoordinator>, mut waiting: UnboundedReceiver<Op>) {
-    while let Some(op) = waiting.next().await {
-        if let Op::Register { ticket, role, .. } = op {
-            hop(coordinator, move |app| revoked(app, role, ticket));
+fn refuse(coordinator: &Weak<AppCoordinator>, role: HotKeyRole, ticket: u64) {
+    hop(coordinator, move |app| revoked(app, role, ticket));
+}
+
+async fn refuse_everything(
+    coordinator: &Weak<AppCoordinator>,
+    mut waiting: UnboundedReceiver<Batch>,
+) {
+    while let Some(ops) = waiting.next().await {
+        for op in ops {
+            let _counting = op.enter();
+            if let Op::Register { ticket, role, .. } = *op.get() {
+                refuse(coordinator, role, ticket);
+            }
         }
     }
 }
 
-async fn serve(coordinator: Weak<AppCoordinator>, waiting: UnboundedReceiver<Op>) {
-    let portal = match GlobalShortcuts::new().await {
+async fn serve(coordinator: Weak<AppCoordinator>, waiting: UnboundedReceiver<Batch>) {
+    let kde = kde::desktop(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+    let portal = match if kde {
+        kde::connect().await
+    } else {
+        GlobalShortcuts::new().await
+    } {
         Ok(portal) => portal,
         Err(problem) => {
             log::info!("the desktop has no global shortcuts portal: {problem}");
@@ -248,8 +336,26 @@ async fn serve(coordinator: Weak<AppCoordinator>, waiting: UnboundedReceiver<Op>
     let mut presses = Presses::default();
     loop {
         let message = match futures::future::select(waiting.next(), keys.next()).await {
-            Either::Left((Some(op), _)) => {
-                apply(&portal, &coordinator, &mut sessions, &mut presses, op).await;
+            Either::Left((Some(ops), _)) => {
+                if kde {
+                    presses = Presses::default();
+                    apply(&portal, &coordinator, &mut sessions[0], &ops, true).await;
+                } else {
+                    for op in ops {
+                        let role = match *op.get() {
+                            Op::Register { role, .. } | Op::Unregister { role } => role,
+                        };
+                        presses.forget(role);
+                        apply(
+                            &portal,
+                            &coordinator,
+                            &mut sessions[role.index()],
+                            &[op],
+                            false,
+                        )
+                        .await;
+                    }
+                }
                 continue;
             }
             Either::Right((Some(message), _)) => message,
@@ -258,13 +364,11 @@ async fn serve(coordinator: Weak<AppCoordinator>, waiting: UnboundedReceiver<Op>
         let Some(signal) = key_signal(&message) else {
             continue;
         };
-        let Some(role) = role_of(&signal.id) else {
-            continue;
-        };
-        let live = sessions[role.index()]
-            .as_ref()
-            .map(|live| (live.ticket, live.path.as_str()));
-        let Some(ticket) = ticket_for(live, &signal) else {
+        let Some((role, ticket)) = sessions
+            .iter()
+            .flatten()
+            .find_map(|live| target(&live.bindings, &live.path, &signal))
+        else {
             continue;
         };
         if admit(&mut presses, role, &signal) {
@@ -277,55 +381,73 @@ async fn serve(coordinator: Weak<AppCoordinator>, waiting: UnboundedReceiver<Op>
 async fn apply(
     portal: &GlobalShortcuts,
     coordinator: &Weak<AppCoordinator>,
-    sessions: &mut [Bound; 2],
-    presses: &mut Presses,
-    op: Op,
+    bound: &mut Bound,
+    ops: &[counted::Counted<Op>],
+    kde: bool,
 ) {
-    match op {
-        Op::Register {
-            ticket,
-            role,
-            chord,
-        } => {
-            release(&mut sessions[role.index()]).await;
-            presses.forget(role);
-            match bind(portal, role, chord).await {
-                Ok(Some(session)) => match session_path(&session) {
-                    Some(path) => {
-                        sessions[role.index()] = Some(Live {
-                            ticket,
-                            path,
-                            session,
-                        })
-                    }
-                    None => {
-                        close(&session).await;
-                        hop(coordinator, move |app| revoked(app, role, ticket));
-                    }
-                },
-                Ok(None) => hop(coordinator, move |app| revoked(app, role, ticket)),
-                Err(problem) => {
-                    log::info!("the global shortcuts portal refused a shortcut: {problem}");
-                    hop(coordinator, move |app| revoked(app, role, ticket));
-                }
-            }
-        }
-        Op::Unregister { role } => {
-            release(&mut sessions[role.index()]).await;
-            presses.forget(role);
-        }
+    let mut bindings = if let Some(live) = bound.take() {
+        close(&live.session).await;
+        live.bindings
+    } else {
+        Vec::new()
+    };
+    update(&mut bindings, ops, kde);
+    if kde && let Err(problem) = kde::release_stale(portal.connection(), &bindings).await {
+        log::debug!("could not release old KDE global shortcuts: {problem}");
+    }
+    if bindings.is_empty() {
+        return;
+    }
+    match bind(portal, &mut bindings, coordinator).await {
+        Ok(live) => *bound = live,
+        Err(problem) => log::info!("the global shortcuts portal refused the shortcuts: {problem}"),
+    }
+    for binding in bindings {
+        binding.refuse(coordinator);
     }
 }
 
 #[cfg(test)]
+#[path = "kde_bus_tests.rs"]
+mod kde_bus_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{KeySignal, activation_token, admit, key_signal, role_of, shortcut_id, ticket_for};
+    use super::{Binding, KeySignal, activation_token, admit, key_signal, shortcut_id, target};
     use crate::global_hotkey::registry::Presses;
     use crate::global_hotkey::search::HotKeyRole;
     use ashpd::zbus;
     use ashpd::zvariant::{ObjectPath, OwnedValue, Str, Value};
 
     const SESSION: &str = "/org/freedesktop/portal/desktop/session/1_7/new";
+
+    #[test]
+    fn joint_bindings_keep_the_consent_of_each_registration() {
+        use super::{GlobalShortcut, Portal, counted, unbounded, update};
+        let (ops, mut waiting) = unbounded();
+        let mut portal = Portal {
+            ops,
+            pending: Vec::new(),
+            next: 0,
+        };
+        let epochs = [telemetry::Consent::from_epoch("first"), None];
+        for (role, epoch) in HotKeyRole::ALL.into_iter().zip(&epochs) {
+            telemetry::counts::counting_under(epoch.clone(), || {
+                let chord = super::global_hotkey::unmodified(role.id());
+                portal.register(role, chord).unwrap();
+            });
+        }
+        portal.commit();
+        let mut bindings = Vec::new();
+        telemetry::counts::counting_under(telemetry::Consent::from_epoch("worker"), || {
+            update(&mut bindings, &waiting.try_recv().unwrap(), true);
+        });
+        assert_eq!(bindings.len(), epochs.len());
+        for (binding, epoch) in bindings.iter().zip(epochs) {
+            let _counting = binding.consent.enter();
+            assert_eq!(counted::token(), epoch);
+        }
+    }
 
     fn sent(name: &str, role: HotKeyRole, at: u64) -> zbus::Message {
         let options = std::collections::HashMap::from([("activation_token", Value::from("xdg"))]);
@@ -348,13 +470,24 @@ mod tests {
         }
     }
 
+    fn binding(role: HotKeyRole) -> Binding {
+        Binding {
+            role,
+            consent: crate::counted::carried(),
+            ticket: 9,
+            id: shortcut_id(role).to_owned(),
+            chord: super::global_hotkey::unmodified(0x20),
+        }
+    }
+
     fn fires(messages: &[zbus::Message]) -> Vec<bool> {
         let mut presses = Presses::default();
+        let bindings = HotKeyRole::ALL.map(binding);
         messages
             .iter()
             .map(|message| {
                 let signal = key_signal(message).expect("a key signal");
-                let role = role_of(&signal.id).expect("our shortcut");
+                let (role, _) = target(&bindings, SESSION, &signal).expect("our shortcut");
                 admit(&mut presses, role, &signal)
             })
             .collect()
@@ -409,18 +542,21 @@ mod tests {
     #[test]
     fn a_signal_from_a_replaced_session_never_reaches_the_new_binding() {
         let current = signal(HotKeyRole::Little, true);
-        let live = Some((9, current.session.as_str()));
-        assert_eq!(ticket_for(live, &current), Some(9));
+        let live = [binding(HotKeyRole::Little)];
+        assert_eq!(
+            target(&live, SESSION, &current),
+            Some((HotKeyRole::Little, 9))
+        );
         let stale = KeySignal {
             session: "/org/freedesktop/portal/desktop/session/1_7/old".to_owned(),
             ..current.clone()
         };
         assert_eq!(
-            ticket_for(live, &stale),
+            target(&live, SESSION, &stale),
             None,
             "a buffered press from the old session must not open Little Ardia"
         );
-        assert_eq!(ticket_for(None, &current), None);
+        assert_eq!(target(&[], SESSION, &current), None);
     }
 
     #[test]

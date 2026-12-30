@@ -30,6 +30,7 @@ const PIN_FILES = {
   windowsIni: "engine/windows/helium-pins.ini",
   windowsPrebuilt: "engine/windows/prebuilt.json",
 };
+const WINDOWS_INI_PATHS = [PIN_FILES.windowsIni, "scripts/windows/engine/helium-pins.ini"];
 const UPSTREAM_REPOS = {
   "helium-chromium": "imputnet/helium-chromium",
   "helium-macos": "imputnet/helium-macos",
@@ -428,8 +429,8 @@ export function makeClient({ token, fetchImpl = globalThis.fetch }) {
     if (allowNotFound && response.status === 404) return null;
     if (isRateLimit(response.status, response.headers, text)) throw new RateLimited(`GitHub API rate limit reached on ${method} ${path}`);
     if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status}`);
-    if (!text) return null;
-    return accept.endsWith(".raw") ? text : JSON.parse(text);
+    if (accept.endsWith(".raw") && response.status !== 204) return text;
+    return text ? JSON.parse(text) : null;
   }
   return { request };
 }
@@ -446,30 +447,36 @@ function gitShowReader(root = REPO_ROOT) {
     execFileSync("git", ["-C", root, "show", `${commit}:${path}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 }
 
-function windowsIniAt(source) {
-  if (typeof source !== "string" || !COMMIT.test(source)) return null;
-  try {
-    return gitShowReader()(source, PIN_FILES.windowsIni);
-  } catch {
-    console.error(`upstream-pins: ${PIN_FILES.windowsPrebuilt} source ${source.slice(0, 12)} isn't in this clone, so its chromium wasn't checked against the pins it was built from`);
-    return null;
+function readWindowsIni(readAtCommit, source) {
+  for (const path of WINDOWS_INI_PATHS) {
+    try {
+      return readAtCommit(source, path);
+    } catch {
+      continue;
+    }
   }
+  return null;
+}
+
+export function windowsIniAt(source, readAtCommit = gitShowReader()) {
+  if (typeof source !== "string" || !COMMIT.test(source)) return null;
+  const text = readWindowsIni(readAtCommit, source);
+  if (text === null) {
+    console.error(`upstream-pins: ${PIN_FILES.windowsPrebuilt} source ${source.slice(0, 12)} or its helium-pins.ini isn't in this clone, so its chromium wasn't checked against the pins it was built from`);
+  }
+  return text;
 }
 
 async function fetchPrebuiltPins({ source, client, repo, readAtCommit }) {
-  let text = null;
-  if (readAtCommit) {
-    try {
-      text = readAtCommit(source, PIN_FILES.windowsIni);
-    } catch {
-      text = null;
-    }
-  }
-  if (text === null) {
-    text = await client.request("GET", `/repos/${repo}/contents/${PIN_FILES.windowsIni}?ref=${encodeURIComponent(source)}`, {
+  let text = readAtCommit ? readWindowsIni(readAtCommit, source) : null;
+  for (const path of WINDOWS_INI_PATHS) {
+    if (text !== null) break;
+    text = await client.request("GET", `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(source)}`, {
       accept: "application/vnd.github.raw",
+      allowNotFound: true,
     });
   }
+  if (text === null) throw new Error(`HTTP 404 for ${WINDOWS_INI_PATHS.join(" and ")}`);
   const pins = windowsIniPins(text);
   return { heliumChromium: pins.heliumChromium.tag ?? null, heliumWindows: pins.heliumWindows.tag ?? null };
 }

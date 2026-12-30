@@ -33,6 +33,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TAKE = "/take";
 const DROP = "/drop";
 const WORKFLOW_BOT = "github-actions[bot]";
+const READINESS_MARKER = "<!-- ardia:vouch-readiness -->";
 const OPEN_PR_LIMIT = 3;
 const RULED_TIERS = ["outsider", "trusted"];
 const BUG_LABEL = "bug";
@@ -201,8 +202,8 @@ function isConflicting({ mergeable, labels }) {
   return (labels || []).includes(NEEDS_REBASE);
 }
 
-function hasFailedCheck(checks) {
-  return (checks || []).some((check) => FAILED_CHECK_CONCLUSIONS.includes(String(check.conclusion || "").toLowerCase()));
+function failedCheck(check) {
+  return FAILED_CHECK_CONCLUSIONS.includes(String(check.conclusion || "").toLowerCase());
 }
 
 function createdSinceClaims(createdAt) {
@@ -238,7 +239,7 @@ function holdsIssue(holder, login) {
 }
 
 function claimedByOthers(linkedIssues, login) {
-  return (linkedIssues || []).some((issue) => {
+  return (linkedIssues || []).filter((issue) => {
     const holder = issueHolder(issue);
     return Boolean(holder) && !holdsIssue(holder, login);
   });
@@ -291,25 +292,38 @@ function holderPattern(template, values) {
   return new RegExp(`^${source}$`);
 }
 
-function ruleLabels(pull) {
+function ruleDecision(pull, overLimitNote) {
   if (!RULED_TIERS.includes(pull.tier)) return null;
   if (String(pull.state || "").toLowerCase() !== "open" || !createdSinceRules(pull.createdAt)) return null;
-  const outsider = pull.tier === "outsider";
   const wanted = new Set();
-  if (outsider && (pull.position || 1) > OPEN_PR_LIMIT) wanted.add(OVER_LIMIT);
-  if (createdSinceClaims(pull.createdAt) && claimedByOthers(pull.linkedIssues, pull.login)) wanted.add(ALREADY_CLAIMED);
-  const conflicting = isConflicting(pull);
-  if (conflicting) wanted.add(NEEDS_REBASE);
-  const ready =
-    !pull.draft &&
-    hasMedia(pull.body) &&
-    !(pull.reviewThreads || []).some((thread) => !thread.resolved && thread.startedByBot) &&
-    !conflicting &&
-    !wanted.has(OVER_LIMIT) &&
-    !wanted.has(ALREADY_CLAIMED) &&
-    !hasFailedCheck(pull.checks);
-  wanted.add(ready ? READY : INCOMPLETE);
-  return RULE_LABELS.filter((name) => wanted.has(name));
+  const reasons = [];
+  if (pull.draft) reasons.push("This PR is still a draft.");
+  if (!hasMedia(pull.body)) reasons.push("Missing screenshot or video in the PR body.");
+  const threads = (pull.reviewThreads || []).filter((thread) => !thread.resolved && thread.startedByBot).length;
+  if (threads) reasons.push(`${threads} unresolved bot review thread${threads === 1 ? "" : "s"}.`);
+  if (isConflicting(pull)) {
+    wanted.add(NEEDS_REBASE);
+    reasons.push("Resolve the merge conflicts with the base branch.");
+  }
+  if (pull.tier === "outsider" && (pull.position || 1) > OPEN_PR_LIMIT) {
+    wanted.add(OVER_LIMIT);
+    reasons.push(overLimitNote);
+  }
+  const claimed = createdSinceClaims(pull.createdAt) ? claimedByOthers(pull.linkedIssues, pull.login) : [];
+  if (claimed.length) {
+    wanted.add(ALREADY_CLAIMED);
+    reasons.push(`Someone else already claimed ${claimed.map((issue) => `#${issue.number}`).join(", ")}.`);
+  }
+  const failures = (pull.checks || []).filter(failedCheck).map(({ name }) =>
+    String(name || "").replace(/[`\s]+/g, " ").trim().slice(0, 120) || "unnamed",
+  );
+  for (const name of [...new Set(failures)].sort()) reasons.push(`Check \`${name}\` did not pass.`);
+  wanted.add(reasons.length ? INCOMPLETE : READY);
+  return { labels: RULE_LABELS.filter((name) => wanted.has(name)), reasons };
+}
+
+function ruleLabels(pull) {
+  return ruleDecision(pull, OVER_LIMIT)?.labels ?? null;
 }
 
 function bugFixStatus(tier, rules) {
@@ -697,7 +711,20 @@ fragment ClaimIssue on Issue {
 
 const REVIEW_THREAD_FIELDS = "isResolved comments(first: 1) { nodes { author { __typename login } } }";
 
+const RULE_COMMENT_FIELDS = `
+  pageInfo { hasNextPage endCursor }
+  nodes { fullDatabaseId author { __typename login } body }`;
+
+const RULE_NOTES_QUERY = `
+query VouchRuleNotes($ids: [ID!]!, $after: String) {
+  nodes(ids: $ids) {
+    id
+    ... on PullRequest { comments(first: 20, after: $after) { ${RULE_COMMENT_FIELDS} } }
+  }
+}`;
+
 const RULE_PULL_FIELDS = `
+  id
   number
   state
   isDraft
@@ -739,6 +766,7 @@ query VouchRulePull($owner: String!, $repo: String!, $number: Int!) {
     defaultBranchRef { name }
     pullRequest(number: $number) {
       ${RULE_PULL_FIELDS}
+      comments(first: 20) { ${RULE_COMMENT_FIELDS} }
       closingIssuesReferences(first: 20) { nodes { ...ClaimIssue } }
       reviewThreads(last: 100) { nodes { ${REVIEW_THREAD_FIELDS} } }
     }
@@ -927,6 +955,8 @@ function pullFacts(node, defaultBranch) {
     number: node.number,
     state: String(node.state || "").toLowerCase(),
     createdAt: node.createdAt,
+    id: node.id,
+    comments: node.comments,
     draft: Boolean(node.isDraft),
     body: node.body || "",
     mergeable: node.mergeable,
@@ -957,11 +987,11 @@ async function readRulePull(session, number) {
   return pullFacts(repository.pullRequest, defaultBranch);
 }
 
-async function readRuleDetails(session, ids) {
+async function readRuleDetails(session, ids, query = RULE_DETAILS_QUERY) {
   const details = new Map();
   for (let start = 0; start < ids.length; start += DETAILS_PAGE_SIZE) {
     const page = ids.slice(start, start + DETAILS_PAGE_SIZE);
-    const data = await session.github.graphql(RULE_DETAILS_QUERY, { ids: page }).catch((error) => {
+    const data = await session.github.graphql(query, { ids: page }).catch((error) => {
       ignoreGraphNotFound(error);
       if (!error.data) throw error;
       return error.data;
@@ -973,15 +1003,19 @@ async function readRuleDetails(session, ids) {
 
 async function withRuleDetails(session, listed) {
   const ids = new Set();
+  const pulls = [];
   for (const node of listed) {
     if (!RULED_TIERS.includes(await tierOf(session, actorLogin(node.author), node.authorAssociation))) continue;
+    pulls.push(node.id);
     const unresolved = nodesOf(node.reviewThreads).filter((thread) => !thread.isResolved);
     for (const { id } of [...nodesOf(node.closingIssuesReferences), ...unresolved]) ids.add(id);
   }
   const details = await readRuleDetails(session, [...ids]);
+  const notes = await readRuleDetails(session, pulls, RULE_NOTES_QUERY);
   const detailed = (connection) => ({ nodes: nodesOf(connection).map(({ id }) => details.get(id)).filter(Boolean) });
   return listed.map((node) => ({
     ...node,
+    comments: notes.get(node.id)?.comments,
     closingIssuesReferences: detailed(node.closingIssuesReferences),
     reviewThreads: detailed(node.reviewThreads),
   }));
@@ -1131,13 +1165,35 @@ function planRetiredCleanup(session, facts, tier) {
   return { facts, change, add: [], remove, note: false, wantedStatus };
 }
 
+async function planReadinessNote(session, facts, reasons, overLimitNote) {
+  let page = facts.comments;
+  let existing;
+  while (page) {
+    existing = nodesOf(page).find((comment) =>
+      actorLogin(comment.author) === WORKFLOW_BOT &&
+      (comment.body.startsWith(READINESS_MARKER) || comment.body.trim() === overLimitNote),
+    );
+    if (existing || !page.pageInfo.hasNextPage) break;
+    const data = await session.github.graphql(RULE_NOTES_QUERY, { ids: [facts.id], after: page.pageInfo.endCursor });
+    page = data.nodes[0]?.comments;
+  }
+  if (!existing && !reasons.length) return null;
+  const message = reasons.length
+    ? `Vouch marked this PR \`incomplete\`.\n\n- ${reasons.join("\n- ")}\n\nComment \`/recheck\` to refresh this list.`
+    : "Vouch marked this PR `ready`.";
+  const body = `${READINESS_MARKER}\n${message}`;
+  return existing?.body === body ? null : { id: existing?.fullDatabaseId, body };
+}
+
 async function planRules(session, facts, around) {
   if (facts.state !== "open" || !createdSinceRules(facts.createdAt)) return null;
   const tier = await tierOf(session, facts.login, facts.association);
   if (!RULED_TIERS.includes(tier)) return tier === "denounced" ? null : planRetiredCleanup(session, facts, tier);
   const position = tier === "outsider" ? await positionOf(session, facts, around) : 1;
   const linkedIssues = await linkedIssuesOf(session, facts);
-  const wanted = ruleLabels({ ...facts, tier, position, linkedIssues });
+  const values = { ...templateValues(session, facts.login, facts.defaultBranch), limit: OPEN_PR_LIMIT };
+  const overLimitNote = fillTemplate(session.files.overLimitNote, values);
+  const { labels: wanted, reasons } = ruleDecision({ ...facts, tier, position, linkedIssues }, overLimitNote);
   const present = MANAGED_RULE_LABELS.filter((name) => facts.labels.includes(name));
   const add = wanted.filter((name) => !present.includes(name));
   const remove = present.filter((name) => !wanted.includes(name));
@@ -1146,9 +1202,9 @@ async function planRules(session, facts, around) {
   const writeStatus =
     Boolean(wantedStatus) && Boolean(facts.headSha) && (tier === "outsider" || Boolean(facts.currentStatus)) &&
     statusDiffers(facts.currentStatus, wantedStatus);
-  const note = add.includes(OVER_LIMIT);
-  if (!add.length && !remove.length && !writeStatus) return null;
-  const change = { number: facts.number, login: facts.login, tier, from: present, to: wanted, add, remove, status: writeStatus ? wantedStatus.state : null, note };
+  const note = await planReadinessNote(session, facts, reasons, overLimitNote);
+  if (!add.length && !remove.length && !writeStatus && !note) return null;
+  const change = { number: facts.number, login: facts.login, tier, from: present, to: wanted, add, remove, status: writeStatus ? wantedStatus.state : null, note: Boolean(note) };
   return { facts, change, add, remove, note, wantedStatus: writeStatus ? wantedStatus : null };
 }
 
@@ -1190,8 +1246,11 @@ async function applyRules(session, given, { dryRun = false, around = {}, readAga
     );
   }
   if (note) {
-    const values = { ...templateValues(session, facts.login, facts.defaultBranch), limit: OPEN_PR_LIMIT };
-    await postOnce(session, facts.number, fillTemplate(session.files.overLimitNote, values));
+    await write(session, () =>
+      note.id
+        ? github.rest.issues.updateComment({ ...repo, comment_id: note.id, body: note.body })
+        : github.rest.issues.createComment({ ...repo, issue_number: facts.number, body: note.body }),
+    );
   }
   return change;
 }
@@ -1658,7 +1717,7 @@ async function gate(args) {
 }
 
 module.exports = {
-  QUERIES: { RULE_PULL_QUERY, RULE_PULLS_QUERY, RULE_DETAILS_QUERY },
+  QUERIES: { RULE_PULL_QUERY, RULE_PULLS_QUERY, RULE_DETAILS_QUERY, RULE_NOTES_QUERY },
   rollupChecks,
   DRAFT_RUN,
   TRUSTED,

@@ -33,6 +33,9 @@ impl ScopeState {
         self.keep_dropped(keys);
         drop_keys(&mut self.skipped_oversized, keys);
         let dropped = drop_keys(&mut self.records, keys);
+        for key in &dropped {
+            self.runtime.count_record_write(key, true);
+        }
         if let Some((records, _)) = &mut self.runtime.touched {
             records.extend(dropped);
         }
@@ -47,7 +50,7 @@ impl ScopeState {
             OnceLock::take(index);
         }
         for key in &dropped {
-            self.count_base_write(key);
+            self.count_base_write(key, true);
         }
     }
 }
@@ -87,11 +90,43 @@ mod tests {
     }
 
     #[test]
+    fn only_a_write_under_the_applied_prefix_invalidates_the_hint() {
+        for (prefix, key) in [
+            ("bm:", "bm:1"),
+            ("pin", "pin:t:1"),
+            ("set:", "set:theme"),
+            ("tabs:", "tabs:B"),
+        ] {
+            for counted in [false, true] {
+                let mut state = ScopeState::default();
+                if counted {
+                    state.base_writes_under("h:");
+                    state.base_writes_under(prefix);
+                }
+                let hint = |key: &str| Some(("h:".to_owned(), key.to_owned()));
+                state.put_base(key, "1".into());
+                state.put_base("h:a", "1".into());
+                state.runtime.single_apply = hint("h:a");
+                state.put_base(key, "2".into());
+                state.drop_base(key);
+                assert_eq!(state.runtime.single_apply, hint("h:a"));
+                state.put_base("h:b", "2".into());
+                assert!(state.runtime.single_apply.is_none());
+                state.runtime.single_apply = hint("h:b");
+                state.drop_base("h:a");
+                assert_eq!(state.base_writes("h:"), if counted { 3 } else { 0 });
+                assert!(state.runtime.single_apply.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn batched_drops_match_dropping_one_by_one() {
         for (size, step) in [(0, 1), (12, 3), (200, 1), (200, 2), (200, 7), (200, 199)] {
             let (mut batched, mut single) = (state_of(size), state_of(size));
             let keys = keys_at(&batched, step);
             assert_eq!(batched.base_keys_with("h:"), single.base_keys_with("h:"));
+            assert_eq!(batched.records_with("h:"), single.records_with("h:"));
             batched.drop_records(&keys);
             batched.drop_bases(&keys);
             for key in &keys {
@@ -103,6 +138,7 @@ mod tests {
                 single.to_value().to_string()
             );
             assert_eq!(batched.base_keys_with("h:"), single.base_keys_with("h:"));
+            assert_eq!(batched.records_with("h:"), single.records_with("h:"));
             assert_eq!(
                 batched.base_writes_under("h:"),
                 single.base_writes_under("h:")

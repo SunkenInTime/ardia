@@ -458,7 +458,7 @@ pub(crate) fn mouse_left(inner: &WindowsWindowInner) -> Option<()> {
         return Some(());
     };
     if popup_at(window, crate::fast::pointer_exit::message_point()).is_some() {
-        inner.state.hovered.set(false);
+        inner.state.mouse_tracking.set(None);
         return None;
     }
     Some(())

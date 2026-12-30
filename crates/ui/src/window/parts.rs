@@ -305,6 +305,7 @@ impl Part {
 
 impl Render for Part {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         self.renders += 1;
         let (Some(props), Some(build)) = (self.props.clone(), self.build.as_ref()) else {
             return div().into_any_element();

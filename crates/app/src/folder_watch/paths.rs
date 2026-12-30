@@ -29,12 +29,19 @@ pub fn touches(changed: &str, root: &str) -> bool {
     changed == root || is_below(changed, root) || is_below(root, changed)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WatchMode {
+    Recursive,
+    Entries,
+    Names,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Root {
     pub(super) watched: PathBuf,
     pub(super) real: PathBuf,
     pub(super) stream: PathBuf,
-    pub(super) name_only: bool,
+    pub(super) mode: WatchMode,
 }
 
 impl Root {
@@ -45,7 +52,14 @@ impl Root {
             stream,
             real,
             watched,
-            name_only: false,
+            mode: WatchMode::Recursive,
+        }
+    }
+
+    pub(super) fn entries(watched: impl Into<PathBuf>) -> Root {
+        Root {
+            mode: WatchMode::Entries,
+            ..Root::new(watched)
         }
     }
 
@@ -58,15 +72,15 @@ impl Root {
             stream,
             real: folder.join(name),
             watched,
-            name_only: true,
+            mode: WatchMode::Names,
         }
     }
 
     pub(super) fn again(&self) -> Root {
-        if self.name_only {
-            Root::name_only(self.watched.clone())
-        } else {
-            Root::new(self.watched.clone())
+        match self.mode {
+            WatchMode::Recursive => Root::new(self.watched.clone()),
+            WatchMode::Entries => Root::entries(self.watched.clone()),
+            WatchMode::Names => Root::name_only(self.watched.clone()),
         }
     }
 
@@ -145,6 +159,12 @@ pub(super) fn metadata_only(flags: u32) -> bool {
 pub(super) fn root_matches(root: &Root, path: &Path, flags: u32) -> bool {
     if !paths_touch(path, &root.real) {
         return false;
+    }
+    if root.mode == WatchMode::Entries
+        && root.stream == root.real
+        && path_is_below(path, &root.real)
+    {
+        return path.parent() == Some(&root.real) || flags & PASS_THROUGH_FLAGS != 0;
     }
     if root.stream != root.real && path_is_below(&root.real, path) {
         return (flags & PASS_THROUGH_FLAGS) != 0 || std::fs::symlink_metadata(&root.real).is_ok();

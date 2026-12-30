@@ -2867,6 +2867,7 @@ const MAX_COPIED_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 const COPIED_HISTORY_WAITS: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct CopiedHistory {
+    source: TabId,
     taken: std::time::Instant,
     profile: String,
     generation: u64,
@@ -2902,6 +2903,7 @@ pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
         return;
     }
     let copied = CopiedHistory {
+        source: source.clone(),
         taken: std::time::Instant::now(),
         profile: profile.to_owned(),
         generation,

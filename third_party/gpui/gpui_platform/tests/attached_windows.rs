@@ -162,6 +162,7 @@ mod windows_host {
         closing_a_window_hands_its_page_and_host_popups_back(&platform);
         a_closed_window_reports_no_pointer_before_it_is_destroyed(&platform);
         a_closed_window_still_reports_its_last_place(&platform);
+        leaving_right_after_crossing_the_title_bar_is_one_exit(&platform);
         gpui_draws_over_pages(&platform);
         a_window_opened_without_focus_stays_behind(&platform);
         quit_asks_the_host(&platform, &quit_requested);
@@ -1500,7 +1501,7 @@ mod windows_host {
         }));
         window.on_hit_test_window_control(Box::new({
             let hit_tests = hit_tests.clone();
-            move || {
+            move |_| {
                 hit_tests.set(hit_tests.get() + 1);
                 Some(WindowControlArea::Close)
             }
@@ -1567,6 +1568,50 @@ mod windows_host {
             maximized,
             "a destroyed window keeps the place it had when it closed"
         );
+    }
+
+    fn leaving_right_after_crossing_the_title_bar_is_one_exit(platform: &Rc<dyn Platform>) {
+        let (window, hwnd) = open_window(platform, 7);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        let place = |after: HWND, x: i32, y: i32, flags: SET_WINDOW_POS_FLAGS| {
+            let flags = flags | SWP_NOSIZE | SWP_NOACTIVATE;
+            unsafe { SetWindowPos(hwnd, Some(after), x, y, 0, 0, flags) }.expect("a placed window")
+        };
+        place(HWND_TOPMOST, 0, 0, SWP_NOMOVE);
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        window.on_input(Box::new({
+            let inputs = inputs.clone();
+            move |input| {
+                inputs.borrow_mut().push(input);
+                DispatchEventResult::default()
+            }
+        }));
+        window.on_hit_test_window_control(Box::new(|position| {
+            (position.y < px(60.)).then_some(WindowControlArea::Drag)
+        }));
+        let scale = window.scale_factor();
+        let title_bar = at_device([300, 40], scale);
+        let content = at_device([300, 300], scale);
+        for (from, to) in [(content, title_bar), (title_bar, content)] {
+            pointer_over(hwnd, from, hwnd, "the window");
+            wait_for_leave_tracking(hwnd);
+            inputs.borrow_mut().clear();
+            pointer_over(hwnd, to, hwnd, "the window");
+            pump_until(|| moves(&inputs) > 0, "GPUI to hear the pointer cross");
+            assert_eq!(exits(&inputs), 0, "the pointer is still over the window");
+            place(HWND_TOPMOST, -4000, -4000, SWP_NOZORDER);
+            pump_until(
+                || exits(&inputs) > 0,
+                "GPUI to hear the pointer leave right after it crossed",
+            );
+            pump_for(Duration::from_millis(50));
+            assert_eq!(exits(&inputs), 1, "leaving is exactly one mouse exit");
+        }
+        drop(window);
+        pump_for(Duration::from_millis(50));
     }
 
     fn page_survives_its_window(platform: &Rc<dyn Platform>, page: HWND) {

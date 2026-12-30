@@ -166,7 +166,7 @@ pub struct WindowChrome {
     pub link_app: Option<String>,
     pub strip_detours: IndexMap<ProfileId, crate::strip_mode::StripDetour>,
     pub strip_returns: IndexMap<ProfileId, TabId>,
-    pub folder_opening: Option<crate::folder_opening::FolderOpening>,
+    pub folder_openings: IndexMap<TabId, crate::folder_opening::FolderOpening>,
 }
 
 impl WindowChrome {
@@ -186,7 +186,7 @@ impl WindowChrome {
             link_app,
             strip_detours,
             strip_returns,
-            folder_opening,
+            folder_openings,
         } = self;
         *engine_window == other.engine_window
             && *sidebar_peeking == other.sidebar_peeking
@@ -201,7 +201,7 @@ impl WindowChrome {
             && *link_app == other.link_app
             && *strip_detours == other.strip_detours
             && *strip_returns == other.strip_returns
-            && *folder_opening == other.folder_opening
+            && *folder_openings == other.folder_openings
     }
 }
 
@@ -551,12 +551,15 @@ mod tests {
                     .strip_returns
                     .insert(ProfileId::new("p"), TabId::new("t"));
             }),
-            with("folder_opening", |w| {
-                w.chrome.folder_opening = Some(crate::folder_opening::FolderOpening {
-                    tab: TabId::new("t"),
-                    folder: crate::ids::GroupId::new("g"),
-                    moved: false,
-                })
+            with("folder_openings", |w| {
+                w.chrome.folder_openings.insert(
+                    TabId::new("t"),
+                    crate::folder_opening::FolderOpening {
+                        folder: crate::ids::GroupId::new("g"),
+                        pinned: false,
+                        moved: false,
+                    },
+                );
             }),
             with("command_bar_open", |w| w.chrome.command_bar.open = true),
             with("command_bar_text", |w| {

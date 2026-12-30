@@ -127,8 +127,5 @@ pub(crate) fn note_desktop_failed(
         "[updater] the {} update check failed: {description}",
         labels.platform
     );
-    if crate::updater::pending_update().is_some_and(|pending| pending.in_progress()) {
-        crate::updater::set_pending(None);
-    }
     crate::updater::note_later(SwitchEvent::finished(true, Some(session)));
 }

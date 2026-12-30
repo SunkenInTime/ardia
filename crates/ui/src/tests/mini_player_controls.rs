@@ -93,7 +93,7 @@ fn key(browser: &Browser, tab: &TabId) -> String {
 fn scrims(browser: &Browser, cx: &mut TestAppContext) -> (Vec<gpui::Quad>, f32) {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scrim = crate::primitives::theme_bridge::hsla(ARTWORK_SCRIM);
         let side = 56.0 * scale;

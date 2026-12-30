@@ -224,7 +224,7 @@ fn late_layout_keeps_state_ranges_valid_without_rendering_the_parent() {
             });
         };
         let draw = |cx: &mut TestAppContext| {
-            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx))
                 .unwrap();
         };
         let before = renders.get();

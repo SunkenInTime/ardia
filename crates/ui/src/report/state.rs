@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use state::WindowId;
 
+use super::identity::fnv1a32;
 use super::{ReportDraft, ReportFile, ReportKind};
 
 pub const RETRY_DELAYS_MS: [u64; 2] = [2_000, 8_000];
@@ -44,6 +45,7 @@ pub struct Created {
     pub upload_urls: BTreeMap<String, String>,
     pub uploaded: Vec<String>,
     pub declared: BTreeMap<String, u64>,
+    pub asked: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,9 +247,50 @@ pub enum RestartReason {
     Expired,
     Rejected,
     FilesChanged,
+    ReportChanged,
 }
 
-pub fn restart_reason(failed: &UploadState, files: &[ReportFile]) -> Option<RestartReason> {
+pub fn asked_by(payload: &Value) -> Value {
+    let mut asked = payload.clone();
+    if let Some(fields) = asked.as_object_mut() {
+        for own in [
+            "install_id",
+            "session_id",
+            "app_version",
+            "app_build",
+            "channel",
+            "os_version",
+            "arch",
+        ] {
+            fields.remove(own);
+        }
+        if let Some(page) = fields.get_mut("page_address") {
+            *page = Value::from(page.as_str().map_or(0, fnv1a32));
+        }
+    }
+    asked
+}
+
+pub fn said_by(draft: &ReportDraft) -> Value {
+    serde_json::json!({
+        "kind": draft.kind.value(),
+        "title": draft.title,
+        "description": draft.description,
+        "contact": draft.contact,
+        "watch": draft.watch,
+        "system": draft.attach.system,
+        "errors": draft.attach.errors,
+        "settings": draft.attach.settings,
+        "page": draft.attach.page,
+    })
+}
+
+pub fn restart_reason(
+    failed: &UploadState,
+    files: &[ReportFile],
+    draft: &ReportDraft,
+    payload: &Value,
+) -> Option<RestartReason> {
     let UploadState::Failed {
         created: Some(created),
         class,
@@ -261,12 +304,15 @@ pub fn restart_reason(failed: &UploadState, files: &[ReportFile]) -> Option<Rest
         FailureClass::Rejected => return Some(RestartReason::Rejected),
         _ => {}
     }
-    let unchanged = !created.declared.is_empty()
-        && created.declared.len() == files.len()
+    let unchanged = created.declared.len() == files.len()
         && files
             .iter()
             .all(|f| created.declared.get(&f.name) == Some(&f.bytes));
-    (!unchanged).then_some(RestartReason::FilesChanged)
+    if !unchanged {
+        return Some(RestartReason::FilesChanged);
+    }
+    (created.asked != asked_by(payload) && created.asked != said_by(draft))
+        .then_some(RestartReason::ReportChanged)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -583,11 +629,12 @@ mod tests {
         };
         assert_eq!(up.progress_text(), "Uploading… 25%");
         assert!(up.busy());
-        let failed = UploadState::Failed {
+        let failed_after = |asked: Value| UploadState::Failed {
             stage: FailedStage::Upload,
             message: String::new(),
             created: Some(Created {
                 declared: BTreeMap::from([("a".into(), 3)]),
+                asked,
                 ..Created::default()
             }),
             class: FailureClass::Server,
@@ -599,10 +646,52 @@ mod tests {
             bytes: 3,
             ..ReportFile::default()
         }];
-        assert_eq!(restart_reason(&failed, &same), None);
+        let payload = serde_json::json!({"title": "t"});
+        let draft = ReportDraft::default();
+        let failed = failed_after(asked_by(&payload));
+        assert_eq!(restart_reason(&failed, &same, &draft, &payload), None);
         assert_eq!(
-            restart_reason(&failed, &[]),
+            restart_reason(&failed, &[], &draft, &payload),
             Some(RestartReason::FilesChanged)
         );
+        let changed = serde_json::json!({"title": "u"});
+        assert_eq!(
+            restart_reason(&failed, &same, &draft, &changed),
+            Some(RestartReason::ReportChanged)
+        );
+        let read_back = failed_after(said_by(&draft));
+        assert_eq!(restart_reason(&read_back, &same, &draft, &changed), None);
+        let retitled = ReportDraft {
+            title: "u".into(),
+            ..ReportDraft::default()
+        };
+        assert_eq!(
+            restart_reason(&read_back, &same, &retitled, &changed),
+            Some(RestartReason::ReportChanged)
+        );
+        let unrecorded = failed_after(Value::Null);
+        assert_eq!(
+            restart_reason(&unrecorded, &same, &draft, &changed),
+            Some(RestartReason::ReportChanged)
+        );
+        assert_eq!(
+            restart_reason(&unrecorded, &[], &draft, &changed),
+            Some(RestartReason::FilesChanged)
+        );
+        let mut without_files = failed_after(asked_by(&payload));
+        if let UploadState::Failed {
+            created: Some(created),
+            ..
+        } = &mut without_files
+        {
+            created.declared.clear();
+        }
+        assert_eq!(restart_reason(&without_files, &[], &draft, &payload), None);
+        let on = |page: &str| asked_by(&serde_json::json!({ "page_address": page }));
+        assert!(!on("https://a.test/private").to_string().contains("a.test"));
+        assert_eq!(on("https://a.test/"), on("https://a.test/"));
+        assert_ne!(on("https://a.test/"), on("https://b.test/"));
+        let updated = serde_json::json!({"title": "t", "app_version": "2", "os_version": "macOS 27", "arch": "arm64"});
+        assert_eq!(asked_by(&updated), asked_by(&payload));
     }
 }

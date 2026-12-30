@@ -4,12 +4,12 @@ use super::*;
 
 pub(super) type TileArt = Rc<dyn Fn(f32) -> AnyElement>;
 
-pub(super) fn tile_art(c: &Chrome, tab: &Tab, width: f32) -> TileArt {
+pub(super) fn tile_art(c: &Chrome, tab: &Tab, width: f32, joined: bool) -> TileArt {
     let mut look = c.look.clone();
     look.glass = false;
     let style = TileStyle::of(c);
     let active = c.is_active(&tab.id);
-    let selected = pinned_split::draws_selected(c.is_selected(&tab.id), active, false);
+    let selected = pinned_split::tile_selected(c, &tab.id, active, joined) && !active;
     let bare = row_look::closed_top_app(c.state, tab);
     let theme = icon_theme(c, tab);
     let selection = (active && !style.quiet).then(|| selected_face(theme, &look, style.mode));

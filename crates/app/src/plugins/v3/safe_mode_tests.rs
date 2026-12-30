@@ -56,6 +56,53 @@ fn the_chrome_hears_each_safe_mode_change_once_and_in_order() {
     manager.shutdown();
 }
 
+#[test]
+fn a_user_plugins_page_lists_the_safe_mode_notice_first_until_safe_mode_ends() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, true);
+    started(&manager);
+    let problems = || manager.shown_detail(PLUGIN).unwrap().problems;
+    assert!(problems().is_empty());
+
+    assert!(manager.enter_safe_mode(SafeModeReason::Inspector));
+    assert_eq!(problems(), [safe_mode::SAFE_MODE_ON]);
+    assert_eq!(manager.user_detail(PLUGIN).unwrap().problems, problems());
+    let manifest = data.path().join("Plugins").join(PLUGIN).join("plugin.json");
+    let written = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, "{").unwrap();
+    manager.discover();
+    let listed = problems();
+    assert_eq!(listed[0], safe_mode::SAFE_MODE_ON);
+    let inspected = manager
+        .inspected()
+        .into_iter()
+        .find(|plugin| plugin.id == PLUGIN)
+        .unwrap();
+    assert!(!inspected.problems.is_empty());
+    assert_eq!(listed[1..], inspected.problems);
+
+    std::fs::write(&manifest, written).unwrap();
+    manager.discover();
+    assert_eq!(manager.exit_safe_mode().unwrap(), 1);
+    assert!(problems().is_empty());
+
+    assert_eq!(
+        manager.set_grant(PLUGIN, AccessToggle::Enabled, false),
+        Ok(true)
+    );
+    manager.disable(PLUGIN);
+    assert!(!manager.is_running(PLUGIN));
+    assert!(problems().is_empty());
+    assert!(manager.enter_safe_mode(SafeModeReason::Inspector));
+    assert_eq!(problems(), [safe_mode::SAFE_MODE_ON]);
+    assert_eq!(manager.exit_safe_mode().unwrap(), 0);
+    assert!(problems().is_empty());
+    manager.shutdown();
+}
+
 const NORMAL: LaunchAsk = LaunchAsk {
     flag: false,
     shift_held: false,

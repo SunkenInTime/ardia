@@ -80,7 +80,6 @@ struct MenuRow: View {
 
   private func tap() {
     switch row {
-    case .copyLinkAsMarkdown: run(.copyLinkAsMarkdown)
     case .summarize: run(.summarize)
     case .sendTo(let device): run(.send(deviceID: device.id))
     case .fillPassword: run(.fillPassword)

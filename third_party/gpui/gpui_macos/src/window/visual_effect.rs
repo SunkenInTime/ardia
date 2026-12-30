@@ -24,7 +24,7 @@ use objc2_app_kit::{
 use objc2_core_graphics::{CGMutablePath, CGPath};
 #[cfg(test)]
 use objc2_foundation::NSString;
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use std::{
     cell::RefCell,
     ptr,
@@ -244,6 +244,38 @@ impl EffectMask {
             } => [x, y, x + w, y + h],
             _ => [0., 0., width, height],
         }
+    }
+
+    fn move_clip(self, previous: Self, view: &NSView) -> bool {
+        let Self::Shaped {
+            clip,
+            size: [width, height],
+            radii,
+            triangle,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        if !self.same_shape(&previous) {
+            return false;
+        }
+        unsafe {
+            let layer: Option<Retained<AnyObject>> = msg_send![view, layer];
+            let Some(layer) = layer else { return false };
+            let mask: Option<Retained<AnyObject>> = msg_send![&*layer, mask];
+            let Some(mask) = mask else { return false };
+            if triangle.is_some() || radii.iter().any(|radius| *radius != 0.) {
+                let shapes: Option<Retained<NSArray<AnyObject>>> = msg_send![&*mask, sublayers];
+                let Some(shapes) = shapes.filter(|layers| layers.count() == 1) else {
+                    return false;
+                };
+                let shape = shapes.objectAtIndex(0);
+                let _: () = msg_send![&*shape, setFrame: rect([-clip[0], -clip[1], width, height])];
+            }
+            let _: () = msg_send![&*mask, setFrame: rect(clip)];
+        }
+        true
     }
 
     fn apply(self, view: &NSView, size: [f64; 2], holes: &[[f64; 4]]) {
@@ -827,11 +859,16 @@ impl PoolOps<EffectView, EffectPlacement> for EffectOps<'_> {
         if previous.is_none_or(|previous| previous.alpha != placement.alpha) {
             view.setAlphaValue(placement.alpha);
         }
-        if previous.is_none_or(|previous| {
-            previous.mask != placement.mask
-                || previous.holes != placement.holes
-                || (!placement.holes.is_empty() && previous.size() != placement.size())
-        }) {
+        let size_changed = previous.is_none_or(|old| old.size() != placement.size());
+        let rebuild_mask = previous.is_none_or(|old| {
+            old.holes != placement.holes
+                || (!placement.holes.is_empty() && size_changed)
+                || (old.mask != placement.mask
+                    && (reparent
+                        || !placement.holes.is_empty()
+                        || !placement.mask.move_clip(old.mask, view)))
+        });
+        if rebuild_mask {
             placement
                 .mask
                 .apply(view, placement.size(), &placement.holes);
@@ -933,7 +970,6 @@ mod tests {
     };
     use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
     use objc2_core_graphics::CGColor;
-    use objc2_foundation::NSArray;
 
     fn region(x: f32, radii: [f32; 4]) -> VisualEffectRegion {
         VisualEffectRegion {
@@ -1242,6 +1278,20 @@ mod tests {
             curve_of(&shapes.objectAtIndex(0)),
             ("continuous".to_string(), 10.)
         );
+
+        sliding.bounds.origin.x = ScaledPixels(70.);
+        harness.apply(EffectPlacement::new(&sliding, 2., [0., 0., 400., 300.]).unwrap());
+        let moved: Retained<AnyObject> = unsafe { msg_send![&*layer, mask] };
+        assert!(std::ptr::eq(&*mask, &*moved));
+        let frame: NSRect = unsafe { msg_send![&*moved, frame] };
+        let shape_frame: NSRect = unsafe { msg_send![&*shapes.objectAtIndex(0), frame] };
+        assert_eq!(frame, rect([5., 0., 45., 30.]));
+        assert_eq!(shape_frame, rect([-5., 0., 50., 30.]));
+
+        sliding.continuous = false;
+        harness.apply(EffectPlacement::new(&sliding, 2., [0., 0., 400., 300.]).unwrap());
+        let reshaped: Retained<AnyObject> = unsafe { msg_send![&*layer, mask] };
+        assert!(!std::ptr::eq(&*mask, &*reshaped));
     }
 
     fn sublayers(layer: &AnyObject) -> Vec<*const AnyObject> {

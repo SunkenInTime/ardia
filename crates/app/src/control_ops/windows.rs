@@ -826,6 +826,57 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn windows_geometry_reports_the_native_display() {
+        use std::ptr::{null, null_mut};
+
+        use ::platform::HostWindowHandle;
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFOEXW, MonitorFromPoint,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_POPUP,
+        };
+
+        let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONULL) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        assert_ne!(
+            unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) },
+            0
+        );
+        let end = info.szDevice.iter().position(|&c| c == 0).unwrap();
+        let expected = String::from_utf16(&info.szDevice[..end]).unwrap();
+        assert!(!expected.is_empty());
+
+        let c = app("ctrl-win-display");
+        let w = c.focused_window().expect("initial window");
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                64,
+                64,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            )
+        };
+        assert!(!hwnd.is_null());
+        c.register_app_window(&w, HostWindowHandle::from_ptr(hwnd));
+        let reply = geometry(&c, 1, &json!({ "window": w.as_str() }));
+        c.unregister_app_window(&w);
+        unsafe { DestroyWindow(hwnd) };
+        assert_eq!(reply.unwrap()["display"], expected);
+    }
+
+    #[test]
     fn windows_and_linux_visible_windows_report_visible_instead_of_unseen() {
         let c = app("ctrl-win-vis");
         let w = c.focused_window().expect("initial window");

@@ -2,25 +2,48 @@ Infinite tab freezing (Helium turns InfiniteTabsFreezing on) never freezes a pag
 WebSocket, WebTransport or WebRTC connection, or a direct socket with a request outstanding, sticky features
 included (content::ArdiaFrameHasLiveConnection, from the frame's back/forward cache features). Chrome's freeze drops
 a page's WebSocket (DisconnectWebSocketOnBFCache acts on any freeze), so a chat or mail tab left in the background
-would lose its connection at every freeze. Every other freezing rule, and the unfreeze interval, is Chrome's.
+would lose its connection at every freeze. An unmuted session playing audio also protects its connected pages
+through quiet passages after Chromium's recently audible protection expires.
 
 diff --git a/components/performance_manager/freezing/freezing_policy.cc b/components/performance_manager/freezing/freezing_policy.cc
 --- a/components/performance_manager/freezing/freezing_policy.cc
 +++ b/components/performance_manager/freezing/freezing_policy.cc
-@@ -33,6 +33,9 @@
+@@ -33,6 +33,10 @@
  #include "components/performance_manager/public/resource_attribution/origin_in_browsing_instance_context.h"
  #include "components/performance_manager/public/resource_attribution/resource_contexts.h"
  #include "components/performance_manager/public/resource_attribution/resource_types.h"
 +#include "content/public/browser/ardia_live_connection.h"
++#include "content/public/browser/media_session.h"
 +#include "content/public/browser/render_frame_host.h"
 +#include "content/public/browser/web_contents.h"
  #include "content/public/common/url_constants.h"
  #include "services/metrics/public/cpp/metrics_utils.h"
  #include "services/metrics/public/cpp/ukm_builders.h"
-@@ -109,6 +112,19 @@ bool IsPageCapturingDisplay(const PageNode* page_node) {
+@@ -109,6 +113,40 @@ bool IsPageCapturingDisplay(const PageNode* page_node) {
        ->IsCapturingDisplay();
  }
  
++bool ArdiaPageHasUnmutedAudioPlayback(const PageNode* page_node) {
++  using SessionState = media_session::mojom::MediaSessionInfo::SessionState;
++  using Playback = media_session::mojom::MediaPlaybackState;
++  using Tracks = media_session::mojom::MediaAudioVideoState;
++  auto contents = page_node->GetWebContents();
++  if (!contents || contents->IsAudioMuted()) {
++    return false;
++  }
++  auto* session = content::MediaSession::GetIfExists(contents.get());
++  const auto info = session ? session->GetMediaSessionInfoSync() : nullptr;
++  if (!info || info->muted || !info->audio_video_states ||
++      (info->state != SessionState::kActive &&
++       info->state != SessionState::kDucking) ||
++      info->playback_state != Playback::kPlaying) {
++    return false;
++  }
++  return std::ranges::any_of(*info->audio_video_states, [](Tracks tracks) {
++    return tracks == Tracks::kAudioOnly || tracks == Tracks::kAudioVideo;
++  });
++}
++
 +bool ArdiaPageHasLiveConnection(const PageNode* page_node) {
 +  base::WeakPtr<content::WebContents> contents = page_node->GetWebContents();
 +  if (!contents) {
@@ -37,7 +60,7 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
  }  // namespace
  
  struct FreezingPolicy::PageFreezingState
-@@ -457,6 +473,7 @@ void FreezingPolicy::UpdateFrozenState(
+@@ -457,6 +495,7 @@ void FreezingPolicy::UpdateFrozenState(
    bool eligible_for_freezing_on_battery_saver = false;
    bool is_in_periodic_unfreeze = false;
    bool all_pages_have_freeze_vote = true;
@@ -45,7 +68,7 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
  
    const double high_cpu_proportion = features::kFreezingHighCPUProportion.Get();
  
-@@ -471,6 +488,8 @@ void FreezingPolicy::UpdateFrozenState(
+@@ -471,6 +510,8 @@ void FreezingPolicy::UpdateFrozenState(
        all_pages_have_freeze_vote = false;
      }
  
@@ -54,15 +77,19 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
      if (is_periodic_unfreezing_active &&
          page_freezing_state.IsInUnfreezePeriod(now)) {
        is_in_periodic_unfreeze = true;
-@@ -501,7 +520,7 @@ void FreezingPolicy::UpdateFrozenState(
+@@ -501,8 +542,10 @@ void FreezingPolicy::UpdateFrozenState(
    } else if (is_freezing_enabled_by_user_ &&
               can_freeze_per_type_tracker.CanFreeze(
                   FreezingType::kInfiniteTabs) &&
 -             !is_in_periodic_unfreeze &&
 +             !is_in_periodic_unfreeze && !has_live_connection &&
               infinite_tab_freezing_status_ !=
-                  InfiniteTabFreezingStatus::kInactive) {
+-                 InfiniteTabFreezingStatus::kInactive) {
++                 InfiniteTabFreezingStatus::kInactive &&
++             std::ranges::none_of(connected_pages,
++                                  ArdiaPageHasUnmutedAudioPlayback)) {
      should_be_frozen = true;
+   }
 --- a/content/browser/BUILD.gn
 +++ b/content/browser/BUILD.gn
 @@ -1634,6 +1634,7 @@ source_set("browser") {

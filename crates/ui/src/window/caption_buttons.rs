@@ -1,3 +1,6 @@
+mod utility;
+pub use utility::{UtilityButtons, caption_buttons};
+
 use std::cell::Cell;
 
 use gpui::{
@@ -778,34 +781,6 @@ pub fn inked_caption_button(
     }
 }
 
-pub fn caption_buttons(
-    first_light: [f32; 2],
-    p: &Palette,
-    platform: Platform,
-    maximized: bool,
-    frame: WindowFrame,
-    close: CloseWith,
-) -> Vec<AnyElement> {
-    let shown = captions(platform, maximized, frame);
-    let m = utility_metrics(&shown, platform);
-    shown
-        .into_iter()
-        .enumerate()
-        .map(|(index, control)| {
-            let center = [
-                first_light[0] - m.lead + index as f32 * m.pitch,
-                first_light[1],
-            ];
-            let close = std::rc::Rc::clone(&close);
-            if control.is_light() {
-                traffic_light(control, center, p.dark, close)
-            } else {
-                inked_caption_button(control, center, CaptionInk::of_palette(p), m, close)
-            }
-        })
-        .collect()
-}
-
 fn closes_the_browser_window(c: &Chrome) -> CloseWith {
     let emit = c.emit.clone();
     std::rc::Rc::new(move |window, cx| {
@@ -841,11 +816,14 @@ pub fn toolbar_corner_room(
     platform: Platform,
     pane_right: f32,
 ) -> f32 {
-    if platform == Platform::Mac
-        || layout.window_frame.full_screen
-        || layout.page_full_screen
-        || pane_right < layout.card.w - 0.5
-    {
+    if layout.caption_row > 0.0 || pane_right < layout.card.w - 0.5 {
+        return 0.0;
+    }
+    panel_corner_room(layout, platform)
+}
+
+pub fn panel_corner_room(layout: &crate::window::layout::ChromeLayout, platform: Platform) -> f32 {
+    if platform == Platform::Mac || layout.window_frame.full_screen || layout.page_full_screen {
         return 0.0;
     }
     let room = |spot| {
@@ -975,23 +953,6 @@ pub fn leading_overhang(platform: Platform, spot: Spot, frame: WindowFrame) -> f
     let row_right = -m.lead + (count - 1) as f32 * m.pitch + m.button / 2.0;
     let lights_right = (CAPTION_COUNT - 1) as f32 * LIGHT_PITCH + LIGHT / 2.0;
     (row_right - lights_right).max(0.0)
-}
-
-fn utility_metrics(shown: &[Control], platform: Platform) -> Metrics {
-    if lights(shown) {
-        LIGHT_METRICS
-    } else {
-        caption_metrics_of(platform)
-    }
-}
-
-pub fn utility_row_right(first_light: [f32; 2], platform: Platform, frame: WindowFrame) -> f32 {
-    let shown = captions(platform, false, frame);
-    if shown.is_empty() {
-        return 0.0;
-    }
-    let m = utility_metrics(&shown, platform);
-    first_light[0] - m.lead + (shown.len() - 1) as f32 * m.pitch + m.button / 2.0
 }
 
 #[cfg(test)]
@@ -1137,11 +1098,18 @@ pub fn corner_captions(
     if shown.is_empty() {
         return Vec::new();
     }
-    let ink = corner_caption_ink(
-        &crate::content::toolbar::corner_ink(c),
-        plate.is_some(),
-        c.p,
-    );
+    let in_strip = corner_in_strip(c.layout);
+    let strip_chrome = in_strip.then(|| c.ink());
+    let menu_p = strip_chrome.as_ref().map_or(c.p, |chrome| chrome.p);
+    let ink = if let Some(chrome) = &strip_chrome {
+        CaptionInk::of_palette(chrome.p)
+    } else {
+        corner_caption_ink(
+            &crate::content::toolbar::corner_ink(c),
+            plate.is_some(),
+            c.p,
+        )
+    };
     let m = corner_metrics();
     let left = first[0] - m.button / 2.0;
     let top = first[1] - m.height / 2.0;
@@ -1164,7 +1132,7 @@ pub fn corner_captions(
         .children(shown.into_iter().enumerate().map(|(index, control)| {
             let center = [m.button / 2.0 + index as f32 * m.pitch, m.height / 2.0];
             if control == Control::Menu {
-                menu_element(c.emit, c.p, menu_look, center, [left, top], window, cx)
+                menu_element(c.emit, menu_p, menu_look, center, [left, top], window, cx)
                     .into_any_element()
             } else {
                 inked_caption_button(control, center, ink, m, closes_the_browser_window(c))
@@ -1521,7 +1489,7 @@ mod tests {
         }
         let first_light = [20.0, 10.0];
         assert_eq!(
-            utility_row_right(first_light, Platform::Linux, WindowFrame::OWN),
+            caption_buttons(first_light, false, WindowFrame::OWN).trailing(),
             first_light[0] - LINUX_METRICS.lead + LINUX_METRICS.button / 2.0
         );
     }
@@ -1556,7 +1524,7 @@ mod tests {
             }
         }
         assert_eq!(
-            utility_row_right([20.0, 10.0], Platform::Linux, WindowFrame::OWN),
+            caption_buttons([20.0, 10.0], false, WindowFrame::OWN).leading(),
             0.0
         );
     }
@@ -1832,7 +1800,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_utility_windows_draw_the_desktop_order_left_group_first() {
+    fn linux_utility_windows_reserve_each_desktop_group_separately() {
         use Control::*;
         use WindowButton as B;
         let _linux = Pinned::on(Platform::Linux);
@@ -1858,16 +1826,16 @@ mod tests {
                 "{left:?}:{right:?}"
             );
             let first_light = [20.0, 10.0];
-            let right_edge = utility_row_right(first_light, Platform::Linux, WindowFrame::OWN);
-            if expected.is_empty() {
-                assert_eq!(right_edge, 0.0);
-            } else {
-                assert_eq!(
-                    right_edge,
+            let buttons = caption_buttons(first_light, false, WindowFrame::OWN);
+            for (edge, row) in [(buttons.leading(), left), (buttons.trailing(), right)] {
+                let room = if row.is_empty() {
+                    0.0
+                } else {
                     first_light[0] - LINUX_METRICS.lead
-                        + (expected.len() - 1) as f32 * LINUX_METRICS.pitch
+                        + (row.len() - 1) as f32 * LINUX_METRICS.pitch
                         + LINUX_METRICS.button / 2.0
-                );
+                };
+                assert_eq!(edge, room, "{left:?}:{right:?}");
             }
         }
     }
@@ -2838,21 +2806,16 @@ mod tests {
 
     #[test]
     fn a_full_screen_utility_window_draws_no_caption_buttons() {
+        let _windows = Pinned::on(Platform::Windows);
         let look = crate::look::Look::new(
             &state::BrowserState::default(),
             "utility",
             gpui::WindowAppearance::Light,
         );
         let drawn = |full_screen: bool| {
-            caption_buttons(
-                [0.0, 0.0],
-                &look.p,
-                Platform::Windows,
-                false,
-                WindowFrame::own(full_screen),
-                removes_the_window(),
-            )
-            .len()
+            caption_buttons([0.0, 0.0], false, WindowFrame::own(full_screen))
+                .draw(720.0, &look.p, removes_the_window())
+                .len()
         };
         assert_eq!(drawn(false), 3);
         assert_eq!(

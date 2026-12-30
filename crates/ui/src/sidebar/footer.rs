@@ -21,7 +21,7 @@ use crate::sidebar::header::{
     reserve_downloads_space, window_drag,
 };
 use crate::sidebar::pager::with_pager;
-use crate::sidebar::update_button;
+use crate::sidebar::{motion_clock, update_button};
 use crate::window::chrome::Chrome;
 
 mod row_fit;
@@ -647,7 +647,7 @@ pub fn page_to_profile(
     crate::sidebar::strip_hover::interrupt(window_id.as_str(), window);
     crate::sidebar::row_look::clear_hovered(window_id.as_str());
     with_pager(window_id.as_str(), |pager| {
-        pager.page_to(profile, index, crate::sidebar::motion_clock::now(), true)
+        pager.page_to(profile, index, motion_clock::now(), !cx.reduce_motion())
     });
     emit.send(
         Msg::Store(Action::SwitchProfile {

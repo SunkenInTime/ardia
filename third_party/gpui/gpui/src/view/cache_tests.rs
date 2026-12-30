@@ -157,7 +157,7 @@ fn open_list(
 }
 
 fn draw(window: WindowHandle<List>, cx: &mut TestAppContext) {
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .expect("draw");
 }
 
@@ -172,7 +172,7 @@ fn update_list(
             update(list);
             cx.notify();
         });
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("update list");
 }
@@ -224,7 +224,7 @@ fn the_cache_hit_reports_whether_the_view_reused_its_cache(cx: &mut TestAppConte
             let list = root.downcast::<List>().unwrap();
             let first = list.read(cx).rows[0].clone();
             first.update(cx, |_, cx| cx.notify());
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap()
     };
@@ -345,7 +345,7 @@ fn probe_move(
         if invalidate {
             window.invalidate_view_cache(id);
         }
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
 }
@@ -411,7 +411,7 @@ fn retried_prepaint_uses_previous_frame_as_source(cx: &mut TestAppContext) {
         child: child.clone(),
         retry: false,
     });
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .unwrap();
     assert_eq!(quads_of(window, cx, 0x777777)[0].top().0, 20.);
     cx.update_window(window.into(), |root, window, cx| {
@@ -421,7 +421,7 @@ fn retried_prepaint_uses_previous_frame_as_source(cx: &mut TestAppContext) {
                 root.retry = true;
                 cx.notify();
             });
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     assert_eq!(quads_of(window, cx, 0x777777).len(), 1);
@@ -484,7 +484,7 @@ fn rolled_back_view_does_not_report_a_hit(cx: &mut TestAppContext) {
         child: child.clone(),
         discard: false,
     });
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .unwrap();
     cx.update_window(window.into(), |root, window, cx| {
         root.downcast::<DiscardedProbe>()
@@ -493,7 +493,7 @@ fn rolled_back_view_does_not_report_a_hit(cx: &mut TestAppContext) {
                 root.discard = true;
                 cx.notify();
             });
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .unwrap();
     assert!(quads_of(window, cx, 0x777777).is_empty());
@@ -694,7 +694,7 @@ fn a_cached_view_renders_again_when_it_moves(cx: &mut TestAppContext) {
                     holder.top = px(top);
                     cx.notify();
                 });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.view_cache_hit(id)
         })
         .unwrap()
@@ -722,7 +722,7 @@ fn a_fixed_pixel_view_keeps_its_exact_hit_when_the_rem_size_changes(cx: &mut Tes
     let run = |cx: &mut TestAppContext, rem_size| {
         cx.update_window(window.into(), |_, window, cx| {
             window.set_rem_size(px(rem_size));
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.view_cache_hit(row.entity_id())
         })
         .unwrap()
@@ -748,7 +748,7 @@ fn rem_run<V: 'static>(
                 cx.notify();
             });
         }
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window.view_cache_hit(view)
     })
     .unwrap()
@@ -922,7 +922,7 @@ fn env_frame(
         if force {
             window.invalidate_view_cache(id);
         }
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let quad = window
             .rendered_frame
             .scene
@@ -1007,7 +1007,7 @@ fn text_measurement_reuse_keeps_rem_dependencies(cx: &mut TestAppContext) {
         rem_run::<PlainHolder2>(window, cx, id, None, 10.);
         cx.update_window(window.into(), |_, window, cx| {
             window.invalidate_view_cache(id);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         assert!(rem_run::<PlainHolder2>(window, cx, id, None, 10.));
@@ -1114,7 +1114,7 @@ fn set_fade(root: crate::AnyView, cx: &mut crate::App, fade: f32) {
 
 fn faded_frame_quads(window: &mut Window, cx: &mut crate::App, row: crate::EntityId) -> usize {
     window.invalidate_view_cache(row);
-    window.draw(cx).clear(cx);
+    window.draw(cx);
     window.rendered_frame.scene.quads.len()
 }
 
@@ -1124,9 +1124,9 @@ fn nonopted_stationary_row_keeps_hitting_under_a_paint_only_fade(cx: &mut TestAp
     let win = open_fade_parent(cx, &row, false);
     cx.update_window(win.into(), |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         let hits = std::array::from_fn::<_, 3, _>(|_| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
             w.view_cache_hit(row.entity_id())
         });
         assert_eq!(hits, [true; 3]);
@@ -1218,10 +1218,10 @@ fn a_changed_paint_only_fade_redraws_the_exact_hit_on_the_next_frame(cx: &mut Te
     let win = open_fade_parent(cx, &row, false);
     cx.update_window(win.into(), |root, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(window.simulate_next_frame(cx), 0);
         set_fade(root.clone(), cx, 95.);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.view_cache_hit(row.entity_id()));
         let stale = window.rendered_frame.scene.quads.len();
         assert_eq!(
@@ -1229,12 +1229,12 @@ fn a_changed_paint_only_fade_redraws_the_exact_hit_on_the_next_frame(cx: &mut Te
             1,
             "replaying output painted under another fade schedules its redraw"
         );
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(!window.view_cache_hit(row.entity_id()));
         let redrawn = window.rendered_frame.scene.quads.len();
         assert_eq!(redrawn, faded_frame_quads(window, cx, row.entity_id()));
         assert_ne!(stale, redrawn);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.view_cache_hit(row.entity_id()));
         assert_eq!(window.rendered_frame.scene.quads.len(), redrawn);
         assert_eq!(window.simulate_next_frame(cx), 0);
@@ -1248,12 +1248,12 @@ fn a_fade_also_pushed_at_prepaint_misses_in_the_same_frame(cx: &mut TestAppConte
     let win = open_fade_parent(cx, &row, true);
     cx.update_window(win.into(), |root, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
+        window.draw(cx);
         assert!(window.view_cache_hit(row.entity_id()));
         assert_eq!(window.simulate_next_frame(cx), 0);
         set_fade(root.clone(), cx, 95.);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(!window.view_cache_hit(row.entity_id()));
         let drawn = window.rendered_frame.scene.quads.len();
         assert_eq!(window.simulate_next_frame(cx), 0);
@@ -1279,7 +1279,7 @@ fn a_paint_only_rem_change_redraws_a_rem_dependent_hit_on_the_next_frame(cx: &mu
     let (requested, redrawn_hit, redrawn_width) = cx
         .update_window(window.into(), |_, window, cx| {
             let requested = window.simulate_next_frame(cx);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let width = window
                 .rendered_frame
                 .scene
@@ -1361,9 +1361,9 @@ fn redraw_a_shared_view(cx: &mut TestAppContext, notify: bool) {
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(quads_of_color(window, 0x777777), 2);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(window.view_cache_hit(first.entity_id()));
         assert!(window.view_cache_hit(second.entity_id()));
         child.update(cx, |row, cx| {
@@ -1375,7 +1375,7 @@ fn redraw_a_shared_view(cx: &mut TestAppContext, notify: bool) {
         if !notify {
             window.invalidate_view_cache(child.entity_id());
         }
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(quads_of_color(window, 0x123456), 2);
     })
     .unwrap();
@@ -1440,7 +1440,7 @@ fn changing_rem_after_removing_a_leading_deferred_does_not_read_stale_ranges(
             if invalidate {
                 window.invalidate_view_cache(id);
             }
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.view_cache_hit(id)
         })
         .unwrap()
@@ -1544,13 +1544,13 @@ fn nested_inner_quads(text: bool, cx: &mut TestAppContext) -> Vec<Bounds<ScaledP
             outer_cached: true,
         }
     });
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .expect("draw");
     lead.update(cx, |lead, cx| {
         lead.lines = 1;
         cx.notify();
     });
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .expect("draw");
     cx.update_window(window.into(), |root, window, cx| {
         root.downcast::<NestedRoot>()
@@ -1559,7 +1559,7 @@ fn nested_inner_quads(text: bool, cx: &mut TestAppContext) -> Vec<Bounds<ScaledP
                 root.outer_cached = false;
                 cx.notify();
             });
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("draw");
     window
@@ -1735,7 +1735,7 @@ fn a_rolled_back_replay_leaves_nested_views_reading_the_frame_they_were_drawn_in
             retry: false,
         }
     });
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .expect("draw");
     cx.update_window(window.into(), |root, window, cx| {
         lead.update(cx, |lead, cx| {
@@ -1748,7 +1748,7 @@ fn a_rolled_back_replay_leaves_nested_views_reading_the_frame_they_were_drawn_in
                 root.retry = true;
                 cx.notify();
             });
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("draw");
     let inner_quads = window
@@ -1835,11 +1835,11 @@ fn a_view_hidden_for_a_frame_paints_again_instead_of_replaying_an_older_frame(
                     root.hidden = hidden;
                     cx.notify();
                 });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .expect("draw");
     };
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx))
         .expect("draw");
     set(cx, 12, true);
     set(cx, 0, false);
@@ -1975,7 +1975,7 @@ fn a_replay_that_paints_a_different_span_makes_nested_views_draw_again(cx: &mut 
                     root.outer_cached = outer_cached;
                     cx.notify();
                 });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .expect("draw");
     };
@@ -2030,7 +2030,7 @@ fn nested_cache_bookkeeping_grows_with_the_number_of_views(cx: &mut TestAppConte
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("draw");
     let recorded = window
@@ -2164,7 +2164,7 @@ fn a_replay_that_moves_ops_between_groups_keeps_nested_views_on_their_own_ops(
                     root.outer_cached = outer_cached;
                     cx.notify();
                 });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .expect("draw");
     };
@@ -2213,7 +2213,7 @@ fn a_view_first_drawn_as_the_generation_wraps_is_never_taken_for_painted(cx: &mu
             .expect("root")
             .update(cx, |_, cx| cx.notify());
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("draw");
     cx.update_window(window.into(), |root, window, cx| {
@@ -2223,7 +2223,7 @@ fn a_view_first_drawn_as_the_generation_wraps_is_never_taken_for_painted(cx: &mu
                 root.hidden = false;
                 cx.notify();
             });
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("draw");
     let child_quads = window
@@ -2311,7 +2311,7 @@ fn capture_scene_snapshot_does_not_corrupt_cached_view_paint_ranges(cx: &mut Tes
                     root.capture = capture;
                     cx.notify();
                 });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .expect("draw");
         let count = window
@@ -2366,7 +2366,7 @@ fn prepaint_inert_for_snapshot_reports_dropped_deferred_draws(cx: &mut TestAppCo
         move |_, _| DeferredWrapper { saw_dropped }
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
     })
     .expect("draw");
     assert!(saw_dropped.get());
@@ -2476,7 +2476,7 @@ fn replayed_into_fading_card(cx: &mut TestAppContext, fill: crate::Rgba) -> (usi
                     root.opacity = opacity;
                     cx.notify();
                 });
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .expect("draw");
     };

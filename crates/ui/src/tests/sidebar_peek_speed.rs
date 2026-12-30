@@ -4,7 +4,7 @@ use gpui::TestAppContext;
 use state::model::EffectiveLayout;
 use state::settings::SettingsPatch;
 
-use super::support::{Browser, SteppedClock};
+use super::support::{Browser, InWindow, SteppedClock};
 use crate::msg::Msg;
 use crate::sidebar::edge_peek::PEEK_CLOSE_DEBOUNCE;
 use crate::sidebar::motion_clock;
@@ -70,6 +70,36 @@ fn hidden_field_sidebar(cx: &mut TestAppContext) -> Browser {
 }
 
 #[gpui::test]
+fn window_buttons_leave_the_window_before_they_are_too_faint_to_see(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let _platform = super::support::DrawnPlatform::on(cx, state::platform::Platform::Mac);
+    let browser = Browser::open(cx);
+    browser.patch(cx, SettingsPatch::new().set("sidebarWidth", 260));
+    browser.redraw(cx);
+    browser.keys(cx, "cmd-s");
+    let mut seen = Vec::new();
+    for _ in 0..600 {
+        motion_clock::advance(Duration::from_millis(1));
+        browser.redraw(cx);
+        cx.in_window(browser.handle.into(), |_, window, _| {
+            let (origin, alpha) = window.rendered_scene().traffic_lights.expect("lights");
+            assert!(
+                alpha == 0. || f64::from(alpha) >= 0.01,
+                "{alpha} after {seen:?}"
+            );
+            let parked = f32::from(origin.x) < -theme::layout::lights::REACH;
+            assert_eq!(parked, alpha == 0., "{alpha} at {origin:?}");
+            seen.push(alpha);
+        });
+    }
+    assert!(
+        seen.iter().any(|alpha| *alpha > 0. && *alpha < 1.),
+        "{seen:?}"
+    );
+    assert_eq!(seen.last(), Some(&0.));
+}
+
+#[gpui::test]
 fn field_sidebar_peek_keeps_native_chrome_with_the_toggle_on_every_frame(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let _platform = super::support::DrawnPlatform::on(cx, state::platform::Platform::Mac);
@@ -79,7 +109,7 @@ fn field_sidebar_peek_keeps_native_chrome_with_the_toggle_on_every_frame(cx: &mu
 }
 
 fn check_field_sidebar_peek(cx: &mut TestAppContext, side: &str) {
-    use super::support::{InWindow, MacGlass, near};
+    use super::support::{MacGlass, near};
     use crate::window::caption_buttons::{LIGHT, LIGHT_PITCH};
     use theme::layout::lights;
 
@@ -95,6 +125,14 @@ fn check_field_sidebar_peek(cx: &mut TestAppContext, side: &str) {
             .set("showSidebarButton", true)
             .set("interfaceScale", 1.0),
     );
+    browser.redraw(cx);
+    cx.in_window(browser.handle.into(), |_, window, _| {
+        let (_, alpha) = window
+            .rendered_scene()
+            .traffic_lights
+            .expect("hidden lights");
+        assert_eq!(alpha, 0., "{side}");
+    });
     hover_edge(&browser, cx, true);
     let mut gaps = Vec::new();
     for _ in 0..STEPS {
@@ -118,6 +156,7 @@ fn check_field_sidebar_peek(cx: &mut TestAppContext, side: &str) {
             let width = f32::from(window.viewport_size().width);
             if center <= -lights::REACH || center >= width + lights::REACH {
                 assert!(f32::from(origin.x) < -lights::REACH);
+                assert_eq!(alpha, 0.);
                 return;
             }
             assert_eq!(alpha, 1.);
@@ -146,7 +185,6 @@ fn the_floating_sidebar_hides_at_the_speed_and_curve_it_reveals(cx: &mut TestApp
     let reveal = samples(&browser, cx);
     assert_eq!(reveal[0], 0.0);
     assert_eq!(*reveal.last().expect("samples"), 1.0, "{reveal:?}");
-    assert!(reveal[5] > 0.6, "the reveal starts fast: {reveal:?}");
 
     browser.redraw(cx);
     hover_edge(&browser, cx, false);
@@ -154,6 +192,8 @@ fn the_floating_sidebar_hides_at_the_speed_and_curve_it_reveals(cx: &mut TestApp
     assert_eq!(waited, Duration::ZERO);
     let hide = samples(&browser, cx);
     for (step, (shown, hidden)) in reveal.iter().zip(&hide).enumerate() {
+        let expected = theme::motion::ease_out_cubic(step as f64 / f64::from(STEPS));
+        assert!((f64::from(*shown) - expected).abs() < 1e-4, "{reveal:?}");
         assert!(
             (shown - (1.0 - hidden)).abs() < 1e-4,
             "{}ms in, the hide has covered {} of the way and the reveal {shown}: reveal {reveal:?} hide {hide:?}",

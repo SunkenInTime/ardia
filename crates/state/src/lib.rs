@@ -33,6 +33,8 @@ pub mod ids;
 pub mod import;
 pub mod json;
 pub mod launch_rescue;
+#[cfg(test)]
+mod library_order;
 pub mod link_routing;
 pub mod live;
 pub mod model;

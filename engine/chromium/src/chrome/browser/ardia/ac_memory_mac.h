@@ -3,7 +3,7 @@
 
 namespace ardia {
 
-void ScheduleMacCacheTrim();
+void ReleaseUnusedMacRendererMemory();
 
 }
 

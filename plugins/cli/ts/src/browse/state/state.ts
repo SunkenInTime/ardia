@@ -214,6 +214,14 @@ export function processStart(pid: number): string {
   }
 }
 
+export function localTabTarget(state: State, ref: string): string | null {
+  if (state.targetInfos.has(ref)) return ref;
+  const labelled = state.labels.get(ref);
+  if (labelled !== undefined) return labelled;
+  for (const [targetId, tab] of state.tabIds) if (tab === ref && state.targetInfos.has(targetId)) return targetId;
+  return null;
+}
+
 export function targetByPrefix(targetIds: Iterable<string>, ref: string): string | null {
   if ([...ref].length < 6) return null;
   const upper = ref.toUpperCase();
@@ -485,7 +493,7 @@ export class State extends Refs implements temptabs.TempTabState {
       const before = info["type"] === "page" && info["url"] === "" ? known.get(String(info["targetId"])) : undefined;
       if (before === undefined) return [];
       flag("tab_blank_url_kept", true);
-      return [{ ...info, url: before["url"], title: info["title"] || before["title"] }];
+      return [{ ...info, url: before["url"], title: before["title"] }];
     });
     this.targetInfos = new Map(pages.map((info) => [String(info["targetId"]), info]));
     for (const targetId of [...this.pages.keys(), ...(this.current ? [this.current] : [])]) {
@@ -1445,10 +1453,8 @@ export class State extends Refs implements temptabs.TempTabState {
   }
 
   async findTab(ref: string): Promise<string> {
-    if (this.targetInfos.has(ref)) return ref;
-    const labelled = this.labels.get(ref);
-    if (labelled !== undefined) return labelled;
-    for (const [targetId, tab] of this.tabIds) if (tab === ref && this.targetInfos.has(targetId)) return targetId;
+    const local = localTabTarget(this, ref);
+    if (local !== null) return local;
     const shared = this.registry.targetOf(this.instance, ref);
     if (shared !== null && this.targetInfos.has(shared)) return shared;
     const prefixed = targetByPrefix(this.targetInfos.keys(), ref);

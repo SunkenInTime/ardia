@@ -18,6 +18,7 @@ pub mod bookmark_actions;
 pub mod bookmark_engine;
 pub mod bookmark_merge;
 pub mod boot;
+mod bridge_busy;
 pub mod bundle_icon;
 pub mod busy_tabs;
 pub mod calendar;

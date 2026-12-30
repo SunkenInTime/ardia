@@ -393,6 +393,7 @@ struct Recorded {
     site_panels: HashMap<TabId, crate::site::SitePanel>,
     selections: HashMap<TabId, crate::site::model::PageSelection>,
     live_selections: HashMap<TabId, String>,
+    next_find_selection: Option<futures::channel::oneshot::Receiver<Option<String>>>,
     replace_notes: HashMap<TabId, crate::host::ReplaceNote>,
     hook_providers: Vec<state::omnibox::providers::PluginProvider>,
     hook_lookups: usize,

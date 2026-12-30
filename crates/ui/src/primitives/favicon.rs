@@ -22,6 +22,7 @@ pub const MAX_DATA_URI: usize = 256 * 1024;
 pub const DATA_URI_SIDE: u32 = 256;
 
 mod lru;
+pub mod readers;
 pub(crate) use lru::BoundedLru;
 
 mod pinned_site_icons;
@@ -636,13 +637,16 @@ pub fn is_remote_icon(url: &str) -> bool {
 
 pub fn resolve_favicon(favicon: Favicon, host: &dyn UiHost, profile: &ProfileId) -> Favicon {
     match favicon {
-        Favicon::Remote { url, letter, site } => match host.favicon_image(profile, &url) {
-            Some(image) => match host.favicon_inker(&url) {
-                Some(inker) => Favicon::Template { image, inker },
-                None => Favicon::Image(image),
-            },
-            None => fallback_favicon(site, letter),
-        },
+        Favicon::Remote { url, letter, site } => {
+            readers::track(readers::IconKey::Remote(url.clone()));
+            match host.favicon_image(profile, &url) {
+                Some(image) => match host.favicon_inker(&url) {
+                    Some(inker) => Favicon::Template { image, inker },
+                    None => Favicon::Image(image),
+                },
+                None => fallback_favicon(site, letter),
+            }
+        }
         other => other,
     }
 }

@@ -870,7 +870,7 @@ mod tests {
         visual.composite_mac_glass(true);
         visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let regions = &window.rendered_scene().liquid_glass_regions;
             assert_eq!(regions.len(), 3);
             assert_eq!(regions[0].tint, None);
@@ -955,7 +955,7 @@ mod tests {
         visual.composite_mac_glass(false);
         visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scene = window.rendered_scene();
             assert!(scene.liquid_glass_regions.is_empty());
             let knocked_out = scene
@@ -990,7 +990,7 @@ mod tests {
         visual.composite_mac_glass(true);
         visual.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let scene = window.rendered_scene();
             assert_eq!(scene.liquid_glass_regions.len(), 4);
             let mut panels = 0;
