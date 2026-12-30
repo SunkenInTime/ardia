@@ -192,10 +192,13 @@ fn a_launch_action_set_by_config_after_the_launch_check_is_still_announced() {
     let window = notice_window(&app.store().snapshot()).expect("a window");
     app.check_approval_notices(true);
     app.release_approval_notices();
-    app.apply_config_settings(&[(
-        "launchActions".to_owned(),
-        serde_json::json!(["openSettings"]),
-    )]);
+    app.apply_config_settings(
+        &[(
+            "launchActions".to_owned(),
+            serde_json::json!(["openSettings"]),
+        )],
+        app.store().snapshot().settings_edits.clone(),
+    );
     let shown: Vec<String> = app
         .store()
         .snapshot()

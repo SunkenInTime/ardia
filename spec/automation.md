@@ -546,7 +546,7 @@ the data dir (`air-traffic.json`, version 2: an ordered `rules` list and a `fall
   choice when nothing answered (no hook fit, a route hook's profile is gone, or a program hook gave no answer in
   time). With no Everything Else choice the link takes Ardia's usual routing. When the front browser window is
   Incognito as the link arrives, an `http`/`https` link no rule or hook took opens as a tab in that window instead of
-  Everything Else, Little Ardia or the usual routing (Dia's behaviour, #7006); `file:` and app links keep the usual
+  Everything Else, Little Ardia or the usual routing (#7006). `file:` and app links keep the usual
   routing. The window is noted once for a whole batch, before any hook is asked or any of its links opens (so a rule opening an earlier link in a regular window doesn't pull the rest out of Incognito), and if it closes while a hook decides or before the link
   lands, the link opens in a new Incognito window of the same profile, never a regular one, and the rest of its batch
   joins that window; if that profile was deleted meanwhile, the link is dropped.
@@ -574,7 +574,11 @@ the data dir (`air-traffic.json`, version 2: an ordered `rules` list and a `fall
 - **Versions.** Version 2 added `groupKey`; a version 1 file reads unchanged, its rules naming no group. A build from
   before a version reads a newer file as no rules, since downgrades aren't supported.
 - **Source apps.** The app (bundle id, name) of the last 20 distinct apps that sent a link is kept in
-  `link-sources.json` for the app picker, on this Mac only and never sent.
+  `link-sources.json` for the app picker, on this computer only and never sent. On Windows the id is the program's file
+  name (`slack.exe`) and the name its file description: the `Ardia.exe` a link starts looks up the program that started
+  it (`engine/windows/src/ardia/win/link_sender.cc`) and hands both to the running Ardia. A link opened through
+  Windows itself (Explorer, `rundll32`, Search) names no app. Linux names none yet
+  ([#13148](https://github.com/ardia-browser/ardia/issues/13148)).
 - **Try a Link** (`preview` in `crates/ui/src/settings/automations/landing.rs`) routes the link with the same
   `route_link` the real decision uses, then checks the `link.opening` hooks from hooks.json: it names the rule, hook,
   Everything Else or usual routing that would take the link and where it would open, tab group included. A

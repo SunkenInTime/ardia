@@ -12,6 +12,7 @@
 
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
+#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_password_login_revision.h"
 #include "components/password_manager/core/browser/features/password_features.h"
@@ -962,17 +963,23 @@ void StoreThatNeverTakesTheChangeFails() {
 }
 
 void UnreadableAndSilentStoresFail() {
-  {
-    World world;
-    world.profile_store->fails = true;
-    Failed(Replace(world, "https://a.test", "me", "new"), "unreadable");
-  }
-  {
-    World world;
-    world.account_store->fails = true;
-    world.profile_store->Seed({{"https://a.test/", u"me", u"old"}});
-    Failed(Replace(world, "https://a.test", "me", "new", "old"), "unreadable");
-    assert(world.profile_store->updates == 0);
+  for (bool profile_fails : {false, true}) {
+    for (bool account_fails : {false, true}) {
+      if (!profile_fails && !account_fails) continue;
+      World world;
+      world.profile_store->fails = profile_fails;
+      world.account_store->fails = account_fails;
+      Failed(Replace(world, "https://a.test", "me", "new"), "unreadable");
+      Failed(RemoveSynced(world, "https://a.test", "me", "old"), "unreadable");
+      for (const auto& store : {world.profile_store, world.account_store}) {
+        store->Seed({{"https://a.test/", u"me", u"old"}});
+      }
+      Failed(Replace(world, "https://a.test", "me", "new", "old"), "unreadable");
+      Failed(RemoveSynced(world, "https://a.test", "me", "old"), "unreadable");
+      for (const auto& store : {world.profile_store, world.account_store}) {
+        assert(store->adds == 0 && store->updates == 0 && store->removes == 0);
+      }
+    }
   }
   {
     World world;
@@ -1008,9 +1015,12 @@ void BadRequestsAreRefused() {
   Failed(Replace(world, "https://a.test/", "me", "pw"), "origin and password required");
   Failed(Replace(world, "https://a.test/path", "me", "pw"), "origin and password required");
   Failed(Replace(world, "HTTPS://A.test", "me", "pw"), "origin and password required");
+#if !BUILDFLAG(IS_WIN)
   password_manager::features::kSkipUndecryptablePasswords.enabled = true;
   Failed(Replace(world, "https://a.test", "me", "pw"), "partial password reads");
+  Failed(RemoveSynced(world, "https://a.test", "me", "pw"), "partial password reads");
   password_manager::features::kSkipUndecryptablePasswords.enabled = false;
+#endif
   world.profile.profile_store = nullptr;
   Failed(Replace(world, "https://a.test", "me", "pw"), "no password store");
   assert(world.profile_store->reads == 0);
@@ -1020,6 +1030,7 @@ void BadRequestsAreRefused() {
 
 int main(int argc, char** argv) {
   assert(ac_passwords_replace_sensitive.max_bytes >= 2 * (4096 + 65536) + 2 * 2048 + 2 * 1024 + 256);
+  password_manager::features::kSkipUndecryptablePasswords.enabled = BUILDFLAG(IS_WIN);
   const std::pair<const char*, void (*)()> scenarios[] = {
       {"GroupedRealmsKeepTheirOwnPasswords", &GroupedRealmsKeepTheirOwnPasswords},
       {"EveryFormOfTheLoginChanges", &EveryFormOfTheLoginChanges},

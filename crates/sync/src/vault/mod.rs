@@ -57,10 +57,6 @@ pub fn is_dir(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-fn now_ms() -> i64 {
-    state::store::now_ms()
-}
-
 fn missing(problem: &std::io::Error) -> bool {
     problem.kind() == std::io::ErrorKind::NotFound
 }
@@ -618,10 +614,6 @@ fn settle_read_outcomes(
 pub use super::vault_parallel::{hide_legacy_passwords, restore_legacy_passwords};
 
 pub use crate::vault_cloud::*;
-
-pub fn clock_now() -> i64 {
-    now_ms()
-}
 
 #[test]
 fn every_read_is_opened_damaged_or_pending_exactly_once() {

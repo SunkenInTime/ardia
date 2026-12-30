@@ -16,6 +16,7 @@ mod media_pill;
 mod overlay_stage;
 mod plugin_tabs;
 mod plugins;
+mod rock_mode;
 mod settings;
 mod sidebar;
 mod sidebar_text;
@@ -323,6 +324,7 @@ pub fn main() {
     }
     let films: &[(&str, fn())] = &[
         ("design-review", design_review::shoot),
+        ("rock-mode", rock_mode::film),
         (
             "favicon-contrast",
             favicons::shoot_favicon_contrast_on_dark_and_tinted_sidebars,
@@ -373,6 +375,7 @@ pub fn main() {
             "late-engine-reply",
             command_bar::film_a_late_engine_reply_under_a_title_match,
         ),
+        ("find-after-escape", command_bar::film_find_after_escape),
         ("plugin-tab-faces", plugin_tabs::shoot_plugin_tab_faces),
         (
             "plugin-sidebar-footer",
@@ -515,8 +518,8 @@ pub fn main() {
             sidebar::shoot_the_sidebar_edge_double_clicked_under_a_theme_width,
         ),
         (
-            "arc-scrolled-hidden-field",
-            sidebar::shoot_a_scrolled_arc_sidebar_with_its_field_hidden,
+            "side-scrolled-hidden-field",
+            sidebar::shoot_a_scrolled_field_sidebar_with_its_field_hidden,
         ),
         (
             "sidebar-field-path",

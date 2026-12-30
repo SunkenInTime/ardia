@@ -1,0 +1,58 @@
+id: unpin-leaves-one-folder
+valid:
+  - |
+    fn pin_items(tab: &Tab) -> MenuEntry {
+        MenuItem::new("unpinMember", "Unpin")
+            .icon(Icon::PinSlash)
+            .msg(store(Action::PinTabs {
+                tabs: vec![tab.id.clone()],
+                pin: None,
+            }))
+            .entry()
+    }
+  - |
+    fn grouping_items(tab: &Tab) -> MenuEntry {
+        MenuItem::new("removeFromGroup", "Remove from Group")
+            .msg(store(Action::RemoveFromGroups {
+                tabs: vec![tab.id.clone()],
+            }))
+            .entry()
+    }
+  - |
+    fn items(tab: &Tab) -> Vec<MenuEntry> {
+        let mut out = Vec::new();
+        out.push(MenuItem::new("unpin", "Unpin").msg(unpin(tab)).entry());
+        out.push(
+            MenuItem::new("removeFromGroup", "Remove from Group")
+                .msg(store(Action::RemoveFromGroups { tabs: vec![tab.id.clone()] }))
+                .entry(),
+        );
+        out
+    }
+invalid:
+  - |
+    fn pin_items(tab: &Tab) -> MenuEntry {
+        MenuItem::new("unpinMember", "Unpin")
+            .icon(Icon::PinSlash)
+            .msg(store(Action::RemoveFromGroups {
+                tabs: vec![tab.id.clone()],
+            }))
+            .entry()
+    }
+  - |
+    fn pin_items(out: &mut Vec<MenuEntry>, tab: &Tab) {
+        out.push(
+            MenuItem::new("unpinMember", "Unpin")
+                .msg(store(Action::RemoveFromGroups { tabs: vec![tab.id.clone()] }))
+                .entry(),
+        );
+    }
+  - |
+    fn selection_items(ids: &[TabId], n: usize) -> MenuEntry {
+        with_msgs(
+            MenuItem::new("unpin", format!("Unpin {n} Tabs")).icon(Icon::PinSlash),
+            ids.iter()
+                .map(|id| store(state::Action::RemoveFromGroups { tabs: vec![id.clone()] }))
+                .collect(),
+        )
+    }

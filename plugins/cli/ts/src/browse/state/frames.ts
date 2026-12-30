@@ -4,10 +4,6 @@ import type { Page, SendOptions } from "./page.ts";
 
 export { frameOffset, mapLocalPoint, mapTopPoint };
 
-export function sessionOfFrame(page: Page, frameId: string | null): string | null {
-  return page.sessionFor(frameId);
-}
-
 export async function sendIn(page: Page, frameId: string | null, method: string, params: CdpResult | null = null, options: SendOptions = {}): Promise<CdpResult> {
   return page.send(method, params, { ...options, session: page.sessionFor(frameId) });
 }

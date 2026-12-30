@@ -20,7 +20,7 @@ use crate::primitives::sheets::dialog_actions;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
 use crate::primitives::tokens::SheetSize;
 use crate::window::chrome::Chrome;
-use crate::window::layout::{ARC_FIELD_GAP, ChromeLayout, Rect};
+use crate::window::layout::{ChromeLayout, Rect, SIDEBAR_FIELD_GAP};
 
 pub const EDITOR_WIDTH: f32 = SheetSize::S.width();
 pub const ADDED_WIDTH: f32 = 320.0;
@@ -55,7 +55,7 @@ impl Place {
             })
             .flatten();
         let field = field_sidebar.map(|sidebar| {
-            let top = sidebar.y + layout.first_row_top - ARC_FIELD_GAP + BELOW_FIELD;
+            let top = sidebar.y + layout.first_row_top - SIDEBAR_FIELD_GAP + BELOW_FIELD;
             if layout.trailing {
                 Anchor::Right {
                     top,

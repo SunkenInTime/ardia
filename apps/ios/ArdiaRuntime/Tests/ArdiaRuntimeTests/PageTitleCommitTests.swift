@@ -226,8 +226,31 @@ struct StepWhileWaitingTests {
     }
   }
 
-  @Test("Back, then Forward, moves through the same list", arguments: [false, true], [false, true])
-  func stepsKeepTheList(byLink: Bool, untilRequested: Bool) async throws {
+  enum Step: CaseIterable {
+    case button, swipe
+
+    func back(_ tab: WebTab, _ view: WKWebView) {
+      switch self {
+      case .button: tab.goBack()
+      case .swipe:
+        tab.lastSwipe = .now
+        view.goBack()
+      }
+    }
+
+    func forward(_ tab: WebTab, _ view: WKWebView) {
+      switch self {
+      case .button: tab.goForward()
+      case .swipe:
+        tab.lastSwipe = .now
+        view.goForward()
+      }
+    }
+  }
+
+  @Test("Back, then Forward, moves through the same list", arguments: Step.allCases, [(false, false), (false, true), (true, false), (true, true)])
+  func stepsKeepTheList(step: Step, waiting: (Bool, Bool)) async throws {
+    let (byLink, untilRequested) = waiting
     let server = try await SiteServer()
     defer { server.stop() }
     try await PageTitleCommitTests.browse(title: "") { _, tab, view, stored in
@@ -238,19 +261,19 @@ struct StepWhileWaitingTests {
       }
       let other = try server.address("/unanswered", host: "localhost")
       try await Self.open(other, byLink: byLink, untilRequested: untilRequested, in: tab, server)
-      tab.goBack()
+      step.back(tab, view)
       try await PageTitleCommitTests.waitUntil("Back", stored) { $0.first == first.absoluteString && !view.isLoading }
-      #expect(Self.history(view) == [[], [first], [home]])
+      try #require(Self.history(view) == [[], [first], [home]])
 
       try await Self.open(other, byLink: byLink, untilRequested: untilRequested, in: tab, server)
-      tab.goForward()
+      step.forward(tab, view)
       try await PageTitleCommitTests.waitUntil("Forward", stored) { $0.first == home.absoluteString && !view.isLoading }
       #expect(Self.history(view) == [[first], [home], []])
     }
   }
 
-  @Test("Back within the page ends the other site's load", arguments: [false, true])
-  func stepWithinThePage(byLink: Bool) async throws {
+  @Test("Back within the page ends the other site's load", arguments: Step.allCases, [false, true])
+  func stepWithinThePage(step: Step, byLink: Bool) async throws {
     let server = try await SiteServer()
     defer { server.stop() }
     try await PageTitleCommitTests.browse(title: "") { _, tab, view, stored in
@@ -260,11 +283,32 @@ struct StepWhileWaitingTests {
       _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
       try await PageTitleCommitTests.waitUntil("the moved address", stored) { $0.first == moved.absoluteString }
       try await Self.open(try server.address("/unanswered", host: "localhost"), byLink: byLink, untilRequested: false, in: tab, server)
-      tab.goBack()
+      step.back(tab, view)
       try await Task.sleep(for: .seconds(1))
       #expect(!view.isLoading)
       #expect(view.url == page)
       #expect(Self.history(view) == [[], [page], [moved]])
+    }
+  }
+
+  @Test("The page's own Back leaves the other site's load alone", arguments: [false, true], [false, true])
+  func stepByThePage(byLink: Bool, afterCancelledSwipe: Bool) async throws {
+    let server = try await SiteServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, stored in
+      let page = try server.address("/titled"), moved = try server.address("/moved")
+      tab.load(page)
+      try await PageTitleCommitTests.waitUntil("the page", stored) { $0.first == page.absoluteString && !view.isLoading }
+      _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
+      try await PageTitleCommitTests.waitUntil("the moved address", stored) { $0.first == moved.absoluteString }
+      let other = try server.address("/unanswered", host: "localhost")
+      tab.lastSwipe = .now
+      try await Self.open(other, byLink: byLink, untilRequested: true, in: tab, server)
+      if afterCancelledSwipe { tab.lastSwipe = .now - .seconds(1) }
+      _ = try await view.evaluateJavaScript("addEventListener('popstate', () => { window.isBack = true }); history.back(); 1")
+      try await PageTitleCommitTests.waitUntil("the page's own Back", stored) { _ in await PageTitleCommitTests.answers(view, "window.isBack") }
+      #expect(view.isLoading)
+      #expect(view.url == other)
     }
   }
 }

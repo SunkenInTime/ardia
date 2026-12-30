@@ -447,13 +447,18 @@ pub fn hosted_coordinator(
     );
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
     telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
-    coordinator.take_launch(&config.switches, config.open_urls.clone());
+    coordinator.take_launch_from(
+        &config.switches,
+        config.open_urls.clone(),
+        config.opened_by.clone(),
+    );
     let plugins =
         crate::plugins::v3::Launch::preload(&coordinator, &config.data_dir, config.scratch);
     let once_owned: Owned = {
         let coordinator = coordinator.clone();
         let config = config.clone();
         Box::new(move || {
+            coordinator.start_blocker_before_windows();
             let store = coordinator.store().clone();
             crate::telemetry::start(
                 &config.data_dir,
@@ -544,6 +549,7 @@ fn run_standalone(
     crate::auto_clean_up::start(&coordinator);
     telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.take_launch(&config.switches, config.open_urls.clone());
+    coordinator.start_blocker_before_windows();
     coordinator.start_plugins(&config.data_dir, config.scratch, plugins);
     coordinator.start_user_scripts(&config.data_dir);
     ipc::start_ipc(&config, &coordinator);
@@ -560,8 +566,7 @@ fn run_standalone(
         let coordinator = coordinator.clone();
         app.on_open_urls(move |urls| {
             crate::link_activation::link_arrived(&urls);
-            crate::link_sources::remember(&urls, &crate::link_sources::current_sender());
-            coordinator.queue_urls(urls)
+            coordinator.queue_urls_from(urls, crate::link_sources::current_sender())
         });
     }
     let shell_coordinator = coordinator.clone();
@@ -747,6 +752,7 @@ mod launch_session_counts {
                 tab_freezing: true,
             },
             remote_debugging_port: None,
+            opened_by: None,
             open_urls: Vec::new(),
             switches: Vec::new(),
             framework: None,
@@ -773,7 +779,7 @@ mod launch_session_counts {
             app.hidden_instance(),
             "a --background hosted launch is hidden"
         );
-        let reaches = crate::capture::desktop_copy_reaches_clipboard(app.hidden_instance(), false);
+        let reaches = crate::capture::desktop_copy_reaches_clipboard(app.hidden_instance());
         assert!(!reaches);
         let _ = app.take_effects();
         let mut png = Vec::new();

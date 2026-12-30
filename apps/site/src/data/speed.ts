@@ -2,14 +2,13 @@ import raw from "./bench.json";
 import { loadColor } from "./loadColor";
 import { isOutdatedByTabProcesses, isStillAhead } from "./tabProcesses";
 
-export type Browser = "ardia" | "helium" | "dia";
+export type Browser = "ardia" | "helium";
 export type Reading = { browser: Browser; name: string; value: number; ratio: number };
 export type Part = { id: "memory" | "cpu" | "screen" | "power"; readings: Record<Browser, Reading>; holds: boolean };
 
 export const browsers: { id: Browser; name: string }[] = [
   { id: "ardia", name: "Ardia" },
   { id: "helium", name: "Helium" },
-  { id: "dia", name: "Dia" },
 ];
 
 const rows = raw.rows as { id: string; browsers: Record<string, { median: number | null; version?: string | null }> }[];
@@ -57,7 +56,6 @@ export const mac = machineName(raw.machine);
 type PowerRow = { machine: Machine; browsers: Record<Browser, { version: string; min: number; max: number; measured: string }> };
 const powerRow = (raw.rows as { id: string }[]).find(({ id }) => id === "power-video") as unknown as PowerRow;
 export const spark = 20;
-export const leastDrain = Math.floor(powerRow.browsers.dia.min / powerRow.browsers.ardia.max);
 export const powerNote = {
   mac: machineName(powerRow.machine),
   month: new Date(`${powerRow.browsers.ardia.measured}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", timeZone: "UTC" }),

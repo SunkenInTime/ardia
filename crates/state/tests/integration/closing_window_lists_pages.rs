@@ -368,6 +368,23 @@ fn a_page_opened_in_a_split_is_listed_when_its_window_closes() {
 }
 
 #[test]
+fn a_window_and_its_pin_page_reopen_before_an_earlier_close_in_the_same_tick() {
+    let mut p = Pinned::holding(Pin::Row, &[X, Y]);
+    let earlier = p.w.open_tab(&p.windows[1], Z);
+    p.w.close(&[&earlier]);
+    let window = p.windows[0].clone();
+    let w = &mut p.w;
+    w.state
+        .apply(Action::CloseWindow { window }, w.now, &w.ids)
+        .unwrap();
+    w.act(Action::ReopenClosed { window: None });
+    assert_eq!(w.state.windows.len(), 2);
+    w.act(Action::ReopenClosed { window: None });
+    assert!(is_open(w, X));
+    assert_eq!(listed(w), [Z]);
+}
+
+#[test]
 fn reopen_brings_the_window_first_and_then_the_page() {
     for kind in PINS {
         let mut p = Pinned::holding(kind, &[X, Y]);

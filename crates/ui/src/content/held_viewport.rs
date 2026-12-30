@@ -35,6 +35,9 @@ impl Raster {
         let (i, d) = self.sane();
         dots / d / i
     }
+    fn card_edges(self, card: Rect) -> (f32, f32) {
+        (self.device_dots(card.x), self.device_dots(card.right()))
+    }
     pub fn snap_pane(self, bx: f32, lx: f32, w: f32) -> (f32, f32) {
         let l = self.device_dots(bx) + self.device_dots(lx);
         (l, l + self.device_dots(w).max(0.0))
@@ -72,7 +75,11 @@ pub fn place_held_pane(px: f32, vis: Rect, hx: f32, vp: Rect, r: Raster) -> Plac
 }
 
 pub fn quantize_held_card(c: Rect, n: Rect, s: Option<&Split>, g: f32, r: Raster) -> Rect {
-    let (mut left, mut right) = r.snap_pane(c.x, 0.0, c.w);
+    let (mut left, mut right) = if s.is_none() {
+        r.card_edges(c)
+    } else {
+        r.snap_pane(c.x, 0.0, c.w)
+    };
     let full = r.snap_pane(n.x, 0.0, n.w);
     let span = |sizes: &[f64]| {
         let h = cut(n.w, sizes, g);
@@ -330,8 +337,7 @@ impl BrowserWindowView {
         } else if self.dock.running(now) && layout.layout != EffectiveLayout::TopStrip {
             let r = Raster::new(sc);
             let card = &mut layout.card;
-            let left = r.device_dots(card.x);
-            let right = r.device_dots(card.right());
+            let (left, right) = r.card_edges(*card);
             card.x = r.points(left);
             card.w = r.points(right - left);
         }
@@ -364,7 +370,11 @@ impl BrowserWindowView {
             layout.page_full_screen,
             raster,
         ) else {
-            return self.active_tab().map(|tab| tab.id.clone());
+            return self
+                .state
+                .fullscreen_tab(self.window_id.as_str())
+                .or_else(|| self.state.active_tab(self.window_id.as_str()))
+                .map(|tab| tab.id.clone());
         };
         let index =
             crate::content::pane_handle::pane_at(&split.panes, None, x - page.x, y - page.y)?;

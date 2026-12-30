@@ -134,6 +134,12 @@ pub fn drag_ended() -> Option<(String, usize, f32)> {
     })
 }
 
+pub fn forget_drag(window: &WindowId) {
+    if drag_of(window).is_some() {
+        drag_ended();
+    }
+}
+
 pub fn slot_shift(window: &WindowId, index: usize, pitch: f32, count: usize) -> f32 {
     match drag_of(window) {
         Some((_, from, dx)) if from == index => {

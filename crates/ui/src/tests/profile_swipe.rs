@@ -643,7 +643,7 @@ fn a_showing_selected_row_pill_clips_to_the_sidebar_on_right_swipe(cx: &mut Test
     browser.redraw(cx);
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let expected_mask = sidebar.scale(scale);
         let max_right = f32::from(sidebar.right()) * scale + 1.0;

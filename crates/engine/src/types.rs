@@ -12,7 +12,7 @@ mod page_slot;
 mod tab_offer;
 pub use container_id::{MAX_CONTAINER_ID_BYTES, valid_container_id};
 pub use page_slot::{PageHole, PageSlot};
-pub use tab_offer::{OfferClick, TabOffer};
+pub use tab_offer::{OfferClick, PopupBounds, TabOffer};
 
 macro_rules! engine_id {
     ($name:ident, $prefix:literal) => {
@@ -32,10 +32,6 @@ macro_rules! engine_id {
 
             pub const fn get(self) -> u64 {
                 self.0.get()
-            }
-
-            pub fn raw_or_zero(id: Option<Self>) -> u64 {
-                id.map_or(0, Self::get)
             }
         }
 
@@ -268,24 +264,6 @@ pub struct Rgba {
     pub g: f64,
     pub b: f64,
     pub a: f64,
-}
-
-impl Rgba {
-    pub fn clamped(self) -> Self {
-        let unit = |v: f64| {
-            if v.is_finite() {
-                v.clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        };
-        Self {
-            r: unit(self.r),
-            g: unit(self.g),
-            b: unit(self.b),
-            a: unit(self.a),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1102,7 +1080,6 @@ mod tests {
             tab
         );
         assert!(serde_json::from_value::<EngineTabId>(json!(0)).is_err());
-        assert_eq!(EngineTabId::raw_or_zero(None), 0);
         assert_eq!(std::mem::size_of::<Option<EngineTabId>>(), 8);
     }
 
@@ -1197,25 +1174,9 @@ mod tests {
     }
 
     #[test]
-    fn rect_and_color_validation() {
+    fn rect_validation() {
         assert!(Rect::new(0.0, 0.0, 10.0, 10.0).is_valid());
         assert!(!Rect::new(f64::NAN, 0.0, 10.0, 10.0).is_valid());
         assert!(!Rect::new(0.0, 0.0, -1.0, 10.0).is_valid());
-        let color = Rgba {
-            r: 2.0,
-            g: -1.0,
-            b: f64::NAN,
-            a: 0.5,
-        }
-        .clamped();
-        assert_eq!(
-            color,
-            Rgba {
-                r: 1.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.5
-            }
-        );
     }
 }

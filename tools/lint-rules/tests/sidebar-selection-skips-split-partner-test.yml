@@ -1,0 +1,7 @@
+id: sidebar-selection-skips-split-partner
+valid:
+  - "let selected = pinned_split::row_selected(c, &tab.id, active);"
+  - "let selected = pinned_split::tile_selected(c, &tab.id, active, joined);"
+invalid:
+  - "let selected = !active && c.is_selected(&tab.id);"
+  - "let selected = pinned_split::draws_selected(c.is_selected(&tab.id), active, joined);"

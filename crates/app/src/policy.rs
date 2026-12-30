@@ -1,9 +1,6 @@
 use std::sync::Weak;
 
-use engine::{
-    ArmedPanel, DefaultPolicy, EngineProfileId, EngineTabId, EngineWindowId, FileChooserAsk,
-    FilePanelAsk, HostPolicy, KeyChord, NewBrowserKind, NewBrowserWindow,
-};
+use engine::{DefaultPolicy, EngineProfileId, EngineWindowId, KeyChord};
 use state::WindowId;
 use state::platform::PlatformProfile;
 use state::windows::WindowKind;
@@ -12,6 +9,10 @@ use ui::keybindings::PageKeyReach;
 use crate::coordinator::AppCoordinator;
 use crate::maps::ProfileOwner;
 
+#[path = "policy/host.rs"]
+mod host;
+#[path = "policy/menu.rs"]
+mod menu;
 #[path = "policy/new_browser.rs"]
 mod new_browser;
 
@@ -64,159 +65,6 @@ impl AppPolicy {
             keys,
             page_full_screen_keys,
         }
-    }
-}
-
-impl HostPolicy for AppPolicy {
-    fn new_browser_window(
-        &self,
-        profile: Option<EngineProfileId>,
-        kind: NewBrowserKind,
-    ) -> NewBrowserWindow {
-        match kind {
-            NewBrowserKind::Popup => self
-                .coordinator
-                .upgrade()
-                .filter(|coordinator| coordinator.popups_open_as_tabs())
-                .and_then(|coordinator| coordinator.window_for_new_tabs(profile))
-                .map_or(NewBrowserWindow::Create, NewBrowserWindow::Use),
-            NewBrowserKind::Normal => self
-                .coordinator
-                .upgrade()
-                .and_then(|coordinator| coordinator.window_for_new_browser(profile))
-                .map_or(NewBrowserWindow::Create, NewBrowserWindow::Use),
-            NewBrowserKind::App | NewBrowserKind::Devtools | NewBrowserKind::Other => {
-                NewBrowserWindow::Refuse
-            }
-        }
-    }
-
-    fn is_reserved_key(&self, chord: &KeyChord) -> bool {
-        let page_full_screen = self
-            .coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.focused_page_full_screen());
-        if page_full_screen {
-            self.page_full_screen_keys.is_reserved_key(chord)
-        } else {
-            self.keys.is_reserved_key(chord)
-        }
-    }
-
-    fn pre_handle_key(&self, window: EngineWindowId, event: &engine::KeyEvent) -> bool {
-        self.coordinator.upgrade().is_some_and(|coordinator| {
-            coordinator.take_mac_safe_mode_key(window, event)
-                || coordinator.take_mac_page_key(window, event, PageKeyReach::Reserved)
-                || coordinator.take_linux_page_shortcut(window, event)
-        })
-    }
-
-    fn handle_key(&self, window: EngineWindowId, event: &engine::KeyEvent) -> bool {
-        let Some(coordinator) = self.coordinator.upgrade() else {
-            return false;
-        };
-        if is_unmodified_escape(coordinator.backend(), event) {
-            return coordinator.handle_unclaimed_escape(window);
-        }
-        coordinator.run_or_keep_page_key(window, event, PageKeyReach::Unhandled)
-    }
-
-    fn window_should_close(&self, window: EngineWindowId) -> bool {
-        if let Some(coordinator) = self.coordinator.upgrade() {
-            crate::little_handoff::engine_close_asked(&coordinator, window);
-            coordinator.engine_window_closing(window);
-        }
-        true
-    }
-
-    fn menu_item_enabled(&self, command: &str, arg: Option<&str>) -> bool {
-        self.coordinator
-            .upgrade()
-            .is_none_or(|coordinator| coordinator.command_enabled(command, arg))
-    }
-
-    fn armed_file_panel(&self, window: EngineWindowId, ask: &FilePanelAsk) -> ArmedPanel {
-        self.coordinator
-            .upgrade()
-            .map_or(ArmedPanel::NotArmed, |coordinator| {
-                coordinator.answer_armed_panel(window, ask)
-            })
-    }
-
-    fn armed_file_chooser(&self, tab: EngineTabId, ask: &FileChooserAsk) -> ArmedPanel {
-        self.coordinator
-            .upgrade()
-            .map_or(ArmedPanel::NotArmed, |coordinator| {
-                coordinator.answer_armed_chooser(tab, ask)
-            })
-    }
-
-    fn dialog_parent(&self) -> Option<u64> {
-        self.coordinator.upgrade()?.front_windows.lock().front()
-    }
-
-    fn holds_terminate(&self) -> bool {
-        self.coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.holds_system_quit())
-    }
-
-    fn context_menu_items(
-        &self,
-        tab: EngineTabId,
-        target: &engine::ContextMenuTarget,
-    ) -> Vec<engine::ContextMenuItem> {
-        self.coordinator
-            .upgrade()
-            .map(|coordinator| coordinator.context_menu_items_for(tab, target))
-            .unwrap_or_default()
-    }
-
-    fn swipe_back(&self, tab: EngineTabId, go: bool) -> bool {
-        self.coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.swipe_back(tab, go))
-    }
-
-    fn link_to_copy(&self, tab: EngineTabId, link: &str) -> Option<String> {
-        let _ = tab;
-        crate::webkit::link_menu::page_menu_link_copy(link)
-    }
-
-    fn run_context_menu(
-        &self,
-        tab: EngineTabId,
-        menu: &serde_json::Value,
-    ) -> Option<serde_json::Value> {
-        if let Some(coordinator) = self.coordinator.upgrade()
-            && let Some(state_tab) = coordinator.state_tab(tab)
-        {
-            coordinator.note_context_menu_point(tab);
-            let items = menu
-                .get("items")
-                .and_then(serde_json::Value::as_array)
-                .map_or(0, Vec::len);
-            crate::control_events::note_page_menu(
-                &coordinator.store().snapshot(),
-                &state_tab,
-                items,
-            );
-            let test = std::env::var(crate::control_peer::TEST_ENV).ok();
-            let file = crate::menu_test::page_menu_test_file(
-                coordinator.config.scratch,
-                coordinator.config.data_dir.as_deref(),
-                test.as_deref(),
-            );
-            if let Some((picked, label)) =
-                file.and_then(|file| crate::menu_test::page_menu_answer(menu, &file))
-            {
-                if label == crate::content_blocker::menu_pick::MENU_TITLE {
-                    coordinator.post(|me| me.hide_element_menu_picked());
-                }
-                return Some(picked);
-            }
-        }
-        None
     }
 }
 
@@ -566,6 +414,9 @@ impl AppCoordinator {
                 let waits = little_ardia_ask_waits(&coordinator.bridge.lock(), &state, &window);
                 if waits == Some(false) {
                     coordinator.close_little_ardia_on_escape(window);
+                } else {
+                    let tab = state.active_tab(window.as_str()).map(|tab| &tab.id);
+                    crate::bridge_busy::little_ardia_escape_skipped(&window, tab);
                 }
             });
             return true;
@@ -669,90 +520,6 @@ impl AppCoordinator {
                 .insert(window, crate::counted::token());
         }
     }
-
-    pub fn command_enabled(&self, command: &str, arg: Option<&str>) -> bool {
-        let state = self.shown_state();
-        let window = self.command_window(&state);
-        let marks = self.menu_marks(&state);
-        self.command_enabled_in(&state, window.as_ref(), &marks, command, arg)
-    }
-
-    pub(crate) fn command_enabled_in(
-        &self,
-        state: &state::BrowserState,
-        window: Option<&WindowId>,
-        marks: &crate::menu_marks::MenuMarks,
-        command: &str,
-        arg: Option<&str>,
-    ) -> bool {
-        let peek = window
-            .and_then(|w| state.shown_peek(w.as_str()))
-            .and_then(|card| state.tab(card.tab_id.as_str()))
-            .filter(|_| {
-                state::commands::Command::from_key(command).is_some_and(|c| c.acts_on_peek())
-            });
-        let tab = peek.or_else(|| window.and_then(|w| state.active_tab(w.as_str())));
-        if crate::app_commands::is_settings_menu_command(command, arg) && self.settings_is_key() {
-            return true;
-        }
-        if marks.is_disabled(command, arg) {
-            return false;
-        }
-        match command {
-            "noop" => false,
-            "addFolderToSidebar" | "restoreArcFolders" => window
-                .and_then(|id| state.window(id.as_str()))
-                .is_some_and(|window| window.kind.shows_sidebar()),
-            "togglePin" if arg == Some("tile") => {
-                tab.is_some_and(|t| t.pin.as_ref().is_some_and(|pin| !pin.is_tile()))
-            }
-            "reopenClosedTab" => state.newest_closed(window).is_some(),
-            "reopenClosedWindow" => {
-                crate::menu_bridge::newest_closed_window_in(state, window).is_some()
-            }
-            "clearRecentlyClosed" => {
-                !state::closed::recently_closed_to_clear(state, window).is_empty()
-            }
-            "closeTab" | "duplicateTab" | "togglePin" | "togglePinnedRow" | "reload"
-            | "forceReload" | "stop" | "copyUrl" | "copyUrlAsMarkdown" | "share" | "toggleMute"
-            | "findInPage" | "zoomIn" | "zoomOut" | "zoomReset" | "devTools" | "toggleDevTools"
-            | "viewSource" | "print" | "savePage" => tab.is_some(),
-            "installPageAsApp" => tab.is_some_and(|t| {
-                !t.profile_id.is_incognito()
-                    && self.internal_page_of(&t.id).is_none()
-                    && (t.url.starts_with("http://") || t.url.starts_with("https://"))
-            }),
-            "openInApp" => tab.is_some_and(|t| {
-                !t.profile_id.is_incognito() && self.shown_installed_app(&t.id).is_some()
-            }),
-            "capture" | "captureVisiblePage" => tab.is_some_and(|t| {
-                crate::capture::captures_frames(&t.url) && self.engine_tab(&t.id).is_some()
-            }),
-            "captureFullPage" => tab.is_some_and(|t| {
-                crate::capture::captures_page(&t.url) && self.engine_tab(&t.id).is_some()
-            }),
-            "back" => {
-                tab.is_some_and(|t| ui::content::nav_buttons::history_of(state, t, self).back)
-            }
-            "forward" => tab.is_some_and(|t| t.live.can_go_forward),
-            "returnToPinnedUrl" => tab.is_some_and(|t| state::actions::left_home(t)),
-            "toggleReader" => tab.is_some_and(|t| {
-                let reader = self.reader_status_of(&t.id);
-                reader.active || reader.available
-            }),
-            "closeTabGroup" => tab.is_some_and(|t| state.group_of(t.id.as_str()).is_some()),
-            "switchProfile" => arg.is_some_and(|profile| state.profile(profile).is_some()),
-            "nextProfile" | "previousProfile" => state.profile_order.len() > 1,
-            "findNext" | "findPrevious" => tab.is_some_and(|t| !t.live.find.query.is_empty()),
-            "togglePageEngine" => {
-                tab.is_some_and(|t| state::engines::switchable_engine(&state.settings, &t.url))
-            }
-            "toggleAdaptiveDarkModeForSite" => tab.is_some_and(|t| {
-                ui::site::model::adaptive_dark_offered(state, t, state.app_dark(self.system_dark()))
-            }),
-            _ => true,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -807,6 +574,8 @@ mod popup_tests {
 
 #[cfg(test)]
 mod tests {
+    use engine::{EngineTabId, HostPolicy, NewBrowserKind, NewBrowserWindow};
+
     use super::*;
 
     fn key_down(key_code: u16, characters: &str) -> engine::KeyEvent {
@@ -1095,6 +864,7 @@ mod tests {
             bridge.popups.insert(
                 window.clone(),
                 crate::extensions::PopupEntry {
+                    profile: state::ProfileId::default_profile(),
                     extension_id: "sample".into(),
                     anchor: None,
                     name: "Sample".into(),
@@ -1183,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn the_command_bar_refuses_whatever_the_menu_refuses_because_of_the_page() {
+    fn page_menu_commands_follow_the_command_bar_without_changing_shortcuts() {
         use state::commands::Command;
         use ui::omnibox::page_commands::runs_on;
 
@@ -1223,8 +993,51 @@ mod tests {
         for command in Command::ALL.iter().copied() {
             assert!(runs_on(command, web), "{command:?}");
         }
-        for url in ["", "ardia://newtab", "ardia://history", "ardia://bookmarks"] {
+        let policy = AppPolicy::new(std::sync::Arc::downgrade(&app), []);
+        for url in [
+            "",
+            "ardia://newtab",
+            "ardia://history",
+            "ardia://bookmarks",
+            "file:///tmp/example.html",
+            web,
+        ] {
             let here = enabled_on(url);
+            let marks = app.menu_marks(&app.shown_state());
+            for command in [
+                Command::Print,
+                Command::PrintWithSystemDialog,
+                Command::SavePage,
+                Command::ViewSource,
+                Command::CopyUrl,
+                Command::CopyUrlAsMarkdown,
+                Command::Share,
+                Command::ZoomIn,
+                Command::ZoomOut,
+                Command::ZoomReset,
+            ] {
+                let allowed = !marks.is_disabled(command.id(), None);
+                let validate = |shortcut| {
+                    let question = serde_json::json!({
+                        "question": "validateMenuItem", "command": command.id(), "shortcut": shortcut
+                    });
+                    engine::policy::decide(&policy, &|| true, &question).unwrap()
+                };
+                assert_eq!(
+                    here.contains(&command),
+                    runs_on(command, url),
+                    "{command:?} on {url:?}"
+                );
+                assert_eq!(
+                    validate(false),
+                    allowed && runs_on(command, url),
+                    "{command:?} on {url:?}"
+                );
+                assert_eq!(validate(true), allowed, "{command:?} shortcut on {url:?}");
+            }
+            if !url.is_empty() && !ui::pages::is_internal(url) {
+                continue;
+            }
             let refused: Vec<Command> = on_a_page
                 .iter()
                 .copied()

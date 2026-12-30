@@ -755,7 +755,12 @@ no error count the picks. `close` and `tab close` close only tabs this session o
 uses (reserved through the tab registry; the answer says which stayed open); the guard refuses `Browser.close` on every
 socket. `tab list --profile <name or id>` keeps one profile's tabs; the name is looked up
 as for `tab new --profile`, and `openOrAttachTab`, `listTabs({ profile })` and MCP's `browser_repl` use it, because a row's
-`profile` is an id. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
+`profile` is an id. A `browser_repl` call that names a profile or container switches to it before its code runs, and
+`ardia mcp` remembers it only when the switch succeeds. A failed switch leaves the profile, container, tab and
+variables intact. If the code fails after a successful switch, the new selection stays in effect. Each
+`browser_repl` call waits for earlier ones to finish, including any pending reset. `browser_act` also waits,
+except for `close` and commands the daemon can run alongside a script, such as `console` and `errors` without
+`--clear` and listening `cdp` calls. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
 session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
 active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same
@@ -767,7 +772,8 @@ or a source still loading its first page) gets as long as `open` gives a page, 2
 says otherwise, while Ardia lists it without one; any other gets 3 s. That limit includes the time Ardia takes to answer,
 plus at most 1 s for a last look at a page that shows something but keeps loading, and an unanswered look-up doesn't end the wait for a copy last seen loading. If Ardia ends the session's connection to the
 copy meanwhile, the session attaches again. The answer names the address the copy ended on, with `redirected` and
-`requestedUrl` as `open` does. When its page doesn't come, or the clone is
+`requestedUrl` as `open` does. After a redirect, `title` is empty unless the browser reported a title for that exact
+address. When its page doesn't come, or the clone is
 interrupted, Ardia is asked to close the copy; the answer, or the next command's after an interruption, says if it stays. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
 `tab_asleep`). When a tab's page is replaced, the session follows it only where the app's `targetId` says it went,
 keeping whether it borrowed or opened the tab; otherwise it's `tab_gone` and the agent re-picks. `alert` and `beforeunload`
@@ -2042,7 +2048,8 @@ no longer need it. The URL stops working when the stream stops.
   sessions on at least 2 different days (so one caller can't promote them in a burst of session names), or when the
   user runs `ardia notes approve <site>` at a terminal and answers the prompt (stdin must be a terminal; otherwise
   `code: "needs_user"`). The prompt shows the whole note with terminal control sequences, other control characters
-  and bidirectional overrides removed. Notes holding marker or template-token text never promote themselves, and a
+  and bidirectional overrides removed. If the text changed or disappeared during the prompt, approval leaves the
+  current state alone and returns `approved: false`. Notes holding marker or template-token text never promote themselves, and a
   changed file goes back to quarantine. The state is `Notes/.<site>.state.json`, written before the note itself under
   the folder's lock, and showing a note reads and promotes it under the same lock. `notes get` prints note text as
   page content. On a tab (any `notes` with `--tab` goes to the daemon), the site is the main frame's security origin
@@ -2448,7 +2455,7 @@ Ardia).
    they disagree (`manifest.json` entries, the `js/` files and their bytes), and otherwise publishes
    `Scripts/generation = extension/generation` when the extension is ahead, rebuilds when it is behind, and
    publishes the next generation when there are no records and no `extension/` but `status.json` still reports the
-   current generation as loaded. Uninstalling the last script writes `Scripts/generation` before it removes
+   current or a newer generation as loaded or disabled in any profile. Uninstalling the last script writes `Scripts/generation` before it removes
    `extension/`, so a crash between them looks like an old extension, not a finished uninstall. `list --json` puts
    any repair in its `repaired` key, never ahead of the JSON. `scripts test` never writes to any `Scripts/` folder,
    and nothing creates `Scripts/` under a data dir that wasn't named or live. `extension/generation` holds the same number. A bumped generation with

@@ -58,8 +58,8 @@ struct StoppedRedirectTests {
     #expect(tab.state.url == other)
   }
 
-  @Test("Back within the page during the redirect ends the load and shows that step's address", arguments: [false, true])
-  func stepWithinThePage(stopsFirst: Bool) async throws {
+  @Test("Back within the page during the redirect ends the load and shows that step's address", arguments: StepWhileWaitingTests.Step.allCases, [false, true])
+  func stepWithinThePage(step: StepWhileWaitingTests.Step, stopsFirst: Bool) async throws {
     let server = try await SiteServer()
     let session = ClearOnLeavingTests.session(in: nil)
     let tab = WebTab(id: "stepped", isPrivate: false, url: nil, title: "", session: session)
@@ -82,11 +82,20 @@ struct StoppedRedirectTests {
     tab.load(try server.address("/redirect"))
     try await Self.waitUntil("WebKit to hand the redirect over") { view.url == other && view.estimatedProgress == 1 }
     if stopsFirst { tab.stopLoading() }
-    tab.goBack()
-    try await Task.sleep(for: .seconds(1))
+    step.back(tab, view)
+    try await Self.waitUntil("Back within the page") { !tab.state.isLoading && tab.state.url == home && view.backForwardList.currentItem?.url == home }
     #expect(!tab.state.isLoading)
     #expect(tab.state.url == home)
     #expect(StepWhileWaitingTests.history(view) == [[], [home], [moved]])
+
+    server.silentPath = other.path()
+    tab.unload()
+    tab.makeLive()
+    try window.show(tab)
+    let restored = try #require(tab.webView)
+    try await Self.waitUntil("the reached page to reopen") { !restored.isLoading && restored.url == home }
+    #expect(!server.isAsked)
+    #expect(StepWhileWaitingTests.history(restored) == [[], [home], [moved]])
   }
 
   @Test("Unloading the tab then keeps the page on screen and its Back history", arguments: [(false, false), (true, false), (true, true)])

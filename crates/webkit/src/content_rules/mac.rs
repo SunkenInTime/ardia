@@ -18,10 +18,11 @@ use serde_json::{Value, json};
 use super::extras::{CosmeticIndex, Extras, ScriptletSources, StrictBlock};
 use super::scripts::Scripts;
 use content_rules::compile_guard::{self, CompileMarker};
+use content_rules::rule_key::{self, Next};
 use content_rules::user_filters::{self, Bisect, RejectedUserFilters, UserFilters};
 use content_rules::{
-    Bundled, FOLDER, Settings, assemble, complete_set, filter_files, host_of, identifiers, key,
-    note_change, read_settings, stale, trusted, wanted_rulesets,
+    Bundled, FOLDER, Settings, assemble, filter_files, host_of, identifiers, key, note_change,
+    read_settings, stale, trusted, wanted_rulesets,
 };
 
 mod compiling;
@@ -35,7 +36,7 @@ use isolation::isolate_uncompiled;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use saves::use_user_filters;
 use saves::{remove_marker, save_marker, save_rejected, save_settings};
-pub use saves::{unfinished_saves, user_filters_text};
+pub use saves::{unfinished_saves, user_filters_text, user_filters_text_if};
 use submission::Gather;
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -123,6 +124,7 @@ struct Blocker {
     settings: Settings,
     lists: Vec<Retained<WKContentRuleList>>,
     lists_key: String,
+    loaded_key: String,
     loading_key: Option<String>,
     desired_key: String,
     failed_key: Option<String>,
@@ -490,13 +492,6 @@ fn flush_waiters() {
     }
 }
 
-enum Next {
-    Ready,
-    Clear,
-    Load(Vec<String>, String),
-    Wait,
-}
-
 fn refresh_extras() {
     enum Step {
         Done,
@@ -626,8 +621,11 @@ fn refresh_extras() {
 }
 
 fn reselect() {
+    if with(|b| b.begin_waiting) {
+        return;
+    }
     refresh_extras();
-    let next = with(|b| {
+    let (next, rulesets, wanted) = with(|b| {
         let rulesets = if b.settings.enabled {
             wanted_rulesets(b.bundled.as_ref(), &b.settings)
         } else {
@@ -636,34 +634,54 @@ fn reselect() {
         b.desired_key = if rulesets.is_empty() || b.store.is_none() {
             String::new()
         } else {
-            key(
-                b.bundled.as_ref(),
-                &rulesets,
-                user_filters::user_key(&b.user, b.rejected_user.as_ref())
-                    .0
-                    .as_deref(),
-            )
+            key_by_rules(b, &rulesets)
         };
-        if b.desired_key == b.lists_key {
-            return Next::Ready;
-        }
         if b.desired_key.is_empty() {
-            return Next::Clear;
+            b.failed_key = None;
         }
-        if b.loading_key.is_some() || b.failed_key.as_deref() == Some(b.desired_key.as_str()) {
-            return Next::Wait;
+        if b.desired_key == b.lists_key {
+            b.last_error = user_filters::rejection_message(&b.user, b.rejected_user.as_ref());
         }
-        Next::Load(rulesets, b.desired_key.clone())
+        let in_use: Vec<String> = b
+            .lists
+            .iter()
+            .map(|list| unsafe { list.identifier() }.to_string())
+            .collect();
+        let names = names(b, &rulesets, &b.desired_key);
+        b.compile_guard.renamed(&names[1], &names[0]);
+        let next = rule_key::next(
+            &names,
+            &b.lists_key,
+            &in_use,
+            b.loading_key.is_some(),
+            b.failed_key.as_deref(),
+        );
+        (next, rulesets, b.desired_key.clone())
     });
     match next {
         Next::Ready => {
-            mark_ready();
             apply_all();
+            mark_ready();
         }
         Next::Clear => install(String::new(), Vec::new()),
-        Next::Load(rulesets, wanted) => load(rulesets, wanted),
+        Next::Load => load(rulesets, wanted),
         Next::Wait => {}
     }
+}
+
+fn key_by_rules(b: &Blocker, rulesets: &[String]) -> String {
+    key(
+        b.bundled.as_ref(),
+        rulesets,
+        rule_key::user_key(&b.user, b.rejected_user.as_ref()).as_deref(),
+    )
+}
+
+fn names(b: &Blocker, rulesets: &[String], by_rules: &str) -> [String; 2] {
+    let by_text = rule_key::text_key(&b.user, b.rejected_user.as_ref())
+        .map(|digest| key(b.bundled.as_ref(), rulesets, Some(digest)));
+    let by_rules = by_rules.to_owned();
+    [by_rules.clone(), by_text.unwrap_or(by_rules)]
 }
 
 fn store() -> Option<Retained<WKContentRuleListStore>> {
@@ -690,12 +708,10 @@ fn load(rulesets: Vec<String>, wanted: String) {
             reselect();
             return;
         }
-        match complete_set(&wanted, &available) {
+        let names = with(|b| names(b, &rulesets, &wanted));
+        match rule_key::stored_set(&names, &available) {
             Some(expected) => look_up(expected, wanted.clone(), rulesets.clone()),
-            None => {
-                mark_ready();
-                compile(rulesets.clone(), wanted.clone());
-            }
+            None => compile(rulesets.clone(), wanted.clone()),
         }
     });
     unsafe { store.getAvailableContentRuleListIdentifiers(Some(&handler)) };
@@ -732,7 +748,6 @@ fn look_up(identifiers: Vec<String>, wanted: String, rulesets: Vec<String>) {
                 (g.failure.is_some(), lists)
             };
             if failed {
-                mark_ready();
                 compile(rulesets.clone(), wanted.clone());
             } else {
                 finish_loading(wanted.clone(), Some(lists));
@@ -758,7 +773,7 @@ fn compile(rulesets: Vec<String>, wanted: String) {
         return;
     };
     let started = Instant::now();
-    let user = with(|b| user_filters::user_key(&b.user, b.rejected_user.as_ref()).1);
+    let user = with(|b| rule_key::user_rules(&b.user, b.rejected_user.as_ref()));
     let carried = crate::counted::carried();
     std::thread::spawn(move || {
         let _counting = carried.enter();
@@ -798,19 +813,25 @@ fn remove_stale(current: BTreeSet<String>, previous: String) {
     let Some(store) = store() else {
         return;
     };
-    let keep = store.clone();
     let handler = RcBlock::new(move |found: *mut NSArray<NSString>| {
-        for identifier in stale(&strings_of(found), &current, &previous) {
-            let done = RcBlock::new(|_: *mut NSError| {});
-            unsafe {
-                keep.removeContentRuleListForIdentifier_completionHandler(
-                    Some(&NSString::from_str(&identifier)),
-                    Some(&done),
-                )
-            };
-        }
+        remove_lists(&stale(&strings_of(found), &current, &previous));
     });
     unsafe { store.getAvailableContentRuleListIdentifiers(Some(&handler)) };
+}
+
+fn remove_lists(identifiers: &[String]) {
+    let Some(store) = store() else {
+        return;
+    };
+    for identifier in identifiers {
+        let done = RcBlock::new(|_: *mut NSError| {});
+        unsafe {
+            store.removeContentRuleListForIdentifier_completionHandler(
+                Some(&NSString::from_str(identifier)),
+                Some(&done),
+            )
+        };
+    }
 }
 
 fn finish_loading(wanted: String, made: Option<Vec<Retained<WKContentRuleList>>>) {
@@ -829,19 +850,20 @@ fn finish_loading(wanted: String, made: Option<Vec<Retained<WKContentRuleList>>>
     if let (Some(made), true) = (made, install_now) {
         install(wanted, made);
     }
-    mark_ready();
-    if with(|b| b.desired_key != b.lists_key) {
-        reselect();
-    }
+    reselect();
 }
 
 fn install(key: String, made: Vec<Retained<WKContentRuleList>>) {
     with(|b| {
+        b.last_error = user_filters::rejection_message(&b.user, b.rejected_user.as_ref());
+        if !key.is_empty() {
+            b.loaded_key.clone_from(&key);
+        }
         b.lists_key = key;
         b.lists = made;
     });
-    mark_ready();
     apply_all();
+    mark_ready();
 }
 
 fn apply_all() {
@@ -889,6 +911,30 @@ mod tests {
                 .get(store)
                 .is_some_and(|hosts| hosts.contains(&host_of(url)))
         })
+    }
+
+    #[test]
+    fn only_an_edit_of_the_network_rules_asks_for_other_lists() {
+        let rulesets = ["easylist".to_owned()];
+        let asked = |text: &str| {
+            with(|b| {
+                b.user = user_filters::parse(text);
+                key_by_rules(b, &rulesets)
+            })
+        };
+        let first = asked("||ads.example^\n@@||cdn.example^");
+        for same in [
+            "||ads.example^\n@@||cdn.example^\n! a note",
+            "||ads.example^\nnews.example##.promo\n@@||cdn.example^",
+        ] {
+            assert_eq!(asked(same), first, "{same:?}");
+        }
+        for other in [
+            "||ads.example^",
+            "||ads.example^\n@@||cdn.example^\n||new.example^",
+        ] {
+            assert_ne!(asked(other), first, "{other:?}");
+        }
     }
 
     #[test]

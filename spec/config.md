@@ -124,10 +124,10 @@ and `themes/*.json` from there (`crates/app/src/earlier_config.rs`, #19043):
   normal level, so they go behind the app you click. Windows already open keep their level, and the pin in Little
   Ardia's bar changes one window. Wayland has no way to keep a window on top, so there the key does nothing.
 - `appIconTintWithTheme` (`true`; this Mac only, not synced) is Settings › Appearance › Look › Tint the Default icon
-  with the profile color, shown on the Mac under App Icon. On, the Winter (default) Dock icon takes the active
-  profile's theme color and follows profile switches. Off, it stays the neutral icon that ships with Ardia across
-  every profile, and turning it back on re-tints it at once. Other icons, Tinted and Clear icon styles, and dev
-  builds never tint.
+  with the profile color, shown on the Mac under App Icon. On, the Winter (default) Dock icon takes the active profile's
+  theme color and follows profile switches, once the sidebar has stopped sliding or after about a second. Off, it stays
+  the neutral icon that ships with Ardia across every profile, and turning it back on re-tints it. Other icons, Tinted
+  and Clear icon styles, and dev builds never tint.
 - `slidingTabHighlight` (`true`) slides the selected tab's highlight to the tab you switch to, in the sidebar and in
   tabs across the top. Off, it appears there at once. Reduce Motion always turns it off.
 - `mouseGestures` (`false`) turns on Edge-style mouse gestures on the Mac: hold the right button over a page and draw
@@ -165,7 +165,9 @@ and `themes/*.json` from there (`crates/app/src/earlier_config.rs`, #19043):
   `bookmark` falls back to Copy Link when `showBookmarks` is false; `share` and `findOnPage` fall back
   to Copy Link on pages with no site origin, and `share` also off the Mac, which has the only share sheet.
   Copy Link, Share and Find on Page act on an open Peek, as their commands do. Both layouts (toolbar and
-  sidebar address bar) follow it.
+  sidebar address bar) follow it. When the sidebar address bar shows its buttons on hover, this button and
+  Site Controls come last, after the pinned extensions. On a page that isn't secure, Site Controls is the lock at
+  the left instead.
 - `copyUrlHintsShown` counts how many times the Copy URL shortcut hint has shown after copying the address from the bar. The
   hint shows 3 times, then copying only says "Copied URL". This Mac only, not synced; set it to 3 or more to turn the hint
   off, or 0 to see it again.
@@ -275,16 +277,15 @@ Settings row: plugins (github.com/ardia-browser/plugins, `nightly6-feel`) and pe
   and `LiveFolderIcon`. Telemetry: `settings_snapshot` carries `setting_pressMotion`, `setting_folderStyle` and
   `setting_liveFolderIcon` with their defaults; watch how many installs pick `bounce`, `neutral` and `service`.
 
-### The file wins
+### When the file wins
 
-`config.json` is read-only to the app. Ardia never writes it, so there is nothing to race with.
+Ardia reads `config.json` and saves the resulting settings in the session. It never writes to `config.json`.
 
-- At launch, and every time `config.json` or the active theme changes on disk, Ardia applies every file setting
-  whose value is valid and differs from the current one, through `updateSettings` (so it syncs like a change made in
-  Settings).
-- A change made in the app, or one that arrives from device sync, stands until the next launch or the next change to
-  the file, which puts the file's value back. Sync arrivals don't trigger a re-apply, so two Macs with different
-  files can't ping-pong.
+- At launch and when the `settings` object changes, Ardia applies every valid file setting that differs from the
+  current value. These choices sync like changes made in Settings. A theme-only edit doesn't reapply settings.
+- A change made in the app or received from sync after a file read starts takes precedence for that setting,
+  even if the read is still waiting to be applied. The same applies to a resize while a theme width is loading.
+  The next edit to the file's settings can set the value again. Sync arrivals don't trigger a re-apply.
 - Taking a key out of the file stops the file from setting it; Ardia keeps the current value. To go back to the
   default, set the default value.
 - Applying is idempotent: a change event means "read the file again and reconcile", never "something changed once".
@@ -393,7 +394,7 @@ Sizes and corner radii, in points.
 | `hide` | a list of parts (below) | `[]` | hides those parts of the sidebar |
 | `addressField` | `"top"` or `"bottom"` | `"top"` | where the sidebar address field sits, when the address bar is in the sidebar. At the bottom (or hidden), ⌘L and a click on the field open the command bar centred |
 | `newTab` | `"top"` or `"bottom"` | none: Settings › Tabs decides | the New Tab row at the top or bottom of the tab list; set, it wins over Settings › Tabs while the theme is active |
-| `spaceTint` | `"soft"` or `"full"` | `"soft"` | how strongly a Space's custom color covers the window. `"full"` lets the intensity slider reach the solid color, as in Arc. Text still adapts to the color as drawn, and Spaces with a preset color stay as they are |
+| `spaceTint` | `"soft"` or `"full"` | `"soft"` | how strongly a Space's custom color covers the window. `"full"` lets the intensity slider reach the solid color. Text still adapts to the color as drawn, and Spaces with a preset color stay as they are |
 | `library` | `"off"` or `"swipe"` | `"off"` | `"swipe"` adds a Library page before the first Space in a sidebar with vertical tabs: swipe back past that Space, or turn a sideways wheel. It lists the window's recent downloads, and each finished file can be opened or dragged into a page or another app. Picking a tab or a Space leaves it. Private windows have none |
 
 The parts `hide` takes, all in the sidebar: `pinned` (the top apps grid, with its drop slots: tabs can't be dragged

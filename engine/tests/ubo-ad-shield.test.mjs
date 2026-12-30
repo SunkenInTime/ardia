@@ -15,7 +15,7 @@ const SCRIPTS = {
   ardiacore: new URL("../scripts/ubo.sh", import.meta.url),
   gpui: new URL("../../crates/app/resources/ubo.sh", import.meta.url),
 };
-const UBO_PATCHES = { ardiacore: "55", gpui: "55" };
+const UBO_PATCHES = { ardiacore: "59", gpui: "59" };
 const BAIT_CLASSES = ["advert-sidebar", "adrectangle"];
 const BAIT_STYLE = "display:block;position:absolute;left:-9999px;top:-9999px;width:300px;height:250px;visibility:visible";
 
@@ -77,8 +77,8 @@ test("both ubo.sh copies ship the same list fixes and run them on every compile"
   assert.equal(listFixesOf(scripts.gpui), listFixesOf(scripts.ardiacore));
   for (const [name, script] of Object.entries(scripts)) {
     assert.match(script, /"µb\.compileFilters = function\(rawText, details = \{\}\) \{\\n"\n\s+"    rawText = µb\.ardiaWithListFixes\(rawText, details\.assetKey\);\\n"\)/, name);
-    assert.match(script, /compiledMagic: 176,/, `${name}: cached lists recompile with the fixes`);
-    assert.match(script, /selfieMagic: 176,/, `${name}: the engine selfie is rebuilt with the fixes`);
+    assert.match(script, /compiledMagic: 177,/, `${name}: cached lists recompile with the fixes`);
+    assert.match(script, /selfieMagic: 177,/, `${name}: the engine selfie is rebuilt with the fixes`);
     assert.match(script, new RegExp(`^UBO_PATCH="${UBO_PATCHES[name]}"$`, "m"), `${name}: vendored copies get re-patched`);
   }
 });
@@ -283,6 +283,13 @@ test("both ubo.sh copies patch the pinned uBlock Origin into valid scripts", { t
     }
     try {
       for (const file of ["start.js", "storage.js", "biditrie.js", "hntrie.js", "static-net-filtering.js", "s14e-serializer.js"]) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(`js/${file}`, built.ext))]);
+      const head = readFileSync(new URL("background.html", built.ext), "utf8").split("</head>")[0];
+      const preloads = [...head.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map(([, href]) => href);
+      for (const module of ["js/start.js", "js/storage.js", "js/static-filtering-parser.js", "lib/csstree/css-tree.js"]) {
+        assert.ok(preloads.includes(module), `${name}: preload ${module} before the background script runs`);
+      }
+      assert.ok(!preloads.includes("js/static-dnr-filtering.js"), `${name}: leave the on-demand DNR import lazy`);
+      assert.equal(new Set(preloads).size, preloads.length, `${name}: preload shared dependencies once`);
       const start = readFileSync(new URL("js/start.js", built.ext), "utf8");
       assert.ok(!start.includes("needEmergencyUpdate") && !start.includes("updateDelay: 2000") && !start.includes("fetchDelay"), `${name}: no 2s update at launch`);
       assert.equal(start.split("updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000").length, 3, name);

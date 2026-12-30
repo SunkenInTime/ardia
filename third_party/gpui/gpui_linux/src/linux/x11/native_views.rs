@@ -24,6 +24,7 @@ use x11rb::{
 use crate::fast::x11_borrowed_keys::{self as borrowed_keys, Cause, Holder, Step};
 
 mod first_frame;
+mod teardown;
 
 use first_frame::{Change, FirstFrame, covers_a_page_below};
 
@@ -510,6 +511,7 @@ pub(crate) struct X11NativeViews {
     xcb: Rc<XCBConnection>,
     window: xproto::Window,
     focus_moved: xproto::Atom,
+    focus_moved_at: Cell<xproto::Timestamp>,
     moved_to: Cell<Option<xproto::Window>>,
     asked_for: Cell<Option<NativeViewId>>,
     shapes: bool,
@@ -572,6 +574,7 @@ impl X11NativeViews {
             xcb,
             window,
             focus_moved,
+            focus_moved_at: Cell::new(x11rb::CURRENT_TIME),
             moved_to: Cell::new(None),
             asked_for: Cell::new(None),
             shapes,
@@ -1105,6 +1108,7 @@ impl X11NativeViews {
         if self.focused.get() == Some(id) {
             self.focused.set(None);
         }
+        self.keep_keys_from_leaving_with(removed.container);
         self.release(removed);
         self.xcb.flush().log_err();
     }
@@ -1196,15 +1200,26 @@ impl X11NativeViews {
     }
 
     pub(crate) fn view_destroyed(&self, view: xproto::Window) {
-        for attached in self.views.borrow_mut().iter_mut() {
-            if attached.view == view && attached.view_alive {
+        let container = self
+            .views
+            .borrow_mut()
+            .iter_mut()
+            .find(|attached| attached.view == view && attached.view_alive)
+            .map(|attached| {
                 attached.view_alive = false;
                 attached.placement = None;
                 self.first_frame_changes(attached, Change::Gone);
-                self.xcb.unmap_window(attached.container).log_err();
-            }
+                attached.container
+            });
+        if let Some(container) = container {
+            self.keep_keys_from_leaving_with(container);
+            self.xcb.unmap_window(container).log_err();
+            self.xcb.flush().log_err();
         }
-        self.xcb.flush().log_err();
+    }
+
+    pub(crate) fn focus_moved_at(&self, time: xproto::Timestamp) {
+        self.focus_moved_at.set(time);
     }
 
     pub(crate) fn id_for_view(&self, view: xproto::Window) -> Option<NativeViewId> {
@@ -1599,11 +1614,15 @@ impl X11NativeViews {
         self.xcb.flush().log_err();
     }
 
-    fn focus_key_window(&self, time: xproto::Timestamp) {
+    fn key_window_or_parent(&self) -> xproto::Window {
         if self.key_window.get().is_none() {
             self.key_window.set(self.create_key_window().log_err());
         }
-        self.move_focus(self.key_window.get().unwrap_or(self.window), time);
+        self.key_window.get().unwrap_or(self.window)
+    }
+
+    fn focus_key_window(&self, time: xproto::Timestamp) {
+        self.move_focus(self.key_window_or_parent(), time);
         self.note_view_with_keys(None);
     }
 
@@ -1649,15 +1668,19 @@ impl X11NativeViews {
         }
     }
 
-    fn step(&self, cause: Cause) -> Step {
-        let holder = self.holder();
-        let (borrowed, step) = borrowed_keys::step(
+    fn next_step(&self, cause: Cause, holder: Holder) -> (bool, Step) {
+        borrowed_keys::step(
             self.borrows_keys.get(),
             cause,
             holder,
             || self.pointer_is_over_window(),
             || self.window_manager_runs(),
-        );
+        )
+    }
+
+    fn step(&self, cause: Cause) -> Step {
+        let holder = self.holder();
+        let (borrowed, step) = self.next_step(cause, holder);
         if step != Step::Leave && self.holder() != holder {
             self.borrows_keys.set(false);
             return Step::Leave;
@@ -1724,8 +1747,12 @@ impl X11NativeViews {
         let Ok(Ok(focus)) = self.xcb.get_input_focus().map(|cookie| cookie.reply()) else {
             return Vec::new();
         };
-        let mut ancestors = vec![focus.focus];
-        let mut current = focus.focus;
+        self.ancestors(focus.focus)
+    }
+
+    fn ancestors(&self, window: xproto::Window) -> Vec<xproto::Window> {
+        let mut ancestors = vec![window];
+        let mut current = window;
         while ancestors.len() < 64 {
             match self.parent_of(current) {
                 Some(parent) if parent != x11rb::NONE => {

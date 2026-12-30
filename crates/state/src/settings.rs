@@ -529,7 +529,9 @@ settings! {
     reader_font: "readerFont" => ReaderFont = ReaderFont::Serif, any, true;
 }
 
+mod edits;
 mod meta;
+pub use edits::SettingsEdits;
 pub use meta::SettingsMeta;
 
 #[derive(Clone, Debug, Default, PartialEq)]

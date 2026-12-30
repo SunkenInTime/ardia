@@ -70,6 +70,7 @@ public final class LiveSettings: SettingsServices {
   public func start() async {
     guard let client = await runtime.openedClient() else { return }
     SettingsBridge.carryTalkToMe(client.settings, defaults: .standard)
+    await SettingsBridge.carryReaderPreferences(client.settings, defaults: .standard)
     reload()
     await customLists.load()
     hooks.refreshBlocking()
@@ -127,7 +128,9 @@ public final class LiveSettings: SettingsServices {
     return (try? client.settings.set(key: key, value: value)) != nil
   }
 
-  public var sync: SyncSummary {
+  public var sync: SyncSummary { Self.syncSummary(coordinator) }
+
+  static func syncSummary(_ coordinator: SyncCoordinator) -> SyncSummary {
     let devices = (coordinator.view?.devices ?? []).filter { !$0.isCurrent }.map { device in
       SyncDeviceRow(
         id: device.id, name: device.name, kind: Self.kind(device),
@@ -143,7 +146,8 @@ public final class LiveSettings: SettingsServices {
       deviceName: coordinator.deviceName,
       folderName: coordinator.pairing?.folderName,
       devices: devices,
-      passwordsLeftOnPhone: false
+      passwordsLeftOnPhone: false,
+      hasDeferredPairing: coordinator.hasDeferredPairing
     )
   }
 

@@ -7,6 +7,7 @@ import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkedScratchFolder, endCiStatusWatchers, scratchFolder, watchersIn } from "./ci-status-watchers.mjs";
+import { groupAlive } from "./pid.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const skip = process.platform === "win32" && "ci-status needs a Unix file lock";
@@ -92,7 +93,7 @@ async function runningWatcher(t) {
   });
   const wroteLate = () => existsSync(folder) && readdirSync(folder).some((name) => name.startsWith("late."));
   await until(wroteLate, "the watcher's gh to write");
-  return { folder, env, ended, wroteLate };
+  return { folder, env, ended, wroteLate, pid: watcher.pid };
 }
 
 test("a watcher left running brings the folder back after the delete", { skip }, async (t) => {
@@ -125,8 +126,20 @@ test("once the watcher, its gh and a reader have ended the folder stays deleted,
 });
 
 test("a watcher that won't end is named instead of waited for", { skip }, async (t) => {
-  const { folder } = await runningWatcher(t);
-  await assert.rejects(endCiStatusWatchers(folder, -1), /ci-status watchers still run in .*\n.*ci-status --serve/);
+  const { folder, pid } = await runningWatcher(t);
+  const ignored = t.mock.method(process, "kill", () => true);
+  const ending = endCiStatusWatchers(folder, -1).finally(() => ignored.mock.restore());
+  await assert.rejects(ending, /ci-status watchers still run in .*\n.*ci-status --serve/);
+  assert.deepEqual(ignored.mock.calls.map((call) => call.arguments), [[-pid, "SIGKILL"]]);
+});
+
+test("a first look that outlasts the patience still ends the watcher", { skip }, async (t) => {
+  const { folder, ended, pid } = await runningWatcher(t);
+  const times = [0];
+  const now = () => times.shift() ?? 301;
+  const wait = () => until(() => !groupAlive(pid), "the watcher's group to end");
+  await endCiStatusWatchers(folder, 300, { now, wait });
+  assert.deepEqual(await ended, [null, "SIGKILL"]);
 });
 
 test("a watcher that dies between the look and the signal is ended, not reported", { skip }, async (t) => {
@@ -149,13 +162,17 @@ test("a watcher that dies between the look and the signal is ended, not reported
 });
 
 test("a watcher this process may not signal is named", { skip }, async (t) => {
-  const { folder } = await runningWatcher(t);
+  const { folder, pid } = await runningWatcher(t);
   const refused = t.mock.method(process, "kill", () => {
     throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
   });
-  const ending = endCiStatusWatchers(folder, 300).finally(() => refused.mock.restore());
+  let clock = 0;
+  const wait = async (ms) => {
+    clock += ms;
+  };
+  const ending = endCiStatusWatchers(folder, 30, { now: () => clock, wait }).finally(() => refused.mock.restore());
   await assert.rejects(ending, /ci-status watchers still run in .*\n.*ci-status --serve/);
-  assert.ok(refused.mock.callCount() > 0);
+  assert.deepEqual(refused.mock.calls.map((call) => call.arguments), [[-pid, "SIGKILL"], [-pid, "SIGKILL"]]);
 });
 
 test("the script tests that run ci-status end its watchers and delete once", () => {

@@ -8,12 +8,11 @@ use state::store::{SteppedClock, now_ms};
 use state::tidy::{TidyScope, can_undo_tidy};
 use tempfile::TempDir;
 
-use super::edit;
 use super::tidy_undo::{
-    MINE, OTHER, START, is_pin, open_page, pin_page, rounds, show, tab_on, tidy, undo_if_offered,
+    MINE, OTHER, START, is_pin, pin_page, rounds, show, tab_on, tidy, undo_if_offered,
 };
 use crate::rebase_tests::{default_profile, relaunch, session};
-use crate::tests::{Mac, mac, open_win, pstr, tmp};
+use crate::tests::{Mac, edit, mac, open_page, open_win, pstr, tmp};
 
 const SHELF: &str = "https://shelf.example/";
 const KEPT: &str = "https://kept.example/";

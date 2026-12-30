@@ -26,7 +26,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
-#include "chrome/browser/ardia/public/ac_engine.h"
+#include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -49,10 +49,7 @@
 #include "extensions/common/file_util.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
-#include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/image/image.h"
-#include "ui/gfx/image/image_skia.h"
-#include "ui/gfx/image/image_skia_rep.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
 #include "ui/shell_dialogs/select_file_policy.h"
 #include "ui/shell_dialogs/selected_file_info.h"
@@ -165,13 +162,6 @@ const extensions::Extension* Enabled(content::BrowserContext* context, const std
   const extensions::Extension* extension = extensions::ExtensionRegistry::Get(context)->enabled_extensions().GetByID(id);
   if (extension && context->IsOffTheRecord() && !extensions::util::IsIncognitoEnabled(id, context)) return nullptr;
   return extension;
-}
-
-std::string PngDataUrl(const gfx::Image& image) {
-  if (image.IsEmpty()) return "";
-  const gfx::ImageSkiaRep& rep = image.ToImageSkia()->GetRepresentation(2.0f);
-  const auto png = gfx::PNGCodec::EncodeBGRASkBitmap(rep.GetBitmap(), false);
-  return png ? "data:image/png;base64," + base::Base64Encode(*png) : "";
 }
 
 std::string ReadIcon(const base::FilePath& root, const std::string& relative) {
@@ -385,8 +375,6 @@ base::DictValue ActionStatesOf(content::WebContents* contents, const base::ListV
     extensions::ExtensionAction* action =
         extension ? extensions::ExtensionActionManager::Get(context)->GetExtensionAction(*extension) : nullptr;
     if (!action) continue;
-    gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
-    if (icon.IsEmpty()) icon = action->GetDeclarativeIcon(tab_id);
     ext::ActionFacts facts;
     facts.title = action->GetTitle(tab_id);
     facts.badge = action->GetDisplayBadgeText(tab_id);
@@ -394,7 +382,7 @@ base::DictValue ActionStatesOf(content::WebContents* contents, const base::ListV
     facts.badge_text_color = action->GetBadgeTextColor(tab_id);
     facts.popup = action->GetPopupUrl(tab_id).spec();
     facts.enabled = action->GetIsVisible(tab_id);
-    facts.icon = PngDataUrl(icon);
+    facts.icon = ardia::ExtensionActionIcon(context, action, tab_id);
     states.Set(id.GetString(), ext::ActionState(facts));
   }
   return states;

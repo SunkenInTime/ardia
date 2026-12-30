@@ -111,6 +111,23 @@ pub fn fresh_right_press(now: Instant) -> Option<RightPress> {
 }
 
 impl AppCoordinator {
+    pub(crate) fn hide_element_from_context_menu(
+        &self,
+        tab: EngineTabId,
+        url: &str,
+        document_count: i32,
+        point: Option<[f64; 2]>,
+    ) {
+        if let Some(id) = self.state_tab(tab)
+            && let Some(info) = self.engine().and_then(|engine| engine.tab_info(tab).ok())
+            && !info.closed
+            && info.url == url
+            && info.committed_document_count == document_count
+        {
+            self.start_hiding_element_at(&id, Some(point.unwrap_or(NO_POINT)));
+        }
+    }
+
     pub(crate) fn note_context_menu_point(&self, tab: EngineTabId) {
         let point = self.page_point_of(tab, None);
         self.bridge.lock().blocker.menu_point = Some(MenuPoint {
@@ -354,6 +371,47 @@ mod tests {
             Some(1),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn hosted_menu_picks_reach_only_the_document_that_opened_the_menu() {
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let (app, mock, tab) = app();
+        let engine_tab = app.engine_tab(&tab).expect("a page");
+        let url = "https://a.example/";
+        mock.set_page(engine_tab, url, false).expect("page");
+        mock.set_committed_page(engine_tab, url).expect("commit");
+        let count = mock
+            .tab_info(engine_tab)
+            .expect("info")
+            .committed_document_count;
+        let asked = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        mock.set_evaluator(move |target, code| {
+            if code.contains("picker.start(") {
+                seen.lock().push((target, code.to_owned()));
+            }
+            Ok(None)
+        });
+        let pick = |url: &str, count: i32, point: Value| {
+            let event = engine::bridge_event::decode_bridge_value(&json!({
+                "event": "hideElementFromContextMenu", "tab": engine_tab.get(),
+                "url": url, "documentCount": count, "pointer": point
+            }))
+            .expect("a native menu pick");
+            mock.emit(event);
+            app.pump();
+        };
+        pick("https://elsewhere.example/", count, json!([12, 34]));
+        pick(url, count - 1, json!([12, 34]));
+        assert!(asked.lock().is_empty());
+        pick(url, count, json!([12, 34]));
+        pick(url, count, Value::Null);
+        let calls = asked.lock();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, engine_tab);
+        assert!(calls[0].1.contains("[[12.0,34.0]]"));
+        assert!(calls[1].1.contains("[[-1.0,-1.0]]"));
     }
 
     #[test]

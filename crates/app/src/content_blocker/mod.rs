@@ -6,6 +6,7 @@ mod launch;
 pub mod menu_pick;
 pub mod migration;
 pub mod pick;
+mod refresh;
 pub mod scripts;
 
 use std::collections::{HashMap, HashSet};
@@ -90,6 +91,8 @@ pub struct BlockerBook {
     idle_deadlines: HashMap<EngineProfileId, Instant>,
     idle_watching: HashSet<EngineProfileId>,
     default_profile: Option<EngineProfileId>,
+    source_generation: u64,
+    filter_revision: u64,
     launch: hold::Launch<EngineProfileId>,
     holds: hold::Holds<EngineProfileId>,
     writes: HashMap<EngineProfileId, hold::Writes>,
@@ -140,7 +143,7 @@ impl BlockerBook {
         self.launch.forget(profile);
         self.holds.release(profile);
         if self.default_profile == Some(profile) {
-            self.default_profile = None;
+            self.set_default(None);
         }
     }
 }
@@ -388,7 +391,7 @@ impl AppCoordinator {
         let engine = self.engine()?;
         let alive = |id: &EngineProfileId| blocker_profile_alive(engine.as_ref(), *id);
         if let Some(configured) = self.configured_default_profile().filter(alive) {
-            self.bridge.lock().blocker.default_profile = Some(configured);
+            self.bridge.lock().blocker.set_default(Some(configured));
             return Some(configured);
         }
         let known = self.bridge.lock().blocker.default_profile;
@@ -399,11 +402,11 @@ impl AppCoordinator {
             self.close_blocker_for_profile(known);
         }
         if let Some(id) = engine.default_profile().ok().filter(alive) {
-            self.bridge.lock().blocker.default_profile = Some(id);
+            self.bridge.lock().blocker.set_default(Some(id));
             return Some(id);
         }
         let stand_in = self.loaded_blocker_profiles().into_iter().find(alive)?;
-        self.bridge.lock().blocker.default_profile = Some(stand_in);
+        self.bridge.lock().blocker.set_default(Some(stand_in));
         Some(stand_in)
     }
 
@@ -1218,74 +1221,6 @@ impl AppCoordinator {
         });
     }
 
-    fn read_content_blocker(
-        &self,
-        deadline: Option<Instant>,
-    ) -> Option<impl std::future::Future<Output = bridge_read::ReadEnd> + 'static> {
-        let default = self.blocker_default_profile()?;
-        let user_filters =
-            scripts::with_hiding_rules(crate::webkit::content_rules::user_filters::READ_SCRIPT);
-        let state = if deadline.is_some() {
-            format!(
-                "Promise.all([{}, {user_filters}]).then(([state, text]) => ({{ ...state, userFilters: text }}))",
-                scripts::STATE
-            )
-        } else {
-            scripts::STATE.into()
-        };
-        let read = self.blocker_call_with_submission(default, state, true, None, deadline);
-        let me = self.weak();
-        Some(async move {
-            let mut view = match read.await {
-                Ok(read) => match parse_state(&read) {
-                    Some(view) => {
-                        crate::webkit::content_rules::settings_changed(webkit_settings(&view));
-                        if let Some(text) = read.get("userFilters").and_then(Value::as_str) {
-                            crate::webkit::content_rules::user_filters_text(text.to_owned());
-                        }
-                        view
-                    }
-                    None => unavailable(String::new(), "unavailable".into()),
-                },
-                Err(error) => unavailable(String::new(), error),
-            };
-            let mut answered = view.stats.error.is_none();
-            let user_filters = if let Some(me) = me.upgrade() {
-                let source_now = me.bridge.lock().blocker.default_profile;
-                if bridge_read::read_end(default, source_now, answered)
-                    == bridge_read::ReadEnd::Moved
-                {
-                    return bridge_read::ReadEnd::Moved;
-                }
-                let changed = {
-                    let mut bridge = me.bridge.lock();
-                    let current = &mut bridge.blocker.view;
-                    keep_known_version(&mut view, current.as_ref());
-                    let superseded = deadline.is_some()
-                        && !answered
-                        && current
-                            .as_ref()
-                            .is_some_and(|view| view.stats.error.is_none());
-                    answered |= superseded;
-                    !superseded && current.replace(view.clone()) != Some(view)
-                };
-                if changed {
-                    me.signal.emit(HostTopics::SITE);
-                }
-                (answered && deadline.is_none())
-                    .then(|| me.blocker_call(default, user_filters, true))
-            } else {
-                None
-            };
-            if let Some(user_filters) = user_filters
-                && let Ok(Value::String(text)) = user_filters.await
-            {
-                crate::webkit::content_rules::user_filters_text(text);
-            }
-            bridge_read::read_end(default, None, answered)
-        })
-    }
-
     fn blocker_changed(&self, follow: bool) {
         self.refresh_content_blocker();
         if !follow {
@@ -1929,6 +1864,7 @@ fn note_blocker_write(adds_list: bool, removes_list: bool, result: &Result<Value
 #[cfg(test)]
 mod tests {
     mod adopted_pages;
+    mod refresh;
 
     use super::*;
     use engine::ProfileCommand;
@@ -2125,6 +2061,111 @@ mod tests {
                 "the late answer never loaded the blocker into the profile"
             );
             std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn early_blocker_only_resolves_a_regular_launch_with_a_running_engine_and_extension() {
+        for started in [false, true] {
+            for private in [false, true] {
+                for bundled in [false, true] {
+                    let engine = if started {
+                        engine::MockBrowserEngine::started()
+                    } else {
+                        engine::MockBrowserEngine::new()
+                    };
+                    let store = Arc::new(crate::test_fixtures::fresh_store(
+                        state::ids::IdGen::with_launch("blocker-launch"),
+                    ));
+                    let profile = store.snapshot().new_window_profile();
+                    let config = crate::CoordinatorConfig {
+                        launch_window: private.then_some(crate::launch_open::LaunchWindow::Private),
+                        ..Default::default()
+                    };
+                    let app = AppCoordinator::new(store, Arc::new(engine), config);
+                    app.set_content_blocker_extension(bundled.then(|| "blocker-fixture".into()));
+                    app.start_blocker_before_windows();
+                    assert_eq!(
+                        app.engine_profile(&profile).is_some(),
+                        started && !private && bundled,
+                        "started={started}, private={private}, bundled={bundled}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_windows_blocker_is_asked_for_before_that_window_opens() {
+        use engine::mock::MockCall;
+        use engine::{BrowserEngine, MockBrowserEngine};
+
+        for launch in [
+            "window left open",
+            "last window closed",
+            "missing profile",
+            "deleted profile",
+            "no window yet",
+        ] {
+            let engine = Arc::new(MockBrowserEngine::started());
+            let store = Arc::new(crate::test_fixtures::fresh_store(
+                state::ids::IdGen::with_launch("early-blocker"),
+            ));
+            let app =
+                AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
+            app.set_content_blocker_extension(Some("blocker-fixture".into()));
+            if launch != "no window yet" {
+                let window = app
+                    .dispatch_action(state::Action::OpenWindow {
+                        kind: state::windows::WindowKind::Main,
+                        profile: None,
+                        url: Some("https://first.example/".into()),
+                        frame: None,
+                    })
+                    .unwrap()
+                    .window
+                    .unwrap();
+                if launch != "window left open" {
+                    app.dispatch_quietly(state::Action::CloseWindow { window });
+                    assert!(crate::last_window::closed_window_waits(&app.shown_state()));
+                }
+            }
+            if matches!(launch, "missing profile" | "deleted profile") {
+                let work = app
+                    .dispatch_action(state::Action::CreateProfile {
+                        name: "Work".into(),
+                        color: None,
+                        icon: None,
+                    })
+                    .unwrap()
+                    .profile
+                    .unwrap();
+                app.store()
+                    .edit(|state| {
+                        let mut next = state.clone();
+                        next.last_profile_id = Some(work.clone());
+                        let closed = Arc::make_mut(&mut next.closed).windows.last_mut()?;
+                        closed.window.profile_id =
+                            (launch == "deleted profile").then(|| ProfileId::from("gone"));
+                        Some((next, ()))
+                    })
+                    .unwrap();
+                assert_eq!(app.shown_state().new_window_profile(), work);
+            }
+            app.start_blocker_before_windows();
+            assert!(!app.is_started());
+            assert!(app.bridge.lock().gpui_requested.is_empty());
+            let default = engine.default_profile().unwrap();
+            assert_eq!(engine.component_loads_asked(default), 1, "{launch}");
+            assert!(
+                engine.calls().iter().any(|call| matches!(
+                    call,
+                    MockCall::Profile(id, ProfileCommand::HoldNavigationsUntilRulesetsOf { .. })
+                        if *id == default
+                )),
+                "{launch}: the blocker waits for the window: {:?}",
+                engine.calls()
+            );
         }
     }
 

@@ -8,122 +8,96 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
 
 {
   CONTRIBUTORS.length > 0 && (
-    <section class="contributors paint continue-paint dark" data-paint="latenight" id="contributors" aria-labelledby="contributors-title" data-shot="contributors">
-      <div class="wrap">
-        <div>
-          <header class="contributors-head">
-            <h2 class="poster" id="contributors-title" data-reveal>
-              Who builds <br />Ardia.
-            </h2>
-          </header>
-
-          <ul class="faces" role="list" aria-label="Contributors" data-reveal style="--i: 1">
-            {CONTRIBUTORS.map((person) => (
-              <li>
-                <a
-                  class="face"
-                  href={person.href}
-                  rel="noopener"
-                  data-hint={person.login}
-                  data-track="github_clicked"
-                  data-track-link="contributor"
-                  data-track-location="contributors"
-                >
-                  <Image
-                    src={person.avatar}
-                    alt={person.login}
-                    width={CONTRIBUTOR_AVATAR_PX}
-                    height={CONTRIBUTOR_AVATAR_PX}
-                    densities={[1, 2]}
-                    format="webp"
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </a>
-              </li>
-            ))}
-            <li>
-              <a
-                class="face you"
-                href={firstIssues}
-                rel="noopener"
-                data-hint="You, next"
-                data-frost="control"
-                data-track="github_clicked"
-                data-track-link="good_first_issues"
-                data-track-location="contributors"
-              >
-                <span aria-hidden="true">+</span>
-                <span class="visually-hidden">Find a good first issue</span>
-              </a>
-            </li>
-          </ul>
-        </div>
-      </div>
+    <section class="contributors" id="contributors" aria-labelledby="contributors-title" data-shot="contributors">
+      <h3 id="contributors-title">Contributors</h3>
+      <ul class="faces" role="list" aria-labelledby="contributors-title" style={`--size: ${CONTRIBUTOR_AVATAR_PX}px`}>
+        {CONTRIBUTORS.map((person) => (
+          <li>
+            <a
+              class="face"
+              href={person.href}
+              rel="noopener"
+              data-hint={person.login}
+              data-track="github_clicked"
+              data-track-link="contributor"
+              data-track-location="contributors"
+            >
+              <Image
+                src={person.avatar}
+                alt={person.login}
+                width={CONTRIBUTOR_AVATAR_PX}
+                height={CONTRIBUTOR_AVATAR_PX}
+                densities={[1, 2]}
+                format="webp"
+                loading="lazy"
+                decoding="async"
+              />
+            </a>
+          </li>
+        ))}
+        <li>
+          <a
+            class="face you"
+            href={firstIssues}
+            rel="noopener"
+            data-hint="You, next"
+            data-frost="control"
+            data-track="github_clicked"
+            data-track-link="good_first_issues"
+            data-track-location="contributors"
+          >
+            <span aria-hidden="true">+</span>
+            <span class="visually-hidden">Find a good first issue</span>
+          </a>
+        </li>
+      </ul>
     </section>
   )
 }
 
 <style>
-  .contributors-head {
-    max-width: 40em;
+  .contributors {
+    grid-column: span 2;
   }
-  h2 {
-    font-size: var(--t-h2);
+  h3 {
+    font-size: 1.5rem;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
   }
   .faces {
-    --size: 56px;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(var(--size), 1fr));
-    gap: var(--ardia-space-page);
-    margin: var(--section-head) 0 0;
+    grid-template-columns: repeat(auto-fill, var(--size));
+    justify-content: space-between;
+    gap: 14px 10px;
+    margin: var(--ardia-space-large) 0 0;
     padding: 0;
     list-style: none;
   }
-  .faces li {
-    display: flex;
-    justify-content: center;
-  }
   .face {
-    position: relative;
     display: grid;
     place-items: center;
-    width: var(--size);
-    height: var(--size);
+    aspect-ratio: 1;
     border-radius: 50%;
     overflow: hidden;
-    box-shadow: var(--surface-floating);
+    background: var(--surface-alt);
     transition: box-shadow var(--control-motion), color var(--control-motion);
   }
-  .face:not(.you) {
-    background: var(--night-2);
-  }
   .face :global(img) {
-    display: block;
     width: 100%;
     height: 100%;
     object-fit: cover;
   }
-  .face:hover:not(:focus-visible) {
-    box-shadow: 0 0 0 2px var(--sun);
-  }
   .you {
     box-shadow: var(--surface-ring);
     color: var(--ink-2);
-    font-family: var(--poster);
-    font-size: 1.6rem;
+    font-size: 1.5rem;
     font-weight: 500;
     line-height: 1;
     text-decoration: none;
   }
-  .you:hover,
-  .you:focus-visible {
-    color: var(--sun);
-  }
-  @media (max-width: 600px) {
-    .faces {
-      --size: 48px;
-      gap: var(--ardia-space-small);
-    }
+  .face:hover,
+  .face:focus-visible {
+    box-shadow: 0 0 0 2px var(--brand);
+    color: var(--brand);
   }
 </style>

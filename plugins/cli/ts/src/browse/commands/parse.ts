@@ -123,6 +123,15 @@ export function parse(
   return [options, positionals];
 }
 
+export function readsWithoutClearing(words: readonly string[]): boolean {
+  try {
+    const [options] = parse(words, { "--clear": "bool" });
+    return options["clear"] !== true;
+  } catch {
+    return false;
+  }
+}
+
 export function unknownFlag(name: string, known: readonly string[]): Usage {
   const guess = closest(name, known.filter((flagName) => flagName.startsWith("-")));
   if (guess === undefined) return new Usage(`Unknown flag: ${name}`);

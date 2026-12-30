@@ -703,7 +703,7 @@ fn scroll_layers_are_on_where_compiled_and_can_be_turned_off(cx: &mut crate::Tes
             window.refreshing,
             "the switch redraws the window from scratch"
         );
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(!crate::fast::layers::active(window, cx));
 
         window.set_scroll_layers(true);
@@ -711,14 +711,14 @@ fn scroll_layers_are_on_where_compiled_and_can_be_turned_off(cx: &mut crate::Tes
             !crate::fast::layers::active(window, cx),
             "not while the window is refreshing"
         );
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(
             crate::fast::layers::active(window, cx),
             crate::fast::layers::COMPILED
         );
 
         window.set_view_retention(false);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(!crate::fast::layers::active(window, cx));
     })
     .unwrap();
@@ -951,7 +951,7 @@ mod paint {
             height,
         });
         // The first frame redraws everything, which never uses layers.
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
         window
     }
@@ -969,7 +969,7 @@ mod paint {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
     }
 
@@ -1248,7 +1248,7 @@ mod paint {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
         let offset = seen.get();
         if crate::fast::layers::COMPILED {
@@ -1376,7 +1376,7 @@ mod paint {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
     }
 
@@ -1605,7 +1605,7 @@ mod paint {
         // Nothing changed: the view is reused, its scene replayed.
         cx.update_window(window.into(), |_, window, cx| {
             window.reset_layout_stats();
-            window.draw(cx).clear(cx)
+            window.draw(cx)
         })
         .unwrap();
         cx.update_window(window.into(), |_, window, _| {
@@ -1733,7 +1733,7 @@ mod paint {
             return;
         }
         let window = cx.add_window(|_, _| PathRows);
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
         let (direct_paths, direct) = cx
             .update_window(window.into(), |_, window, _| {
@@ -1751,7 +1751,7 @@ mod paint {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx))
             .unwrap();
         cx.update_window(window.into(), |_, window, _| {
             let stats = window.layout_stats();
@@ -1981,7 +1981,7 @@ mod invalidation {
     }
 
     pub(super) fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
-        with_window(cx, window, |window, cx| window.draw(cx).clear(cx));
+        with_window(cx, window, |window, cx| window.draw(cx));
     }
 
     /// Scrolls the page by `dy` with the wheel, returning the scroll
@@ -4399,7 +4399,7 @@ mod integration {
         let mut cx = TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(NoopTextSystem)));
         let window = cx.add_window(|_, _| TallLine { top });
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.rendered_frame.scene.monochrome_sprites.len()
                 + window.rendered_frame.scene.subpixel_sprites.len()
         })
@@ -4493,7 +4493,7 @@ mod integration {
             cx.simulate_window_scale_factor_change(window.into(), scale_factor);
             cx.update_window(window.into(), |_, window, cx| {
                 window.set_scroll_layers(layers);
-                window.draw(cx).clear(cx);
+                window.draw(cx);
             })
             .unwrap();
             window
@@ -4520,7 +4520,7 @@ mod integration {
                         }),
                         cx,
                     );
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                 })
                 .unwrap();
             }
@@ -4603,7 +4603,7 @@ mod integration {
             .unwrap();
         let window: crate::AnyWindowHandle = handle.into();
         for _ in 0..2 {
-            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            cx.update_window(window, |_, window, cx| window.draw(cx))
                 .unwrap();
         }
         promote(cx, window);
@@ -4745,7 +4745,7 @@ mod integration {
         });
         let window: crate::AnyWindowHandle = handle.into();
         for _ in 0..2 {
-            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            cx.update_window(window, |_, window, cx| window.draw(cx))
                 .unwrap();
         }
         super::decisions::promote(cx, window);
@@ -4875,7 +4875,7 @@ mod integration {
         });
         let window: crate::AnyWindowHandle = handle.into();
         for _ in 0..2 {
-            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            cx.update_window(window, |_, window, cx| window.draw(cx))
                 .unwrap();
         }
         promote(cx, window);
@@ -4983,7 +4983,7 @@ mod integration {
         let entity = window.entity(cx).unwrap();
         cx.update_window(handle, |_, window, cx| {
             window.fast_layers.enabled = true;
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
 
@@ -4991,7 +4991,7 @@ mod integration {
             window.fast_layers.forced_decision =
                 Some(crate::fast::layers::policy::Decision::Repaint);
             entity.update(cx, |_, cx| cx.notify());
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
 
@@ -5030,7 +5030,7 @@ mod integration {
                 window.fast_layers.forced_decision =
                     Some(crate::fast::layers::policy::Decision::Composite);
                 window.reset_layout_stats();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let stats = window.layout_stats();
                 (stats.layer_frames_repainted, stats.layer_frames_composited)
             })
@@ -5046,7 +5046,7 @@ mod integration {
             assert!(window.has_deferred_atlas_drops);
             let scans = window.atlas_scene_scans;
             for _ in 0..4 {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 assert!(window.has_image_atlas_entry(&probe));
             }
             assert_eq!(window.atlas_scene_scans, scans);
@@ -5056,7 +5056,7 @@ mod integration {
             });
             window.fast_layers.layers.clear();
             window.fast_layers.forced_decision = None;
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         assert!(

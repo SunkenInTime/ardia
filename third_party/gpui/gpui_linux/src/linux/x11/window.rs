@@ -1178,6 +1178,15 @@ impl X11Window {
 }
 
 impl X11WindowStatePtr {
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            let visibility = state.visibility;
+            if let Some(renderer) = state.renderer.as_mut() {
+                renderer.trim_memory(visibility);
+            }
+        }
+    }
+
     pub(crate) fn begin_window_move(&self) {
         if crate::fast::x11_window_move::started(self) {
             return;
@@ -1269,6 +1278,8 @@ impl X11WindowStatePtr {
             if fullscreen_changed {
                 self.notify_resize();
             }
+        } else if event.atom == state.atoms._ARDIA_FOCUS_MOVED {
+            self.native_views.focus_moved_at(event.time);
         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
             self.set_edge_constraints(state)?;
         }
@@ -2611,7 +2622,7 @@ impl PlatformWindow for X11Window {
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
         let mut state = self.0.state.borrow_mut();
         if let Some(adapter) = state.accesskit_adapter.as_mut() {
-            adapter.update_if_active(|| tree_update);
+            adapter.update_if_active(|| crate::fast::a11y::for_at_spi(tree_update));
         }
     }
 
@@ -2652,7 +2663,7 @@ struct TrivialActivationHandler {
 
 impl accesskit::ActivationHandler for TrivialActivationHandler {
     fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        (self.callback)()
+        (self.callback)().map(crate::fast::a11y::for_at_spi)
     }
 }
 

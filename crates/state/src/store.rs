@@ -136,6 +136,7 @@ pub struct DownloadHistoryWrites {
 type CommitHook = Arc<dyn Fn(&BrowserState) + Send + Sync>;
 
 struct Shared {
+    launch_windows: Arc<Vec<WindowId>>,
     published: Publication,
     committing: profile::strict::Mutex<()>,
     ids: IdGen,
@@ -209,7 +210,9 @@ pub fn load_state(
                         .collect()
                 })
                 .ok();
-            let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+            let loaded = session::load(dir, options, now, |data| {
+                BrowserState::hydrate_for_launch(data, now, options.leave_tabs_unloaded)
+            });
             let downloads = match downloads {
                 Some(handle) => handle
                     .join()
@@ -258,6 +261,7 @@ impl BrowserStore {
         fence: Option<Arc<crate::persistence::WriteFence>>,
     ) -> Arc<Shared> {
         Arc::new(Shared {
+            launch_windows: Arc::clone(&state.window_order),
             published: Publication::new(state),
             committing: profile::strict::Mutex::new(()),
             ids,
@@ -316,6 +320,10 @@ impl BrowserStore {
 
     pub fn ids(&self) -> &IdGen {
         &self.shared.ids
+    }
+
+    pub fn is_launch_window(&self, window: &WindowId) -> bool {
+        self.shared.launch_windows.contains(window)
     }
 
     pub fn snapshot(&self) -> Arc<BrowserState> {

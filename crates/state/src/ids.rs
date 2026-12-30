@@ -90,6 +90,21 @@ pub fn to_base36(mut n: u64) -> String {
     String::from_utf8(digits).unwrap_or_default()
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    pub static FIXED_IDS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn fixed_id() -> Option<String> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(count) = FIXED_IDS.get() {
+        FIXED_IDS.set(Some(count + 1));
+        let mixed = (u128::from(count) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c835);
+        return Some(format!("{mixed:032x}"));
+    }
+    None
+}
+
 #[derive(Debug)]
 pub struct IdGen {
     launch: String,

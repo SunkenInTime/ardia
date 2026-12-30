@@ -358,7 +358,7 @@ jobs:
 
   release:
     if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && ((needs.plan.outputs.ios == 'dry-run' || needs.plan.outputs.ios == 'upload' || needs.plan.outputs.ios == 'device'))
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     concurrency:
       group: ios-release
@@ -367,6 +367,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       version: ${{ steps.plan.outputs.version }}
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       ASC_KEY: ${{ github.workspace }}/.ci/asc/AuthKey.p8
       ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
       ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}

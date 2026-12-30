@@ -126,10 +126,10 @@ fn narrow_sidebar_keeps_pinned_extensions_reachable(cx: &mut TestAppContext) {
             .set("sidebarWidth", theme::layout::SIDEBAR_MIN_WIDTH),
     );
     browser.redraw(cx);
-    point_at(&browser, cx, "arc-address-actions");
+    point_at(&browser, cx, "side-address-actions");
     let button = browser.drawn(cx, "toolbar-action:fixture");
-    let field = browser.drawn(cx, "arc-address");
-    let url = browser.drawn(cx, "arc-address-text");
+    let field = browser.drawn(cx, "side-address");
+    let url = browser.drawn(cx, "side-address-text");
     assert!(button.right() <= field.right() && button.left() >= url.right());
     assert!(url.size.width >= gpui::px(50.0));
     browser.click(cx, "toolbar-action:fixture");
@@ -174,12 +174,12 @@ fn sidebar_pins_fit_beside_the_address_at_regular_widths(cx: &mut TestAppContext
                 );
                 browser.redraw(cx);
                 if mode == "hover" {
-                    point_at(&browser, cx, "arc-address-text");
+                    point_at(&browser, cx, "side-address-text");
                     assert!(browser.bounds(cx, "sidebar-field-extensions").is_none());
-                    point_at(&browser, cx, "arc-address-actions");
+                    point_at(&browser, cx, "side-address-actions");
                 }
-                let field = browser.drawn(cx, "arc-address");
-                let url = browser.drawn(cx, "arc-address-text");
+                let field = browser.drawn(cx, "side-address");
+                let url = browser.drawn(cx, "side-address-text");
                 assert!(url.size.width >= gpui::px(26.0));
                 assert!(
                     browser.bounds(cx, "toolbar-extensions").is_none(),
@@ -497,7 +497,7 @@ fn a_pin_follows_the_address_bar_and_remains_in_site_controls_in_minimalism(
     assert!(browser.bounds(cx, "peek-sidebar").is_some());
     assert!(browser.bounds(cx, "toolbar-action:fixture").is_some());
     setting(&browser, cx, "minimalismMode", true);
-    assert!(browser.bounds(cx, "arc-address").is_none());
+    assert!(browser.bounds(cx, "side-address").is_none());
     super::support::send_and_park(
         &browser,
         cx,
@@ -519,13 +519,13 @@ fn the_empty_tabs_sidebar_field_shows_pinned_extensions_and_counts_presses(
         browser.bounds(cx, "sidebar-field-extensions").is_none(),
         "hover mode hides them until the trailing edge is pointed at"
     );
-    point_at(&browser, cx, "arc-address");
+    point_at(&browser, cx, "side-address");
     assert!(
         browser.bounds(cx, "sidebar-field-extensions").is_none(),
         "pointing at the placeholder text keeps extensions tucked away"
     );
     assert!(browser.bounds(cx, "field-actions-hint").is_some());
-    point_at(&browser, cx, "arc-address-actions");
+    point_at(&browser, cx, "side-address-actions");
     assert!(browser.bounds(cx, "sidebar-field-extensions").is_some());
     let _ = sharing.taken();
     browser.click(cx, "sidebar-field-extensions");
@@ -556,9 +556,9 @@ fn the_empty_tabs_sidebar_field_reaches_extensions_and_bookmarks_without_a_menu_
             "{button} waits for hover"
         );
     }
-    point_at(&browser, cx, "arc-address");
+    point_at(&browser, cx, "side-address");
     assert!(browser.bounds(cx, "field-actions-hint").is_some());
-    point_at(&browser, cx, "arc-address-actions");
+    point_at(&browser, cx, "side-address-actions");
     for button in ["toolbar-extensions", "field-bookmarks"] {
         assert!(browser.bounds(cx, button).is_some(), "{button} on hover");
     }
@@ -580,7 +580,7 @@ fn the_empty_tabs_sidebar_field_reaches_extensions_and_bookmarks_without_a_menu_
     );
     browser.redraw(cx);
     assert!(browser.bounds(cx, "menu-manage").is_none());
-    point_at(&browser, cx, "arc-address-actions");
+    point_at(&browser, cx, "side-address-actions");
     browser.click(cx, "field-bookmarks");
     assert_eq!(sharing.take_one("empty_tab_sidebar_bookmarks_opens"), 1);
     let shown = browser
@@ -631,7 +631,7 @@ fn always_shown_buttons_keep_the_new_tab_menus_in_view_and_pages_keep_their_own(
         browser.new_tab(cx, url);
         browser.redraw(cx);
         assert!(browser.bounds(cx, "field-bookmark").is_none(), "{url:?}");
-        assert!(browser.bounds(cx, "arc-address-text").is_none(), "{url:?}");
+        assert!(browser.bounds(cx, "side-address-text").is_none(), "{url:?}");
         assert_eq!(
             browser.bounds(cx, "field-bookmarks").is_some(),
             extras.bookmarks,
@@ -679,7 +679,7 @@ fn sidebar_site_controls_share_the_click_policy_in_both_positions(cx: &mut TestA
         browser.new_tab(cx, "https://example.com/");
         browser.redraw(cx);
         if mode == "hover" {
-            point_at(&browser, cx, "arc-address-actions");
+            point_at(&browser, cx, "side-address-actions");
         }
         let pressed = std::rc::Rc::new(std::cell::Cell::new(None));
         let _watch = browser.visual(cx).update(|window, _| {
@@ -722,7 +722,7 @@ fn sidebar_address_field_keeps_url_clickable_on_left_and_reveals_capped_actions_
     browser.new_tab(cx, "https://github.com/ardia-browser/ardia");
     browser.redraw(cx);
 
-    let field = browser.drawn(cx, "arc-address");
+    let field = browser.drawn(cx, "side-address");
     let url_left = gpui::point(field.origin.x + gpui::px(24.0), field.center().y);
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(url_left, None, Modifiers::none());
@@ -758,7 +758,7 @@ fn sidebar_address_field_keeps_url_clickable_on_left_and_reveals_capped_actions_
     });
     browser.redraw(cx);
 
-    point_at(&browser, cx, "arc-address-actions");
+    point_at(&browser, cx, "side-address-actions");
     assert!(browser.bounds(cx, "field-site-trailing").is_some());
     assert!(
         browser.bounds(cx, "toolbar-extensions").is_some(),
@@ -768,7 +768,7 @@ fn sidebar_address_field_keeps_url_clickable_on_left_and_reveals_capped_actions_
         browser.bounds(cx, "toolbar-action:a").is_none(),
         "default 190 pt sidebar keeps at most one extension/overflow slot"
     );
-    let text = browser.drawn(cx, "arc-address-text");
+    let text = browser.drawn(cx, "side-address-text");
     assert!(
         f32::from(text.size.width) >= 82.0,
         "URL text keeps at least the reserved floor even with actions open: got {:?}",
@@ -782,5 +782,84 @@ fn sidebar_address_field_keeps_url_clickable_on_left_and_reveals_capped_actions_
     assert!(
         browser.bounds(cx, "field-site-trailing").is_none(),
         "moving back onto the URL text collapses trailing buttons"
+    );
+}
+
+#[gpui::test]
+fn revealed_copy_and_site_controls_sit_right_of_the_pinned_extensions(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| host.set_extensions(vec![pinned("fixture")]));
+    setting(&browser, cx, "addressBar", "sidebar");
+    browser.new_tab(cx, "https://example.com/");
+    browser.redraw(cx);
+    point_at(&browser, cx, "side-address-actions");
+    let extensions = browser.drawn(cx, "sidebar-field-extensions");
+    let copy = browser.drawn(cx, "field-copy");
+    let site = browser.drawn(cx, "field-site-trailing");
+    assert!(copy.left() >= extensions.right());
+    assert!(site.left() >= copy.right());
+
+    setting(&browser, cx, "addressBarButtons", "always");
+    browser.redraw(cx);
+    let extensions = browser.drawn(cx, "sidebar-field-extensions");
+    let copy = browser.drawn(cx, "field-copy");
+    assert!(
+        extensions.left() >= copy.right(),
+        "Always show keeps its own order"
+    );
+}
+
+#[gpui::test]
+fn an_extension_dragged_in_the_revealed_sidebar_field_drops_where_it_was_aimed(
+    cx: &mut TestAppContext,
+) {
+    let sharing = sharing_on("sidebar-field-extension-drag");
+    let pins = ["a", "b"].into_iter().enumerate();
+    let pins = pins.map(|(index, id)| ExtensionItem {
+        pinned_index: Some(index as u32),
+        ..pinned(id)
+    });
+    let browser = Browser::open_with(cx, |host| host.set_extensions(pins.collect()));
+    setting(&browser, cx, "addressBar", "sidebar");
+    browser.patch(
+        cx,
+        state::settings::SettingsPatch::new().set("sidebarWidth", 300.0),
+    );
+    browser.new_tab(cx, "https://example.com/");
+    browser.redraw(cx);
+    point_at(&browser, cx, "side-address-actions");
+    let row = browser.drawn(cx, "sidebar-field-extensions");
+    let from = browser.drawn(cx, "toolbar-action:b").center();
+    let to = browser.drawn(cx, "toolbar-action:a").center();
+    let _ = sharing.taken();
+    let drag = |cx: &mut TestAppContext, to: gpui::Point<gpui::Pixels>| {
+        let mut visual = browser.visual(cx);
+        visual.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+        for step in 1..=8 {
+            let t = step as f32 / 8.0;
+            let at = gpui::point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            visual.simulate_mouse_move(at, Some(gpui::MouseButton::Left), Modifiers::none());
+        }
+        visual.run_until_parked();
+        browser.redraw(cx);
+    };
+    drag(cx, to);
+    assert_eq!(browser.drawn(cx, "sidebar-field-extensions"), row);
+    assert!(browser.bounds(cx, "field-site-trailing").is_some());
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(sharing.take_one("toolbar_extension_moves"), 1);
+
+    point_at(&browser, cx, "side-address-actions");
+    let page = gpui::point(from.x + gpui::px(300.0), from.y + gpui::px(200.0));
+    drag(cx, page);
+    assert!(browser.bounds(cx, "field-site-trailing").is_some());
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_up(page, gpui::MouseButton::Right, Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "field-site-trailing").is_none(),
+        "a drag that ends with another button lets go of the buttons"
     );
 }

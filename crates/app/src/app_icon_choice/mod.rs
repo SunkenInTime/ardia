@@ -296,9 +296,9 @@ pub(crate) fn platform_bundle_icon_name() -> Option<String> {
     platform::bundle_icon_name()
 }
 
-pub(crate) fn show_default() {
+pub(crate) fn show_default(sliding: impl Fn() -> bool + Clone + Send + 'static) {
     if shown() == "default" {
-        platform::show("default");
+        platform::show("default", sliding);
     }
 }
 
@@ -476,7 +476,7 @@ pub fn restyle() {
 }
 
 pub fn reappear() {
-    platform::show(shown());
+    platform::show(shown(), || false);
 }
 
 pub fn on_bundle() -> Option<&'static str> {
@@ -486,7 +486,7 @@ pub fn on_bundle() -> Option<&'static str> {
 pub fn reclaim_dock_tile() {
     if platform::clear_engine_dock_tile_view() {
         telemetry::counts::count("dock_tile_reclaims");
-        platform::show(shown());
+        platform::show(shown(), || false);
     }
 }
 

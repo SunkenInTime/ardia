@@ -113,6 +113,11 @@ pub struct ReportSheetView {
 }
 
 impl ReportSheetView {
+    #[cfg(test)]
+    pub(crate) fn title_input_style(&self, cx: &gpui::App) -> InputStyle {
+        *self.title.read(cx).style()
+    }
+
     fn sync_player(&mut self, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.player.as_ref().map(|(p, _)| p) == path.as_ref() {
             return;
@@ -220,7 +225,7 @@ impl ReportSheetView {
         text.map(|t| {
             TextRole::SupportingEmphasis
                 .apply(div())
-                .text_color(p.destructive)
+                .text_color(p.panel_text.destructive)
                 .child(t)
                 .into_any_element()
         })
@@ -307,7 +312,7 @@ impl ReportSheetView {
                                 FontWeight::NORMAL
                             })
                             .text_color(if counter.full {
-                                p.destructive
+                                p.panel_text.destructive
                             } else {
                                 p.text_tertiary
                             })
@@ -376,7 +381,7 @@ impl ReportSheetView {
                     .child(
                         TextRole::BodyEmphasis
                             .apply(div())
-                            .text_color(p.form_accent)
+                            .text_color(p.panel_text.link)
                             .child(crate::i18n::t("Preview")),
                     )
                     .child(symbol(
@@ -524,7 +529,7 @@ impl ReportSheetView {
                         .into_any_element(),
                     UploadState::Failed { message, .. } => div()
                         .text_size(px(crate::primitives::tokens::type_size::small()))
-                        .text_color(p.destructive)
+                        .text_color(p.panel_text.destructive)
                         .child(message.clone())
                         .into_any_element(),
                     _ => TextRole::Caption
@@ -687,7 +692,8 @@ impl Render for ReportSheetView {
             window.request_animation_frame();
         }
         let state = self.host.store().snapshot();
-        let p = Look::new(&state, self.window_id.as_str(), window.appearance()).p;
+        let look = Look::new(&state, self.window_id.as_str(), window.appearance());
+        let p = look.panel_look().p;
         if !showing.leaving {
             let watched = view
                 .recording

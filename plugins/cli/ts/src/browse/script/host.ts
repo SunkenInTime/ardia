@@ -324,11 +324,6 @@ export function dropRepl(owner: object): boolean {
   return true;
 }
 
-export function replAlive(owner: object): boolean {
-  const slot = repls.get(owner);
-  return slot !== undefined && slot.runner.alive;
-}
-
 export function notifyReplClosed(owner: object, targets: string[]): void {
   if (targets.length === 0) return;
   const slot = repls.get(owner);

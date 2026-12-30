@@ -3214,28 +3214,6 @@ fn incoming_gap(width: f32) -> AnyElement {
         .into_any_element()
 }
 
-fn bounds_probe(window: WindowId, order: std::sync::Arc<Vec<WindowId>>) -> AnyElement {
-    canvas(
-        move |_, w, _cx| {
-            let b = w.bounds();
-            crate::sidebar::strip_drag::note_window_order(order.clone());
-            crate::sidebar::strip_drag::note_bounds(
-                &window,
-                crate::sidebar::strip_drag::ScreenRect {
-                    x: crate::scale::points(b.origin.x),
-                    y: crate::scale::points(b.origin.y),
-                    w: crate::scale::points(b.size.width),
-                    h: crate::scale::points(b.size.height),
-                },
-            );
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_0()
-    .into_any_element()
-}
-
 pub struct StripFrame {
     pub origin: f32,
     pub width: f32,
@@ -4120,10 +4098,6 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             swipe,
         ))
         .child(measure_probe(&c.window.id, probes))
-        .child(bounds_probe(
-            c.window.id.clone(),
-            c.state.focus_order.clone(),
-        ))
         .child(crate::sidebar::strip_motion::frame_driver(
             running
                 || scroll_gliding

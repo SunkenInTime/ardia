@@ -1,7 +1,54 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use parking_lot::{Mutex, MutexGuard};
+use state::air_traffic::LinkSource;
+
+use super::AppCoordinator;
+use crate::links::Batch;
+
+pub(super) struct PendingUrl {
+    pub url: String,
+    pub batch: Batch,
+    pub source: Arc<LinkSource>,
+}
+
+impl AppCoordinator {
+    pub fn queue_urls(&self, urls: impl IntoIterator<Item = String>) {
+        self.queue_urls_from(urls.into_iter().collect(), LinkSource::default());
+    }
+
+    pub(crate) fn queue_urls_from(&self, urls: Vec<String>, source: LinkSource) {
+        self.queue_batch(self.new_link_batch(), urls, source);
+    }
+
+    pub(crate) fn queue_record(&self, record: crate::instance::QueuedRecord) {
+        let id = self.new_link_batch();
+        self.queued_records.add(id, record.file, record.urls.len());
+        self.queue_batch(id, record.urls, LinkSource::default());
+    }
+
+    fn queue_batch(&self, id: u64, urls: Vec<String>, source: LinkSource) {
+        let source = Arc::new(source);
+        let len = urls.len();
+        self.pending_urls
+            .lock()
+            .extend(urls.into_iter().enumerate().map(|(index, url)| {
+                crate::counted::Counted::new(PendingUrl {
+                    url,
+                    batch: Batch { index, len, id },
+                    source: source.clone(),
+                })
+            }));
+        self.wake();
+    }
+
+    pub(crate) fn new_link_batch(&self) -> u64 {
+        self.next_link_batch.fetch_add(1, Ordering::Relaxed)
+    }
+}
 
 struct Opening {
     file: PathBuf,

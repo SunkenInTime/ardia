@@ -321,7 +321,7 @@ fn a_frame_blur_in_a_rounded_clip_samples_only_what_was_painted_before_it(
         let window = cx.add_window(|_, _| ClippedEdges { cover });
         window
             .update(cx, |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let scene = window.painted_scene();
                 assert!(crate::fast::frame_blur::contains(scene));
                 assert!(

@@ -161,13 +161,14 @@ export async function copyTarget(
 
 type Landed = { url: string; title: string; redirect: ReturnType<typeof describeRedirect> };
 
-async function titleOf(state: State, target: string, left: number): Promise<string> {
+async function titleAt(state: State, target: string, url: string, left: number): Promise<string> {
   try {
     if (left > 0) await state.refreshTargets(Math.min(left, WINDOWS_TIMEOUT));
   } catch (error) {
     if (!quiet(error)) throw error;
   }
-  return String(state.targetInfos.get(target)?.["title"] ?? "");
+  const info = state.targetInfos.get(target);
+  return info?.["url"] === url ? String(info["title"] ?? "") : "";
 }
 
 type Copied = { target: string; note: string | null; landed: Landed | null } | { target: null; problem: string };
@@ -187,7 +188,7 @@ async function usableCopy(ctx: Ctx, clone: string, requested: string | null): Pr
     const note = await inTime(firstPageOf(page, Math.max(0, timeout - (monotonic() - began)), timeout));
     const url = page.url;
     const redirect = describeRedirect(requested, url);
-    const title = redirect === null ? "" : await titleOf(state, target, timeout - (monotonic() - began));
+    const title = redirect === null ? "" : await titleAt(state, target, url, timeout - (monotonic() - began));
     return { target, note, landed: { url, title, redirect } };
   } catch (error) {
     state.tabOpenFailed(target);

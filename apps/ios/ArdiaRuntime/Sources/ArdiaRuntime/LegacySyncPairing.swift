@@ -5,7 +5,7 @@ nonisolated public enum LegacySyncPairing {
   public static let expoFile = "sync.json"
   public static let handledFile = "sync.expo-handled"
   public static let retireFile = "retire.json"
-  public static let subfolderNames: Set<String> = ["Ardia Sync", "Netnyahoo Sync"]
+  public static let subfolderNames = ["Ardia Sync", "Netnyahoo Sync"]
 
   public enum Outcome: Hashable, Sendable {
     case nothing
@@ -46,6 +46,7 @@ nonisolated public enum LegacySyncPairing {
   public static func migrate(
     directory: URL,
     defaultDeviceName: String,
+    replacing current: SyncPairing? = nil,
     readEntropy: (String) throws(KeychainProblem) -> Data,
     resolveFolder: (Data) -> URL? = SyncPairing.resolveBookmark
   ) throws -> Outcome {
@@ -53,22 +54,31 @@ nonisolated public enum LegacySyncPairing {
     guard let data = try readCapped(source), try !wasHandled(data, directory: directory),
       let meta = try? JSONDecoder().decode(ExpoMeta.self, from: data)
     else { return .nothing }
-    guard meta.enabled == true else { return stopping(meta, expo: data, directory: directory, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder) }
+    guard meta.enabled == true else {
+      return stopping(meta, expo: data, directory: directory, current: current, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder)
+    }
     guard let deviceId = meta.deviceId, isDeviceId(deviceId) else { return .nothing }
     let ghosts = [meta.retiringDeviceId].compactMap(\.self).filter { isDeviceId($0) && $0 != deviceId }
-    guard meta.outOfSync != true else { return lose([deviceId] + ghosts, expo: data, directory: directory) }
+    guard meta.outOfSync != true else { return lose([deviceId] + ghosts, expo: data, directory: directory, current: current) }
     let entropy: Data
     do {
       entropy = try readEntropy(deviceId)
     } catch .missing {
-      return lose([deviceId] + ghosts, expo: data, directory: directory)
+      return lose([deviceId] + ghosts, expo: data, directory: directory, current: current)
     } catch {
       return .later
     }
     guard entropy.count == 32,
-      let pairing = makePairing(deviceId, meta: meta, ghosts: ghosts, expo: data, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder)
-    else { return lose([deviceId] + ghosts, expo: data, directory: directory) }
+      var pairing = makePairing(deviceId, meta: meta, ghosts: ghosts, expo: data, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder)
+    else { return lose([deviceId] + ghosts, expo: data, directory: directory, current: current) }
     do {
+      if let current {
+        if current.deviceId == deviceId {
+          pairing.ghosts = SyncStopping.unique(pairing.ghosts + current.ghosts, excluding: deviceId)
+        } else {
+          try SyncStopping.ghost([current.deviceId] + current.ghosts, directory: directory)
+        }
+      }
       try SyncPairingStore(directory: directory).save(pairing)
     } catch {
       return .later
@@ -98,12 +108,15 @@ nonisolated public enum LegacySyncPairing {
     )
   }
 
-  private static func stopping(_ meta: ExpoMeta, expo: Data, directory: URL, defaultDeviceName: String, resolveFolder: (Data) -> URL?) -> Outcome {
+  private static func stopping(
+    _ meta: ExpoMeta, expo: Data, directory: URL, current: SyncPairing?, defaultDeviceName: String, resolveFolder: (Data) -> URL?
+  ) -> Outcome {
     guard let deviceId = meta.retiringDeviceId, isDeviceId(deviceId),
       let pairing = makePairing(deviceId, meta: meta, ghosts: [], expo: expo, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder)
     else { return .nothing }
     do {
-      try SyncStopping.record(pairing, directory: directory)
+      let ghosts = current.flatMap { $0.deviceId == deviceId ? $0.ghosts : nil } ?? []
+      try SyncStopping.record(pairing, directory: directory, prioritizing: ghosts)
     } catch {
       return .later
     }
@@ -115,9 +128,23 @@ nonisolated public enum LegacySyncPairing {
     try readCapped(directory.appending(path: expoFile)).map(fingerprint) ?? ""
   }
 
+  static func unhandledExpo(directory: URL, connecting: Bool = false) throws -> (stamp: String, deviceIds: [String], isHandled: Bool) {
+    guard let data = try readCapped(directory.appending(path: expoFile)) else { return ("", [], true) }
+    let stamp = fingerprint(data)
+    let handled = try connecting ? (try? wasHandled(data, directory: directory)) ?? false : wasHandled(data, directory: directory)
+    guard !handled else { return (stamp, [], true) }
+    let meta = try? JSONDecoder().decode(ExpoMeta.self, from: data)
+    return (stamp, [meta?.deviceId, meta?.retiringDeviceId].compactMap(\.self).filter(isDeviceId), false)
+  }
+
   public static func expoChanged(since seen: String?, directory: URL) -> Bool {
     guard let seen, let expo = try? readCapped(directory.appending(path: expoFile)) else { return false }
     return fingerprint(expo) != seen
+  }
+
+  static func expoSettled(for pairing: SyncPairing, directory: URL) -> Bool {
+    guard let seen = pairing.expoSeen, let stamp = try? expoStamp(directory: directory) else { return false }
+    return stamp.isEmpty || stamp == seen
   }
 
   public static func expoIdentity(scope: URL, subfolder: String?) -> String {
@@ -152,16 +179,21 @@ nonisolated public enum LegacySyncPairing {
       && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "_" }
   }
 
-  private static func lose(_ deviceIds: [String], expo: Data, directory: URL) -> Outcome {
-    guard let known = try? retiring(directory: directory) else { return .lost(retiring: deviceIds) }
-    let all = SyncStopping.unique(deviceIds + known, excluding: nil)
+  private static func lose(_ deviceIds: [String], expo: Data, directory: URL, current: SyncPairing?) -> Outcome {
+    let known = try? retiring(directory: directory)
+    let all = SyncStopping.unique(deviceIds + (known ?? []), excluding: nil)
+    let lost = current.flatMap { all.contains($0.deviceId) ? $0 : nil }
     do {
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      try RetireList(deviceIds: all.reversed()).save(directory: directory)
+      if let lost { try SyncStopping.ghost(lost.ghosts, directory: directory) }
+      if known != nil {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try RetireList(deviceIds: all.reversed()).save(directory: directory)
+      }
+      if lost != nil { try FileManager.default.removeItem(at: SyncPairingStore(directory: directory).file) }
     } catch {
       return .later
     }
-    markHandled(expo, directory: directory)
+    if known != nil { markHandled(expo, directory: directory) }
     return .lost(retiring: all)
   }
 
@@ -175,7 +207,16 @@ nonisolated public enum LegacySyncPairing {
   }
 
   private static func markHandled(_ expo: Data, directory: URL) {
-    try? Data(fingerprint(expo).utf8)
+    markHandled(stamp: fingerprint(expo), directory: directory)
+  }
+
+  static func markHandled(stamp: String, directory: URL) {
+    try? saveHandled(stamp: stamp, directory: directory)
+  }
+
+  static func saveHandled(stamp: String, directory: URL) throws {
+    guard !stamp.isEmpty else { return }
+    try Data(stamp.utf8)
       .write(to: directory.appending(path: handledFile), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
   }
 

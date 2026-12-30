@@ -114,8 +114,12 @@ pub fn unfinished_saves() -> impl FnOnce(Instant) -> Settled + Send + 'static {
 }
 
 pub fn user_filters_text(text: String) {
+    user_filters_text_if(text, || true);
+}
+
+pub fn user_filters_text_if(text: String, current: impl FnOnce() -> bool + Send + 'static) {
     if MainThreadMarker::new().is_none() {
-        on_main(move || user_filters_text(text));
+        on_main(move || user_filters_text_if(text, current));
         return;
     }
     let edit = with(|b| b.turns.edits.take());
@@ -129,7 +133,7 @@ pub fn user_filters_text(text: String) {
             user_filters::parse(&text)
         };
         on_main(move || {
-            if edit.run(|| {}) {
+            if current() && edit.run(|| {}) {
                 apply_edit(parsed);
             }
         });
@@ -150,6 +154,9 @@ fn apply_edit(parsed: UserFilters) {
     with(|b| {
         b.user_edited = true;
         b.user = parsed.clone();
+        if !parsed.network.is_empty() {
+            b.failed_key = None;
+        }
     });
     save_in_order(
         "somebody's own filters",

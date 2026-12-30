@@ -3,19 +3,13 @@ use state::model::TabPin;
 use state::{ProfileId, TabId, WindowId};
 
 use super::rebase_tests::{create_profile, default_profile, pinned_set};
-use super::tests::{Mac, mac, open_win, pstr, tmp};
+use super::tests::{Mac, edit, mac, open_win, pstr, tmp};
 
 mod tidy_undo;
 mod undo_table;
 
 const MAIL: &str = "https://mail.example/";
 const NEWS: &str = "https://news.example/";
-
-fn edit(m: &Mac, action: Action) {
-    let before = m.store.snapshot();
-    m.store.dispatch(action).unwrap();
-    m.engine.note_pin_choices(&before, &m.store.snapshot());
-}
 
 fn share_top_apps(m: &Mac, with: &ProfileId) {
     let home = default_profile();

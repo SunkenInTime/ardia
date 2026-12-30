@@ -20,6 +20,13 @@ struct Before {
 }
 
 impl ScopeRuntime {
+    pub(super) fn count_record_write(&mut self, key: &str, keys_changed: bool) {
+        self.settled.count_write();
+        if keys_changed {
+            self.record_keys.forget_of(key);
+        }
+    }
+
     pub(super) fn keep_replaced(&mut self, key: &str, old: Option<SyncRecord>) {
         if let Some(replaced) = &mut self.replaced
             && !replaced.contains_key(key)
@@ -52,6 +59,8 @@ impl Before {
                 state.records.insert(key, old);
             }
         }
+        state.runtime.settled.count_write();
+        state.runtime.record_keys.forget_all();
         state.skipped_oversized = self.skipped_oversized;
         state.vv = self.vv;
         state.extra = self.extra;

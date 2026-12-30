@@ -186,6 +186,10 @@ pub trait HostPolicy: Send + Sync {
         command != "noop"
     }
 
+    fn menu_shortcut_enabled(&self, command: &str, arg: Option<&str>) -> bool {
+        self.menu_item_enabled(command, arg)
+    }
+
     fn armed_file_panel(&self, window: EngineWindowId, ask: &FilePanelAsk) -> ArmedPanel {
         let _ = (window, ask);
         ArmedPanel::NotArmed
@@ -274,10 +278,15 @@ pub fn decide(
         "extensionActionShortcut" => listening() && policy.takes_extension_shortcut(tab, &payload),
         "swipeBack" => policy.swipe_back(tab?, question.get("go")?.as_bool()?),
         "holdsTerminate" => policy.holds_terminate(),
-        "validateMenuItem" => policy.menu_item_enabled(
-            question.get("command")?.as_str()?,
-            question.get("arg").and_then(Value::as_str),
-        ),
+        "validateMenuItem" => {
+            let command = question.get("command")?.as_str()?;
+            let arg = question.get("arg").and_then(Value::as_str);
+            if question.get("shortcut").and_then(Value::as_bool) == Some(true) {
+                policy.menu_shortcut_enabled(command, arg)
+            } else {
+                policy.menu_item_enabled(command, arg)
+            }
+        }
         _ => return None,
     })
 }

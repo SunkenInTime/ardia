@@ -31,6 +31,7 @@
 #include "ardia/win/kept_pages.h"
 #include "ardia/win/launch_features.h"
 #include "ardia/win/launch_guard.h"
+#include "ardia/win/link_sender.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/renderer_efficiency.h"
@@ -352,8 +353,18 @@ void DecideTestGate(base::CommandLine* command_line) {
   }
 }
 
+bool ChromiumOpensWebApp(const base::CommandLine& command_line) {
+  return !IsBackgroundLaunch() &&
+         (!command_line.GetSwitchValueASCII(switches::kAppId).empty() ||
+          !command_line.GetSwitchValueASCII(switches::kUninstallAppId).empty());
+}
+
 void AddLaunchSwitches(base::CommandLine* command_line) {
-  command_line->AppendSwitch(switches::kNoStartupWindow);
+  if (ChromiumOpensWebApp(*command_line)) {
+    command_line->RemoveSwitch(switches::kNoStartupWindow);
+  } else if (!command_line->HasSwitch(switches::kNoStartupWindow)) {
+    command_line->AppendSwitch(switches::kNoStartupWindow);
+  }
   command_line->AppendSwitch(switches::kNoFirstRun);
   command_line->AppendSwitch(switches::kNoDefaultBrowserCheck);
   command_line->AppendSwitch(switches::kHideCrashRestoreBubble);
@@ -1041,6 +1052,9 @@ bool KeepsWindowWithoutTabs(const BrowserWindowInterface* browser) {
 bool Relaunched(const base::CommandLine& command_line,
                 const base::FilePath& cur_dir) {
   ClearExiting();
+  if (ChromiumOpensWebApp(command_line)) {
+    return false;
+  }
   std::vector<std::string> arguments;
   std::vector<std::string> read_as;
   for (const base::CommandLine::StringType& argument :
@@ -1064,6 +1078,7 @@ bool Relaunched(const base::CommandLine& command_line,
   payload.Set("urls", std::move(urls));
   payload.Set("private", command_line.HasSwitch("incognito"));
   payload.Set("newWindow", command_line.HasSwitch("new-window"));
+  payload.Set("openedBy", LinkSender(command_line));
   Emit("relaunch", std::move(payload));
   return true;
 }
@@ -1119,6 +1134,7 @@ void BeforeChromeMain() {
          (data_dir.back() == L'\\' || data_dir.back() == L'/')) {
     data_dir.pop_back();
   }
+  NoteLinkSender(command_line);
   GuardBrowserLaunch(
       data_dir.empty() ? ChromiumUserDataDir() : data_dir + L"\\Chromium",
       command_line);

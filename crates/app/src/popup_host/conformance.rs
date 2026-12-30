@@ -179,6 +179,7 @@ fn stale_escapes_leave_replacement_popovers_and_extension_tabs_open() {
         bridge.popups.insert(
             window.clone(),
             crate::extensions::PopupEntry {
+                profile: state::ProfileId::default_profile(),
                 extension_id: "sample".into(),
                 anchor: None,
                 name: "Sample".into(),

@@ -10,10 +10,13 @@ use gpui::{
 use crate::scale::{points, px};
 use crate::sidebar::motion_clock;
 
+pub mod sections;
+use sections::{Place, Sections, first_not};
+
 pub const OVERSCAN: f32 = 240.0;
 pub const SMALL_LIST_ROWS: usize = 40;
 const UNKNOWN_VIEWPORT: f32 = 1600.0;
-const SETTLE_SLOP: f32 = 0.5;
+pub(crate) const SETTLE_SLOP: f32 = 0.5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VirtualItem {
@@ -50,6 +53,7 @@ pub struct Row {
 pub struct Plan {
     pub rows: Vec<Row>,
     pub total: f32,
+    sections: Option<Sections>,
 }
 
 impl Plan {
@@ -65,12 +69,37 @@ impl Plan {
             top += height;
         }
         let total = rows.last().map_or(0.0, |r| r.top + r.height);
-        Plan { rows, total }
+        Plan {
+            rows,
+            total,
+            sections: None,
+        }
+    }
+
+    fn of_sections(sections: Sections) -> Plan {
+        Plan {
+            rows: Vec::new(),
+            total: sections.total(),
+            sections: Some(sections),
+        }
+    }
+
+    fn len(&self) -> usize {
+        let sections = self.sections.as_ref();
+        sections.map_or(self.rows.len(), Sections::count)
+    }
+
+    fn row(&self, ix: usize) -> Row {
+        match &self.sections {
+            Some(sections) => sections.row(ix),
+            None => self.rows[ix].clone(),
+        }
     }
 
     pub fn rows_in(&self, top: f32, bottom: f32) -> Range<usize> {
-        let first = self.rows.partition_point(|r| r.top + r.height < top);
-        let end = self.rows.partition_point(|r| r.top <= bottom);
+        let ends_before = |r: Row| r.top + r.height < top;
+        let first = first_not(self.len(), |ix| ends_before(self.row(ix)));
+        let end = first_not(self.len(), |ix| self.row(ix).top <= bottom);
         first..end.max(first)
     }
 
@@ -84,15 +113,15 @@ impl Plan {
             out.push(Segment::Row(row));
             next = row + 1;
         }
-        if next < self.rows.len() {
-            out.push(Segment::Gap(self.span(next..self.rows.len())));
+        if next < self.len() {
+            out.push(Segment::Gap(self.span(next..self.len())));
         }
         out
     }
 
     fn span(&self, rows: Range<usize>) -> f32 {
-        let first = &self.rows[rows.start];
-        let last = &self.rows[rows.end - 1];
+        let first = self.row(rows.start);
+        let last = self.row(rows.end - 1);
         last.top + last.height - first.top
     }
 }
@@ -138,6 +167,26 @@ struct Memory {
     rendered_at: Option<std::time::Instant>,
     #[cfg(test)]
     sync_builds: usize,
+}
+
+impl Memory {
+    fn item(&self, ix: usize) -> Option<VirtualItem> {
+        let Some(sections) = &self.plan.sections else {
+            return self.items.get(ix).cloned();
+        };
+        let place = sections.place(ix)?;
+        Some(match place {
+            Place::Header(_) => VirtualItem::header(place.key(), sections.header_height),
+            Place::Row(_) => VirtualItem::new(place.key(), sections.row_height),
+        })
+    }
+
+    fn find(&self, key: &str) -> Option<usize> {
+        match &self.plan.sections {
+            Some(sections) => sections.find(key),
+            None => self.index.get(key).copied(),
+        }
+    }
 }
 
 thread_local! {
@@ -358,7 +407,7 @@ pub fn visible_items(key: &str) -> Vec<SharedString> {
         lists.borrow().get(&key).map_or_else(Vec::new, |m| {
             m.shown
                 .iter()
-                .filter_map(|&ix| m.items.get(ix).map(|i| i.key.clone()))
+                .filter_map(|&ix| m.item(ix).map(|i| i.key))
                 .collect()
         })
     })
@@ -369,8 +418,7 @@ pub fn item_top(key: &str, item: &str) -> Option<f32> {
     LISTS.with(|lists| {
         let lists = lists.borrow();
         let m = lists.get(&key)?;
-        let ix = *m.index.get(item)?;
-        Some(m.plan.rows.get(ix)?.top)
+        Some(m.plan.row(m.find(item)?).top)
     })
 }
 
@@ -383,8 +431,7 @@ pub fn band(key: &str, item: &str) -> Option<(f32, f32)> {
             return None;
         }
         let handle = m.scroll.as_ref()?;
-        let ix = *m.index.get(item)?;
-        let top = m.plan.rows.get(ix)?.top;
+        let top = m.plan.row(m.find(item)?).top;
         let viewport = points(handle.bounds().size.height);
         let viewport = if viewport > 0.0 {
             viewport
@@ -421,9 +468,9 @@ pub fn step(key: &str, from: Option<&str>, delta: isize) -> Option<SharedString>
     LISTS.with(|lists| {
         let lists = lists.borrow();
         let m = lists.get(&key)?;
-        let selectable = |ix: &usize| m.items.get(*ix).is_some_and(|i| !i.header);
-        let count = m.items.len() as isize;
-        let start = from.and_then(|f| m.index.get(f).copied());
+        let selectable = |ix: &usize| m.item(*ix).is_some_and(|i| !i.header);
+        let count = m.plan.len() as isize;
+        let start = from.and_then(|f| m.find(f));
         let mut at = match start {
             Some(at) => at as isize,
             None if delta < 0 => count,
@@ -442,7 +489,7 @@ pub fn step(key: &str, from: Option<&str>, delta: isize) -> Option<SharedString>
                 remaining -= 1;
             }
         }
-        last.map(|ix| m.items[ix].key.clone())
+        Some(m.item(last?)?.key)
     })
 }
 
@@ -456,10 +503,7 @@ pub fn scroll_to(key: &str, item: &str) -> bool {
         let Some(handle) = m.scroll.as_ref() else {
             return false;
         };
-        let Some(&ix) = m.index.get(item) else {
-            return false;
-        };
-        let Some(row) = m.plan.rows.get(ix) else {
+        let Some(row) = m.find(item).map(|ix| m.plan.row(ix)) else {
             return false;
         };
         let content_top = m.content_top.unwrap_or(0.0);
@@ -485,6 +529,7 @@ pub struct VirtualList<'a> {
     scroll: ScrollHandle,
     items: Option<Vec<VirtualItem>>,
     items_with: Option<(u64, usize, ItemsWith<'a>)>,
+    sections: Option<Sections>,
     gap: f32,
     overscan: f32,
     keep: HashSet<SharedString>,
@@ -502,6 +547,7 @@ pub fn virtual_list<'a>(key: impl Into<SharedString>, scroll: &ScrollHandle) -> 
         scroll: scroll.clone(),
         items: None,
         items_with: None,
+        sections: None,
         gap: 0.0,
         overscan: OVERSCAN,
         keep: HashSet::new(),
@@ -527,6 +573,11 @@ impl<'a> VirtualList<'a> {
         item: impl Fn(usize) -> VirtualItem + 'a,
     ) -> Self {
         self.items_with = Some((revision, count, Box::new(item)));
+        self
+    }
+
+    pub fn sections(mut self, sections: Sections) -> Self {
+        self.sections = Some(sections);
         self
     }
 
@@ -581,6 +632,7 @@ impl<'a> VirtualList<'a> {
             scroll,
             items,
             items_with,
+            sections,
             gap,
             overscan,
             keep,
@@ -592,13 +644,19 @@ impl<'a> VirtualList<'a> {
             empty,
         } = self;
         let mut memory = LISTS.with(|lists| lists.borrow_mut().remove(&key).unwrap_or_default());
-        sync_items(&mut memory, items, items_with, gap);
+        if let Some(sections) = sections {
+            debug_assert_eq!(gap, 0.0, "sections have no gap");
+            memory.plan = Plan::of_sections(sections);
+            memory.plan_stale = true;
+        } else {
+            sync_items(&mut memory, items, items_with, gap);
+        }
         let m = &mut memory;
         m.scroll = Some(scroll.clone());
         m.viewport_hint = viewport_hint;
         m.scope = scope;
         m.rendered_at = Some(motion_clock::now());
-        if m.items.is_empty() {
+        if m.plan.len() == 0 {
             m.shown.clear();
             m.painted_all = true;
             LISTS.with(|lists| lists.borrow_mut().insert(key.clone(), memory));
@@ -614,10 +672,10 @@ impl<'a> VirtualList<'a> {
             viewport_hint.unwrap_or(UNKNOWN_VIEWPORT)
         };
         let everything = render_all
-            || (m.plan.rows.len() <= small_list_rows && m.plan.total <= viewport + 2.0 * overscan);
+            || (m.plan.len() <= small_list_rows && m.plan.total <= viewport + 2.0 * overscan);
         let (shown, window_span) = if everything {
             (
-                (0..m.plan.rows.len()).collect::<Vec<usize>>(),
+                (0..m.plan.len()).collect::<Vec<usize>>(),
                 (0.0, m.plan.total),
             )
         } else {
@@ -626,13 +684,13 @@ impl<'a> VirtualList<'a> {
                 .plan
                 .rows_in(view_top - overscan, view_top + viewport + overscan);
             let span = match (range.start < range.end)
-                .then(|| (&m.plan.rows[range.start], &m.plan.rows[range.end - 1]))
+                .then(|| (m.plan.row(range.start), m.plan.row(range.end - 1)))
             {
                 Some((first, last)) => (first.top, last.top + last.height),
                 None => (0.0, 0.0),
             };
             let mut shown: Vec<usize> = range.collect();
-            let kept = keep.iter().filter_map(|k| m.index.get(k).copied());
+            let kept = keep.iter().filter_map(|k| m.find(k));
             let before = shown.len();
             shown.extend(kept);
             if shown.len() > before {
@@ -642,28 +700,29 @@ impl<'a> VirtualList<'a> {
             (shown, span)
         };
         let plan = &m.plan;
-        let items = &m.items;
         let segments = plan.segments(&shown);
         let pieces: Vec<Piece> = segments
             .iter()
-            .map(|segment| match *segment {
-                Segment::Gap(height) => Piece::Gap(height),
-                Segment::Row(ix) => Piece::Item(
-                    ix,
-                    items[ix].clone(),
-                    Probe {
+            .filter_map(|segment| match *segment {
+                Segment::Gap(height) => Some(Piece::Gap(height)),
+                Segment::Row(ix) => {
+                    let item = m.item(ix)?;
+                    let probe = Probe {
                         index: ix,
-                        key: items[ix].key.clone(),
-                        estimate: items[ix].height,
-                        used: plan.rows[ix].height,
-                    },
-                ),
+                        key: item.key.clone(),
+                        estimate: item.height,
+                        used: plan.row(ix).height,
+                    };
+                    Some(Piece::Item(ix, item, probe))
+                }
             })
             .collect();
         std::mem::swap(&mut m.previous_tops, &mut m.tops);
         m.tops.clear();
-        for &ix in &shown {
-            m.tops.insert(items[ix].key.clone(), plan.rows[ix].top);
+        for piece in &pieces {
+            if let Piece::Item(ix, item, _) = piece {
+                m.tops.insert(item.key.clone(), plan.row(*ix).top);
+            }
         }
         m.shown = shown;
         m.painted_all = everything;
@@ -903,6 +962,50 @@ mod tests {
     }
 
     #[test]
+    fn sections_pick_the_same_rows_as_a_stack_of_every_row() {
+        for (first_rows, rows) in [
+            (vec![], 0),
+            (vec![0], 1),
+            (vec![0, 1, 2], 3),
+            (vec![0, 5], 90),
+            (vec![0, 0, 2, 3], 3),
+        ] {
+            let mut places = Vec::new();
+            for row in 0..=rows {
+                let starts = |at: &usize| first_rows[*at] == row;
+                places.extend((0..first_rows.len()).filter(starts).map(Place::Header));
+                places.extend((row < rows).then_some(Place::Row(row)));
+            }
+            let sections = Sections {
+                first_rows: first_rows.into(),
+                rows,
+                header_height: 44.0,
+                row_height: 38.0,
+            };
+            for (ix, place) in places.iter().enumerate() {
+                assert_eq!(sections.place(ix), Some(*place));
+                assert_eq!(sections.find(&place.key()), Some(ix));
+            }
+            assert_eq!(sections.place(places.len()), None);
+            let listed = Plan::build(places.len(), 0.0, |ix| match places[ix] {
+                Place::Header(_) => 44.0,
+                Place::Row(_) => 38.0,
+            });
+            let sectioned = Plan::of_sections(sections);
+            assert_eq!(sectioned.total, listed.total);
+            for top in -100..(listed.total as i32 + 100) {
+                for view in [0, 38, 300] {
+                    let (top, bottom) = (top as f32, (top + view) as f32);
+                    let shown = listed.rows_in(top, bottom);
+                    assert_eq!(sectioned.rows_in(top, bottom), shown);
+                    let shown: Vec<usize> = shown.collect();
+                    assert_eq!(sectioned.segments(&shown), listed.segments(&shown));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn segments_fill_skipped_rows_with_spacers_of_the_same_height() {
         let items = rows(10, 30.0);
         let p = plan(&items, 2.0);
@@ -1061,6 +1164,106 @@ mod tests {
         assert!(scroll_to("long-test", "r10"));
         assert_eq!(f32::from(handle.offset().y), -(100.0 + 320.0));
         forget("long-test");
+    }
+
+    struct Grouped {
+        key: &'static str,
+        handle: ScrollHandle,
+        sections: Sections,
+        listed: bool,
+        drawn: std::rc::Rc<RefCell<Vec<(usize, SharedString)>>>,
+    }
+
+    impl gpui::Render for Grouped {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            use gpui::{InteractiveElement, StatefulInteractiveElement};
+            let drawn = self.drawn.clone();
+            drawn.borrow_mut().clear();
+            let sections = self.sections.clone();
+            let item = move |ix: usize| {
+                let place = sections.place(ix).expect("a listed item");
+                match place {
+                    Place::Header(_) => VirtualItem::header(place.key(), 44.0),
+                    Place::Row(_) => VirtualItem::new(place.key(), 38.0),
+                }
+            };
+            let list = virtual_list(self.key, &self.handle).small_list_rows(0);
+            let list = if self.listed {
+                list.items((0..self.sections.count()).map(item))
+            } else {
+                list.sections(self.sections.clone())
+            };
+            div().size_full().child(
+                div()
+                    .id(self.key)
+                    .h(gpui::px(400.0))
+                    .w(gpui::px(200.0))
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.handle)
+                    .child(div().flex_none().h(gpui::px(100.0)))
+                    .child(list.keep(["row:1900"]).render(|ix, item| {
+                        drawn.borrow_mut().push((ix, item.key.clone()));
+                        div().h(px(item.height)).into_any_element()
+                    })),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn sections_draw_and_scroll_like_the_same_items_listed(cx: &mut gpui::TestAppContext) {
+        for (interface, display) in [(1.0, 2.0), (0.8, 1.0), (1.1, 1.25)] {
+            crate::scale::set(interface);
+            sections_match_the_list(cx, display);
+        }
+        crate::scale::set(1.0);
+    }
+
+    fn sections_match_the_list(cx: &mut gpui::TestAppContext, display: f32) {
+        let sections = Sections {
+            first_rows: [0, 1, 700, 1200].into(),
+            rows: 2_000,
+            header_height: 44.0,
+            row_height: 38.0,
+        };
+        let runs = [("listed-test", true), ("sections-test", false)].map(|(key, listed)| {
+            let handle = ScrollHandle::new();
+            let drawn = std::rc::Rc::new(RefCell::new(Vec::new()));
+            let (_, cx) = cx.add_window_view(|_, _| Grouped {
+                key,
+                handle: handle.clone(),
+                sections: sections.clone(),
+                listed,
+                drawn: drawn.clone(),
+            });
+            cx.simulate_scale_factor_change(display);
+            let mut seen = Vec::new();
+            for offset in [0.0, 73.0, 26_700.0, 45_700.0, 80_000.0] {
+                handle.set_offset(point(gpui::px(0.0), gpui::px(-offset)));
+                for _ in 0..3 {
+                    cx.update(|window, _| window.refresh());
+                    cx.run_until_parked();
+                }
+                let from = step(key, Some("row:699"), 1);
+                assert_eq!(from.as_deref(), Some("row:700"));
+                assert!(scroll_to(key, "row:1300"));
+                let revealed = f32::from(handle.offset().y);
+                let tops = ["header:2", "row:0", "row:1999"].map(|item| item_top(key, item));
+                let extent = f32::from(handle.max_offset().y);
+                seen.push((drawn.borrow().clone(), revealed, tops, extent));
+            }
+            let kept_items = item_keys(key).len();
+            forget(key);
+            (seen, kept_items)
+        });
+        let [(listed, listed_items), (sectioned, sectioned_items)] = runs;
+        assert_eq!(sectioned, listed);
+        assert_eq!((listed_items, sectioned_items), (2_004, 0));
     }
 
     type Bands = std::rc::Rc<RefCell<Vec<Option<(f32, f32)>>>>;

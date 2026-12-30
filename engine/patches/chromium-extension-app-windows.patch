@@ -81,6 +81,171 @@ index 99e9cc3..e40323e 100644
    SidePanelService* service = GetService();
    base::expected<bool, std::string> close_panel_result;
    if (params->options.tab_id) {
+diff --git a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+--- a/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
++++ b/chrome/browser/extensions/api/tab_groups/tab_groups_api.cc
+@@ -12,6 +12,10 @@
+ #include "base/strings/pattern.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/extensions/api/tabs/windows_util.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/extensions/ardia_app_windows.h"
++#endif
+ #include "chrome/browser/extensions/browser_extension_window_controller.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+@@ -135,6 +139,15 @@
+         Error(ExtensionTabUtil::kTabStripDoesNotSupportTabGroupsError));
+   }
+
++  int window_id = params->query_info.window_id.value_or(
++      extension_misc::kUnknownWindowId);
++  if (window_id == extension_misc::kCurrentWindowId) {
++    window_id = ExtensionTabUtil::GetWindowId(current_browser);
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    window_id = ardia_app_windows::CurrentWindowId(this).value_or(window_id);
++#endif
++  }
++
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [&](BrowserWindowInterface* browser_window_interface) {
+         if (!profile->IsSameOrParent(browser_window_interface->GetProfile())) {
+@@ -150,19 +163,6 @@
+                  ->IsVisibleToTabsAPIForExtension(
+                      extension(), /*allow_dev_tools_windows=*/false)) {
+           return true;
+-        }
+-
+-        if (params->query_info.window_id) {
+-          const int window_id = *params->query_info.window_id;
+-          if (window_id >= 0 && window_id != ExtensionTabUtil::GetWindowId(
+-                                                 browser_window_interface)) {
+-            return true;
+-          }
+-
+-          if (window_id == extension_misc::kCurrentWindowId &&
+-              browser_window_interface != current_browser) {
+-            return true;
+-          }
+         }
+
+         if (!ExtensionTabUtil::SupportsTabGroups(browser_window_interface)) {
+@@ -206,9 +206,12 @@
+             continue;
+           }
+
+-          result_list.Append(
+-              ExtensionTabUtil::CreateTabGroupObject(id, *visual_data)
+-                  .ToValue());
++          auto group =
++              ExtensionTabUtil::CreateTabGroupObject(id, *visual_data);
++          if (window_id >= 0 && group.window_id != window_id) {
++            continue;
++          }
++          result_list.Append(group.ToValue());
+         }
+         return true;
+       });
+diff --git a/chrome/browser/extensions/api/tab_groups/tab_groups_event_router.cc b/chrome/browser/extensions/api/tab_groups/tab_groups_event_router.cc
+--- a/chrome/browser/extensions/api/tab_groups/tab_groups_event_router.cc
++++ b/chrome/browser/extensions/api/tab_groups/tab_groups_event_router.cc
+@@ -4,11 +4,17 @@
+
+ #include "chrome/browser/extensions/api/tab_groups/tab_groups_event_router.h"
+
++#include <map>
+ #include <utility>
+
+ #include "base/memory/scoped_refptr.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/values.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/extensions/ardia_app_windows.h"
++#include "components/tabs/public/tab_interface.h"
++#endif
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -137,6 +143,37 @@
+   ~PlatformDelegate() override = default;
+
+   void Init() { browser_tab_strip_tracker_.Init(); }
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  void TabGroupedStateChanged(TabStripModel* model,
++                              std::optional<tab_groups::TabGroupId> old_group,
++                              std::optional<tab_groups::TabGroupId>,
++                              ::tabs::TabInterface* tab,
++                              int) override {
++    const auto* groups = model->group_model();
++    if (!old_group || !groups || !groups->ContainsTabGroup(*old_group)) {
++      return;
++    }
++    const auto* group = groups->GetTabGroup(*old_group);
++    if (group && group->IsEmpty()) {
++      RememberWindow(*old_group, tab);
++    }
++  }
++
++  void RememberWindow(tab_groups::TabGroupId group, ::tabs::TabInterface* tab) {
++    if (auto id = ardia_app_windows::WindowIdOfTab(tab->GetContents())) {
++      closing_windows_[group] = *id;
++    }
++  }
++
++  std::optional<int> TakeClosingWindow(tab_groups::TabGroupId group) {
++    auto entry = closing_windows_.extract(group);
++    if (entry.empty()) {
++      return std::nullopt;
++    }
++    return entry.mapped();
++  }
++#endif
+
+   // TabStripModelObserver:
+   void OnTabGroupChanged(const TabGroupChange& change) override {
+@@ -155,6 +192,16 @@
+         break;
+       }
+       case TabGroupChange::kClosed: {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++        const auto* close = change.GetCloseChange();
++        if (close->reason() ==
++            TabGroupChange::TabGroupClosureReason::kDetachedToAnotherTabstrip) {
++          const auto tabs = close->GetDetachedTabs();
++          if (!tabs.empty()) {
++            RememberWindow(change.group, tabs.front());
++          }
++        }
++#endif
+         owner_->DispatchGroupRemoved(change.group);
+         break;
+       }
+@@ -183,6 +230,9 @@
+   const raw_ptr<TabGroupsEventRouter> owner_;
+   const raw_ptr<Profile> profile_;
+   BrowserTabStripTracker browser_tab_strip_tracker_;
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  std::map<tab_groups::TabGroupId, int> closing_windows_;
++#endif
+ };
+
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -212,6 +262,12 @@
+ void TabGroupsEventRouter::DispatchGroupRemoved(tab_groups::TabGroupId group) {
+   std::optional<api::tab_groups::TabGroup> tab_group =
+       ExtensionTabUtil::CreateTabGroupObject(group);
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  auto window = platform_delegate_->TakeClosingWindow(group);
++  if (tab_group && window) {
++    tab_group->window_id = *window;
++  }
++#endif
+   if (!tab_group) {
+     // May be nullopt in tests.
+     return;
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
 index aabe403..a9672ce 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
@@ -1029,7 +1194,7 @@ new file mode 100644
 index 0000000..f5e57ee
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1581 @@
+@@ -0,0 +1,1596 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -1310,6 +1475,11 @@ index 0000000..f5e57ee
 +    return std::nullopt;
 +  }
 +
++  void RememberActivation(uint64_t app_window) {
++    std::erase(focus_order_, app_window);
++    focus_order_.insert(focus_order_.begin(), app_window);
++  }
++
 +  void SetAppWindow(uint64_t app_window,
 +                    std::vector<int> tabs,
 +                    bool focused,
@@ -1331,8 +1501,7 @@ index 0000000..f5e57ee
 +          record.focused = false;
 +        }
 +      }
-+      std::erase(focus_order_, app_window);
-+      focus_order_.insert(focus_order_.begin(), app_window);
++      RememberActivation(app_window);
 +    }
 +    for (const std::string& id : done) {
 +      auto request = requests_.find(id);
@@ -2159,6 +2328,12 @@ index 0000000..f5e57ee
 +  }
 +}
 +
++void RememberActivation(uint64_t app_window) {
++  if (Active()) {
++    TheRegistry().RememberActivation(app_window);
++  }
++}
++
 +void ForgetAppWindow(uint64_t app_window) {
 +  if (Active()) {
 +    TheRegistry().Forget(app_window);
@@ -2208,6 +2383,11 @@ index 0000000..f5e57ee
 +  std::optional<Place> place =
 +      TheRegistry().PlaceOf(ExtensionTabUtil::GetTabId(contents));
 +  return place ? std::optional<int>(place->window) : std::nullopt;
++}
++
++int WindowIdOfHost(BrowserWindowInterface* browser) {
++  return TheRegistry().WindowIn(TheRegistry().host()->ParentOf(browser),
++                                browser->GetProfile());
 +}
 +
 +std::optional<bool> IsActiveTab(content::WebContents* contents) {
@@ -2616,7 +2796,7 @@ new file mode 100644
 index 0000000..1183e6d
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.h
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,159 @@
 +#ifndef CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +#define CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +
@@ -2708,6 +2888,7 @@ index 0000000..1183e6d
 +                  std::vector<std::string> done = {});
 +void RequestFailed(const std::string& request, const std::string& error);
 +void SetAppWindowClosing(uint64_t app_window);
++void RememberActivation(uint64_t app_window);
 +void ForgetAppWindow(uint64_t app_window);
 +void TabShown(uint64_t app_window, int tab);
 +void TabHidden(int tab);
@@ -2715,6 +2896,7 @@ index 0000000..1183e6d
 +
 +void DescribeTab(content::WebContents* contents, api::tabs::Tab& tab);
 +std::optional<int> WindowIdOfTab(const content::WebContents* contents);
++int WindowIdOfHost(BrowserWindowInterface* browser);
 +std::optional<bool> IsActiveTab(content::WebContents* contents);
 +bool IsWindowClosing(content::WebContents* contents);
 +void TabGone(content::WebContents* contents);
@@ -2829,7 +3011,32 @@ index b54b9f7..e260c5f 100644
  
  #include <stddef.h>
  
-@@ -327,6 +331,15 @@ WindowController* ExtensionTabUtil::GetControllerInProfileWithId(
+@@ -263,7 +267,24 @@
+ int GetWindowIdOfGroup(const tab_groups::TabGroupId& id) {
+   if (BrowserWindowInterface* const browser = FindBrowserWithGroup(id);
+       browser) {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    if (ardia_app_windows::Hides(browser)) {
++      TabListInterface* list = TabListInterface::From(browser);
++      if (!list) {
++        return ardia_app_windows::WindowIdOfHost(browser);
++      }
++      for (::tabs::TabInterface* tab : list->GetAllTabs()) {
++        if (!tab || tab->GetGroup() != id) {
++          continue;
++        }
++        if (auto window = ardia_app_windows::WindowIdOfTab(tab->GetContents())) {
++          return *window;
++        }
++      }
++      return ardia_app_windows::WindowIdOfHost(browser);
++    }
++#endif
+     return browser->GetSessionID().id();
+   }
+   return -1;
+ }
+@@ -327,6 +348,15 @@ WindowController* ExtensionTabUtil::GetControllerInProfileWithId(
        also_match_incognito_profile
            ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/false)
            : nullptr;
@@ -2845,7 +3052,7 @@ index b54b9f7..e260c5f 100644
    for (WindowController* window_controller :
         *WindowControllerList::GetInstance()) {
      const Profile* controller_profile = window_controller->profile();
-@@ -355,6 +368,12 @@ int ExtensionTabUtil::GetTabId(const WebContents* web_contents) {
+@@ -355,6 +385,12 @@ int ExtensionTabUtil::GetTabId(const WebContents* web_contents) {
  }
  
  int ExtensionTabUtil::GetWindowIdOfTab(const WebContents* web_contents) {
@@ -2858,7 +3065,7 @@ index b54b9f7..e260c5f 100644
    return sessions::SessionTabHelper::IdForWindowContainingTab(web_contents)
        .id();
  }
-@@ -472,6 +491,9 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -472,6 +508,9 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
      }
    }
  

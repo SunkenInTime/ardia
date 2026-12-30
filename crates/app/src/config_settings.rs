@@ -746,17 +746,22 @@ pub fn provider_entries(value: &Value, name: &str) -> (Vec<Value>, Vec<String>) 
 }
 
 impl crate::coordinator::AppCoordinator {
-    pub(crate) fn apply_config_settings(&self, values: &[(String, Value)]) {
-        let settings = self.store().snapshot().settings.clone();
-        let patch = changed(values, &settings);
+    pub(crate) fn apply_config_settings(
+        &self,
+        values: &[(String, Value)],
+        since: state::settings::SettingsEdits,
+    ) {
+        let current = self.store().snapshot();
+        let mut patch = changed(values, &current.settings);
+        current.settings_edits.retain_current(&since, &mut patch);
         if patch.is_empty() {
             return;
         }
         telemetry::counts::count("config_settings_applies");
         let launch_actions = patch.iter().any(|(key, _)| key == "launchActions");
-        if let Err(error) = self.dispatch_action(state::Action::UpdateSettings {
+        if let Err(error) = self.dispatch_action(state::Action::ApplyConfigSettings {
             patch: state::settings::SettingsPatch(patch),
-            from_sync: false,
+            since,
         }) {
             log::warn!("[config] config.json's settings weren't applied: {error}");
         }

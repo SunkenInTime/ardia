@@ -10,7 +10,7 @@ use state::settled::Settled;
 use ui::UiHost;
 use ui::sync_api::{SyncAction, SyncAnswer};
 
-use super::held_file::HeldFile;
+use super::held_file::{HeldFile, background};
 use crate::common::{GIVE_UP, fresh_store, pump_until};
 
 pub(super) fn held_sync_doc(dir: &Path) -> HeldFile {
@@ -185,7 +185,7 @@ fn a_cold_start_that_ends_after_held_choices_are_saved_still_finishes_the_drain(
     app.hold_for_quit();
     let watched = dir.path().to_path_buf();
     let drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let watcher = std::thread::spawn({
+    let watcher = background({
         let drained = Arc::clone(&drained);
         let key = Arc::clone(&key);
         move || {
@@ -208,7 +208,9 @@ fn a_cold_start_that_ends_after_held_choices_are_saved_still_finishes_the_drain(
         ui_bridge::shutdown_saving_choices_by(&app, Instant::now(), Instant::now() + GIVE_UP);
     drained.store(true, std::sync::atomic::Ordering::Release);
     assert!(
-        watcher.join().unwrap(),
+        watcher
+            .recv_timeout(GIVE_UP)
+            .expect("the watcher did not release the held sync key"),
         "the held choice was saved while the cold start still waited on its key"
     );
     assert!(
@@ -235,7 +237,7 @@ fn a_second_drain_caller_waits_for_the_same_running_cold_start() {
     app.hold_for_quit();
     let first = {
         let app = app.clone();
-        std::thread::spawn(move || {
+        background(move || {
             ui_bridge::shutdown_saving_choices_by(&app, Instant::now(), Instant::now() + GIVE_UP)
         })
     };
@@ -245,14 +247,22 @@ fn a_second_drain_caller_waits_for_the_same_running_cold_start() {
         ),
         "the first drain never saved the held choice"
     );
-    assert!(!first.is_finished());
+    assert!(matches!(
+        first.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
     let second = drained_within(&app, Duration::from_millis(120));
     assert!(
         !second.finished,
         "a concurrent drain caller still sees the running cold start as unfinished"
     );
     key.let_go();
-    assert!(first.join().unwrap().finished);
+    assert!(
+        first
+            .recv_timeout(GIVE_UP)
+            .expect("the first drain did not finish after key release")
+            .finished
+    );
     assert!(drained_within(&app, GIVE_UP).finished);
     app.begin_shutdown();
 }

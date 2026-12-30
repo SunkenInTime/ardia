@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { app, read, root, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
+import { app, functionBody, read, root, webkit, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
 
 const lab = `${app}/race_lab`;
 const crate = "crates/app";
@@ -81,4 +81,21 @@ test("the race lab wait rule rejects short and polled waits and allows the share
     "wait_for(&lab, Duration::from_millis(300), |_| false);",
     "fn wait_for(lab: &Lab, within: Duration, done: impl Fn(&Lab) -> bool) -> bool {",
   ]) assert.deepEqual(offenders(good), [], good);
+});
+
+test("slow file tests never wait for a FIFO's EOF or join a blocked peer (#19821)", () => {
+  const picker = `${app}/path_picker/slow_file_tests.rs`;
+  const peers = [
+    picker,
+    `${lab}/cold_init.rs`,
+    `${crate}/tests/integration/held_file.rs`,
+    `${crate}/tests/integration/sync_init.rs`,
+  ];
+  const unbounded = [/\.(?:join|recv)\(\s*\)/g, /\bthread::scope\(/g];
+  for (const path of peers) assert.deepEqual(offenders(read(path), unbounded), [], path);
+  const slow = read(picker);
+  assert.deepEqual(offenders(slow, [/\b(?:mkfifo|sleep)\(/g, /\bexecutor::block_on\b/g]), [], picker);
+  assert.match(functionBody(slow, "finish"), /\btimeout\(/);
+  const history = functionBody(read(`${webkit}/page_safety.rs`), "a_history_write_leaves_the_bookkeeping_lock_free_while_it_writes");
+  assert.deepEqual(offenders(history, [...unbounded, /\b(?:F_SETFL|read_to_end)\b/g]), [], "keep the history reader nonblocking");
 });

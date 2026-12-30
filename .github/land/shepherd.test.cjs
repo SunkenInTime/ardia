@@ -51,7 +51,7 @@ test("each thing that holds a PR is named", () => {
 });
 
 test("green without auto-merge is a reason only once the repository allows auto-merge", () => {
-  assert.match(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team })[0], /scripts\/dev\/land 7/);
+  assert.match(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team })[0], /scripts\/dev\/agent\/land 7/);
   assert.deepEqual(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team, autoMergeAllowed: false }), []);
 });
 
@@ -1340,7 +1340,7 @@ const unqueued = (number, overrides = {}) => ({ ...node({ number, labels: ["vouc
 const readNumbers = (github) => github.queries.flatMap(({ query }) => [...query.matchAll(/p(\d+): pullRequest\(/g)].map(([, number]) => Number(number))).sort((a, b) => a - b);
 
 async function shepherdOnce(nodes, last, { now = NOW, ...options } = {}) {
-  const github = fakeGithub({ pages: [nodes], state: last || null, ...options });
+  const github = fakeGithub({ pages: [nodes], state: last || null, runs: { 77: { event: "push" } }, ...options });
   const board = await shepherd.run({ github, context, core, now, appToken: "" });
   return { board, github, read: readNumbers(github) };
 }

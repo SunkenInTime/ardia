@@ -1,9 +1,7 @@
-use std::sync::atomic::Ordering;
-
 use engine::LinkActivation;
 use state::TabId;
 use state::actions::{Action, ActionError, PageUpdate};
-use state::air_traffic::OpenAs;
+use state::air_traffic::{LinkSource, OpenAs};
 use state::windows::WindowKind;
 
 use super::{AppCoordinator, ShellEffect};
@@ -13,31 +11,6 @@ use crate::links::{
 };
 
 impl AppCoordinator {
-    pub fn queue_urls(&self, urls: impl IntoIterator<Item = String>) {
-        let id = self.new_link_batch();
-        self.queue_batch(id, urls.into_iter().collect());
-    }
-
-    pub(crate) fn queue_record(&self, record: crate::instance::QueuedRecord) {
-        let id = self.new_link_batch();
-        self.queued_records.add(id, record.file, record.urls.len());
-        self.queue_batch(id, record.urls);
-    }
-
-    fn queue_batch(&self, id: u64, urls: Vec<String>) {
-        let len = urls.len();
-        self.pending_urls.lock().extend(
-            urls.into_iter()
-                .enumerate()
-                .map(|(index, url)| crate::counted::Counted::new((url, Batch { index, len, id }))),
-        );
-        self.wake();
-    }
-
-    pub(crate) fn new_link_batch(&self) -> u64 {
-        self.next_link_batch.fetch_add(1, Ordering::Relaxed)
-    }
-
     fn settle_link(&self, batch: Batch, link: Option<crate::links::SettledLink>) {
         let (single, opened) = self.link_batches.lock().settle(batch, link);
         if let Some(link) = single {
@@ -164,6 +137,7 @@ impl AppCoordinator {
             front_incognito: crate::links::front_incognito(&self.store.snapshot()),
             activation,
             pointer: None,
+            source: LinkSource::default(),
         };
         self.open_url_seen(url, batch, arrival)
     }
@@ -178,6 +152,7 @@ impl AppCoordinator {
             front_incognito,
             activation,
             pointer,
+            source,
         } = arrival;
         self.link_batches.lock().arrived();
         let state = self.store.snapshot();
@@ -192,7 +167,6 @@ impl AppCoordinator {
             self.settle_link(batch, None);
             return false;
         };
-        let source = crate::link_sources::take(&url);
         if let Some(dir) = self.config.data_dir.as_deref() {
             crate::link_sources::note(dir, &source);
         }
@@ -245,7 +219,7 @@ impl AppCoordinator {
     fn route_external_link(
         &self,
         url: String,
-        source: state::air_traffic::LinkSource,
+        source: LinkSource,
         batch: Batch,
         origin: LinkOrigin,
         front_incognito: Option<crate::links::FrontIncognito>,

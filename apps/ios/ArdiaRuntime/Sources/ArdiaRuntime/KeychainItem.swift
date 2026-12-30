@@ -52,6 +52,11 @@ nonisolated public struct KeychainItem: Hashable, Sendable {
     !account.isEmpty && !nativeSyncPrefixes.contains { account.hasPrefix($0) }
   }
 
+  static func syncDeviceId(account: String) -> String {
+    guard let prefix = nativeSyncPrefixes.first(where: { account.hasPrefix($0) }) else { return account }
+    return String(account.dropFirst(prefix.count))
+  }
+
   public static let presencePublicKey = KeychainItem(service: loginsService, account: "presence-public", access: .passcodeSet)
   public static let presenceEnclaveKey = KeychainItem(service: loginsService, account: "presence-enclave", access: .passcodeSet)
   public static let presenceSoftwareKey = KeychainItem(service: loginsService, account: "presence-software", access: .passcodeSetWithPresence)

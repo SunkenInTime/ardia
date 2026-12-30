@@ -12,7 +12,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use state::WindowId;
 use ui::host::UtilityWindowKind;
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -76,6 +78,20 @@ fn snapped_or_maximized(hwnd: HWND) -> bool {
 pub(crate) fn window_scale(hwnd: HWND) -> Option<f64> {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     (dpi != 0).then_some(f64::from(dpi) / 96.0)
+}
+
+fn window_display(hwnd: HWND) -> Option<String> {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) } == 0 {
+        return None;
+    }
+    let name = info.szDevice.split(|&c| c == 0).next()?;
+    String::from_utf16(name).ok().filter(|s| !s.is_empty())
 }
 
 fn window_metrics(hwnd: HWND) -> Option<([i32; 4], WindowBorderOffset)> {
@@ -154,7 +170,7 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
         return Some(WindowGeometry {
             frame,
             flags,
-            display: None,
+            display: window_display(hwnd),
         });
     }
     coordinator.gpui_window(window)?;
