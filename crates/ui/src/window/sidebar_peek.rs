@@ -171,7 +171,7 @@ impl BrowserWindowView {
         let id = self.window_id.as_str();
         let chrome = self.state.window(id).map(|w| &w.chrome);
         let popover = chrome.and_then(|c| c.popover.as_ref());
-        let field_in_sidebar = self.state.effective_layout(id) == EffectiveLayout::ArcSidebar;
+        let field_in_sidebar = self.state.effective_layout(id) == EffectiveLayout::FieldSidebar;
         PeekHolders {
             menu: self.ui.menu.is_some(),
             rename: self.ui.rename.is_some(),

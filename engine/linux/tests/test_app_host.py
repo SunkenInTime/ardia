@@ -587,13 +587,30 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertIn('if (op == "writeClipboardText") {\n      ardia::desktop::WriteDesktopClipboardText(', ops)
         self.assertNotIn('ScopedClipboardWriter', host)
         shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_clipboard.cc').read_text()
-        posted = shared[shared.index('void WriteDesktopClipboardText('):]
-        write = shared[shared.index('void WriteOutsideTheCaller('):shared.index('void ReadDesktopClipboardText(')]
+        posted = shared[shared.index('void PostWrite('):shared.index('void ReadDesktopClipboardText(')]
+        write = shared[shared.index('void WriteOutsideTheCaller('):shared.index('void PostWrite(')]
+        plain = shared[shared.index('void WriteDesktopClipboardText('):shared.index('void WriteConcealedDesktopClipboardText(')]
+        self.assertIn('PostWrite(args, false, std::move(reply));', plain)
         self.assertIn('args.FindString("text")', posted)
         self.assertIn('GetCurrentDefault()->PostTask(', posted)
         self.assertNotIn('ScopedClipboardWriter', posted)
         self.assertIn('ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);\n    writer.WriteText(std::move(text));', write)
         self.assertLess(write.index('writer.WriteText('), write.index('std::move(reply).Run(base::Value(OkDict()));'))
+
+    def test_the_shell_marks_a_concealed_copy_confidential_under_its_own_op(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        ops = host[host.index('void DispatchEngineOp('):host.index('void CloseBrowsersOfProfile(')]
+        self.assertIn('if (op == "writeConcealedClipboardText") {\n      ardia::desktop::WriteConcealedDesktopClipboardText(', ops)
+        shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_clipboard.cc').read_text()
+        concealed = shared[shared.index('void WriteConcealedDesktopClipboardText('):]
+        self.assertIn('PostWrite(args, true, std::move(reply));', concealed)
+        posted = shared[shared.index('void PostWrite('):shared.index('void ReadDesktopClipboardText(')]
+        self.assertRegex(posted, r'BindOnce\(&WriteOutsideTheCaller, base::UTF8ToUTF16\(\*text\),\s*confidential, std::move\(reply\)\)')
+        write = shared[shared.index('void WriteOutsideTheCaller('):shared.index('void PostWrite(')]
+        opened = write.index('ui::ScopedClipboardWriter writer(')
+        scope = write[opened:write.index('\n  }\n', opened)]
+        self.assertIn('writer.WriteText(std::move(text));\n    if (confidential) {\n      writer.MarkAsConfidential();\n    }', scope)
+        self.assertNotIn('LOG(', shared)
 
     def test_a_hidden_page_stops_rendering_but_its_window_stays_mapped_for_gpui(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()

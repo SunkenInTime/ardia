@@ -58,6 +58,7 @@ mod counted;
 mod dev_hot_tokens_shared;
 pub use platform::dev_hot_tokens;
 pub mod dock_default;
+pub mod dock_draws;
 pub mod download_hooks;
 pub mod download_mover;
 pub mod download_watch;

@@ -538,12 +538,39 @@ fn connecting_another_device_reveals_the_code_and_words(cx: &mut TestAppContext)
     assert!(shown(cx, handle, "sync-words"));
     run(cx, handle, "toggleWords");
     assert!(!shown(cx, handle, "sync-words"));
-    run(cx, handle, "copyWords");
+    click(cx, handle, "sync-copy-words");
     assert!(
         host.sync_actions()
             .iter()
             .any(|a| matches!(a, SyncAction::CopyRecoveryPhrase))
     );
+}
+
+#[gpui::test]
+fn a_copy_of_the_words_that_did_not_happen_says_so_where_it_was_asked(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    host.set_sync_status(on(SyncState::Updated));
+    let handle = open(cx, &host);
+    run(cx, handle, "connect");
+    for (copied, command, notice) in [
+        (false, "copyWords", "sync-connect-not-copied"),
+        (true, "copyWords", "sync-connect-not-copied"),
+        (false, "menu:copy", "sync-failure"),
+        (true, "menu:copy", "sync-failure"),
+        (false, "menu:copy", "sync-failure"),
+    ] {
+        if command == "menu:copy" {
+            run(cx, handle, "close");
+        }
+        host.queue_sync_answer(SyncAnswer::Flag(copied));
+        run(cx, handle, command);
+        assert_eq!(shown(cx, handle, notice), !copied, "{command} {copied}");
+    }
+    run(cx, handle, "connect");
+    host.queue_sync_answer(SyncAnswer::Flag(true));
+    run(cx, handle, "copyWords");
+    run(cx, handle, "close");
+    assert!(!shown(cx, handle, "sync-failure"), "a later copy worked");
 }
 
 fn click(

@@ -162,7 +162,7 @@ fn split_panes_with_a_toolbar_keep_their_buttons_there_and_show_no_handle(cx: &m
     let browser = Browser::open(cx);
     assert_ne!(
         browser.state().effective_layout(browser.window.as_str()),
-        EffectiveLayout::ArcSidebar
+        EffectiveLayout::FieldSidebar
     );
     let (first, second) = split_pair(&browser, cx);
     hover_pane(&browser, cx, 0);

@@ -54,7 +54,7 @@ use crate::window::chrome::{Chrome, OutsideDrop as _, TabDrag};
 use motion::group_ui;
 
 pub const GROUP_HEADER: &str = "group-header";
-pub const TITLE_GAP: f32 = sidebar::DIA_ROW_TITLE_GAP;
+pub const TITLE_GAP: f32 = sidebar::ROW_TITLE_TEXT_GAP;
 pub const TITLE_TRAILING: f32 = theme::tokens::space::M;
 pub const TITLE_FADE_GAP: f32 = theme::tokens::space::XS;
 pub const TITLE_BOX_GAP: f32 = sidebar::ROW_TITLE_GAP;

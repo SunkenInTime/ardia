@@ -30,7 +30,6 @@ process-wide-mutable-static crates/app/src/native_messaging_probe.rs native-mess
 process-wide-mutable-static crates/app/src/os_secrets/secret_service.rs the Secret Service session and the lost sessions it replaced; one D-Bus client per process keeps gnome-keyring from aborting on session churn, and a lost session stays open so its Close never reaches a restarted keyring
 process-wide-mutable-static crates/app/src/page_swipe/mod.rs page swipes in flight; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/app/src/plugins/official.rs verified official-plugin stamps by path, a disk-verification cache for the process
-process-wide-mutable-static crates/app/src/pointer_hold.rs pointer holds by window; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/app/src/power_up/mod.rs the power-up animation player and its rendering worker, one renderer per process
 process-wide-mutable-static crates/app/src/screen_capture/mod.rs screen-capture sources cached from the system
 process-wide-mutable-static crates/app/src/scripting/mac.rs the Apple Event command queue, one handler per process

@@ -303,7 +303,7 @@ pub mod sidebar {
     pub const ROW_TRAILING: f32 = 6.0;
     pub const ROW_FAVICON: f32 = 16.0;
     pub const ROW_TITLE_GAP: f32 = 5.0;
-    pub const DIA_ROW_TITLE_GAP: f32 = 7.0;
+    pub const ROW_TITLE_TEXT_GAP: f32 = 7.0;
     pub const ROW_SELECTED_HAIRLINE: f32 = 0.5;
     pub const GROUP_INDENT: f32 = 16.0;
     pub const GROUP_BORDER: f32 = 0.5;
@@ -464,9 +464,9 @@ pub mod lights {
     pub const BELOW_CARD_TOP: f32 = 21.0;
     pub const CENTER: [f32; 2] = [X, CARD_INSET + BELOW_CARD_TOP];
     pub const SETTINGS_CENTER: [f32; 2] = [25.0, 26.0];
-    pub const ARC_CENTER: [f32; 2] = [25.0, 24.0];
+    pub const FIELD_CENTER: [f32; 2] = [25.0, 24.0];
     pub const TOP_STRIP_CENTER: [f32; 2] = [20.75, 20.75];
-    pub const DIA_SIDEBAR_CENTERS: [[f32; 2]; 3] = [[24.75, 26.75], [47.75, 26.75], [70.75, 26.75]];
+    pub const SIDEBAR_CENTERS: [[f32; 2]; 3] = [[24.75, 26.75], [47.75, 26.75], [70.75, 26.75]];
     pub const LITTLE_ARDIA_CENTER: [f32; 2] = [20.0, LITTLE_ARDIA_BAR_HEIGHT / 2.0];
     pub const REACH: f32 = 80.0;
 
@@ -975,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_metrics_follow_the_dia_measurements() {
+    fn sidebar_metrics_match_the_measured_layout() {
         assert_eq!(sidebar::ROW_PITCH, 37.0);
         assert_eq!(sidebar::row_radius(34.0), 10.0);
         assert_eq!(sidebar::row_radius(24.0), 8.0);

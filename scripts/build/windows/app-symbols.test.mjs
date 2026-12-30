@@ -1,7 +1,7 @@
-import { workflows } from "../../ci/workflows.mjs";
+import { readYaml, workflows } from "../../ci/workflows.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -318,6 +318,26 @@ test("every Windows app build links /DEBUG and keeps a matching PDB", () => {
   }
   const packageStep = pkg.steps.find((step) => step.run?.includes("release-files.ps1"));
   assert.match(packageStep.run, /foreach \(\$cpu in "x64","arm64"\) \{[\s\S]*release-files\.ps1 .* -AppDll "\$cpu\/ardia_app_host\.dll" -AppPdb "\$cpu\/ardia_app_host\.pdb" -VerifierExe "\$cpu\/ardia-update-verify\.exe" -VerifierPdb "\$cpu\/ardia_update_verify\.pdb"/);
+});
+
+test("Windows cache pruning keeps every PDB checked before packaging", (t) => {
+  const dir = scratch(t);
+  const prune = readYaml("../actions/rust-cache-save/action.yml").runs.steps.find((step) => step.name === "Prune transient Cargo artifacts");
+  const required = new Set(WINDOWS_WORKFLOW.match(/[\w.-]+\.pdb\b/g));
+  assert.ok(required.size >= 2);
+  const transient = ["deps/ardia_update_verify-abcdef.pdb", "other.pdb", "other.ilk", "other.exp"];
+  const releases = ["x86_64", "aarch64"].map((arch) => join(dir, "target", arch + "-pc-windows-msvc", "release"));
+  for (const release of releases) {
+    mkdirSync(join(release, "deps"), { recursive: true });
+    for (const name of [...required, ...transient]) writeFileSync(join(release, name), name);
+  }
+  execFileSync("bash", ["--norc", "-c", "python() { :; }\n" + prune.run], {
+    cwd: dir, env: { PATH: process.env.PATH, RUNNER_OS: "Windows", TIMES_FILE: "target/source-times.json" },
+  });
+  for (const release of releases) {
+    for (const name of required) assert.ok(existsSync(join(release, name)), `pruned ${name}`);
+    for (const name of transient) assert.ok(!existsSync(join(release, name)), `retained ${name}`);
+  }
 });
 
 test("the update verifier links /DEBUG and every build checks its PDB before shipping it", () => {

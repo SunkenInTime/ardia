@@ -44,7 +44,7 @@ pub fn corner_over_peek(layout: &ChromeLayout) -> Option<[f32; 2]> {
     if !layout.trailing || layout.sidebar.is_some() || layout.peek.is_none() {
         return None;
     }
-    let settled = placement(platform(), Spot::DiaSidebar, false, layout.window_frame).corner;
+    let settled = placement(platform(), Spot::ToolbarSidebar, false, layout.window_frame).corner;
     let [right, y] = layout.caption_corner?;
     let peek = layout.resting_peek();
     let covers_name = right - CORNER_INSET > peek.x + INDICATOR_X;

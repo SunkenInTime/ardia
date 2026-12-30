@@ -846,7 +846,13 @@ mod windows_host {
     fn pointer_over(window: HWND, client: [i32; 2], expected: HWND, what: &str) {
         let under = place_under_cursor(window, client).expect("the pointer has a position");
         assert_eq!(under, expected, "{what} is under the pointer");
-        pump_for(Duration::from_millis(50));
+    }
+
+    fn wait_for_leave_tracking(window: HWND) {
+        pump_until(
+            || leave_tracked_for(window),
+            "Windows to arm leave tracking on the window under the pointer",
+        );
     }
 
     fn leaving_for_the_page_is_one_exit_per_crossing(
@@ -869,13 +875,15 @@ mod windows_host {
             .expect("the test window goes on top")
         };
         pointer_over(hwnd, on_page, page, "the page");
+        wait_for_leave_tracking(page);
         unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
-        stop_leave_tracking(hwnd);
-        pump_for(Duration::from_millis(50));
+        let return_to_chrome = || {
+            pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
+            wait_for_leave_tracking(hwnd);
+        };
         for crossing in 1..=2 {
             inputs.borrow_mut().clear();
-            pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
-            unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+            return_to_chrome();
             assert!(
                 moves(inputs) >= 1,
                 "crossing {crossing}: GPUI hears the pointer come back, even on the pixel it left from"
@@ -885,25 +893,20 @@ mod windows_host {
                 0,
                 "crossing {crossing}: no exit while the pointer is over GPUI"
             );
-            assert!(
-                leave_tracked_for(hwnd),
-                "crossing {crossing}: coming back re-arms leave tracking"
-            );
             pointer_over(hwnd, on_page, page, "the page");
-            if exits(inputs) == 0 {
-                unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
-            }
-            pump_for(Duration::from_millis(50));
+            pump_until(
+                || exits(inputs) > 0,
+                "GPUI to hear the pointer leave for the page",
+            );
+            unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
             assert_eq!(
                 exits(inputs),
                 1,
                 "crossing {crossing}: leaving GPUI for the page is exactly one mouse exit"
             );
-            stop_leave_tracking(hwnd);
         }
 
-        pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
-        unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+        return_to_chrome();
         inputs.borrow_mut().clear();
         unsafe { SetCapture(hwnd) };
         pointer_over(hwnd, on_page, page, "the page");
@@ -963,8 +966,7 @@ mod windows_host {
             "the mouse up releases capture"
         );
 
-        pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
-        unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+        return_to_chrome();
         inputs.borrow_mut().clear();
         unsafe { SetCapture(hwnd) };
         pointer_over(hwnd, on_page, page, "the page");
@@ -1017,11 +1019,13 @@ mod windows_host {
             pump_for(Duration::from_millis(80));
             crossings()
         };
+        let foreign = create_test_window(WS_POPUP, None);
         let show = |window: HWND, what: &str| {
             raise(window, HWND_TOPMOST, SWP_SHOWWINDOW);
             pointer_over(window, [20, 20], window, what);
-            let moved = client_lparam([20, 20]);
-            unsafe { PostMessageW(Some(window), WM_MOUSEMOVE, WPARAM(0), moved) }.unwrap();
+            if window != foreign {
+                wait_for_leave_tracking(window);
+            }
         };
         let away = || {
             place_under_cursor(hwnd, [-300, -300]);
@@ -1031,6 +1035,7 @@ mod windows_host {
         heard();
 
         pointer_over(hwnd, on_page, page, "a page inside the window");
+        wait_for_leave_tracking(page);
         let moved = client_lparam(on_page);
         for _ in 0..2 {
             unsafe { PostMessageW(Some(page), WM_MOUSEMOVE, WPARAM(0), moved) }.unwrap();
@@ -1045,7 +1050,6 @@ mod windows_host {
         assert_eq!(heard(), [None], "the page never asked for that report");
 
         let popup = create_test_window(WS_POPUP, Some(hwnd));
-        let foreign = create_test_window(WS_POPUP, None);
         show(
             popup,
             "a page in a window of its own, as the engine makes them",

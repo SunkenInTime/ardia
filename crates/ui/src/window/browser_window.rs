@@ -6201,11 +6201,12 @@ impl BrowserWindowView {
         let maximized =
             crate::window::caption_buttons::maximized_for_buttons(control_platform, window);
         let frame = layout.window_frame.with_full_screen(window.is_fullscreen());
+        let ink_chrome = chrome.ink();
         let peek_controls = layout
             .peek
             .map(|rect| {
                 crate::window::caption_buttons::window_controls(
-                    &chrome,
+                    &ink_chrome,
                     control_platform,
                     maximized,
                     frame,
@@ -6217,7 +6218,7 @@ impl BrowserWindowView {
             .unwrap_or_default();
         let window_controls = if layout.peek.is_none() {
             crate::window::caption_fit::window_controls_beside_card(
-                &chrome,
+                &ink_chrome,
                 control_platform,
                 maximized,
                 frame,
@@ -6237,7 +6238,7 @@ impl BrowserWindowView {
         );
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::strip_peek_window_controls(
-                &chrome,
+                &ink_chrome,
                 theme::layout::lights::TOP_STRIP_CENTER,
                 control_platform,
                 maximized,

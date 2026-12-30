@@ -2,7 +2,7 @@ use gpui::{
     BackdropAppearance, BackdropGradient, BackdropGradients, BackdropLayerSpec, Background,
     ColorSpace, DEFAULT_GRAIN_SEED, GrainTexture, Hsla, Pixels, Point, Rgba, point, px,
 };
-use theme::profile_theme::arc_area;
+use theme::profile_theme::gradient_area;
 use theme::{CustomBackdrop, GrainTexture as ThemeGrain, RgbaColor, WindowTreatment};
 
 pub const TRAFFIC_LIGHT_BUTTON: f32 = crate::window::caption_buttons::LIGHT;
@@ -89,7 +89,12 @@ fn theme_angle(angle: f32) -> f32 {
     }
 }
 
-fn arc_samples(custom: &CustomBackdrop, angle: f32, size: [f32; 2], focus: [f32; 2]) -> [Rgba; 3] {
+fn gradient_samples(
+    custom: &CustomBackdrop,
+    angle: f32,
+    size: [f32; 2],
+    focus: [f32; 2],
+) -> [Rgba; 3] {
     let opacity = custom.opacity.clamp(0.0, 1.0);
     if custom.colors.is_empty() {
         return [rgba(RgbaColor::TRANSPARENT); 3];
@@ -111,7 +116,7 @@ fn arc_samples(custom: &CustomBackdrop, angle: f32, size: [f32; 2], focus: [f32;
         let reach = 2.0 * f64::from(at) - 1.0;
         let x = width / 2.0 + reach * across * half + sideways * up;
         let y = height / 2.0 - reach * up * half + sideways * across;
-        let [r, g, b] = arc_area(&colors, f64::from(angle), x, y, width, height);
+        let [r, g, b] = gradient_area(&colors, f64::from(angle), x, y, width, height);
         Rgba {
             r: r as f32,
             g: g as f32,
@@ -140,7 +145,7 @@ pub fn backdrop_spec_sized(
         Some(custom) => {
             let angle = theme_angle(custom.angle);
             (
-                arc_samples(custom, angle, size, focus),
+                gradient_samples(custom, angle, size, focus),
                 angle,
                 grain_texture(ThemeGrain::from_theme(custom.texture)),
                 false,
@@ -641,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn preset_backdrop_matches_the_dia_window_treatment() {
+    fn preset_backdrop_matches_the_window_treatment() {
         let theme = Theme::preset(ThemeFamily::Preset(ProfileColor::Plum), true);
         let spec = backdrop_spec(&theme.treatment(), true);
         assert_eq!(spec.appearance, BackdropAppearance::Dark);
@@ -679,7 +684,7 @@ mod tests {
         assert!(close(inactive.grain_intensity, 0.2));
         assert!(close(active.top.r, 1.0) && close(active.top.a, 0.5));
         assert!(close(active.bottom.b, 1.0));
-        let centre = arc_area(
+        let centre = gradient_area(
             &[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
             135.0,
             600.0,
@@ -711,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_backdrops_sample_the_arc_gradient_along_the_window_axis() {
+    fn custom_backdrops_sample_the_gradient_along_the_window_axis() {
         let treatment = three_stop_theme();
         let custom = treatment.custom.clone().unwrap_or_else(|| unreachable!());
         let colors: Vec<[f64; 4]> = custom
@@ -726,7 +731,7 @@ mod tests {
         for (shown, at) in [(spec.top, -1.0), (spec.mid, 0.0), (spec.bottom, 1.0)] {
             let x = width / 2.0 + at * radians.sin() * half;
             let y = height / 2.0 - at * radians.cos() * half;
-            let want = arc_area(&colors, 5.0, x, y, width, height);
+            let want = gradient_area(&colors, 5.0, x, y, width, height);
             assert!(close(shown.r, want[0] as f32), "{at}");
             assert!(close(shown.g, want[1] as f32), "{at}");
             assert!(close(shown.b, want[2] as f32), "{at}");
@@ -752,9 +757,9 @@ mod tests {
         let half = (1200.0 * across + 760.0 * up) / 2.0;
         let x = 600.0 + sideways * up;
         let y = 380.0 + sideways * across;
-        let want = arc_area(&colors, 5.0, x, y, 1200.0, 760.0);
+        let want = gradient_area(&colors, 5.0, x, y, 1200.0, 760.0);
         assert!(close(spec.mid.r, want[0] as f32) && close(spec.mid.b, want[2] as f32));
-        let top = arc_area(
+        let top = gradient_area(
             &colors,
             5.0,
             x + across * half,
@@ -788,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_themes_draw_the_arc_gradient_layers_and_presets_none() {
+    fn custom_themes_draw_the_gradient_layers_and_presets_none() {
         let treatment = three_stop_theme();
         let gradients = backdrop_gradients(&treatment, [1200.0, 760.0]);
         let base = gradients.base.unwrap_or_else(|| unreachable!());
@@ -986,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn themed_cards_composite_the_arc_gradient_at_their_own_size() {
+    fn themed_cards_composite_the_gradient_at_their_own_size() {
         let treatment = three_stop_theme();
         let custom = treatment.custom.clone().unwrap_or_else(|| unreachable!());
         let colors: Vec<[f64; 4]> = custom
@@ -1015,7 +1020,7 @@ mod tests {
             [size[0] / 2.0, size[1] / 2.0],
             [200.0, 900.0],
         ] {
-            let [r, g, b] = arc_area(
+            let [r, g, b] = gradient_area(
                 &colors,
                 5.0,
                 at[0].into(),

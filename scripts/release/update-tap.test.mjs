@@ -36,7 +36,7 @@ end
 
 const nightlyBody = (dmg) => `  url "https://github.com/ardia-browser/ardia/releases/download/v#{version}/${dmg}"
   name "Ardia Nightly"
-  desc "Web browser with Arc's sidebar and Dia's polish"
+  desc "Web browser with sidebar tabs and split view"
   homepage "https://ardia.dev/nightly"
 
   livecheck do
@@ -50,7 +50,7 @@ const nightlyBody = (dmg) => `  url "https://github.com/ardia-browser/ardia/rele
 
 const stableBody = (dmg) => `  url "https://github.com/ardia-browser/ardia/releases/download/v#{version}/${dmg}"
   name "Ardia"
-  desc "Web browser with Arc's sidebar and Dia's polish"
+  desc "Web browser with sidebar tabs and split view"
   homepage "https://ardia.dev/"
 
   livecheck do
