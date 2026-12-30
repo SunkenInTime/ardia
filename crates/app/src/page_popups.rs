@@ -511,6 +511,22 @@ mod tests {
     }
 
     #[test]
+    fn a_popup_that_went_blank_while_its_window_opened_never_shows_the_address_it_was_offered() {
+        for backend in DESKTOPS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let popup = offered(backend, false, WindowKind::Main, SIGN_IN);
+            settle(&popup.app);
+            let blank = "about:blank";
+            popup.engine.load_url(popup.page, blank, false).unwrap();
+            settle(&popup.app);
+            popup.let_it_move();
+            let window = popup.window().expect("the pop-up is listed");
+            let state = popup.app.store().snapshot();
+            assert_eq!(state.active_tab(window.id.as_str()).unwrap().url, blank);
+        }
+    }
+
+    #[test]
     fn a_private_pages_popup_stays_in_its_private_window() {
         for backend in DESKTOPS {
             let _scope = crate::control_scope::ControlScope::isolated();

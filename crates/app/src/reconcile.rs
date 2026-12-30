@@ -728,8 +728,7 @@ impl AppCoordinator {
             match (adoption, placeholder) {
                 (Ok(Adoption::Adopted), Some(placeholder)) => {
                     let seen = engine.tab_info(stray).unwrap_or_default();
-                    let moved_on = !crate::events_pump::is_blank_link(&seen.url)
-                        && !self.has_stray_rewrite(stray)
+                    let moved_on = !self.has_stray_rewrite(stray)
                         && state
                             .window(window.as_str())
                             .is_some_and(|window| window.kind != WindowKind::Incognito);
