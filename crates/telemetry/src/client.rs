@@ -2387,7 +2387,10 @@ pub(crate) mod tests {
         }
     }
 
-    static NESTED: Mutex<Option<Arc<Client>>> = Mutex::new(None);
+    thread_local! {
+        static NESTED: std::cell::RefCell<Option<Arc<Client>>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     #[test]
     fn a_save_that_publishes_late_never_restores_sharing_after_an_opt_out() {
@@ -2396,15 +2399,22 @@ pub(crate) mod tests {
         static LISTENING: std::sync::Once = std::sync::Once::new();
         LISTENING.call_once(|| {
             consent::on_period_change(|| {
-                let nested = NESTED.lock().take();
+                let nested = NESTED.take();
                 if let Some(client) = nested {
                     client.set_sharing(false, SharingSource::Settings, None);
                 }
             });
         });
-        *NESTED.lock() = Some(h.client.clone());
+        NESTED.set(Some(h.client.clone()));
+        std::thread::spawn(|| {
+            let _scope = crate::scope::isolated();
+            assert!(consent::publish_period(true, Some("another-test")));
+            consent::notify_period_change();
+        })
+        .join()
+        .unwrap();
         h.client.set_sharing(true, SharingSource::Settings, None);
-        NESTED.lock().take();
+        NESTED.take();
         while let Ok(message) = h._messages.try_recv() {
             h.worker.handle(message);
         }
