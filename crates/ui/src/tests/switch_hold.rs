@@ -32,7 +32,7 @@ fn view_id(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> NativeVie
 fn painted(browser: &Browser, cx: &mut TestAppContext) -> Vec<(NativeViewId, f32)> {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window
             .rendered_scene()
             .attached_native_views()

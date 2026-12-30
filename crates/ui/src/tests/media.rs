@@ -671,7 +671,7 @@ fn the_sidebar_players_glass_shadow_is_not_cut_at_the_card(cx: &mut TestAppConte
     let card = browser.drawn(cx, "sidebar-player");
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let scene = window.rendered_scene();
         let near = |a: f32, b: f32| (a - b).abs() <= 1.0;
@@ -901,7 +901,7 @@ fn a_pinned_calls_hover_player_shows_mute_not_pause_or_skips(cx: &mut TestAppCon
 fn card_glass(browser: &Browser, cx: &mut TestAppContext) -> Vec<u64> {
     cx.in_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let scale = window.scale_factor();
         let radius = theme::tokens::radius::card() * scale;
         window

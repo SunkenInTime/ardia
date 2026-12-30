@@ -134,7 +134,7 @@ mod tests {
     ) {
         let window = cx.add_window(|_, _| Empty);
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             crate::fast::layers::paint::layer_mut(window, &GlobalElementId::new(&[]));
             window
                 .retained_state
@@ -200,7 +200,7 @@ mod tests {
                 child: child.clone(),
                 erased,
             });
-            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx))
                 .unwrap();
             assert!(renders.get() > 0);
             windows.push(window);
@@ -216,7 +216,7 @@ mod tests {
                 HotReloadGeneration(expected)
             );
             for window in &windows {
-                cx.update_window((*window).into(), |_, window, cx| window.draw(cx).clear(cx))
+                cx.update_window((*window).into(), |_, window, cx| window.draw(cx))
                     .unwrap();
             }
             for ((child, renders), before) in children.iter().zip(before) {
@@ -231,7 +231,7 @@ mod tests {
     fn hot_reload_windows_reaches_a_window_that_is_being_updated(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| Empty);
         cx.update_window(window.into(), |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             crate::fast::layers::paint::layer_mut(window, &GlobalElementId::new(&[]));
             window.refreshing = false;
             let generation = cx.hot_reload_windows();

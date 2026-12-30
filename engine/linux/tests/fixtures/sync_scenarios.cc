@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,22 @@
 #include "ardia/linux/ac_linux_sync_vault.h"
 
 using namespace ardia::linux_sync;
+
+static thread_local int reads_before_error = -1;
+
+extern "C" dirent* __real_readdir(DIR* dir);
+
+extern "C" dirent* __wrap_readdir(DIR* dir) {
+  if (reads_before_error == 0) {
+    reads_before_error = -1;
+    errno = EIO;
+    return nullptr;
+  }
+  if (reads_before_error > 0) --reads_before_error;
+  dirent* entry = __real_readdir(dir);
+  if (entry) errno = EIO;
+  return entry;
+}
 
 namespace {
 
@@ -339,6 +356,52 @@ void NewestCopyIsSynced(SyncCore& core) {
   CHECK(!held.value.items[0].Find("sealed"));
 }
 
+void DirectoryFailures(const std::string& scratch) {
+  const auto folder = scratch + "/read-errors";
+  SyncCore core(MakeFileKeyStore(scratch + "/read-keys"), {folder, "Reader"});
+  const auto now = NowSeconds();
+  const auto account = NewFileId();
+  CHECK(core.Dispatch("ArdiaSync.createPhrase", {S(account)}, now).value.flag);
+  CHECK(core.Dispatch("ArdiaSync.createChain", {S(folder)}, now).ok);
+  const auto read = [&] {
+    return core.Dispatch("ArdiaSync.read", {S(folder), S("app"), JsonValue::Array()}, now);
+  };
+  CHECK(read().ok);
+  CHECK(core.Dispatch("ArdiaSync.write", {S(folder), S("app"), S("{}")}, now).ok);
+  const auto empty = scratch + "/empty-folder";
+  CHECK(mkdir(empty.c_str(), 0700) == 0);
+  auto resume = [&] { return core.Dispatch("ArdiaSync.enterPhrase", {S(account), S(""), S(empty)}, now); };
+  constexpr int empty_reads = 3;
+  constexpr int single_entry_reads = empty_reads + 1;
+  for (int after = 0; after < empty_reads; ++after) {
+    reads_before_error = after;
+    CHECK(resume().code == "ERR_SYNC_FOLDER");
+  }
+  reads_before_error = -1;
+  const auto absent = resume();
+  CHECK(absent.ok && absent.value.Find("error") && absent.value.Find("error")->text == "noData");
+  const auto other = Join(PhraseWords(Filled(0x7f)));
+  for (int after = 0; after < single_entry_reads; ++after) {
+    reads_before_error = after;
+    CHECK(core.Dispatch("ArdiaSync.folderInfo", {S(folder)}, now).code == "ERR_SYNC_FOLDER");
+    reads_before_error = after;
+    CHECK(core.Dispatch("ArdiaSync.enterPhrase", {S(account), S(other), S(folder)}, now).code == "ERR_SYNC_FOLDER");
+    reads_before_error = after;
+    CHECK(read().code == "ERR_SYNC_FOLDER");
+  }
+  CHECK(core.Dispatch("ArdiaSync.deleteChain", {S(folder)}, now).ok);
+  for (int after = 0; after < 2 * single_entry_reads; ++after) {
+    CHECK(core.Dispatch("ArdiaSync.createChain", {S(folder)}, now).ok);
+    CHECK(core.Dispatch("ArdiaSync.write", {S(folder), S("app"), S("{}")}, now).ok);
+    reads_before_error = after;
+    CHECK(core.Dispatch("ArdiaSync.deleteChain", {S(folder)}, now).code == "ERR_SYNC_FOLDER");
+    reads_before_error = -1;
+    auto recovered = read();
+    CHECK(recovered.ok && recovered.value.Find("files")->items.size() == 1);
+    CHECK(core.Dispatch("ArdiaSync.deleteChain", {S(folder)}, now).ok);
+  }
+}
+
 void Core(const std::string& scratch) {
   const std::string folder = scratch + "/core-folder";
   SyncCore core(MakeFileKeyStore(scratch + "/core-keys"), {folder, "Test Device"});
@@ -573,6 +636,7 @@ int main(int argc, char** argv) {
     PhraseVectors();
     MacVectors(argv[2]);
     SealAndTamper();
+    DirectoryFailures(scratch);
     Core(scratch);
     Lease();
     if (argc > 4) CrossFormat(argv[3], argv[4]);

@@ -81,6 +81,37 @@ class DocumentSyncFolderTest {
         UploadingFolder.Cloud(File(device, "$notedAfter-$uploadedAfter-$sizes").apply { mkdirs() }, notedAfter, uploadedAfter, sizes)
 
     @Test
+    fun anUnreadableCurrentFolderBlocksTheOlderFolderUntilAccessReturns() {
+        val cloud = cloud(0, 0)
+        val current = "Ardia Sync"
+        val legacy = "Netnyahoo Sync"
+        val tag = "zseyjilvl6xq2alynk5nzp5suy"
+        var readable = false
+        cloud.folders = { parent ->
+            when (parent) {
+                UploadingFolder.ROOT -> listOf(legacy, current)
+                current -> if (readable) listOf(tag) else throw SecurityException("offline")
+                legacy -> listOf(tag)
+                else -> emptyList()
+            }
+        }
+        folder(NEXTCLOUD, cloud)
+        val tree = DocumentsContract.buildTreeDocumentUri(NEXTCLOUD, UploadingFolder.ROOT).toString()
+        val resolver = RuntimeEnvironment.getApplication().contentResolver
+        assertEquals(null, DocumentSyncFolder.locate(resolver, tree))
+        readable = true
+        assertEquals(current, DocumentSyncFolder.locate(resolver, tree)?.subfolder)
+        cloud.folders = { parent ->
+            when (parent) {
+                UploadingFolder.ROOT -> listOf(current, legacy)
+                legacy -> listOf(tag)
+                else -> emptyList()
+            }
+        }
+        assertEquals(legacy, DocumentSyncFolder.locate(resolver, tree)?.subfolder)
+    }
+
+    @Test
     fun aFolderThatUploadsLaterEndsUpWithTheWholeFileWheneverItGetsToIt() {
         var succeeded = 0
         for (notedAfter in 1..9) {
@@ -307,6 +338,7 @@ class UploadingFolder : DocumentsProvider() {
     lateinit var cloud: Cloud
 
     class Cloud(val device: File, val notedAfter: Int, val uploadedAfter: Int, val sizes: Boolean) {
+        var folders: ((String) -> List<String>)? = null
         val server = LinkedHashMap<String, ByteArray>()
         val opened = ArrayList<String>()
         var refuses = false
@@ -445,12 +477,12 @@ class UploadingFolder : DocumentsProvider() {
         return if (method == redirected) Bundle().apply { putParcelable("uri", uri) } else result
     }
 
-    private fun row(cursor: MatrixCursor, id: String) {
-        val name = if (id == ROOT) "Sync" else cloud.names[id] ?: throw FileNotFoundException(id)
+    private fun row(cursor: MatrixCursor, id: String, directory: Boolean = id == ROOT) {
+        val name = if (id == ROOT) "Sync" else if (directory) id else cloud.names[id] ?: throw FileNotFoundException(id)
         cursor.newRow()
             .add(Document.COLUMN_DOCUMENT_ID, id)
             .add(Document.COLUMN_DISPLAY_NAME, name)
-            .add(Document.COLUMN_MIME_TYPE, if (id == ROOT) Document.MIME_TYPE_DIR else "application/octet-stream")
+            .add(Document.COLUMN_MIME_TYPE, if (directory) Document.MIME_TYPE_DIR else "application/octet-stream")
             .add(Document.COLUMN_SIZE, if (cloud.sizes) (cloud.lengths[id] ?: 0L) + cloud.overhead else null)
             .add(Document.COLUMN_LAST_MODIFIED, null)
             .add(Document.COLUMN_FLAGS, Document.FLAG_SUPPORTS_RENAME or Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE)
@@ -463,7 +495,11 @@ class UploadingFolder : DocumentsProvider() {
 
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<String>?, sortOrder: String?): Cursor {
         cloud.call()
-        return MatrixCursor(checkNotNull(projection)).also { cursor -> cloud.names.keys.forEach { row(cursor, it) } }
+        return MatrixCursor(checkNotNull(projection)).also { cursor ->
+            val folders = cloud.folders
+            if (folders == null) cloud.names.keys.forEach { row(cursor, it) }
+            else folders(parentDocumentId).forEach { row(cursor, it, directory = true) }
+        }
     }
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String? {

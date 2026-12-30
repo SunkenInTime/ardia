@@ -129,7 +129,7 @@ fn metadata_only_events_never_report_a_changed_path() {
         watched: "/w/sync".into(),
         real: "/r/sync".into(),
         stream: "/r/sync".into(),
-        name_only: false,
+        mode: WatchMode::Recursive,
     }];
     let file = PathBuf::from("/r/sync/chain/scope/one.nns");
     let scope = PathBuf::from("/r/sync/chain/scope");
@@ -156,6 +156,46 @@ fn metadata_only_events_never_report_a_changed_path() {
         ),
         vec![file]
     );
+}
+
+#[test]
+fn an_entry_watch_keeps_its_depth_across_every_change_of_existing_ancestor() {
+    use super::paths::{MUST_SCAN_SUB_DIRS, ROOT_CHANGED, root_matches};
+
+    for before in 0..=2 {
+        for after in 0..=2 {
+            let dir = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(dir.path()).unwrap();
+            let levels = [base.clone(), base.join("a"), base.join("a/b")];
+            mkdir(&levels[before]);
+            let root = Root::entries(&levels[2]);
+            if before > 0 {
+                fs::remove_dir_all(&levels[1]).unwrap();
+            }
+            mkdir(&levels[after]);
+            let root = root.again();
+            assert_eq!(root.stream, levels[after]);
+            let plan = streams::watches(std::slice::from_ref(&root));
+            for watch in plan {
+                let mode = if watch.path == levels[2] {
+                    WatchMode::Entries
+                } else {
+                    WatchMode::Names
+                };
+                assert_eq!(watch.mode, mode, "{before} to {after}: {watch:?}");
+            }
+            if after == 2 {
+                let child = root.real.join("child");
+                let nested = child.join("nested");
+                assert!(root_matches(&root, &root.real, 0));
+                assert!(root_matches(&root, &child, 0));
+                assert!(!root_matches(&root, &nested, 0));
+                assert!(root_matches(&root, &nested, MUST_SCAN_SUB_DIRS));
+                assert!(root_matches(&root, &nested, ROOT_CHANGED));
+                assert!(root_matches(&Root::new(&root.real), &nested, 0));
+            }
+        }
+    }
 }
 
 #[test]
@@ -219,7 +259,7 @@ fn path_matching_and_non_utf8_and_missing_roots() {
         watched: "/w/x".into(),
         real: "/r/x".into(),
         stream: "/r/x".into(),
-        name_only: false,
+        mode: WatchMode::Recursive,
     }];
     assert_eq!(
         hits(&roots, &[("/r/x/one".into(), 0)]),
@@ -381,13 +421,13 @@ fn missing_nested_target_watches_ancestor_nonrecursively_and_steps_down() {
     assert_ne!(root.stream, root.real);
     assert_eq!(
         streams::stream_mode(std::slice::from_ref(&root), &root.stream),
-        WatchMode::NonRecursive
+        WatchMode::Names
     );
     let plan = streams::watches(std::slice::from_ref(&root));
-    assert!(plan.iter().all(|w| w.mode == WatchMode::NonRecursive));
+    assert!(plan.iter().all(|w| w.mode == WatchMode::Names));
     assert!(plan.contains(&StreamWatch {
         path: config.clone(),
-        mode: WatchMode::NonRecursive,
+        mode: WatchMode::Names,
         is_root: true,
     }));
     assert!(!plan.iter().any(|w| sibling_canon.starts_with(&w.path)
@@ -410,7 +450,7 @@ fn missing_nested_target_watches_ancestor_nonrecursively_and_steps_down() {
     }));
     assert!(mixed.contains(&StreamWatch {
         path: config.clone(),
-        mode: WatchMode::NonRecursive,
+        mode: WatchMode::Names,
         is_root: true,
     }));
     assert_eq!(
@@ -434,15 +474,15 @@ fn missing_nested_target_watches_ancestor_nonrecursively_and_steps_down() {
     assert_eq!(stepped.stream, chrome_canon);
     assert_ne!(stepped.stream, stepped.real);
     let step_plan = streams::watches(std::slice::from_ref(&stepped));
-    assert!(step_plan.iter().all(|w| w.mode == WatchMode::NonRecursive));
+    assert!(step_plan.iter().all(|w| w.mode == WatchMode::Names));
     assert!(step_plan.contains(&StreamWatch {
         path: chrome_canon.clone(),
-        mode: WatchMode::NonRecursive,
+        mode: WatchMode::Names,
         is_root: true,
     }));
     assert!(step_plan.contains(&StreamWatch {
         path: config.clone(),
-        mode: WatchMode::NonRecursive,
+        mode: WatchMode::Names,
         is_root: false,
     }));
     assert!(
@@ -467,12 +507,12 @@ fn missing_nested_target_watches_ancestor_nonrecursively_and_steps_down() {
     );
     assert!(ready_plan.contains(&StreamWatch {
         path: chrome_canon,
-        mode: WatchMode::NonRecursive,
+        mode: WatchMode::Names,
         is_root: false,
     }));
     assert!(ready_plan.contains(&StreamWatch {
         path: config,
-        mode: WatchMode::NonRecursive,
+        mode: WatchMode::Names,
         is_root: false,
     }));
 }
@@ -538,7 +578,7 @@ fn a_file_watched_by_name_is_never_watched_as_a_whole_folder() {
     let roots: Vec<_> = roots.iter().map(Root::again).collect();
     assert_eq!(roots[0].stream, root.join("store"));
     for watch in streams::watches(&roots) {
-        assert_eq!(watch.mode, WatchMode::NonRecursive, "{watch:?}");
+        assert_eq!(watch.mode, WatchMode::Names, "{watch:?}");
     }
     let alone = streams::watches(&roots[..1]);
     assert_eq!(alone[0].mode, WatchMode::Recursive);

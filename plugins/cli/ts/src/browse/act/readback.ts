@@ -195,10 +195,6 @@ export function heldPastTyped(read: FieldRead | null, wanted: string): boolean {
   return judgeReadback(read, wanted).status === "did_not_commit";
 }
 
-export async function readBack(page: Page, element: Element, wanted: string, secret = false): Promise<Readback> {
-  return settleReadback(await readField(page, element, secret), wanted);
-}
-
 export function readbackNote(readback: Readback | null | undefined): string {
   if (!readback || readback.status !== "did_not_commit") return "";
   return `\n→ The field didn't keep it as typed: ${readback.reason ?? "it reads differently"}. Check it (snapshot or get value) before going on`;

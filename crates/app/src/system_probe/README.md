@@ -29,7 +29,7 @@ Set `XDG_DATA_HOME` and each `XDG_DATA_DIRS` component to a literal absolute pat
 
 Ardia declines a registration after an empty component in `XDG_DATA_DIRS` (#18548). The generic opener searches `/applications` there, while GIO can search the calling app's working directory. Remove leading or doubled colons to make the result independent of the caller. Leaving the entire variable unset or empty still uses the standard system directories.
 
-For bare names in `Exec` and `TryExec`, lookup stops at the first empty or relative `PATH` component before the match (#18548). A different caller could find a different executable there. Ardia logs search path guidance once per process without including directory names.
+Use an absolute launcher in `Exec` (#18612). Even with only absolute directories on `PATH`, another app opening a link can find a different `ardia` first. An optional `TryExec` only checks availability. For a bare name there, lookup stops at the first empty or relative `PATH` component before the match (#18548).
 
 Outside Flatpak, Ardia looks up `xdg-settings` on its own `PATH` before each check or write (#18548). It skips files the current user cannot execute and runs the first usable match only if its path is absolute. This check covers only `xdg-settings`. The separate `xdg-mime` and link router queries and commands run by the script still use the inherited `PATH`.
 

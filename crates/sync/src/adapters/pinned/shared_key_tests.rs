@@ -5,11 +5,11 @@ use state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfilePatch};
 use state::groups::pinned_group_members;
 use state::model::TabPin;
 use state::tabs::Tab;
-use state::{BrowserState, ProfileId, TabId, WindowId};
+use state::{BrowserState, ProfileId, TabId};
 
 use super::open_tabs::closed_open_tabs;
 use crate::rebase_tests::{create_profile, default_profile};
-use crate::tests::{Mac, mac, open_win, pstr, tmp};
+use crate::tests::{Mac, mac, open_page as open, open_win, pstr, tmp};
 
 const MAIL: &str = "https://mail.example/";
 const OTHER: &str = "https://other.example/";
@@ -21,16 +21,6 @@ fn edit(m: &Mac, action: Action) {
     m.engine.note_pin_choices(&before, &after);
     let closes = closed_open_tabs(&before, &after, false);
     m.engine.record_open_tab_closes(&closes);
-}
-
-fn open(m: &Mac, window: &WindowId, url: &str) -> TabId {
-    let tab = NewTab {
-        url: Some(url.into()),
-        ..NewTab::default()
-    };
-    let window = window.clone();
-    let made = m.store.dispatch(Action::NewTab { window, tab }).unwrap();
-    made.tab.unwrap()
 }
 
 fn sync_open_tabs(m: &Mac) {

@@ -47,6 +47,15 @@ inline std::string JoinPath(std::string_view base, std::string_view leaf) {
   return result;
 }
 
+inline std::string_view TrimAsciiWhitespace(std::string_view text) {
+  constexpr std::string_view kAsciiWhitespace = " \t\n\v\f\r";
+  const size_t first = text.find_first_not_of(kAsciiWhitespace);
+  if (first == std::string_view::npos) {
+    return {};
+  }
+  return text.substr(first, text.find_last_not_of(kAsciiWhitespace) - first + 1);
+}
+
 inline std::string DataDirSwitchValue(const std::vector<std::string>& argv,
                                       std::string_view parsed_switch) {
   constexpr std::string_view kFlag = "--data-dir";
@@ -54,7 +63,7 @@ inline std::string DataDirSwitchValue(const std::vector<std::string>& argv,
   std::string found;
   for (size_t i = 1; i < argv.size(); ++i) {
     const std::string_view arg(argv[i]);
-    if (arg == "--") {
+    if (TrimAsciiWhitespace(arg) == "--") {
       break;
     }
     if (arg.starts_with(kFlagPrefix)) {
@@ -66,7 +75,8 @@ inline std::string DataDirSwitchValue(const std::vector<std::string>& argv,
     }
     if (arg == kFlag && i + 1 < argv.size()) {
       const std::string_view next(argv[i + 1]);
-      if (!next.empty() && next != "--" && !next.starts_with("--")) {
+      if (!next.empty() && TrimAsciiWhitespace(next) != "--" &&
+          !next.starts_with("--")) {
         found.assign(next);
         ++i;
       }

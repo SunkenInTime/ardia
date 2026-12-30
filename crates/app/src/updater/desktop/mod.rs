@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use ui::host::UpdateChannel;
+use ui::host::{PendingUpdate, UpdateChannel};
 
 pub(crate) use self::progress::later_on;
 use self::progress::{
@@ -22,7 +22,7 @@ use crate::updater::{
     self, SwitchEvent, current_channel, display_version, note_later, notify_updates, set_pending,
     settle_now,
 };
-use crate::windows_updates::{Flushed, Prefs};
+use crate::windows_updates::{Flushed, Prefs, TellsClickFailure};
 
 pub(super) const AUTOMATIC_CHECKS_KEY: &str = "SUEnableAutomaticChecks";
 pub(super) const AUTOMATIC_DOWNLOADS_KEY: &str = "SUAutomaticallyUpdate";
@@ -36,7 +36,7 @@ pub(crate) type ReadyOf<D> = <<D as DesktopUpdateDriver>::Backend as SessionBack
 pub(crate) type InstallOf<D> = <<D as DesktopUpdateDriver>::Backend as SessionBackend>::Install;
 
 pub(crate) trait DesktopUpdateDriver: 'static {
-    type Backend: SessionBackend;
+    type Backend: SessionBackend + TellsClickFailure;
 
     const AUTOMATIC_DOWNLOADS_PREF: &'static str;
     const LABELS: DesktopLabels;
@@ -366,8 +366,17 @@ pub(crate) fn deliver_outcome<D: DesktopUpdateDriver>(
                     });
                     ready_to_install = Some(ready);
                 }
-            } else if updater::pending_update().is_some_and(|pending| pending.downloaded) {
-                drop_offer::<D>();
+            } else {
+                if let Some(offer) = updater::pending_update() {
+                    if offer.downloaded {
+                        drop_offer::<D>();
+                    } else if offer.in_progress() {
+                        set_pending(wanted.then(|| PendingUpdate::available(offer.version)));
+                    }
+                }
+                if wanted {
+                    backend.tell_click_failed(&failure, updater::pending_update().is_some());
+                }
             }
         }
     }
@@ -743,7 +752,14 @@ pub(super) mod tests {
         after_launch_notices: usize,
     }
 
+    impl TellsClickFailure for FakeBackend {
+        fn tell_click_failed(&self, failure: &Failure, offered: bool) {
+            TOLD.with_borrow_mut(|told| told.push((failure.clone(), offered)));
+        }
+    }
+
     thread_local! {
+        static TOLD: RefCell<Vec<(Failure, bool)>> = const { RefCell::new(Vec::new()) };
         static FAKE_LINUX: RefCell<FakeState> = RefCell::new(FakeState::default());
         static FAKE_WINDOWS: RefCell<FakeState> = RefCell::new(FakeState::default());
         static DEFERRED_JOBS: RefCell<Vec<Box<dyn FnOnce() + Send>>> = const { RefCell::new(Vec::new()) };
@@ -769,6 +785,7 @@ pub(super) mod tests {
     fn reset_fake_env() {
         ATTACHED.with(|attached| *attached.borrow_mut() = None);
         PREFS.with(|prefs| *prefs.borrow_mut() = None);
+        TOLD.take();
         FAKE_LINUX.with(|state| *state.borrow_mut() = FakeState::default());
         FAKE_WINDOWS.with(|state| *state.borrow_mut() = FakeState::default());
         DEFERRED_JOBS.with(|jobs| jobs.borrow_mut().clear());
@@ -1675,6 +1692,7 @@ pub(super) mod tests {
             Some(PendingUpdate::ready("0.2.100"))
         );
         assert!(!updater::install_when_ready());
+        assert!(TOLD.with_borrow(Vec::is_empty));
         assert_eq!(
             take_noted(),
             vec![
@@ -1762,6 +1780,50 @@ pub(super) mod tests {
                     let kept = backend.ready(UpdateChannel::Stable).is_some();
                     assert_eq!(kept, installs.is_some(), "{outcome:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clicked_download_that_fails_with_nothing_held_keeps_the_offer_and_is_told_once() {
+        let _guard = ResetGuard;
+        fn run<D>(backend: &FakeBackend, click: bool)
+        where
+            D: DesktopUpdateDriver<Backend = FakeBackend>,
+        {
+            let sparkle = DesktopSparkle::<D>::from_backend(backend.clone());
+            sparkle.begin(false);
+            backend.complete_next(Session::Found(FakeOffer {
+                version: "0.2.101".to_owned(),
+                build: 101,
+                managed: false,
+            }));
+            drain_deferred();
+            if click {
+                assert!(sparkle.install());
+            } else {
+                sparkle.begin(true);
+            }
+            set_pending(Some(PendingUpdate::downloading("0.2.101", 50, Some(100))));
+            backend.complete_next(Session::Failed(Failure::Checksum));
+            drain_deferred();
+        }
+        for windows in [false, true] {
+            for click in [true, false] {
+                reset_fake_env();
+                let backend = FakeBackend::new("https://example.invalid/");
+                if windows {
+                    run::<FakeWindowsDriver>(&backend, click);
+                } else {
+                    run::<FakeLinuxDriver>(&backend, click);
+                }
+                let told = TOLD.take();
+                let offered = PendingUpdate::available("0.2.101");
+                assert_eq!(updater::pending_update(), click.then_some(offered));
+                let expected = click.then_some((Failure::Checksum, true));
+                assert_eq!(told, Vec::from_iter(expected));
+                assert!(!updater::install_when_ready());
+                assert!(backend.0.lock().install_calls.is_empty());
             }
         }
     }

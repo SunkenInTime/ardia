@@ -8,8 +8,8 @@ use crate::WebKitSink;
 
 pub use platform::presentation::*;
 pub use platform::{
-    HAS_STORES, adopt_held, capture_history, clear_browsing_data, close, close_left,
-    close_main_pump, closed_before_adoption, committed_document, copy_history, count,
+    HAS_STORES, adopt_held, after_form_state, capture_history, clear_browsing_data, close,
+    close_left, close_main_pump, closed_before_adoption, committed_document, copy_history, count,
     document_count, drop_held, end_private_session, evaluate, exit_fullscreen, find, flush_history,
     focus, focus_fullscreen_window, forget_external_asks, generation, go_back, go_forward, has,
     held_count, held_in_store, history_save_scheduled, history_saved_by, hold_retiring, holds,
@@ -43,10 +43,11 @@ pub fn set_default_zoom(zoom: f64) -> bool {
     if !zoom.is_finite() || zoom <= 0.0 {
         return false;
     }
-    let changed =
-        DEFAULT_ZOOM.swap(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed) != zoom.to_bits();
+    let was =
+        f64::from_bits(DEFAULT_ZOOM.swap(zoom.to_bits(), std::sync::atomic::Ordering::Relaxed));
+    let changed = was.to_bits() != zoom.to_bits();
     if changed {
-        platform::follow_default_zoom(zoom);
+        platform::follow_default_zoom(was, zoom);
     }
     changed
 }
@@ -63,6 +64,10 @@ pub fn opening_zoom(stored: Option<f64>, carried: f64, default: f64) -> (f64, bo
 
 pub fn without_default_zooms<K>(zooms: &mut std::collections::HashMap<K, f64>, default: f64) {
     zooms.retain(|_, kept| (*kept - default).abs() >= 0.001);
+}
+
+pub fn follows_default_zoom(page: f64, was: f64, now: f64) -> bool {
+    (page - was).abs() < 0.001 && (page - now).abs() >= 0.001
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +257,10 @@ pub fn disposition(command: bool, shift: bool, middle: bool, sized: bool) -> Dis
     } else {
         Disposition::Foreground
     }
+}
+
+pub fn is_middle_button(button_number: isize) -> bool {
+    button_number == 4
 }
 
 pub fn popup_blocked(disposition: Disposition, user_initiated: bool) -> bool {

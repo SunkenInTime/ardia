@@ -252,7 +252,7 @@ pub(crate) fn before_dispatch(window: &mut Window, cx: &mut App, event: &Platfor
     if unknown_owner {
         window.refresh();
     }
-    window.draw(cx).clear(cx);
+    window.draw(cx);
     if let Some(engine) = window.layout_engine.as_mut() {
         engine.retention.stats.layer_rebuilds_for_input += rebuilt as u64;
     }

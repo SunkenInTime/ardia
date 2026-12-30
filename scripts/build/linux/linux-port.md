@@ -1324,7 +1324,8 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
     Later; a `signature`, `checksum`, `manifest` or `notNewer` result deletes the download, any other keeps it for
     another try, as the engine's rule does. Other version folders are pruned only once a newer download is in place, so a
     failed newer download leaves the ready one installable. Nothing installs on
-    quit: the password prompt needs the click.
+    quit: the password prompt needs the click. A clicked Update that fails with nothing downloaded keeps the button
+    and says why once, here and on Windows (#10342); a check Ardia ran by itself stays quiet.
   - **Package-manager installs.** A newer release lights the Update button; clicking it opens the alert with that
     install's steps and Later. Arch and Nix get View Update Instructions. Other packages get Open Release Page.
     - The [Nix flake](../../../nix/README.md#updates-and-checks) packages Stable by default and Nightly through
@@ -1791,6 +1792,11 @@ longer reached from the GPUI app.
 - **Wayland focus.** Activation uses `xdg_activation_v1` and the compositor may refuse it (Hyprland may mark the
   window urgent instead). A Wayland client can't refuse focus when it maps, so `ARDIA_BACKGROUND=1` keeps focus only on
   X11.
+- **Restored windows.** In a Wayland session the GPUI app opens the window that was in front last, because a window
+  there can take the keyboard as it opens (Wayland has no way to say otherwise, and Hyprland focuses XWayland windows
+  too). Its tabs still start first, and it alone spends the launcher's activation token. An X11 session keeps the front
+  window first, where the others already leave it the keyboard: opened last there, KWin puts the rest behind the app in
+  use.
 - **Sidebar-edge peek** (#368). With the sidebar hidden, the native host watches the sidebar's edge itself
   (`ArdiaShell.watchSidebarEdge`, `ac_linux_sidebar_edge.h`), the way macOS's `SidebarEdgeWatcher` does: the left edge,
   or the right edge when Settings › Tabs › Sidebar position is Right. Before this the shell watched its own DOM. The native page covers everything from the card's 9 px inset, and the frame's resize border
@@ -2647,8 +2653,8 @@ open Settings → General.
 Use absolute paths for the XDG data directories. Avoid wildcards and remove leading or doubled
 colons in `XDG_DATA_DIRS`. An empty component can make GNOME or XFCE open links with a copy
 from the calling app's working directory. Leave `XDG_DATA_HOME` unset to use `~/.local/share`.
-When a launcher is named without an absolute path, keep all `PATH` directories through that launcher
-absolute. An empty component or `.` lets the calling app's directory change which program runs.
+Replace `Exec=ardia %U` in a custom entry with an absolute launcher, for example `Exec=/opt/ardia/bin/ardia %U`.
+Settings skips bare commands because apps opening links can search different directories on `PATH`.
 Keep the first `xdg-settings` your account can execute in an absolute directory on Ardia's `PATH`.
 
 Linux stores the shared desktop ID. If an update changes the registration while you switch browsers,

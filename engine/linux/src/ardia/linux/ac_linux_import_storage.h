@@ -22,7 +22,7 @@ struct Failure {
 std::string Join(std::string_view directory, std::string_view name);
 bool IsDirectory(const std::string& path);
 bool IsFile(const std::string& path);
-std::vector<std::string> ListDirectory(const std::string& path);
+FileRead ListDirectory(const std::string& path, std::vector<std::string>* names);
 FileRead CopyFile(const std::string& from, const std::string& to, size_t max_bytes, const ImportObserver* observer);
 
 class ScratchDirectory {

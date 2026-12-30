@@ -299,3 +299,85 @@ fn opening_little_ardia_does_not_let_a_background_profile_switch_route_the_next_
         });
     }
 }
+
+#[test]
+fn links_follow_the_last_regular_window_through_every_close_order_and_reload() {
+    use crate::common::reloaded;
+    use state::ids::WindowId;
+
+    fn walk(w: &mut World, regular: &[(WindowId, ProfileId)], can_reload: bool, trace: &str) {
+        let route = w.state.route_link("https://news.example/", &mail());
+        assert_eq!(route.profile_id, regular[0].1, "{trace}");
+        if w.state.windows.is_empty() {
+            assert_eq!(w.state.new_window_profile(), regular[0].1, "{trace}");
+        }
+        let before = w.state.clone();
+        if can_reload {
+            w.state = reloaded(&before, w.now);
+            walk(w, regular, false, &format!("{trace}, reload"));
+            w.state = before.clone();
+        }
+        for window in before.window_order.iter() {
+            w.act(Action::CloseWindow {
+                window: window.clone(),
+            });
+            let next = match regular {
+                [(front, _), _] if window == front => &regular[1..],
+                [_, (back, _)] if window == back => &regular[..1],
+                _ => regular,
+            };
+            walk(w, next, can_reload, &format!("{trace}, close {window}"));
+            w.state = before.clone();
+        }
+    }
+
+    let mut w = World::new();
+    let home = w.default_profile();
+    let work = w.create_profile("Work");
+    let first = w.open();
+    let second = w.open();
+    w.act(Action::SwitchProfile {
+        window: second.clone(),
+        profile: work.clone(),
+    });
+    for kind in [WindowKind::Incognito, WindowKind::LittleArdia] {
+        w.act(Action::OpenWindow {
+            kind,
+            profile: None,
+            url: None,
+            frame: None,
+        });
+    }
+    let initial_order = [(second, work), (first, home)];
+    let initial = w.state.clone();
+    for window in initial.window_order.iter() {
+        w.state = initial.clone();
+        w.act(Action::FocusWindow {
+            window: window.clone(),
+        });
+        let mut regular = initial_order.clone();
+        if window == &regular[1].0 {
+            regular.swap(0, 1);
+        }
+        walk(&mut w, &regular, true, &format!("focus {window}"));
+    }
+}
+
+#[test]
+fn a_window_never_focused_does_not_inherit_incoming_links_on_close() {
+    let mut w = World::new();
+    let front = w.open();
+    let work = w.create_profile("Work");
+    let background = w
+        .act(Action::OpenBackgroundWindow {
+            kind: WindowKind::Main,
+            profile: work,
+            url: "https://work.example/".into(),
+        })
+        .window
+        .unwrap();
+    for window in [front, background] {
+        w.act(Action::CloseWindow { window });
+        assert_eq!(w.state.last_active_profile(), w.default_profile());
+    }
+}

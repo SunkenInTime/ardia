@@ -83,10 +83,15 @@ impl HideMotion {
             telemetry::counts::count("toolbar_glide_page_holds");
         }
         if !collapsed {
-            self.peek = false;
-            self.hover_since = None;
-            self.leave_at = None;
+            self.dismiss_peek();
         }
+    }
+
+    fn dismiss_peek(&mut self) {
+        self.peek = false;
+        self.hover_since = None;
+        self.leave_at = None;
+        self.bar = None;
     }
 
     pub fn tick(&mut self, now: std::time::Instant, pointer: Option<(f32, f32)>) {
@@ -207,30 +212,27 @@ pub fn toolbar_height(
     window: &WindowId,
     layout: &ChromeLayout,
     now: std::time::Instant,
-    pointer: Option<(f32, f32)>,
-) -> ToolbarHeight {
+    pointer: impl FnOnce() -> Option<(f32, f32)>,
+) -> Option<ToolbarHeight> {
     if layout.toolbar <= STRIP_HEIGHT {
-        return ToolbarHeight {
-            collapsed: None,
-            moving: false,
-            page: PageGlide::default(),
-        };
+        with_motion(window, HideMotion::dismiss_peek);
+        return None;
     }
     let collapse = wants_collapse(state, host, window);
     let still = crate::sidebar::motion_clock::still();
     let (height, moving, gliding) = with_motion(window, |m| {
         m.set(collapse, now, still);
-        m.tick(now, pointer);
+        m.tick(now, if m.peek { pointer() } else { None });
         let gliding = m.gliding(now);
         let height = layout.toolbar + (STRIP_HEIGHT - layout.toolbar) * m.progress(now);
         m.draw_at(height, gliding);
         (height, m.running(now), gliding)
     });
-    ToolbarHeight {
+    Some(ToolbarHeight {
         collapsed: collapsed_height(layout.toolbar, height),
         moving,
         page: page_glide(layout.toolbar, height, gliding),
-    }
+    })
 }
 
 pub fn collapsed_bar(

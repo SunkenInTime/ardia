@@ -383,8 +383,14 @@ impl Ctx {
             DownloadMenuItem::CopyLink => {
                 let state = self.host.store().snapshot();
                 if let Some(row) = state.downloads.get(id).filter(|d| !d.address_cleared()) {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(row.url.clone()));
-                    telemetry::counts::count("url_copies_uncleaned");
+                    cx.write_to_clipboard_with_result(
+                        gpui::ClipboardItem::new_string(row.url.clone()),
+                        Box::new(|ok| {
+                            if ok {
+                                telemetry::counts::count("url_copies_uncleaned");
+                            }
+                        }),
+                    );
                 }
             }
             DownloadMenuItem::Remove => self.remove(id),

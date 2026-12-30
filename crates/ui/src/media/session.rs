@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use state::model::PageKind;
 use state::tabs::Tab;
@@ -26,6 +27,7 @@ pub enum Playback {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NowPlaying {
+    pub(crate) frame: Arc<str>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -81,6 +83,7 @@ impl NowPlaying {
             .unwrap_or_default();
         let duration = finite(fields.get("duration")).filter(|d| *d >= 0.0);
         Some(NowPlaying {
+            frame: Arc::default(),
             skips: Skips::of(fields.get("endless"), duration, &actions),
             title: clipped(fields.get("title"), MAX_TEXT).unwrap_or_default(),
             artist: clipped(fields.get("artist"), MAX_TEXT).unwrap_or_default(),
@@ -218,24 +221,18 @@ impl FrameReports {
         page: Option<NowPlaying>,
         main: bool,
     ) -> Option<NowPlaying> {
-        let reported = page.is_some();
-        match page {
-            Some(state) => {
-                self.frames.insert(frame.to_owned(), state);
-                if main {
-                    self.main_frames.insert(frame.to_owned());
-                } else {
-                    self.main_frames.remove(frame);
-                }
-            }
-            None => {
-                self.frames.remove(frame);
+        let mut best = if let Some(mut state) = page {
+            state.frame = frame.into();
+            self.frames.insert(frame.to_owned(), state);
+            if main {
+                self.main_frames.insert(frame.to_owned());
+            } else {
                 self.main_frames.remove(frame);
             }
-        }
-        let mut best = if reported {
             Some(frame.to_owned())
         } else {
+            self.frames.remove(frame);
+            self.main_frames.remove(frame);
             self.frames.keys().min().cloned()
         };
         let mut others: Vec<&String> = self.frames.keys().collect();

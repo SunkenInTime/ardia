@@ -810,7 +810,7 @@ fn draw(
 ) -> Observed {
     let log = window.read_with(cx, |view, _| view.log.take()).unwrap();
     cx.update_window(window.into(), |_, window, cx| {
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let frame = &window.rendered_frame;
         let hits = points
             .iter()
@@ -924,7 +924,7 @@ fn run(
             if a11y {
                 window.set_a11y_active_for_tests(true);
             }
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.reset_layout_stats();
         })
         .unwrap();

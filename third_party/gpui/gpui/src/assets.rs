@@ -243,6 +243,10 @@ impl RenderImage {
     #[allow(missing_docs)]
     pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
         let mut frames = data.into();
+        frames.retain(|frame| {
+            let (width, height) = frame.buffer().dimensions();
+            width > 0 && height > 0
+        });
         let data = if frames.len() == 1 {
             let frame = frames.pop().unwrap();
             let (width, height) = frame.buffer().dimensions();
@@ -518,6 +522,17 @@ mod tests {
         });
         assert_eq!(reads.load(SeqCst), 1);
         assert!(image.has_cpu_pixels(1));
+    }
+
+    #[test]
+    fn render_image_new_skips_zero_dimension_frames() {
+        let frame = |width, height| Frame::new(image::RgbaImage::new(width, height));
+        let image = RenderImage::new(vec![frame(0, 10), frame(10, 0), frame(0, 0), frame(2, 2)]);
+        assert_eq!(image.frame_count(), 1);
+        assert_eq!(image.size(0), size(DevicePixels(2), DevicePixels(2)));
+        assert_eq!(image.as_bytes(0).map(<[u8]>::len), Some(16));
+
+        assert_eq!(RenderImage::new(vec![frame(0, 5)]).frame_count(), 0);
     }
 
     #[test]

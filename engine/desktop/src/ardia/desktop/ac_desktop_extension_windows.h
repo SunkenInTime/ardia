@@ -76,6 +76,7 @@ class DesktopExtensionWindows : public extensions::ardia_app_windows::Host {
   void KeyBound(const std::string& key);
   void WindowDetached(uint64_t app_window);
   void MembershipChanged();
+  void WindowActivated(uint64_t app_window);
   void FocusMoved();
   void TakeActivations();
   void TabPlaced(const std::string& key);
@@ -119,6 +120,7 @@ class DesktopExtensionWindows : public extensions::ardia_app_windows::Host {
   };
 
   base::DictValue Describe(const base::DictValue& args, uint64_t app_window);
+  void ClearOtherFocus(uint64_t app_window);
   void Push(uint64_t app_window, std::vector<std::string> done = {});
   bool Activate(content::WebContents* contents, base::OnceClosure shown);
   void ExpireActivation(uint64_t id);

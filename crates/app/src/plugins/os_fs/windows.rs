@@ -1,6 +1,6 @@
 #[path = "windows/in_place.rs"]
 mod in_place;
-pub(crate) use in_place::rewrite;
+pub(crate) use in_place::{rewrite, stage_rewrite, transaction};
 
 pub(crate) mod process {
     pub(crate) use super::strip_verbatim_str;

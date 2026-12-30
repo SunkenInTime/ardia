@@ -17,7 +17,7 @@ fn picture(shade: u8) -> Arc<Image> {
 fn page_sized(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {
     let drawn = cx.update_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         let half = f32::from(window.viewport_size().width) / 2. * window.scale_factor();
         let scene = window.rendered_scene().flatten_groups();
         let sprites = scene.polychrome_sprites.iter();

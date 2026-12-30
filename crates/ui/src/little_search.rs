@@ -535,6 +535,7 @@ impl LittleSearchView {
 
 impl Render for LittleSearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _icons = crate::primitives::favicon::readers::begin(cx);
         let p = self.look.p;
         let panel = panel_width(crate::scale::points(window.viewport_size().width));
         let selected = self.panel.selected_index();

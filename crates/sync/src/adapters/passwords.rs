@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use state::ProfileId;
+use state::sync_engine::clocks::through_sleep_ms;
 use state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction, ScopeState};
 use state::sync_engine::sync_core::SyncKeys;
 use state::sync_engine::{IndexMap, IndexSet};
@@ -147,7 +148,7 @@ fn read_logins(
 
 #[derive(Default)]
 struct Memory {
-    last_read: i64,
+    read_after: i64,
     quiet_until: i64,
     created: HashMap<String, i64>,
     refused: Refused,
@@ -407,9 +408,8 @@ impl Adapter for PasswordsAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        let now = state::store::now_ms();
-        let (quiet_until, last_read) = self.with_memory(|m| (m.quiet_until, m.last_read));
-        if now < quiet_until || (now - last_read < READ_INTERVAL_MS && !self.forced) {
+        let now = through_sleep_ms();
+        if self.with_memory(|m| now < m.quiet_until || (!self.forced && now < m.read_after)) {
             return None;
         }
         if !data_engine::profile_open(&self.cx, &self.profile) {
@@ -417,7 +417,7 @@ impl Adapter for PasswordsAdapter {
         }
         let read = self.read(cx.state(), &partial_revisions(cx.state()))?;
         self.with_memory(|m| {
-            m.last_read = now;
+            m.read_after = now + READ_INTERVAL_MS;
             m.created = read
                 .local
                 .iter()
@@ -592,7 +592,7 @@ impl Adapter for PasswordsAdapter {
                 }
             }
             if !settled {
-                self.with_memory(|m| m.quiet_until = state::store::now_ms() + QUIET_MS);
+                self.with_memory(|m| m.quiet_until = through_sleep_ms() + QUIET_MS);
             }
             ok
         })();
@@ -1395,7 +1395,7 @@ mod tests {
             let mut memory = self.cx.memory.lock();
             let slot = format!("passwords:{}", ProfileId::default_profile());
             let memory = memory.slot::<Memory>(&slot);
-            memory.last_read -= ms;
+            memory.read_after -= ms;
             memory.quiet_until -= ms;
             memory.refused.rest_until -= ms;
         }
@@ -1446,6 +1446,108 @@ mod tests {
     }
 
     const NEWEST: [&str; 2] = ["added=fresh", "changed=new"];
+
+    #[test]
+    fn a_password_read_after_rollback_retries_closed_profiles_and_incomplete_copies() {
+        use state::store::SteppedClock;
+
+        let at = 1_800_000_000_000;
+        let profile = ProfileId::default_profile();
+        let other = ProfileId::new("other");
+        for closed_first in [false, true] {
+            for newer_first in [false, true] {
+                let clock = SteppedClock::from(at);
+                let local = Device::new("WWWW", vec![site("mine", "old")]);
+                let mut reader = adapter(&local.cx, &profile, false);
+                let cx = ExtractContext::new(&local.scope, at);
+                assert!(reader.extract(&cx).is_some());
+                local.later(READ_INTERVAL_MS);
+                drop(clock);
+                let _clock = SteppedClock::from(at - 3_600_000);
+                let cx = ExtractContext::new(&local.scope, at - 3_600_000);
+                let row = |password, modified| {
+                    json!({
+                        "realm": SITE, "username": "mine", "password": password,
+                        "created": modified, "modified": modified
+                    })
+                };
+                let mut rows = vec![row("old", 1), row("new", 2)];
+                if newer_first {
+                    rows.reverse();
+                }
+                for closed in [closed_first, !closed_first] {
+                    if closed {
+                        local.engine.closed.lock().push(profile.clone());
+                        assert!(adapter(&local.cx, &other, false).extract(&cx).is_some());
+                        let calls = local.count("ac_passwords_logins");
+                        assert!(reader.extract(&cx).is_none());
+                        assert_eq!(local.count("ac_passwords_logins"), calls);
+                        local.engine.closed.lock().clear();
+                    } else {
+                        let mut incomplete = rows.clone();
+                        incomplete[0].as_object_mut().unwrap().remove("password");
+                        local
+                            .engine
+                            .answer(move |_, _| Some(json!({"logins": incomplete})));
+                        assert!(reader.extract(&cx).is_none());
+                        serve(&local.engine, local.logins.clone());
+                    }
+                }
+                local
+                    .engine
+                    .answer(move |_, _| Some(json!({"logins": rows})));
+                let read = reader.extract(&cx).unwrap();
+                assert_eq!(read.values.len(), 1);
+                assert_eq!(
+                    reader.edited_at(&read.values[&key_of(SITE, "mine")]),
+                    Some(2)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn password_reads_resume_after_a_wall_clock_rollback() {
+        use state::store::SteppedClock;
+
+        let at = 1_800_000_000_000;
+        for landed in std::iter::once(None).chain((0..8).map(Some)) {
+            for (forced, restart) in [(false, false), (true, false), (false, true), (true, true)] {
+                let clock = SteppedClock::from(at);
+                let (transport, mut other, mut local) = behind("WWWW");
+                if let Some(mask) = landed {
+                    local.round(&transport, false);
+                    assert_eq!(local.writes(), 3);
+                    let mut logins = local.logins.lock();
+                    if mask & 1 != 0 {
+                        logins.push(site("added", "fresh"));
+                    }
+                    if mask & 2 != 0 {
+                        logins[0] = site("changed", "new");
+                    }
+                    if mask & 4 != 0 {
+                        logins.remove(1);
+                    }
+                }
+                if restart {
+                    local.restart();
+                }
+                local.logins.lock().push(site("mine", "here"));
+                local.later(60_000);
+                local.engine.failing.lock().clear();
+                drop(clock);
+                let _clock = SteppedClock::from(at - 3_600_000);
+                local.round(&transport, forced);
+                other.round(&transport, true);
+                assert_eq!(
+                    other.shown(),
+                    ["added=fresh", "changed=new", "mine=here"],
+                    "landed={landed:?}, forced={forced}, restart={restart}"
+                );
+                assert_eq!(local.shown(), other.shown());
+            }
+        }
+    }
 
     #[test]
     fn refused_writes_send_nothing_old_and_land_once_the_engine_takes_them() {

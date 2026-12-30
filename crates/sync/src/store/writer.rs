@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use state::store::now_ms;
 use state::sync::SyncDoc;
 use state::sync_engine::sync_core::SyncKeys;
 use telemetry::Consent;
@@ -89,10 +90,6 @@ pub struct SyncStore {
     clear_dirty_on_confirm: Option<u64>,
     remove_on_confirm: Vec<PathBuf>,
     closed_flag: Arc<std::sync::atomic::AtomicBool>,
-}
-
-fn now_ms() -> i64 {
-    state::store::now_ms()
 }
 
 fn io(problem: std::io::Error) -> CommitError {

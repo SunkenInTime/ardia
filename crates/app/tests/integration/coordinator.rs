@@ -3183,6 +3183,64 @@ fn popups_window_focus_and_extension_install_prompts() {
 }
 
 #[test]
+fn a_link_sent_to_an_open_incognito_window_brings_that_window_forward() {
+    let _scope = app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let main = h.window();
+    h.open(&main, "https://regular.example/");
+    let private = h.open_window(WindowKind::Incognito, Some("https://private.example/"));
+    let private_page = h.live(&h.active(&private));
+    let now = Instant::now();
+    h.app.set_clock(move || now);
+    let focused = || {
+        h.effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::FocusWindow { window } => Some(window),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let _ = h.effects();
+    for (target, opener, disposition, eligible) in [
+        (&private, None, "foreground_tab", true),
+        (&private, Some(private_page), "foreground_tab", false),
+        (&private, None, "background_tab", false),
+        (&main, None, "foreground_tab", false),
+    ] {
+        let window = h.app.engine_window(target).unwrap();
+        let show = |active| {
+            h.engine.emit(EngineEvent::ShowRequested { window, active });
+            h.pump();
+            focused()
+        };
+        for in_front in [true, false] {
+            for active in [true, false] {
+                h.app.set_ardia_or_its_web_app_in_front(move || in_front);
+                let tab = h
+                    .engine
+                    .simulate_link_tab(window, opener, disposition)
+                    .unwrap();
+                h.engine
+                    .set_page(tab, "https://link.example/", false)
+                    .unwrap();
+                h.pump();
+                assert!(focused().is_empty(), "insertion alone must not take focus");
+
+                let expected = (eligible && in_front && active).then_some(target);
+                assert_eq!(
+                    show(active).as_slice(),
+                    expected.cloned().as_slice(),
+                    "{target:?} {opener:?} {disposition} in_front={in_front} active={active}"
+                );
+                h.app.set_ardia_or_its_web_app_in_front(|| true);
+                assert!(show(true).is_empty(), "the first request consumed the link");
+            }
+        }
+    }
+}
+
+#[test]
 fn resync_emits_extensions_signal_only_when_dropping_held_install_prompt() {
     let h = Harness::new();
     let window = h.window();

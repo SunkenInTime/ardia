@@ -1,0 +1,24 @@
+id: pasteboard-with-unique-name
+language: Rust
+severity: error
+message: "Use a UUID in the pasteboard name. pasteboardWithUniqueName can hand two processes the same board."
+note: "NSPasteboard builds the unique name from the clock alone, so tests running in parallel processes can share a board and read or clear each other's contents (#15721). Use pasteboardWithName with a fresh UUID in the name, from uuid::Uuid::new_v4() or, without the uuid crate, NSUUID, and call releaseGlobally when done."
+files:
+  - crates/**/*.rs
+  - third_party/gpui/**/*.rs
+rule:
+  kind: identifier
+  regex: ^pasteboardWithUniqueName$
+  any:
+    - matches: in-test-code
+    - not:
+        inside:
+          stopBy:
+            kind: function_item
+          pattern: 'fn search_web(&self, $TEXT: &str) { $$$ }'
+          inside:
+            kind: declaration_list
+            inside:
+              pattern: 'impl TextFieldServices for MacTextServices { $$$ }'
+              inside:
+                kind: source_file

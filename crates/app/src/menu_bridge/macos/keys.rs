@@ -52,7 +52,7 @@ fn apply_resolved_shortcuts(bar: &mut MenuBar, map: &ShortcutMap, windowless: bo
                     walk(&mut menu.items, map, seen, listed, windowless);
                     continue;
                 }
-                MenuItem::Separator => continue,
+                MenuItem::Held(_) | MenuItem::Separator => continue,
             };
             let Some(keys) = map.bindings_for(&id) else {
                 continue;
@@ -198,7 +198,7 @@ fn add_shift_aliases(bar: &mut MenuBar, layer: &ShiftLayer) {
                 format!("std:{}", standard.action),
                 standard.shortcut.as_ref(),
             )),
-            MenuItem::Submenu(_) | MenuItem::Separator => None,
+            MenuItem::Submenu(_) | MenuItem::Held(_) | MenuItem::Separator => None,
         }
     }
 
@@ -260,7 +260,7 @@ fn add_shift_aliases(bar: &mut MenuBar, layer: &ShiftLayer) {
                     standard.hidden = true;
                     standard.alternate = false;
                 }
-                MenuItem::Submenu(_) | MenuItem::Separator => continue,
+                MenuItem::Submenu(_) | MenuItem::Held(_) | MenuItem::Separator => continue,
             }
             aliases.push(copy);
         }
@@ -348,7 +348,7 @@ pub fn standard_items(bar: &MenuBar) -> Vec<&engine::macos::menu::StandardItem> 
             match item {
                 MenuItem::Standard(standard) => out.push(standard),
                 MenuItem::Submenu(menu) => walk(&menu.items, out),
-                MenuItem::Command(_) | MenuItem::Separator => {}
+                MenuItem::Command(_) | MenuItem::Held(_) | MenuItem::Separator => {}
             }
         }
     }

@@ -314,12 +314,14 @@ pub(super) fn pinned_section(s: &BrowserState, w: &BrowserWindow, profile: &Prof
     with_splits(s, w, section_of(s, w, profile))
 }
 
-pub(super) fn sidebar_signature(
+pub(super) fn batch_signatures(
     s: &BrowserState,
     w: &BrowserWindow,
     profile: &ProfileId,
-) -> String {
-    signature(&sidebar(pinned_section(s, w, profile)))
+) -> (String, String) {
+    let section = pinned_section(s, w, profile);
+    let tiles = tiles_sig(&top_app_items(&section));
+    (signature(&sidebar(section)), tiles)
 }
 
 pub(crate) fn pin_home(tab: &Tab) -> &str {
@@ -637,12 +639,13 @@ pub(crate) fn union(sections: &[Section], same_pages: bool) -> Section {
                 anchor = spec.items.iter().position(|i| i.tab.pin_key() == key);
                 continue;
             }
+            let home = pin_home(&item.tab);
             if same_pages
                 && item.group.is_none()
                 && !paired.contains(key.as_str())
                 && earlier
                     .iter()
-                    .any(|home| same_page(home, pin_home(&item.tab)))
+                    .any(|other| same_page(other, home) && same_address(other, home))
             {
                 continue;
             }

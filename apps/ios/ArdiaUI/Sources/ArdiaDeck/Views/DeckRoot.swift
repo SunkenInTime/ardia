@@ -53,23 +53,13 @@ public struct DeckRoot: View {
         }
         .ignoresSafeArea(.keyboard)
     }
-    .onAppear { enter() }
+    .onAppear { controller.enter() }
     .onChange(of: controller.transition.phase) { _, phase in
       if case .openingCard = phase { return }
       openingTab = nil
     }
     .onChange(of: app.tabs.revision) { _, _ in controller.deck.refresh() }
     .hidesInAppSwitcher(whileShowingIncognito: controller.deck.showsIncognito)
-  }
-
-  private func enter() {
-    let transition = controller.transition
-    if case .landingInDeck = transition.phase {
-      controller.deck.enter(focusing: transition.tabID)
-    } else {
-      controller.deck.enter(focusing: app.tabs.selectedId)
-    }
-    app.isIncognito = controller.deck.side.isIncognito
   }
 
   private func configure(_ geometry: DeckGeometry) {

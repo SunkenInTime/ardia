@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
-import { functionBody, matches, production, read, root, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
+import { functionBody, production, read, root, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
 
 const SHARED = ["engine/desktop/src", "engine/chromium/src"];
 const ENGINES = {
