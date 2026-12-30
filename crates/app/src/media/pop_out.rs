@@ -176,6 +176,8 @@ impl AppCoordinator {
         let now = self.clock_now();
         let mut bridge = self.bridge.lock();
         let media = &mut bridge.media;
+        let ours = &media.pop_outs.ours;
+        let by_hand = (media.book.pip_open.iter()).any(|tab| !ours.contains_key(tab));
         media
             .pop_outs
             .keep_only(|tab| sights.iter().any(|(listed, ..)| listed == tab));
@@ -183,6 +185,7 @@ impl AppCoordinator {
             .into_iter()
             .map(|(tab, seen, wanted)| {
                 let open = media.book.pip_open.contains(&tab);
+                let wanted = wanted && !by_hand;
                 let step = media.pop_outs.step(&tab, seen, wanted, open, now);
                 (tab, step)
             })
@@ -399,6 +402,48 @@ mod tests {
             [(video, Step::Close)],
             "no session, back in sight"
         );
+    }
+
+    #[test]
+    fn one_opened_by_hand_from_another_tab_is_never_replaced() {
+        use crate::extension_windows::tests::{new_tab, settle, world_on};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _engine, home) = world_on(true, engine::EngineBackend::Windows);
+        let by_hand = new_tab(&app, &home, "https://first.example/");
+        let playing = new_tab(&app, &home, "https://second.example/");
+        settle(&app);
+        {
+            let mut bridge = app.bridge.lock();
+            let now = ui::media::session::NowPlaying {
+                has_video: true,
+                playback: Playback::Playing,
+                ..Default::default()
+            };
+            let session = ui::media::session::Session {
+                now,
+                played_at: 1.0,
+            };
+            let book = &mut bridge.media.book;
+            book.sessions.insert(playing.clone(), session);
+            book.pip_open.insert(by_hand.clone());
+        }
+        let steps = || app.pop_out_steps(&app.shown_state());
+        let leave = || {
+            app.dispatch_quietly(state::Action::NewTab {
+                window: home.clone(),
+                tab: state::actions::NewTab::default(),
+            });
+        };
+        assert_eq!(steps(), [(playing.clone(), Step::Nothing)], "on screen");
+        leave();
+        assert_eq!(steps(), [(playing.clone(), Step::Nothing)], "away");
+
+        let tab = playing.clone();
+        app.dispatch_quietly(state::Action::ActivateTab { tab });
+        app.bridge.lock().media.book.pip_open.remove(&by_hand);
+        assert_eq!(steps(), [(playing.clone(), Step::Nothing)], "back");
+        leave();
+        assert_eq!(steps(), [(playing, Step::Open(1))], "none is open by hand");
     }
 
     #[test]
