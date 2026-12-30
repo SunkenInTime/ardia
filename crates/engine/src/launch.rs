@@ -1063,6 +1063,22 @@ mod tests {
     }
 
     #[test]
+    fn mac_retries_the_network_sandbox_on_every_start() {
+        let mut hidden = hidden_test_launch();
+        hidden.extra_switches = strings(&["--disable-features=MediaRouter"]);
+        for options in [LaunchOptions::new("/tmp/x"), hidden] {
+            let args = options.to_args();
+            let persists = |entry: &String| feature_name(entry) == "PersistFailedLaunchState";
+            assert_eq!(
+                disabled_features(&args).iter().any(persists),
+                MACOS,
+                "{args:?}"
+            );
+            assert!(!enabled_features(&args).iter().any(persists), "{args:?}");
+        }
+    }
+
+    #[test]
     fn screen_sharing_uses_the_macos_picker_from_sequoia() {
         assert!(!native_share_picker_on(Some("14.7.1")));
         assert!(native_share_picker_on(Some("15.0")));

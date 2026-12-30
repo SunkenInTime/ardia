@@ -69,7 +69,7 @@ const readme = () =>
     ...COLOURS.map((c) => `${c.name} ${c.hex}: ${c.use}`),
     "",
     "Use the logos as they are: no redrawing, recoloring, stretching or effects.",
-    "Ardia isn’t affiliated with Google or The Browser Company. Arc, Dia and Chrome are their trademarks.",
+    "Ardia isn’t affiliated with Google. Chrome is a trademark of Google.",
     `More at https://${SITE}/press`,
     "",
   ].join("\n");

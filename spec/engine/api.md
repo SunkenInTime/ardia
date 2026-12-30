@@ -491,7 +491,7 @@ Status: **Win** exists in the shipping Windows engine (`host.cc` `Host::Call`, `
 | `openBlockedPopup` | `id, always` | `{ok}` | `OpenBlockedPopup` | Win |
 | `discard` | `unload` | `{outcome}` | `TabAction::Discard`, `UnloadKeepingHistory` | Win |
 | `sleepIfHidden` | `seconds` | `{keptBy}` | `sleep_if_hidden` | Win |
-| `resolveUnresponsive` | `terminate` | `{ok}` | `ResolveUnresponsive` | Win |
+| `resolveUnresponsive` | `terminate` | `{ok}` | `ResolveUnresponsive` | Win, Linux |
 | `print`, `runPageCommand`, `mediaCommand`, `clearSiteData`, `pageCookies`, `externalAppAlive`, `externalAppForget` | per method | per method | page menu, media keys, site settings, external apps | Win |
 | `insertText`, `clickForTest`, `touchForTest`, `reattachLinksForTest`, `mediaSessionActionForTest`, `testClient`, `discardEligibilityForTest`, `moveWindowForTest` | | | tests only | Win |
 

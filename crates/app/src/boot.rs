@@ -773,7 +773,7 @@ mod launch_session_counts {
             app.hidden_instance(),
             "a --background hosted launch is hidden"
         );
-        let reaches = crate::capture::desktop_copy_reaches_clipboard(app.hidden_instance(), false);
+        let reaches = crate::capture::desktop_copy_reaches_clipboard(app.hidden_instance());
         assert!(!reaches);
         let _ = app.take_effects();
         let mut png = Vec::new();

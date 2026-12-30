@@ -171,6 +171,17 @@ struct PoolEntry<V, K, P> {
 }
 
 impl<V, K, P: Clone + PartialEq> PoolEntry<V, K, P> {
+    fn spare(view: V) -> Self {
+        Self {
+            view,
+            key: None,
+            applied: None,
+            placed_parent: ptr::null(),
+            shown: false,
+            idle_syncs: 0,
+        }
+    }
+
     fn place(&mut self, placement: &P, ops: &mut impl PoolOps<V, P>) {
         let parent = ops.placement_parent(placement);
         let same_parent = self.placed_parent == parent;
@@ -303,14 +314,7 @@ impl<V: Clone, K: PoolKey, P: Clone + PartialEq> Pool<V, K, P> {
         let (mut slots, mut used) = self.bind(wanted);
         for slot in &mut slots {
             if slot.is_none() {
-                self.entries.push(PoolEntry {
-                    view: ops.create(),
-                    key: None,
-                    applied: None,
-                    placed_parent: ptr::null(),
-                    shown: false,
-                    idle_syncs: 0,
-                });
+                self.entries.push(PoolEntry::spare(ops.create()));
                 used.push(true);
                 *slot = Some(self.entries.len() - 1);
             }
@@ -1384,19 +1388,76 @@ fn pin_appearance(
     true
 }
 
+fn new_control(frame: NSRect) -> Retained<NSView> {
+    let view = new_glass_view(glass_class(), frame);
+    let vibrancy = view.downcast_ref::<NSVisualEffectView>();
+    view.setWantsLayer(true);
+    view.setHidden(true);
+    if let Some(vibrancy) = vibrancy {
+        vibrancy.setMaterial(NSVisualEffectMaterial::Sidebar);
+        vibrancy.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        vibrancy.setState(NSVisualEffectState::FollowsWindowActiveState);
+    }
+    view
+}
+
+pub(super) fn prepare_control(
+    state: &parking_lot::Mutex<super::MacWindowState>,
+    size: gpui::Size<gpui::Pixels>,
+    corner_radius: gpui::Pixels,
+) {
+    let (host, gpui_view) = {
+        let lock = state.lock();
+        if lock
+            .liquid_glass
+            .as_ref()
+            .is_none_or(|glass| !glass.views.entries.is_empty())
+        {
+            return;
+        }
+        let Some(host) = lock.host_view() else {
+            return;
+        };
+        let Some(view) = (unsafe { Retained::retain(lock.native_view.cast::<NSView>().as_ptr()) })
+        else {
+            return;
+        };
+        (host, view)
+    };
+    let entry = prepare_control_view(&host, &gpui_view, size, corner_radius);
+    if let Some(glass) = &mut state.lock().liquid_glass
+        && glass.views.entries.is_empty()
+    {
+        glass.views.entries.push(entry);
+        return;
+    }
+    entry.view.removeFromSuperview();
+}
+
+fn prepare_control_view(
+    host: &NSView,
+    gpui_view: &NSView,
+    size: gpui::Size<gpui::Pixels>,
+    corner_radius: gpui::Pixels,
+) -> PoolEntry<Retained<NSView>, u64, GlassPlacement> {
+    with_disabled_actions(|| {
+        let frame = NSRect::new(
+            NSPoint::new(0., 0.),
+            NSSize::new(size.width.into(), size.height.into()),
+        );
+        let view = new_control(frame);
+        super::native_views::anchor_to_metal(&view, true);
+        host.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Below, Some(gpui_view));
+        configure_glass(&view, corner_radius.into(), None, LiquidGlassStyle::Regular);
+        layout_writes::layout_subtree(&view, &[&view]);
+        PoolEntry::spare(view)
+    })
+}
+
 impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
     fn create(&mut self) -> Retained<NSView> {
         let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
-        let view = new_glass_view(glass_class(), frame);
-        let vibrancy = view.downcast_ref::<NSVisualEffectView>();
-        view.setWantsLayer(true);
-        view.setHidden(true);
-        if let Some(vibrancy) = vibrancy {
-            vibrancy.setMaterial(NSVisualEffectMaterial::Sidebar);
-            vibrancy.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-            vibrancy.setState(NSVisualEffectState::FollowsWindowActiveState);
-        }
-        view
+        new_control(frame)
     }
 
     fn placement_parent(&self, placement: &GlassPlacement) -> *const NSView {
@@ -2142,6 +2203,38 @@ mod tests {
             assert!(CATransaction::disableActions());
         });
         assert_eq!(CATransaction::disableActions(), disabled);
+    }
+
+    #[test]
+    fn prepared_control_stays_idle_until_first_placement() {
+        let mut fixture = GlassFixture::new();
+        let entry = prepare_control_view(
+            &fixture.host,
+            &fixture.gpui_view,
+            size(gpui::px(180.), gpui::px(28.)),
+            gpui::px(14.),
+        );
+        let view = entry.view.clone();
+        fixture.glass.views.entries.push(entry);
+        assert!(fixture.glass.is_idle());
+        assert!(view.isHidden());
+        assert!(is_below(&fixture.host, &view, &fixture.gpui_view));
+        assert_eq!(view.frame().size, NSSize::new(180., 28.));
+
+        let mut field = region(1, 1, 80., None);
+        field.alpha = 0.5;
+        fixture.sync(&[field]);
+        assert!(!fixture.glass.is_idle());
+        assert_eq!(fixture.glass.views.entries.len(), 1);
+        let shown = &fixture.glass.views.entries[0];
+        assert!(ptr::eq(&*view, &*shown.view));
+        assert!(!view.isHidden());
+        assert_eq!(view.alphaValue(), 0.5);
+        let placement = shown.applied.as_ref().unwrap();
+        assert_eq!(view.frame(), rect(placement.frame));
+        assert_eq!(view.frame().size, NSSize::new(50., 30.));
+        assert_eq!(placement.corner_radius, 10.);
+        fixture.glass.remove();
     }
 
     #[test]

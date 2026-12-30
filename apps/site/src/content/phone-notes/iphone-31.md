@@ -8,7 +8,7 @@ headline: Loose tabs find a group to graze with.
 
 ## New
 
-- **Reading List, a customizable Start Page, Air Traffic Control, custom site searches and Element Zap.** Recently closed tabs, duplicate tab cleanup, Site Settings in the page menu and Adaptive Dark Mode come with them. Thanks, [@shivamhwp](https://github.com/ardia-browser/ardia/pull/9766).
+- **Reading List, a customizable Start Page, Air Traffic Control for link routing, custom site searches and Element Zap.** Recently closed tabs, duplicate tab cleanup, Site Settings in the page menu and Adaptive Dark Mode come with them. Thanks, [@shivamhwp](https://github.com/ardia-browser/ardia/pull/9766).
 - **Group your tabs.** Make a group from the tab deck, then rename, collapse or ungroup it. Tidy Tabs files loose tabs by site and offers Undo. Thanks, [@shivamhwp](https://github.com/ardia-browser/ardia/pull/10100).
 - **Send a page to a particular Space on your Mac.** Pick a Mac and Space in the share sheet. If the receiving app is closed, the page waits for it. Thanks, [@slukedev](https://github.com/ardia-browser/ardia/pull/7740).
 - **See your Mac's pinned groups and bookmarks in Spaces.** Mac tabs are labelled by place and freshness, and a menu in the header picks the device. Thanks, [@shivamhwp](https://github.com/ardia-browser/ardia/pull/10057).

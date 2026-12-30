@@ -39,7 +39,7 @@ impl PageCapture for AppCopies {
     }
 
     fn reaches_system_clipboard(&self, app: &AppCoordinator) -> bool {
-        desktop_copy_reaches_clipboard(app.hidden_instance(), crate::boot::native_wayland_host())
+        desktop_copy_reaches_clipboard(app.hidden_instance())
     }
 
     fn forward_current_scroll(&self, _: &AppCoordinator, _: &TabId) {}
@@ -100,6 +100,7 @@ mod tests {
             let _started = crate::telemetry::test_client::start_isolated(true);
             let _ = telemetry::counts::take(telemetry::consent_now().as_ref());
             let world = World::new(1);
+            assert!(PAGES.reaches_system_clipboard(&world.app));
             let parked = world.app.parked_from_here();
             let (window, mut shell) = capturing(&world, &png, PAGES.wants_bitmap(&world.app));
             assert_eq!(parked.waiting(), 1);

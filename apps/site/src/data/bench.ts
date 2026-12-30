@@ -32,7 +32,7 @@ type RawBench = {
   rows: RawRow[];
 };
 
-const SHOWN = /^(ardia|dia|helium)\b/i;
+const SHOWN = /^(ardia|helium)\b/i;
 
 export type Figure = { value: number; decimals: number; from: number; suffix: string };
 export type Bar = {
@@ -83,7 +83,6 @@ const sample = import.meta.env.DEV
   : undefined;
 
 const isArdia = (name: string) => /^ardia\b/i.test(name.trim());
-const isDia = (b: { name: string }) => /^dia\b/i.test(b.name.trim());
 const decimalsFor = (v: number) => (Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 1 ? 1 : 2);
 const number = (v: number, decimals: number) =>
   v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
@@ -120,9 +119,9 @@ function margin(better: number, worse: number, row: Measured, kind: Kind): Figur
 
 const isBetter = (a: number, b: number, lower: boolean) => (lower ? a < b : a > b);
 
-function leadOverDia(row: Measured, entries: MeasuredBrowser[]): number {
+function leadOverRival(row: Measured, entries: MeasuredBrowser[]): number {
   const ardia = entries.find((b) => isArdia(b.name))!.median;
-  const rival = (entries.find(isDia) ?? entries.find((b) => !isArdia(b.name)))!.median;
+  const rival = entries.find((b) => !isArdia(b.name))!.median;
   if (ardia <= 0 || rival <= 0) return 0;
   return Math.log(row.lowerIsBetter ? rival / ardia : ardia / rival);
 }
@@ -138,16 +137,9 @@ function sideNote(ardia: MeasuredBrowser, other: MeasuredBrowser, row: Measured,
 
 function callFor(row: Measured, entries: MeasuredBrowser[], kind: Kind): Call {
   const ardia = entries.find((b) => isArdia(b.name))!;
-  const others = entries.filter((b) => b !== ardia);
-  const ranked = [...others].sort((x, y) => (row.lowerIsBetter ? x.median - y.median : y.median - x.median));
-  const best = ranked[0];
-  const unmeasuredDia = !others.some(isDia) && row.browsers.find(isDia);
-  if (unmeasuredDia) {
-    const second = sideNote(ardia, best, row, kind);
-    return { lost: false, figure: null, word: "No-show", line: `${unmeasuredDia.name} never got there`, second };
-  }
-  const rival = others.find(isDia) ?? best;
-  const near = ranked.find((b) => b !== rival);
+  const [rival, near] = entries
+    .filter((b) => b !== ardia)
+    .sort((x, y) => (row.lowerIsBetter ? x.median - y.median : y.median - x.median));
   const second = near ? sideNote(ardia, near, row, kind) : null;
 
   if (isBetter(ardia.median, rival.median, row.lowerIsBetter)) {
@@ -199,7 +191,7 @@ function shapeRow(row: Measured): Omit<Row, "sub"> | null {
     meta: [runs, direction, row.older].filter(Boolean).join(" · "),
     call: callFor(row, entries, kind),
     bars,
-    lead: leadOverDia(row, entries),
+    lead: leadOverRival(row, entries),
     outdatedSince: isOutdatedByTabProcesses(row.id, ardia.version) ? (ardia.version ?? null) : null,
   };
 }

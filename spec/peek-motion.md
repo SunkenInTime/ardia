@@ -2,7 +2,7 @@
 
 The owner picked the hybrid from a prototype of three motions (2026-11-16): a Peek opens with a Genie warp out of the link it
 came from, and everything after that (pinch, settle, close, Open as Tab) is Seamless, one uniform scale of the page.
-A resting Peek lays its page out at the card's own size and draws it 1:1, like Arc and Dia (#3150); Open as Tab lays it
+A resting Peek lays its page out at the card's own size and draws it 1:1 (#3150). Open as Tab lays it
 out once at the tab's size as it starts.
 
 ## GPUI (current desktop app)
@@ -97,8 +97,8 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
 - **Pinch stays inside the window.** The spread follows the fingers up to 80 % of the way, then eases into exactly the
   tab's size with no overshoot; the card is clipped to the content area with its corner radius.
 - **Genie, both ways.** Each mesh row moves straight between its place on the card and its place in the link's
-  rectangle (28 × 18 pt around the click, widened to 12 % of the card) on its own critically damped spring, inspired
-  by [DiaTweaks](https://github.com/JaceThings/DiaTweaks)' Peek. The rows' responses are staggered by the link's height on the card: 0.2 s at the middle row (0.17 s closing), from
+  rectangle (28 × 18 pt around the click, widened to 12 % of the card) on its own critically damped spring.
+  The rows' responses are staggered by the link's height on the card: 0.2 s at the middle row (0.17 s closing), from
   0.5× to 1.5× toward the edges, the rows nearest the link slowest on the way out and fastest on the way back in, and the
   stagger fades to nothing as the link nears the card's middle (75 % strength below it). An edge link bends the card
   like the Dock's Genie, a centred one zooms straight out, and no row ever passes another (each row's height is held at or below the next row's, since staggered springs alone can cross by a few points for links inside the card), so nothing folds. The card is

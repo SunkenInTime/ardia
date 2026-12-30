@@ -22,11 +22,6 @@ class TabEvents : public content::WebContentsUserData<TabEvents> {
   bool frozen();
   void set_frozen(bool frozen);
   void SendZoom(bool user);
-  void TargetURLChanged(const GURL& url);
-  void RendererUnresponsive(content::RenderWidgetHost* host,
-                            base::RepeatingClosure restarter);
-  void RendererResponsive(content::RenderWidgetHost* host);
-  void ResolveUnresponsive(bool terminate);
 
  private:
   friend class content::WebContentsUserData<TabEvents>;

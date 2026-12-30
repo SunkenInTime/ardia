@@ -69,7 +69,7 @@
         "How the sidebar looks changes only with the owner's own yes (golden rule 5).",
         "Glass is drawn only through crates/ui/src/primitives, on a keyed element."
       ],
-      "docs": [".agents/guides/desktop.md", "spec/dia-parity.md", "spec/window-stack-statechart.md"]
+      "docs": [".agents/guides/desktop.md", "spec/window-stack-statechart.md"]
     },
     { "id": "pager-and-snapshots",
       "files": {

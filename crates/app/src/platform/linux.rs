@@ -11,6 +11,9 @@ pub(crate) mod child_cpu;
 pub(crate) mod chromium_secrets;
 #[path = "../cli/platform.rs"]
 pub(crate) mod cli;
+#[cfg(test)]
+#[path = "../shell/concealed_copy_tests.rs"]
+mod concealed_copy_tests;
 #[path = "../system_contrast/linux.rs"]
 pub(crate) mod contrast_portal;
 #[path = "../control_peer/linux.rs"]

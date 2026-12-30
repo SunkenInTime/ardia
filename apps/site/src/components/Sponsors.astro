@@ -2,7 +2,6 @@
 import Greptile from "./sponsors/Greptile.astro";
 import Blacksmith from "./sponsors/Blacksmith.astro";
 import CodeRabbit from "./sponsors/CodeRabbit.astro";
-import { HEART_PATH } from "../data/icons";
 import Donate from "./Donate.astro";
 import { COMPANY_SPONSORS } from "../data/sponsors";
 import { SPONSORS_PATH } from "../data/donors";
@@ -14,6 +13,13 @@ interface Props {
 const { page = false } = Astro.props;
 const Title = page ? "h1" : "h2";
 const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRabbit };
+const heartDots = [2, 1, 0, 0, 0, 1, 2, 1, 0, 0, 0, 1, 2].flatMap((top, x) =>
+  Array.from({ length: 11 - Math.abs(6 - x) - top }, (_, i) => {
+    const y = top + i;
+    const highlight = (x === 1 && (y === 2 || y === 3)) || (y === 1 && (x === 2 || x === 3));
+    return { x, y, highlight };
+  }),
+);
 ---
 
 <section
@@ -34,7 +40,7 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
     <div class="body">
       <header class="page-heading">
         <Title class:list={["poster", { "page-title": page }]} id="sponsors-title">
-          {page ? "Support Ardia." : "Our sponsors!"}
+          {page ? "Support Ardia." : "The people behind Ardia"}
         </Title>
         {
           page && (
@@ -54,9 +60,9 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
             </Donate>
           </div>
         )}
-        <div class="support-roster">
+        <div class:list={["support-roster", { community: !page }]}>
           {page && <h2 class="poster roster-heading">Our sponsors!</h2>}
-          <ul class="companies" role="list">
+          <ul class="companies" role="list" aria-label="Sponsors">
             {
               COMPANY_SPONSORS.map((sponsor) => {
                 const Art = artwork[sponsor.key];
@@ -74,6 +80,7 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
                         <Art />
                       </span>
                       <span class="does">
+                        {!page && <span class="sponsor-label">Sponsor</span>}
                         <span><strong>{sponsor.name}</strong> {sponsor.does}</span>
                         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                           <path d="M3 13 13 3M4 3h9v9" />
@@ -85,22 +92,42 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
               })
             }
           </ul>
-          <div class="donors">
-            <p class="label">Monthly sponsors</p>
-            <ul class="names" role="list" aria-label="Monthly sponsors" data-private data-ac-no-capture data-donor-list hidden></ul>
-            <p class="empty" data-donor-empty>Monthly sponsors can choose to be listed here.</p>
+          <slot />
+          <div class:list={{ support: !page }} id={page ? undefined : "donate"}>
+            {!page && (
+              <>
+                <svg class="heart" viewBox="0 0 310 150" fill="var(--brand)" aria-hidden="true">
+                  <defs>
+                    <pattern id="heart-field" width="10" height="10" patternUnits="userSpaceOnUse">
+                      <circle cx="5" cy="5" r="1.2" opacity=".24" />
+                    </pattern>
+                  </defs>
+                  <rect width="310" height="150" fill="url(#heart-field)" />
+                  {heartDots.map(({ x, y, highlight }) => (
+                    <circle cx={95 + x * 10} cy={25 + y * 10} r="3.1" fill={highlight ? "#99bafe" : undefined} style={`--delay:${x * 24 + y * 12}ms`} />
+                  ))}
+                </svg>
+                <h3>Support Ardia</h3>
+                <p>Your gift helps pay for the tools we use to build the browser.</p>
+                <a class="give" href={pagePath("donate")} data-track="donate_clicked" data-track-location="sponsors">
+                  Donate
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 12h16m-7-7 7 7-7 7" />
+                  </svg>
+                </a>
+              </>
+            )}
+            <div class="donors" id={page ? "monthly-sponsors" : undefined}>
+              <p class="label">
+                Monthly sponsors
+                {!page && <a href={`${pagePath("donate")}#monthly-sponsors`} aria-label="View all monthly sponsors">View all</a>}
+              </p>
+              <ul class="names" role="list" aria-label="Monthly sponsors" tabindex={page ? undefined : 0} data-private data-ac-no-capture data-donor-list hidden></ul>
+              <p class="empty" data-donor-empty>Monthly sponsors can choose to be listed here.</p>
+            </div>
           </div>
         </div>
       </div>
-      {!page && (
-        <div class="support" id="donate">
-          <p>Help keep Ardia free and open source.</p>
-          <a class="give" href={pagePath("donate")} data-track="donate_clicked" data-track-location="sponsors">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={HEART_PATH} /></svg>
-            Donate to Ardia
-          </a>
-        </div>
-      )}
     </div>
   </div>
 </section>
@@ -162,24 +189,30 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
     min-height: var(--control-height);
     margin-bottom: var(--ardia-space-small);
   }
-  .companies {
+  .companies,
+  .community {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--ardia-space-page);
+    gap: var(--ardia-space-medium);
+  }
+  .companies {
+    grid-column: 1 / -1;
     margin: 0;
     padding: 0;
     list-style: none;
   }
   .sponsors-page .companies {
+    gap: var(--ardia-space-page);
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .sponsors-page .companies li:last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
   .sponsors-page .companies li:last-child:nth-child(odd) .art {
-    aspect-ratio: 600 / 130;
+    aspect-ratio: 600 / 156;
   }
   .company {
+    container-type: inline-size;
     display: block;
     border-radius: var(--radius-panel);
     color: var(--ink);
@@ -200,40 +233,85 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
   .does {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: var(--ardia-space-small);
+    font-size: 1rem;
     padding-top: var(--ardia-space-small);
     color: var(--ink-2);
     line-height: 1.4;
+  }
+  .sponsor-label {
+    padding-right: var(--ardia-space-small);
+    border-right: 1px solid var(--rule);
+    font-size: var(--t-fine);
+    font-weight: 500;
+  }
+  @container (width < 376px) {
+    .sponsor-label {
+      display: none;
+    }
   }
   .does strong {
     color: var(--ink);
   }
   .does svg {
     flex: none;
+    margin-left: auto;
   }
   .sponsors-page .does {
     font-size: var(--t-small);
   }
-  .sponsors:not(.sponsors-page) .donors:has(.names[hidden]) {
+  .support .donors:has(.names[hidden]) {
+    visibility: hidden;
+  }
+  .support .empty {
     display: none;
   }
-  .support {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--ardia-space-page);
-    margin-top: var(--ardia-space-large);
-    border-top: 1px solid var(--rule);
-    padding-top: var(--ardia-space-large);
-    font-size: var(--t-lede);
+  .community {
+    row-gap: var(--ardia-space-large);
+  }
+  .community > :global(:not(.companies)) {
+    padding: clamp(24px, 2.3vw, 32px);
+    border-radius: var(--radius-panel);
+    background: var(--surface-card);
+    box-shadow: var(--surface-ring);
+  }
+  .community > .support {
+    display: grid;
+    padding-bottom: var(--ardia-space-small);
+    grid-template-rows: minmax(9rem, 1fr) repeat(4, auto);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .companies + .support {
+    grid-column: 1 / -1;
+  }
+  .heart {
+    place-self: center;
+    margin-top: var(--ardia-space-small);
+    width: min(100%, 265px);
+    height: 100%;
+    max-height: 128px;
+    mask-image: radial-gradient(ellipse, black 46%, transparent 74%);
+  }
+  .support h3 {
+    text-align: center;
+    font-size: 1.5rem;
     letter-spacing: -.02em;
+    line-height: 1.15;
+  }
+  .support > p {
+    margin: var(--ardia-space-tight) auto 0;
+    text-align: center;
+    text-wrap: balance;
+    line-height: 1.4;
+    color: var(--ink-2);
+    max-width: 30ch;
   }
   .give {
+    margin-top: var(--ardia-space-large);
+    justify-self: center;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    flex: none;
     min-height: var(--control-height-large);
     padding-inline: 20px;
     gap: 8px;
@@ -245,8 +323,14 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
     letter-spacing: -.01em;
     transition: background-color var(--control-motion);
   }
-  .give svg {
-    color: #a4bcff;
+  @media (prefers-reduced-motion: no-preference) {
+    .support:has(.give:is(:hover, :focus-visible), .heart:hover) .heart > circle {
+      animation: wave 420ms ease-in-out var(--delay);
+    }
+  }
+  @keyframes wave {
+    40% { transform: translateY(-9px); fill: #82baff; }
+    75% { transform: translateY(1px); fill: #325fd2; }
   }
   .company:focus-visible, .give:focus-visible {
     outline: 2px solid var(--ink);
@@ -268,8 +352,38 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
   .donors {
     margin-top: var(--ardia-space-page);
   }
+  .support .donors {
+    margin-top: var(--ardia-space-medium);
+    display: grid;
+    grid-template-rows: auto minmax(calc(1lh + var(--ardia-space-section)), auto);
+  }
+  .support .names {
+    margin-top: var(--ardia-space-hairline);
+    padding-bottom: var(--ardia-space-tight);
+    flex-wrap: nowrap;
+    align-items: start;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .support .names :global(.name) {
+    flex: none;
+    max-width: none;
+    min-height: 0;
+    white-space: nowrap;
+    border-radius: var(--radius-tray);
+    font-size: var(--t-small);
+    line-height: 1.3;
+    padding: var(--ardia-space-micro) var(--ardia-space-small);
+  }
   .donors > .label {
+    display: flex;
+    gap: var(--ardia-space-tight);
+    flex-wrap: wrap;
+    justify-content: space-between;
     color: var(--ink-2);
+  }
+  .donors .label a {
+    text-underline-offset: 3px;
   }
   .names {
     display: flex;
@@ -342,10 +456,11 @@ const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRa
     .art {
       border-radius: var(--radius-tray);
     }
+    .community {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .support {
-      flex-direction: column;
-      align-items: stretch;
-      text-align: center;
+      grid-column: 1 / -1;
     }
   }
 </style>

@@ -1,7 +1,6 @@
 # Ardia for Raycast
 
-Search your open Ardia tabs and profiles from Raycast and switch to one, and open new tabs and
-windows, like Dia's Raycast extension.
+Use Raycast to find and switch to an open Ardia tab or profile, or to open a new tab or window.
 
 **Search Tabs** lists every window's tabs (sidebar order, front window first), with the page's
 favicon, its host, a pin for pinned tabs, "Current" for the tab the front window shows and the

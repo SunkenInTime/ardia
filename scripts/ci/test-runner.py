@@ -184,14 +184,14 @@ LIBTEST_MACOS_CHUNK_TESTS = 24
 MACOS_INTEGRATION_CHUNK_TESTS = 8
 MACOS_APP_SINGLETON_WEIGHTS = {
     "platform::adversarial_tests::macos::adversarial_sqlite_and_plist_importers_cover_all_five_browsers_without_leaks": 520,
-    "platform::power_up::platform::glow_timing::the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall": 460,
+    "platform::power_up::platform::glow_timing::the_intro_shows_every_frame_at_120_hz_and_pauses_through_a_stall": 460,
     "platform::update_prewarm::tests::an_incomplete_teardown_keeps_parked_installs_until_their_own_deadline": 310,
     "platform::app_icon_choice::platform::tests::concurrent_macos_bundle_icon_writes_serialize_without_crashing": 220,
     "platform::update_prewarm::tests::launch_services_unregistration_finishes_before_the_install_proceeds": 150,
-    "platform::power_up::platform::glow_pixels::the_page_glow_is_as_smooth_as_the_old_apps_in_a_deep_color_window": 145,
-    "platform::power_up::platform::rays::the_page_glow_carries_the_old_apps_rays": 140,
+    "platform::power_up::platform::glow_pixels::the_page_glow_stays_smooth_in_a_deep_color_window": 145,
+    "platform::power_up::platform::rays::the_page_blends_stops_in_oklab_and_follows_the_origin": 140,
     "platform::native_ui::file_icon_tests::a_file_icon_is_drawn_as_png_bytes": 108,
-    "platform::power_up::platform::rays::the_rays_play_on_the_old_apps_sixtieths": 105,
+    "platform::power_up::platform::rays::the_halo_tapers_before_every_border_in_both_modes": 105,
     "platform::update_prewarm::tests::a_leader_that_exits_first_still_takes_its_descendants_down_before_proceed": 97,
     "platform::config_settings_tests::config_settings_apply_at_start_win_when_the_file_changes_and_report_problems": 89,
     "platform::update_prewarm::tests::install_hold_timeout_proceeds_only_after_the_whole_group_is_gone": 59,

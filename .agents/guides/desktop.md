@@ -17,7 +17,7 @@ Hard-won rules and pitfalls for the Rust/GPUI desktop app in `crates/` and `thir
 
 ## Parity Rule
 
-- Match Dia and the legacy app (`git show mac-rn-final:<path>` for legacy reference) in look, copy, controls, native AppKit behavior (real `NSMenu` pop-ups, positions, animations), and edge cases.
+- Preserve Ardia's established desktop behavior and match the legacy app (`git show mac-rn-final:<path>` for legacy reference) in look, copy, controls, native AppKit behavior (real `NSMenu` pop-ups, positions, animations), and edge cases.
 - Judge parity from **code as well as captures**: read the reference implementation down to the bottom, cover every setting branch, and cite old and new `file:line`.
 - "Matches the old app" is never a reason to keep a visible bug: fix real bugs minimally and list deliberate differences.
 - Check every layout and mode (vertical/horizontal tabs, docked/floating sidebar, minimalism on/off, light/dark, nested groups) — default-only is never a pass.

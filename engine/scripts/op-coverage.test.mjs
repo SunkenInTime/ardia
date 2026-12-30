@@ -45,6 +45,7 @@ const DESKTOP_HOSTS_ONLY_OPS = new Map([
 const EXTENSION_VIEW_ONLY_OPS = new Set(["setPopupMaxHeight"]);
 const ALLOWED_DESKTOP_VERBS = new Set(["tab.op", "tab.call", "tab.close", "tab.show"]);
 const ALLOWED_MACOS_DISPATCHES = new Set(["TabOps", "tabAsync", "ffi", "alias"]);
+const WIN_METHODS_START = /constexpr NamedMethod kMethods\[\]\s*=\s*\{/;
 const OUT_OF_SCOPE_TAB_HANDLERS = {
   macTabOps: new Set(["closeAgreed", "info", "pageWindowDragDocumentCurrent", "popupFeatures"]),
   macTabAsync: new Set(["captureFrame", "pageWindowDragHit"]),
@@ -654,7 +655,7 @@ function extractWindowsHandledOps(routing, shared) {
         : []),
     ]);
   const hooks = hooksFrom(callTabMethodBody);
-  const kMethodsBlock = braceBlock(tabCalls, /constexpr NamedMethod kMethods\[\]\s*=\s*\{/, "Windows kMethods");
+  const kMethodsBlock = braceBlock(tabCalls, WIN_METHODS_START, "Windows kMethods");
   const tabCallReachable = hasVerbCall("tab.call", "CallTab(");
   const callTabMethodReachable = hasVerbCall("tab.call", "CallTabMethod(");
   const tabCallMethods = new Set();
@@ -1800,7 +1801,7 @@ export function extractDesktopCppTabKeys(sources) {
     }
   }
   const winMethods = new Map();
-  const kMethodsBlock = braceBlock(winTabCalls, /constexpr NamedMethod kMethods\[\]\s*=\s*\{/, "Windows kMethods");
+  const kMethodsBlock = braceBlock(winTabCalls, WIN_METHODS_START, "Windows kMethods");
   for (const m of kMethodsBlock.matchAll(/\{"([A-Za-z0-9_]+)"\s*,\s*&([A-Za-z0-9_]+)\}/g)) {
     const fnName = m[2];
     const fnBody = winTabHelpers.get(fnName);
@@ -2682,8 +2683,8 @@ test("desktop-tab-ops schema checker catches C++, Linux, Windows, and macOS brid
   );
 
   const mutatedWinMethodOrphan = sources.winTabCalls.replace(
-    '{"resolveUnresponsive", &ResolveUnresponsive},',
-    '{"ghostWinMethod", &Print},\n    {"resolveUnresponsive", &ResolveUnresponsive},',
+    WIN_METHODS_START,
+    '$&\n    {"ghostWinMethod", &Print},',
   );
   assert.notEqual(mutatedWinMethodOrphan, sources.winTabCalls);
   assert.throws(

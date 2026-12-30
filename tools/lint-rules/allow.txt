@@ -22,8 +22,8 @@ process-wide-view-state crates/ui/src/settings/section_telemetry.rs::OPEN_ASKED 
 process-wide-view-state crates/ui/src/sidebar/overflow_menu.rs::LAST_CLEAR_CLOSED_DUPLICATES the app's single undo of Clear
 process-wide-view-state crates/ui/src/content/stop_breathing.rs::CLOCK the app's stop-button time; only tests::usage_counts takes it
 process-wide-view-state crates/ui/src/primitives/symbol_glyphs.rs::RENDERER the symbol renderer the app installs once at launch
-no-raw-radius-const crates/ui/src/window/client_frame.rs::CORNER the window frame's Dia-measured radius 10 (spec/dia-spec.md, Frame)
-no-raw-radius-const crates/ui/src/little_ardia/mod.rs::LITTLE_ARDIA_TOP_RADIUS Little Ardia's top corners keep at least 6 pt under the bar (spec/dia-spec.md)
+no-raw-radius-const crates/ui/src/window/client_frame.rs::CORNER the window frame's measured radius 10
+no-raw-radius-const crates/ui/src/little_ardia/mod.rs::LITTLE_ARDIA_TOP_RADIUS Little Ardia's top corners keep at least 6 pt under the bar
 no-raw-radius-const crates/ui/src/little_ardia/small_chrome.rs::SMALL_WINDOW_RADIUS a window corner, which follows the system window shape, not a role
 no-raw-radius-const crates/ui/src/onboarding/preview/desktop/surface.rs::WINDOW_RADIUS a scaled drawing of a window in the onboarding illustration
 no-raw-radius-const crates/ui/src/onboarding/mock.rs::NAV_RADIUS a scaled drawing of the toolbar in the onboarding illustration
@@ -35,14 +35,14 @@ no-raw-radius-const crates/ui/src/sidebar/group_list/folder_art.rs::REAR_CORNER_
 no-raw-radius-const crates/ui/src/sidebar/group_list/folder_art.rs::FRONT_CORNER_RADIUS the folder illustration's front sheet
 no-raw-spacing-const crates/ui/src/onboarding/parts.rs::SECTION_GAP an onboarding page distance, beyond the spacing scale
 no-raw-spacing-const crates/ui/src/onboarding/parts.rs::PANE_PAD an onboarding page distance, beyond the spacing scale
-no-raw-spacing-const crates/ui/src/omnibox/view.rs::COMPACT_PAD the command panel's Dia-measured geometry (spec/dia-spec.md)
-no-raw-spacing-const crates/ui/src/primitives/suggestion.rs::ROW_GAP the command panel's Dia-measured geometry (spec/dia-spec.md)
+no-raw-spacing-const crates/ui/src/omnibox/view.rs::COMPACT_PAD the command panel's measured geometry
+no-raw-spacing-const crates/ui/src/primitives/suggestion.rs::ROW_GAP the command panel's measured geometry
 no-raw-spacing-const crates/ui/src/omnibox/view.rs::HERO_INSET a hairline offset below the spacing scale
 no-raw-spacing-const crates/ui/src/onboarding/preview/desktop.rs::DOCK_PAD a scaled drawing of the Dock in the onboarding illustration
 no-raw-spacing-const crates/ui/src/theme_editor.rs::PAD the theme editor preview layout distance, beyond the spacing scale
 no-raw-spacing-const crates/ui/src/ntp/extras.rs::PAGE_MARGIN a page distance, beyond the spacing scale
 no-raw-spacing-const crates/ui/src/site/render.rs::ARROW_INSET the popover arrow's position, not a spacing step
-no-raw-spacing-const crates/ui/src/ntp/power_up.rs::HALO_INSET Dia's power-up inset 50 (spec/dia-spec.md, CBPU init)
+no-raw-spacing-const crates/ui/src/ntp/power_up.rs::HALO_INSET the power-up inset 50
 no-raw-spacing-const crates/ui/src/window/swipe_overlay.rs::CAPSULE_INSET the swipe capsule's distance from the page edge, not a spacing step
 no-raw-spacing-const crates/ui/src/pages/history.rs::LIST_END_PAD scroll room past the last row, beyond the spacing scale
 no-raw-spacing-const crates/ui/src/settings/indicator_previews.rs::LINE_INSET a scaled drawing in the indicator preview
@@ -53,21 +53,21 @@ no-raw-spacing-const crates/ui/src/onboarding/mod.rs::INSET an onboarding page d
 no-raw-spacing-const crates/ui/src/popovers/downloads.rs::ARROW_GAP a hairline offset below the spacing scale
 no-raw-spacing-const crates/ui/src/pages/downloads.rs::LIST_END_PAD scroll room past the last row, beyond the spacing scale
 no-raw-spacing-const crates/ui/src/content/split_view.rs::FOCUS_RING_GAP a hairline offset below the spacing scale
-no-raw-spacing-const crates/ui/src/sidebar/footer.rs::FOOTER_BOTTOM_GAP the footer's Dia-measured bottom gap
+no-raw-spacing-const crates/ui/src/sidebar/footer.rs::FOOTER_BOTTOM_GAP the footer's measured bottom gap
 no-raw-spacing-const crates/ui/src/primitives/unread.rs::TILE_DOT_INSET the unread dot's position on a tile, not a spacing step
 no-raw-spacing-const crates/ui/src/sidebar/tab_switcher.rs::WINDOW_MARGIN a window-scale margin, beyond the spacing scale
 no-raw-spacing-const crates/ui/src/sidebar/tab_switcher.rs::LIST_LINE_GAP a hairline offset below the spacing scale
 no-raw-spacing-const crates/ui/src/sidebar/mod.rs::SLIDE_CAPTURE_MARGIN an offscreen capture margin, not a spacing step
-no-raw-spacing-const crates/ui/src/sidebar/header.rs::INDICATOR_PAD the sidebar header's Dia-measured geometry
+no-raw-spacing-const crates/ui/src/sidebar/header.rs::INDICATOR_PAD the sidebar header's measured geometry
 no-raw-spacing-const crates/ui/src/sidebar/header.rs::TOOLS_NAV_GAP a hairline offset below the spacing scale
 no-raw-spacing-const crates/ui/src/sidebar/header.rs::TOOLS_TOGGLE_GAP a hairline offset below the spacing scale
 no-raw-spacing-const crates/ui/src/sidebar/tab_switcher/deck.rs::SHOULDER_BADGE_INSET the deck badge's position on a card's shoulder, not a spacing step
 no-raw-spacing-const crates/ui/src/sidebar/scroll_edge.rs::EDGE_INSET a hairline offset below the spacing scale
-no-raw-spacing-const crates/ui/src/sidebar/tab_row.rs::TITLE_GAP the tab row's Dia-measured title position (spec/dia-spec.md, TabContentView)
-no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::DOCK_GAP the sidebar strip's Dia-measured geometry
-no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::CHIP_LABEL_GAP the sidebar strip's Dia-measured geometry
-no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::GROUP_TITLE_GAP the sidebar strip's Dia-measured geometry
-no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::MEMBERS_INSET the sidebar strip's Dia-measured geometry
+no-raw-spacing-const crates/ui/src/sidebar/tab_row.rs::TITLE_GAP the tab row's measured title position
+no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::DOCK_GAP the sidebar strip's measured geometry
+no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::CHIP_LABEL_GAP the sidebar strip's measured geometry
+no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::GROUP_TITLE_GAP the sidebar strip's measured geometry
+no-raw-spacing-const crates/ui/src/sidebar/strip_layout.rs::MEMBERS_INSET the sidebar strip's measured geometry
 no-raw-spacing-const crates/ui/src/sidebar/drag.rs::SPLIT_GAP the split drop target's distance, not a spacing step
 no-raw-spacing-const crates/ui/src/onboarding/tour.rs::GAP the coach card's gap from its target, kept where the old tour put it
 no-instant-now-in-ui crates/ui/src/launch_frames.rs::watch_first_frame launch frame timings measure real time for telemetry, not motion

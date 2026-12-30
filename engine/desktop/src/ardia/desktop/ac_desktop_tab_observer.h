@@ -151,7 +151,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void TargetURLChanged(const GURL& url);
   void RendererUnresponsive(content::RenderWidgetHost* host,
                             base::RepeatingClosure restarter);
-  void RendererResponsive(content::RenderWidgetHost* host);
+  bool RendererResponsive(content::RenderWidgetHost* host);
   void ResolveUnresponsive(bool terminate);
 
   void OnVisibilityChanged(content::Visibility visibility) override;
@@ -252,6 +252,8 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void CheckSecurity();
   void OnRecentlyAudibleChanged(bool was_recently_audible);
   void SendBlockedPopup(int32_t popup_id, base::DictValue popup);
+  void WatchWidget(content::RenderWidgetHost* widget);
+  void StopWatchingWidgets();
   void WatchKeys();
   void WatchKeysOf(content::RenderFrameHost* frame);
   void StopWatchingKeys();
@@ -278,6 +280,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   CloseStep close_step_ = CloseStep::kOpen;
   std::optional<DesktopTabThemeSample> sampled_theme_;
   content::WeakDocumentPtr sampled_theme_document_;
+  std::vector<raw_ptr<content::RenderWidgetHost>> watched_widgets_;
   std::vector<raw_ptr<content::RenderWidgetHost>> key_widgets_;
   base::ScopedObservation<favicon::FaviconDriver,
                           favicon::FaviconDriverObserver>
@@ -298,8 +301,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   std::optional<desktop_media::DesktopNowPlaying> last_now_playing_;
   std::string last_visible_url_;
   std::string last_security_json_;
-  std::optional<std::pair<int, int>> unresponsive_;
-  base::RepeatingClosure hang_monitor_restarter_;
+  base::flat_map<std::pair<int, int>, base::RepeatingClosure> unresponsive_;
   float pinch_scale_ = 1.0;
   base::WeakPtrFactory<DesktopTabObserver> weak_factory_{this};
   WEB_CONTENTS_USER_DATA_KEY_DECL();

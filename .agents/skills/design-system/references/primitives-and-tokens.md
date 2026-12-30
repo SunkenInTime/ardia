@@ -13,7 +13,7 @@ Use `space::*` for all padding, margins, and flex gaps:
 | --- | --- | --- |
 | `space::XXS` | `2` | Tight row gaps, badge/pill micro-gaps |
 | `space::XS` | `4` | Inset for rows inside panels, compact gaps |
-| `space::S` | `6` | Sidebar edges (Dia mode), pinned tile gap, toast stack gap |
+| `space::S` | `6` | Sidebar edges with the address bar in the toolbar, pinned tile gap, toast stack gap |
 | `space::M` | `8` | Standard icon-to-label gap, swatch gap, default control gap |
 | `space::ML` | `10` | Capsule icon inset, medium rhythm |
 | `space::L` | `12` | Panel padding, toast edge inset |
@@ -100,7 +100,7 @@ Prefer `TextRole` (`primitives/tokens/typography.rs`), which pairs each size wit
 4. **`CloseButton::new(id, p)`** supplies the shared dismiss control. Set its tooltip and wire the close action.
 5. **`StepperButton`**: paired `−`/`+` controls (zoom, font size).
 
-*Avoid adding new `PillButton` call sites* unless strictly matching a Dia capsule prompt pill (`pill_height::PROMPT`); consolidate pill/push variants over time instead of multiplying button structs.
+*Avoid adding new `PillButton` call sites* unless strictly matching a capsule prompt pill (`pill_height::PROMPT`); consolidate pill/push variants over time instead of multiplying button structs.
 
 ### Rows & Lists
 1. **`MenuRow`** (`primitives/controls/menu.rs`): every clickable row inside a `popover` / `glass_panel`. Includes `Role::MenuItem`, keyboard focus, optional icon/checkmark slot alignment, trailing shortcut, detail line, and destructive tone.

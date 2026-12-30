@@ -9,6 +9,7 @@ use crate::app_icon_choice::{
     restyles_icons, show_default,
 };
 use crate::coordinator::AppCoordinator;
+use crate::host_window::slides_on_screen;
 
 #[cfg(not(test))]
 static ACTIVE_THEME: AtomicU64 = AtomicU64::new(0);
@@ -151,13 +152,16 @@ pub(crate) fn themed_icon_png(key: WinterIconThemeKey, size: u32) -> Option<Vec<
     ui::winter_icon::rasterize_themed_mac_icon_png(key.accent(), key.dark, size)
 }
 
-pub(crate) fn sync_theme(seed: Option<(RgbaColor, bool)>) -> bool {
+pub(crate) fn sync_theme(
+    seed: Option<(RgbaColor, bool)>,
+    sliding: impl Fn() -> bool + Clone + Send + 'static,
+) -> bool {
     let next = pack_theme(seed.map(|(color, dark)| WinterIconThemeKey::from_rgba(color, dark)));
     if with_active_theme(|slot| slot.swap(next, Ordering::AcqRel)) == next {
         return false;
     }
     clear_default_preview();
-    show_default();
+    show_default(sliding);
     true
 }
 
@@ -192,7 +196,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn sync_app_icon_theme(&self) {
-        if sync_theme(self.app_icon_theme_seed()) {
+        let me = self.weak();
+        let sliding = move || {
+            me.upgrade()
+                .is_some_and(|app| slides_on_screen(&app, &app.store.snapshot()))
+        };
+        if sync_theme(self.app_icon_theme_seed(), sliding) {
             self.signal.emit(ui::host_data::HostTopics::SYNC);
         }
     }
@@ -424,7 +433,7 @@ mod tests {
     fn turning_the_tint_off_keeps_the_winter_icon_neutral_across_profile_switches() {
         use theme::ProfileColor;
 
-        sync_theme(None);
+        sync_theme(None, || false);
         let app = started_coordinator();
         act(
             &app,
@@ -488,7 +497,7 @@ mod tests {
     fn the_first_window_opens_before_the_themed_dock_icon_is_drawn() {
         use theme::ProfileColor;
 
-        sync_theme(None);
+        sync_theme(None, || false);
         let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
             state::ids::IdGen::with_launch("icondefer"),
         ));
@@ -561,11 +570,11 @@ mod tests {
         );
         assert_eq!(theme_override_for("default", None, None, None), None);
 
-        sync_theme(None);
+        sync_theme(None, || false);
         let uncustomized = preview("default").expect("default preview");
-        sync_theme(Some((green, false)));
+        sync_theme(Some((green, false)), || false);
         let themed_green = preview("default").expect("green default preview");
-        sync_theme(Some((plum, true)));
+        sync_theme(Some((plum, true)), || false);
         let themed_plum_dark = preview("default").expect("plum dark default preview");
 
         assert_ne!(uncustomized.bytes, themed_green.bytes);

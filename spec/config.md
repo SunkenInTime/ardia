@@ -124,10 +124,10 @@ and `themes/*.json` from there (`crates/app/src/earlier_config.rs`, #19043):
   normal level, so they go behind the app you click. Windows already open keep their level, and the pin in Little
   Ardia's bar changes one window. Wayland has no way to keep a window on top, so there the key does nothing.
 - `appIconTintWithTheme` (`true`; this Mac only, not synced) is Settings › Appearance › Look › Tint the Default icon
-  with the profile color, shown on the Mac under App Icon. On, the Winter (default) Dock icon takes the active
-  profile's theme color and follows profile switches. Off, it stays the neutral icon that ships with Ardia across
-  every profile, and turning it back on re-tints it at once. Other icons, Tinted and Clear icon styles, and dev
-  builds never tint.
+  with the profile color, shown on the Mac under App Icon. On, the Winter (default) Dock icon takes the active profile's
+  theme color and follows profile switches, once the sidebar has stopped sliding or after about a second. Off, it stays
+  the neutral icon that ships with Ardia across every profile, and turning it back on re-tints it. Other icons, Tinted
+  and Clear icon styles, and dev builds never tint.
 - `slidingTabHighlight` (`true`) slides the selected tab's highlight to the tab you switch to, in the sidebar and in
   tabs across the top. Off, it appears there at once. Reduce Motion always turns it off.
 - `mouseGestures` (`false`) turns on Edge-style mouse gestures on the Mac: hold the right button over a page and draw
@@ -393,7 +393,7 @@ Sizes and corner radii, in points.
 | `hide` | a list of parts (below) | `[]` | hides those parts of the sidebar |
 | `addressField` | `"top"` or `"bottom"` | `"top"` | where the sidebar address field sits, when the address bar is in the sidebar. At the bottom (or hidden), ⌘L and a click on the field open the command bar centred |
 | `newTab` | `"top"` or `"bottom"` | none: Settings › Tabs decides | the New Tab row at the top or bottom of the tab list; set, it wins over Settings › Tabs while the theme is active |
-| `spaceTint` | `"soft"` or `"full"` | `"soft"` | how strongly a Space's custom color covers the window. `"full"` lets the intensity slider reach the solid color, as in Arc. Text still adapts to the color as drawn, and Spaces with a preset color stay as they are |
+| `spaceTint` | `"soft"` or `"full"` | `"soft"` | how strongly a Space's custom color covers the window. `"full"` lets the intensity slider reach the solid color. Text still adapts to the color as drawn, and Spaces with a preset color stay as they are |
 | `library` | `"off"` or `"swipe"` | `"off"` | `"swipe"` adds a Library page before the first Space in a sidebar with vertical tabs: swipe back past that Space, or turn a sideways wheel. It lists the window's recent downloads, and each finished file can be opened or dragged into a page or another app. Picking a tab or a Space leaves it. Private windows have none |
 
 The parts `hide` takes, all in the sidebar: `pinned` (the top apps grid, with its drop slots: tabs can't be dragged

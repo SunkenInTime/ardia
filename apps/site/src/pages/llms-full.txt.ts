@@ -23,7 +23,6 @@ import { homeUrl } from "../data/site";
 export const GET: APIRoute = async ({ site }) => {
   const home = homeUrl(site);
   const url = (path: string) => new URL(path, home).href;
-  const vsDia = compareAgainst("dia");
   const vsHelium = compareAgainst("helium");
   const vsChrome = compareAgainst("chrome");
   const agent = agentBenchSummary();
@@ -56,20 +55,8 @@ export const GET: APIRoute = async ({ site }) => {
     `- **Android (signed APK, direct from GitHub):** v${ANDROID_VERSION} — ${ANDROID_APK}`,
     `- **All Downloads:** ${url("downloads/")}`,
     "",
-    "## Moving from Arc",
-    "Arc stops opening on December 22, 2026 (Arc Search lost sign-in and sync on November 23, 2026). Ardia imports directly via `Ardia > Import from Another Browser... > Arc`:",
-    "- **Spaces -> Profiles:** First selected space fills the current profile; each additional space becomes its own profile keeping its name, icon, color and gradient theme.",
-    "- **Pinned tabs -> Pinned rows** with original custom titles.",
-    "- **Pinned folders -> Pinned groups** with full folder nesting preserved.",
-    "- **Favorites -> Top sidebar tiles.**",
-    "- **Split views -> Multi-pane splits** (up to 3 panes side by side or stacked).",
-    "- **Open tabs -> Imported group** (deduplicated against open tabs).",
-    "- **Bookmarks, history, saved passwords, cookies -> First profile** (unlocked once via macOS Keychain so you stay signed in).",
-    "- **Air Traffic Control -> Link routing rules** in Arc's exact order, routing links to matching profiles or Little Ardia.",
-    "- **Archived tabs -> Recently Cleaned** (newest 100 kept for a week).",
-    "- **Extensions -> Post-import checklist** for instant reinstall from the Chrome Web Store.",
-    `- Moving from Arc: ${url("arc/")}`,
-    `- Step-by-step migration guide: ${url("guides/import-from-arc/")}`,
+    "## Browser import",
+    "Choose Import from Another Browser in Ardia. Available data depends on the source browser and platform.",
     "",
     "## Ardia CLI (`ardia browse` and `ardia computer`)",
     "To automate Ardia, install the official Command Line plugin inside Ardia (`Settings > Plugins > Command Line`) to put `ardia` on your PATH and drive Ardia from Claude Code, Codex, or any shell agent:",
@@ -88,13 +75,8 @@ export const GET: APIRoute = async ({ site }) => {
     ),
     `- Benchmark harness: ${computerUse.source}`,
     "",
-    `## Mac Browser Benchmarks (${vsDia.date}, ${vsDia.machine})`,
-    `Browsers tested: ${vsDia.ardiaVersion}, ${vsDia.rivalVersion}, ${vsHelium.rivalVersion}, ${vsChrome.rivalVersion}. Interleaved cold runs, medians of repeated runs.`,
-    "",
-    "### Ardia vs Dia (Head-to-Head)",
-    "| Metric | Ardia | Dia | Result |",
-    "| --- | ---: | ---: | --- |",
-    ...vsDia.rows.map((r) => `| ${r.label} | ${r.ardiaText} | ${r.rivalText} | ${r.deltaText} |`),
+    `## Mac Browser Benchmarks (${vsHelium.date}, ${vsHelium.machine})`,
+    `Browsers tested: ${vsHelium.ardiaVersion}, ${vsHelium.rivalVersion}, ${vsChrome.rivalVersion}. Interleaved cold runs, medians of repeated runs.`,
     "",
     "### Ardia vs Helium (Head-to-Head)",
     "| Metric | Ardia | Helium | Result |",

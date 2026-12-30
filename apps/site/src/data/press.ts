@@ -6,7 +6,7 @@ export const MAKER = "Mantra Patel";
 
 export const SHORT =
   "Ardia is a free, open-source Chromium browser that keeps tabs in a collapsible sidebar. It includes uBlock Origin, Split View and end-to-end encrypted sync.";
-export const LONG = `Ardia is a browser for people who keep several projects open at once. Give each project a profile, pin the pages you return to and group related tabs in folders. Open up to three pages side by side or hide the sidebar to read. You can import spaces and pinned tabs from Arc.
+export const LONG = `Ardia is a browser for people who keep several projects open at once. Give each project a profile, pin the pages you return to and group related tabs in folders. Open up to three pages side by side or hide the sidebar to read.
 
 The desktop app runs on Chromium, supports Chrome extensions and includes uBlock Origin. Ardia uses Helium’s privacy patches to remove Google background services. Sync uses end-to-end encryption and stores files in iCloud Drive or a folder you choose. The optional Command Line plugin lets you automate the browser from a terminal.
 

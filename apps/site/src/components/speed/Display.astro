@@ -2,7 +2,6 @@
 import { getImage } from "astro:assets";
 import page from "../../assets/features/kirkjufell.webp";
 import ardiaApp from "../../assets/features/ardia-winter.webp";
-import diaApp from "../../assets/rivals/dia-app.png";
 import heliumApp from "../../assets/rivals/helium-app.png";
 import dawn from "../../assets/winter/ink-dawn.webp";
 import { screen, type Browser } from "../../data/speed";
@@ -14,7 +13,7 @@ const { browser } = Astro.props;
 const wall = await getImage({ src: dawn, width: 900 });
 const photo = await getImage({ src: page, width: 480 });
 const dock = await Promise.all(
-  ([["ardia", ardiaApp], ["helium", heliumApp], ["dia", diaApp]] as const).map(async ([id, src]) => ({ id, src: (await getImage({ src, width: 128 })).src })),
+  ([["ardia", ardiaApp], ["helium", heliumApp]] as const).map(async ([id, src]) => ({ id, src: (await getImage({ src, width: 128 })).src })),
 );
 ---
 
@@ -305,16 +304,6 @@ const dock = await Promise.all(
     border-radius: 1cqw 1cqw 0 0;
     background: #f7f8fd;
     box-shadow: none;
-  }
-  .dia.window {
-    background: linear-gradient(100deg, #fbeecb, #f3efe9 60%);
-  }
-  .dia .page {
-    margin: 0 0.8cqw 0.8cqw;
-    border-radius: 1.2cqw;
-  }
-  .dia .address i {
-    width: 58%;
   }
   @media (prefers-reduced-motion: reduce) {
     .window,

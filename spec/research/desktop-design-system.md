@@ -32,7 +32,7 @@ The original scan, at `e597190f6f` on 13 December 2026, found `no-raw-color-lite
 
 ## What other browsers enforce
 
-Projects were selected from [Bye Arc](https://byearc.com/). The links below pin the implementations reviewed. The findings describe source inspection, not independent runs of their test suites.
+The links below pin the implementations reviewed. The findings describe source inspection, not independent runs of their test suites.
 
 | Project | Mechanism | Application to Ardia |
 | --- | --- | --- |

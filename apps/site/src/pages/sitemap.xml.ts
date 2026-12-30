@@ -16,13 +16,10 @@ export const GET: APIRoute = async ({ site }) => {
   const benchDate = clampDate(bench && !bench.sample ? bench.measured : newest, cap);
   const pages: [string, string | undefined][] = [
     [PAGES.home, newest],
-    [PAGES.arc, newest],
     [PAGES.cli, newest],
     [PAGES.benchmarks, benchDate],
     [PAGES.agentBench, newest],
-    [PAGES.vsDia, benchDate],
     [PAGES.vsHelium, benchDate],
-    [PAGES.importFromArc, newest],
     [PAGES.downloads, newest],
     [PAGES.try, newest],
     [PAGES.donate, newest],

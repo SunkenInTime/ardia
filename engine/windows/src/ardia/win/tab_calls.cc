@@ -595,15 +595,6 @@ void SetFrozen(content::WebContents* contents,
   std::move(reply).Run(Ok());
 }
 
-void ResolveUnresponsive(content::WebContents* contents,
-                         const base::DictValue& args,
-                         Reply reply) {
-  if (TabEvents* events = TabEvents::FromWebContents(contents)) {
-    events->ResolveUnresponsive(args.FindBool("terminate").value_or(false));
-  }
-  std::move(reply).Run(Ok());
-}
-
 void ExecuteExtensionActionCall(content::WebContents* contents,
                                 const base::DictValue& args,
                                 bool wrap_result,
@@ -754,7 +745,6 @@ constexpr NamedMethod kMethods[] = {
     {"mediaSessionActionForTest", &MediaSessionActionForTest},
     {"testClient", &TestClientForTest},
     {"discardEligibilityForTest", &DiscardEligibilityForTest},
-    {"resolveUnresponsive", &ResolveUnresponsive},
 };
 
 }

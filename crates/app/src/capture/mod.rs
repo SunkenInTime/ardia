@@ -53,8 +53,8 @@ pub(crate) trait PageCapture: Sync {
     fn forward_current_scroll(&self, app: &AppCoordinator, tab: &TabId);
 }
 
-pub fn desktop_copy_reaches_clipboard(hidden: bool, native_wayland_host: bool) -> bool {
-    !hidden && !native_wayland_host
+pub fn desktop_copy_reaches_clipboard(hidden: bool) -> bool {
+    !hidden
 }
 
 pub fn captures_page(url: &str) -> bool {
@@ -95,23 +95,30 @@ impl PartialEq for ImageCopy {
 }
 
 impl ImageCopy {
-    pub(crate) fn write(mut self, write: impl FnOnce(gpui::ClipboardItem) -> bool) {
+    pub(crate) fn write(mut self, write: impl FnOnce(gpui::ClipboardItem, Box<dyn FnOnce(bool)>)) {
         if self.wanted.strong_count() == 0 {
             return;
         }
         let (bitmap, _turn) = self.bitmap.map(|made| (made.image, made.turn)).unzip();
-        let png = full_page::room_for(self.image.png.len());
-        self.image.copied = png.is_ok_and(|mut png| {
-            png.extend_from_slice(&self.image.png);
-            let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
-            write(gpui::ClipboardItem {
-                entries: std::iter::once(png)
-                    .chain(bitmap)
-                    .map(gpui::ClipboardEntry::Image)
-                    .collect(),
-            })
-        });
-        self.answer.send(Ok(self.image));
+        let Ok(mut png) = full_page::room_for(self.image.png.len()) else {
+            self.answer.send(Ok(self.image));
+            return;
+        };
+        png.extend_from_slice(&self.image.png);
+        let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+        let item = gpui::ClipboardItem {
+            entries: std::iter::once(png)
+                .chain(bitmap)
+                .map(gpui::ClipboardEntry::Image)
+                .collect(),
+        };
+        write(
+            item,
+            Box::new(move |written| {
+                self.image.copied = written;
+                self.answer.send(Ok(self.image));
+            }),
+        );
     }
 }
 
@@ -437,7 +444,10 @@ pub(crate) mod tests {
                 panic!("a visible instance copies the capture");
             };
             assert!(effects.is_empty());
-            copy.write(|_| written);
+            let mut completion = None;
+            copy.write(|_, done| completion = Some(done));
+            assert!(reply.try_take().is_none(), "dispatch is not confirmation");
+            completion.unwrap()(written);
             let image = reply.block().expect("answered");
             assert_eq!((image.width, image.height), (4, 3));
             assert_eq!((image.copied, &image.png), (written, &png));
@@ -447,11 +457,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_desktop_copy_reaches_the_clipboard_only_from_a_visible_instance_off_hosted_wayland() {
-        assert!(super::desktop_copy_reaches_clipboard(false, false));
-        assert!(!super::desktop_copy_reaches_clipboard(true, false));
-        assert!(!super::desktop_copy_reaches_clipboard(false, true));
-        assert!(!super::desktop_copy_reaches_clipboard(true, true));
+    fn visible_desktop_copies_include_hosted_wayland_and_hidden_copies_stay_private() {
+        assert!(super::desktop_copy_reaches_clipboard(false));
+        assert!(!super::desktop_copy_reaches_clipboard(true));
         assert_eq!(super::copied_message(true), super::COPIED);
         assert_eq!(super::copied_message(false), super::KEPT);
     }

@@ -696,9 +696,9 @@ fn sidebar_field_load_fill_and_drop_pinning_zones(cx: &mut TestAppContext) {
         },
     );
     b.settle_rows(cx);
-    assert_eq!(b.rect(cx, "sidebar-field-load"), b.rect(cx, "arc-address"));
+    assert_eq!(b.rect(cx, "sidebar-field-load"), b.rect(cx, "side-address"));
 
-    let (row, field) = (b.row(cx, &tab), b.rect(cx, "arc-address"));
+    let (row, field) = (b.row(cx, &tab), b.rect(cx, "side-address"));
     assert!(!b.shown(cx, "pin-field-zone"));
     assert!(b.drag_probe(cx, row.center(), field.center(), "pin-field-zone"));
     assert!(b.is_tile(&tab) && !b.shown(cx, "pin-field-zone"));

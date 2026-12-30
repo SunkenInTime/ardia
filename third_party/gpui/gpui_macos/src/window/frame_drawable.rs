@@ -22,7 +22,7 @@ use std::{
     time::Instant,
 };
 
-pub(super) use gpui_apple::drawable::Drawable;
+pub(super) use gpui_apple::{drawable::Drawable, metal_renderer::FrameTarget};
 
 /// What a frame drawn outside a display link's update draws into.
 pub(super) enum FrameDrawable {
@@ -361,7 +361,7 @@ pub(super) fn prefetch(state: &MacWindowState, groups: &[gpui::CompositedGroup])
 pub(super) fn immediate(
     window_state: &Mutex<MacWindowState>,
     prepare: impl FnOnce(&mut MacWindowState) -> bool,
-) -> Option<Drawable> {
+) -> Option<FrameTarget> {
     let (drawable, live) = with_unlocked(
         window_state,
         |state| {
@@ -376,10 +376,23 @@ pub(super) fn immediate(
             let acquisition = &state.drawable_acquisition;
             let live = state.native_window().inLiveResize();
             let deadline = Instant::now() + acquisition.budget.gesture_wait(live);
-            let request = acquisition.frame_request(layer);
-            Some((request, deadline, live))
+            let chrome = (!live
+                && state.pending_drawable_size.is_none()
+                && !state.drawable_parking.is_parked())
+            .then(|| state.renderer.chrome_frame_target())
+            .flatten();
+            let request = if chrome.is_some() {
+                acquisition.cancel_prefetch();
+                None
+            } else {
+                acquisition.frame_request(layer)
+            };
+            Some((chrome, request, deadline, live))
         },
-        |(request, deadline, live)| Some((request.and_then(|r| r.drawable(deadline)), live)),
+        |(chrome, request, deadline, live)| {
+            let target = chrome.or_else(|| request?.drawable(deadline).map(FrameTarget::Drawable));
+            Some((target, live))
+        },
     )?;
     if !live && drawable.is_none() {
         notify_deferred_frame(window_state);

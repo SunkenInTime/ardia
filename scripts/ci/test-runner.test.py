@@ -658,7 +658,7 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(len(outliers), 13)
         self.assertEqual(sorted(outliers, key=outliers.get, reverse=True)[:3], [
             "platform::adversarial_tests::macos::adversarial_sqlite_and_plist_importers_cover_all_five_browsers_without_leaks",
-            "platform::power_up::platform::glow_timing::the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall",
+            "platform::power_up::platform::glow_timing::the_intro_shows_every_frame_at_120_hz_and_pauses_through_a_stall",
             "platform::update_prewarm::tests::an_incomplete_teardown_keeps_parked_installs_until_their_own_deadline",
         ])
         ordinary = [f"ordinary_{index}" for index in range(48)]

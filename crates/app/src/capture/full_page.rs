@@ -801,7 +801,7 @@ mod tests {
                 assert!(reply.block().is_err());
                 return;
             }
-            copy.write(|item| {
+            copy.write(|item, done| {
                 assert!(*TURN_TAKEN.lock(), "the turn lasts until it is written");
                 let bitmap = bitmap_file(&self.png).unwrap();
                 let whole = [
@@ -809,7 +809,7 @@ mod tests {
                     gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bitmap),
                 ];
                 assert_eq!(item.entries, whole.map(gpui::ClipboardEntry::Image));
-                true
+                done(true);
             });
             assert!(reply.try_take().unwrap().unwrap().copied);
         }

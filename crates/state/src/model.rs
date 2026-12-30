@@ -71,14 +71,14 @@ string_enum!(Orientation { Horizontal = "horizontal", Vertical = "vertical" } de
 pub enum EffectiveLayout {
     Sidebar,
     TopStrip,
-    ArcSidebar,
+    FieldSidebar,
 }
 
 impl EffectiveLayout {
     pub fn of(layout: TabLayout, address_bar_in_sidebar: bool) -> Self {
         match (layout, address_bar_in_sidebar) {
             (TabLayout::Top, _) => EffectiveLayout::TopStrip,
-            (TabLayout::Sidebar, true) => EffectiveLayout::ArcSidebar,
+            (TabLayout::Sidebar, true) => EffectiveLayout::FieldSidebar,
             (TabLayout::Sidebar, false) => EffectiveLayout::Sidebar,
         }
     }
@@ -409,7 +409,7 @@ mod tests {
     fn layouts_and_enums_use_the_shell_keys() {
         assert_eq!(
             EffectiveLayout::of(TabLayout::Sidebar, true),
-            EffectiveLayout::ArcSidebar
+            EffectiveLayout::FieldSidebar
         );
         assert_eq!(
             EffectiveLayout::of(TabLayout::Top, true),

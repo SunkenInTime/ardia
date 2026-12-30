@@ -936,7 +936,7 @@
                 "enum": [
                   "stripes"
                 ],
-                "description": "stripes: Arc's striped developer bar above the page, or in the toolbar's address field"
+                "description": "Show a striped developer bar above the page or in the toolbar's address field"
               },
               "when": {
                 "type": "object",

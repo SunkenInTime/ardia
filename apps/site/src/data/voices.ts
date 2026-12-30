@@ -62,39 +62,6 @@ export const VOICES: Voice[] = [
     avatar: "quinnypig",
   },
   {
-    id: "charlielamb",
-    quote: "how is it already better than Arc",
-    name: "Charlie Lamb",
-    handle: "@charlielamb",
-    verifiedOnX: true,
-    source: "x",
-    sourceLabel: "X",
-    href: "https://x.com/charlielamb/status/2113639195608826321",
-    avatar: "charlielamb",
-  },
-  {
-    id: "jsmasterypro",
-    quote: "Just switched over from Arc to Ardia browser and I'm loving it so far!",
-    name: "JavaScript Mastery",
-    handle: "@jsmasterypro",
-    verifiedOnX: true,
-    source: "x",
-    sourceLabel: "X",
-    href: "https://x.com/jsmasterypro/status/2115849106623222026",
-    avatar: "jsmasterypro",
-  },
-  {
-    id: "luke_judges",
-    quote: "Just found this OS version of Arc browser as its decommissioning soon, its great.",
-    name: "LJ",
-    handle: "@luke_judges",
-    verifiedOnX: true,
-    source: "x",
-    sourceLabel: "X",
-    href: "https://x.com/luke_judges/status/2120712061512794293",
-    avatar: "luke_judges",
-  },
-  {
     id: "itsomsarraf",
     quote:
       "Just switched to Ardia, it's so cool. Onboarding was top notch, really polished product",
@@ -109,7 +76,7 @@ export const VOICES: Voice[] = [
   {
     id: "sprice",
     quote:
-      "Ardia is the most beautiful software experience I’ve had in ages. Such a delightful export/transition from Dia.",
+      "Ardia is the most beautiful software experience I’ve had in ages.",
     name: "Shawn Price",
     handle: "@sprice",
     verifiedOnX: true,
@@ -140,17 +107,6 @@ export const VOICES: Voice[] = [
     sourceLabel: "X",
     href: "https://x.com/mielke_jack/status/2115262317554475497",
     avatar: "mielke_jack",
-  },
-  {
-    id: "pablopunk",
-    quote:
-      "finally a freaking Arc clone that actually has persistent folders and tabs … I think I'm gonna finall ditch Zen!",
-    name: "pablo",
-    handle: "@pablopunk",
-    source: "x",
-    sourceLabel: "X",
-    href: "https://x.com/pablopunk/status/2114074885794238665",
-    avatar: "pablopunk",
   },
   {
     id: "thaetos",

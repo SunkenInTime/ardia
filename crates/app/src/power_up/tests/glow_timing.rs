@@ -1,7 +1,5 @@
 use std::time::{Duration, Instant};
 
-use ui::ntp::power_up::PAGE_SECONDS;
-
 use super::*;
 
 const DISPLAY_TICK: Duration = Duration::from_micros(8_333);
@@ -27,11 +25,11 @@ fn drawn(frame: &PowerUpFrame) -> bool {
     frame.page.is_some() || frame.halo.is_some() || frame.done
 }
 
-fn sixtieths(time: f32) -> u32 {
+fn frame_number(time: f32) -> u32 {
     let steps = time / FRAME_SECONDS;
     assert!(
         (steps - steps.round()).abs() < 1e-3,
-        "a frame was drawn at {time}s, between the old app's 1/60 s steps"
+        "a frame was drawn at {time}s, off the {FRAME_SECONDS}s clock"
     );
     steps.round() as u32
 }
@@ -67,7 +65,7 @@ fn first_drawn_frame(key: &str) -> Duration {
 }
 
 #[test]
-fn the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall() {
+fn the_intro_shows_every_frame_at_120_hz_and_pauses_through_a_stall() {
     let _one = ONE_PLAYER.lock();
     let key = "glow-timing";
     let request = request(key);
@@ -76,7 +74,9 @@ fn the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall()
     for tick in 0..2_000 {
         let frame = super::frame_at(&request, display_tick(start, tick)).expect("the intro runs");
         if drawn(&frame) {
-            let index = sixtieths(frame.time);
+            let index = frame_number(frame.time);
+            assert_eq!(frame.page.is_some(), index < 408);
+            assert_eq!(frame.halo.is_some(), (24..108).contains(&index));
             if changes.last().is_none_or(|&(_, last)| last != index) {
                 changes.push((tick, index));
             }
@@ -92,7 +92,7 @@ fn the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall()
         assert_eq!(
             after,
             before + 1,
-            "at display tick {tick} the glow jumped from frame {before} to {after}: it skipped frames the old app would have drawn"
+            "at display tick {tick} the glow jumped from frame {before} to {after}"
         );
         let refreshes = tick - before_tick;
         if tick == STALL_AT_TICK {
@@ -108,10 +108,7 @@ fn the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall()
         }
     }
     let last = changes.last().map_or(0, |&(_, index)| index);
-    assert!(
-        shader_time(last) >= PAGE_SECONDS,
-        "the intro ended at frame {last}, before the old app's {PAGE_SECONDS}s"
-    );
+    assert_eq!(last, 408);
 }
 
 #[test]
@@ -197,7 +194,7 @@ fn a_second_intro_reuses_the_compiled_shaders() {
     let first = first_drawn_frame("glow-reuse-a");
     let second = first_drawn_frame("glow-reuse-b");
     let compile = Instant::now();
-    let _ = metal::Renderer::new();
+    metal::Renderer::new().expect("all four Metal pipelines compile");
     eprintln!(
         "first intro drew after {first:?}, the second after {second:?}; compiling the shaders takes {:?}",
         compile.elapsed()
@@ -229,4 +226,33 @@ fn wait_for_room_wakes_immediately_on_cancel_without_polling() {
     clip.cancel();
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(false));
     handle.join().unwrap();
+}
+
+#[test]
+fn page_and_halo_rise_and_fade_on_their_own_clocks() {
+    let request = request("envelopes");
+    let peak = |time, halo| {
+        let image = if halo {
+            metal::delivered_halo_image(&request, time)
+        } else {
+            metal::delivered_page_image(&request, time)
+        }
+        .expect("the glow renders");
+        glow_pixels::texels(&image)
+            .2
+            .iter()
+            .map(|p| p[3])
+            .fold(0.0, f32::max)
+    };
+    let page = [0.0, 0.05, 0.1, 0.3, 0.8, 2.0, 3.2, 3.4, 3.75].map(|t| peak(t, false));
+    assert_eq!(page[0], 0.0);
+    assert!((0.03..0.045).contains(&page[1]));
+    assert!((0.07..0.09).contains(&page[2]));
+    assert!(page[3..8].windows(2).all(|w| w[0] > w[1]), "{page:?}");
+    assert_eq!(page[7..], [0.0, 0.0]);
+    let halo = [0.0, 0.18, 0.2, 0.3, 0.6, 0.7, 0.8, 0.9, 2.0].map(|t| peak(t, true));
+    assert_eq!(halo[..2], [0.0, 0.0]);
+    assert!(halo[2] > 0.0 && halo[2] < halo[3] && halo[3] > 0.4);
+    assert!(halo[3..8].windows(2).all(|w| w[0] > w[1]), "{halo:?}");
+    assert_eq!(halo[7..], [0.0, 0.0]);
 }

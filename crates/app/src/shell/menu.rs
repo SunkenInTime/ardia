@@ -1,9 +1,11 @@
+use crate::dock_draws::LONGEST_WAIT;
+use crate::host_window::{SLIDE_RECHECK, slide_recheck_after};
 use crate::shell::{App, AppCoordinator, MenuCommand, Shell, ShellMode, WakeReceiver, WindowId};
 use futures::FutureExt as _;
 use futures::future::{Fuse, FusedFuture};
 use std::time::Duration;
 
-const PAGER_RECHECK: Duration = Duration::from_millis(100);
+const MENU_DEBOUNCE: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct MenuSyncKey {
@@ -26,6 +28,7 @@ struct MenuSyncKey {
 pub(super) struct PendingMenu {
     tab: Option<state::TabId>,
     timer: Fuse<gpui::Task<()>>,
+    since: std::time::Instant,
 }
 
 impl Shell {
@@ -41,11 +44,17 @@ impl Shell {
         }
         let switching = match &mut self.menus.pending {
             Some(pending) if pending.tab == key.active_tab => {
-                let Some(left) = ui::window::hover_hold::dock_slides_left() else {
+                let Some(left) = ui::window::hover_hold::sidebar_slide_remaining() else {
                     return true;
                 };
+                let held =
+                    ui::sidebar::motion_clock::now().saturating_duration_since(pending.since);
+                if held >= LONGEST_WAIT {
+                    return true;
+                }
                 telemetry::counts::count("menu_syncs_held_for_sidebar_slides");
-                pending.timer = cx.background_executor().timer(left).fuse();
+                let wait = (left + MENU_DEBOUNCE).min(LONGEST_WAIT - held);
+                pending.timer = cx.background_executor().timer(wait).fuse();
                 return false;
             }
             Some(_) => true,
@@ -55,10 +64,15 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|last| last.active_tab != key.active_tab),
         };
-        let delay = Duration::from_millis(if switching { 150 } else { 50 });
+        let delay = if switching {
+            Duration::from_millis(150)
+        } else {
+            MENU_DEBOUNCE
+        };
         self.menus.pending = Some(PendingMenu {
             tab: key.active_tab.clone(),
             timer: cx.background_executor().timer(delay).fuse(),
+            since: ui::sidebar::motion_clock::now(),
         });
         false
     }
@@ -69,12 +83,9 @@ impl Shell {
         state: &state::BrowserState,
         cx: &App,
     ) -> bool {
-        if !state.window_order.iter().any(|window| {
-            ui::sidebar::pager::paging(window.as_str())
-                && crate::host_window::is_shown_on_screen(&self.coordinator, window)
-        }) {
+        let Some(wait) = slide_recheck_after(&self.coordinator, state, SLIDE_RECHECK) else {
             return false;
-        }
+        };
         if self
             .menus
             .pending
@@ -83,7 +94,8 @@ impl Shell {
         {
             self.menus.pending = Some(PendingMenu {
                 tab: key.active_tab.clone(),
-                timer: cx.background_executor().timer(PAGER_RECHECK).fuse(),
+                timer: cx.background_executor().timer(wait).fuse(),
+                since: ui::sidebar::motion_clock::now(),
             });
         }
         true

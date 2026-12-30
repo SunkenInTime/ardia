@@ -422,8 +422,11 @@ pub fn play(renderer: &Renderer, request: &PowerUpRequest, clip: &Clip) {
             return;
         }
         let time = shader_time(index);
-        let page_live = time < PAGE_SECONDS;
-        let halo_live = time <= HALO_SECONDS;
+        let page_phase = 0.45 + 0.75 * time * request.speed - PAGE_DELAY;
+        let halo_phase = 0.8 * time * request.speed - HALO_DELAY;
+        let sweep = 1.25 * (1.0 - (-10.0 * halo_phase).exp2());
+        let page_live = time < PAGE_SECONDS && page_phase < PAGE_FADE_START + PAGE_FADE_DURATION;
+        let halo_live = time <= HALO_SECONDS && (-0.22..1.22).contains(&sweep);
         if !page_live && !halo_live {
             clip.finish(time);
             return;

@@ -95,6 +95,12 @@ unixTest("a failed image build leaves no earlier app.tar to deploy", (t) => {
   assert.equal(existsSync(join(dir, "app.tar")), false);
 });
 
+test("the site installs the copied Node binary's Alpine libraries before running it", () => {
+  const runtime = repoFile("infra/site/Dockerfile").split(/^FROM /m).at(-1);
+  const packages = runtime.match(/^RUN apk add (.+) && node --version$/m)?.[1].split(/\s+/);
+  for (const library of ["libstdc++", "libatomic"]) assert.ok(packages?.includes(library), `missing ${library}`);
+});
+
 test("the site ships the server separately from the nginx document root", () => {
   const dockerfile = repoFile("infra/site/Dockerfile");
   assert.match(dockerfile, /^COPY dist\/html\/ \/usr\/share\/nginx\/html\/$/m);

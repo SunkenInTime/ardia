@@ -55,7 +55,7 @@ contract the app, the CLI, the feedback service and the dashboard build against.
    Answers `201 { id: "FB-XXXX", name, upload_token, upload_urls, expires_at }`.
 2. `PUT /api/feedback/<id>/files/<name>` with `Authorization: Bearer <upload_token>` for each attachment,
    streamed to SeaweedFS at `feedback/<id>/<name>`, on `ardia-feedback-objects` (a service of its own, defined
-   in `infra/site/hexclave.deploy.ts`, that the replays never write to). Caps: recording 100 MB, trace
+   in `infra/feedback/hexclave.deploy.ts`, that the replays never write to). Caps: recording 100 MB, trace
    50 MB, other files 10 MB.
    Names: `recording.mp4`, `trace.json.gz`, `local-events.jsonl.gz`, `crash-<n>.ips`, `attachment-<n>.<ext>`.
 3. `POST /api/feedback/<id>/complete` (Bearer): writes a `feedback_submitted` event (all fields above, the
@@ -77,7 +77,8 @@ contract the app, the CLI, the feedback service and the dashboard build against.
   or `failed (storage)` in the site log means the report store is refusing writes: look at the free
   space of `ardia-feedback-objects`.
 - The site deployment runs nginx on port 8080 and Node on `127.0.0.1:4319` in one container.
-  The same deployment group owns the report store. The dashboard reads that store directly.
+  The `feedback` deployment group owns the report store and its persistent `reports` volume.
+  The site and dashboard use its hostname. Declaring the store in `site` causes a Hexclave ownership conflict.
 - `node apps/site/server/server.mjs --local <dir>` runs it with no ClickHouse, SeaweedFS or GitHub, writing
   to `<dir>`, for tests. The app reads `ARDIA_FEEDBACK_URL`, the CLI `ARDIA_FEEDBACK_URL` too.
 

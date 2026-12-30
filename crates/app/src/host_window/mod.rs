@@ -1,12 +1,13 @@
 #[cfg(test)]
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ::platform::{
     CallerApp, FrameOpError, HostCapabilities, HostWindowHandle, LogicalRect, WindowGeometry,
     WindowRole,
 };
-use state::WindowId;
+use state::{BrowserState, WindowId};
 
 use crate::coordinator::AppCoordinator;
 
@@ -249,6 +250,29 @@ pub fn is_visible(coordinator: &AppCoordinator, window: &WindowId) -> bool {
 
 pub fn is_shown_on_screen(coordinator: &AppCoordinator, window: &WindowId) -> bool {
     with_bridge(|bridge| bridge.is_shown_on_screen(coordinator, window))
+}
+
+pub const SLIDE_RECHECK: Duration = Duration::from_millis(100);
+
+pub fn slides_on_screen(coordinator: &AppCoordinator, state: &BrowserState) -> bool {
+    slide_recheck_after(coordinator, state, Duration::ZERO).is_some()
+}
+
+pub fn slide_recheck_after(
+    coordinator: &AppCoordinator,
+    state: &BrowserState,
+    grace: Duration,
+) -> Option<Duration> {
+    state.window_order.iter().find_map(|window| {
+        if !grace.is_zero()
+            && let Some(age) = ui::sidebar::pager::slide_frame_age(window.as_str())
+            && age < grace
+        {
+            return Some(grace - age);
+        }
+        (ui::sidebar::pager::paging(window.as_str()) && is_shown_on_screen(coordinator, window))
+            .then_some(SLIDE_RECHECK)
+    })
 }
 
 pub fn set_frame(

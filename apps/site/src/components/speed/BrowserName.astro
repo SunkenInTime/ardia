@@ -1,7 +1,5 @@
 ---
 import Ardia from "../../assets/ardia-mark.svg";
-import DiaMark from "../../assets/rivals/dia-mark.svg";
-import DiaName from "../../assets/rivals/dia-name.svg";
 import Helium from "../../assets/rivals/helium.svg";
 import { browsers, type Browser } from "../../data/speed";
 
@@ -20,9 +18,8 @@ const full = { width: "100%", height: "100%" };
     <i>
       {browser === "ardia" && <Ardia {...full} />}
       {browser === "helium" && <Helium {...full} />}
-      {browser === "dia" && <DiaMark {...full} />}
     </i>
-    {!mark && (browser === "dia" ? <b><DiaName {...full} /></b> : name)}
+    {!mark && name}
   </span>
 </span>
 
@@ -51,14 +48,5 @@ const full = { width: "100%", height: "100%" };
   .helium i {
     width: 1.12em;
     height: 1.12em;
-  }
-  .dia i {
-    width: calc(1.02em * 34.5 / 30);
-    height: 1.02em;
-  }
-  b {
-    display: grid;
-    width: calc(0.82em * 59.8 / 28.6);
-    height: 0.82em;
   }
 </style>

@@ -744,7 +744,7 @@ fn duplicate_menu_rows_share_one_hidden_alias_per_key() {
 fn a_focused_page_never_takes_the_old_apps_reserved_shortcuts() {
     use crate::policy::{mac_safe_mode_chord, reserved_chords};
     use engine::{KeyChord, Modifiers};
-    let bar = engine::macos::menu::dia_menu_bar(&Default::default());
+    let bar = engine::macos::menu::app_menu_bar(&Default::default());
     let reserved = reserved_chords(&bar);
     for (chord, what) in [
         (KeyChord::new("\u{9}", Modifiers::CONTROL), "⌃Tab"),

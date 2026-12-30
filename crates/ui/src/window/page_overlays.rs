@@ -2842,19 +2842,19 @@ mod tests {
 
     #[test]
     fn the_loading_glow_shows_whenever_no_address_field_can_carry_the_load() {
-        let arc_field = layout_of(EffectiveLayout::ArcSidebar, 1.0, 0.0);
-        assert!(arc_field.sidebar_field && arc_field.sidebar.is_some());
-        assert!(!loading_glow_room(&arc_field, false));
-        let arc_minimal = minimal_layout_of(EffectiveLayout::ArcSidebar);
-        assert!(arc_minimal.sidebar.is_some() && !arc_minimal.sidebar_field);
-        assert!(loading_glow_room(&arc_minimal, false));
-        for kind in [EffectiveLayout::ArcSidebar, EffectiveLayout::TopStrip] {
+        let with_field = layout_of(EffectiveLayout::FieldSidebar, 1.0, 0.0);
+        assert!(with_field.sidebar_field && with_field.sidebar.is_some());
+        assert!(!loading_glow_room(&with_field, false));
+        let minimal_field = minimal_layout_of(EffectiveLayout::FieldSidebar);
+        assert!(minimal_field.sidebar.is_some() && !minimal_field.sidebar_field);
+        assert!(loading_glow_room(&minimal_field, false));
+        for kind in [EffectiveLayout::FieldSidebar, EffectiveLayout::TopStrip] {
             let mut under_bars = minimal_layout_of(kind);
             under_bars.toolbar += crate::bookmarks_bar::fit::HEIGHT;
             assert!(loading_glow_room(&under_bars, false), "{kind:?}");
         }
-        let arc_hidden = layout_of(EffectiveLayout::ArcSidebar, 0.0, 0.0);
-        assert!(loading_glow_room(&arc_hidden, false));
+        let hidden_field = layout_of(EffectiveLayout::FieldSidebar, 0.0, 0.0);
+        assert!(loading_glow_room(&hidden_field, false));
         let toolbar = layout_of(EffectiveLayout::Sidebar, 1.0, 0.0);
         assert!(toolbar.toolbar > 0.0);
         assert!(!loading_glow_room(&toolbar, false));
@@ -2908,8 +2908,8 @@ mod tests {
 
     #[test]
     fn a_sidebar_history_menu_follows_a_floating_sidebar_still_sliding_in() {
-        let sliding = layout_of(EffectiveLayout::ArcSidebar, 0.0, 0.5);
-        let out = layout_of(EffectiveLayout::ArcSidebar, 0.0, 1.0);
+        let sliding = layout_of(EffectiveLayout::FieldSidebar, 0.0, 0.5);
+        let out = layout_of(EffectiveLayout::FieldSidebar, 0.0, 1.0);
         let moved = out.peek.expect("out").x - sliding.peek.expect("sliding").x;
         assert!(moved > 0.0, "the floating sidebar is still sliding in");
         let mut overlays = opened_in(HistoryPlacement::of(&sliding));
@@ -2919,14 +2919,14 @@ mod tests {
             .and_then(|menu| menu.anchor)
             .expect("open");
         assert_eq!(anchor.x, 120.0 + moved);
-        let docked = layout_of(EffectiveLayout::ArcSidebar, 1.0, 0.0);
+        let docked = layout_of(EffectiveLayout::FieldSidebar, 1.0, 0.0);
         assert!(overlays.place_history(HistoryPlacement::of(&docked)));
         assert!(!overlays.history_open());
     }
 
     #[test]
     fn a_history_menu_closes_when_the_window_resizes_before_it_draws() {
-        let before = layout_of(EffectiveLayout::ArcSidebar, 1.0, 0.0);
+        let before = layout_of(EffectiveLayout::FieldSidebar, 1.0, 0.0);
         let mut overlays = opened_in(HistoryPlacement::of(&before));
         let mut wider = before;
         wider.width += 100.0;

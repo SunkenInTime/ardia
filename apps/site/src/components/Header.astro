@@ -15,7 +15,7 @@ import { DISCORD, LINUX_NIGHTLY, MIN_MACOS_MAJOR, REPO, WINDOWS_LABEL } from "..
 const starPath =
   "M8 .75l2.22 4.5 4.97.72-3.6 3.5.85 4.95L8 12.08l-4.44 2.34.85-4.95-3.6-3.5 4.97-.72L8 .75z";
 
-export type Page = "try" | "cli" | "arc" | "benchmarks" | "downloads" | "donate" | "notes";
+export type Page = "try" | "cli" | "benchmarks" | "downloads" | "donate" | "notes";
 interface Props {
   home?: string;
   current?: Page;
@@ -27,7 +27,6 @@ const pages: { page?: Page; href: string; section?: string; label: string; label
   { page: "cli", href: `${home}#agents`, section: "agents", label: "Agents", labelWidth: "3.26em" },
   { page: "benchmarks", href: `${home}#speed`, section: "speed", label: "Benchmarks", labelWidth: "5.75em" },
   { href: `${home}#voices`, section: "voices", label: "Reviews", labelWidth: "3.9em" },
-  { page: "arc", href: pagePath("arc"), label: "From Arc", labelWidth: "4.18em" },
 ];
 ---
 
