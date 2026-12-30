@@ -40,31 +40,6 @@ void TabEvents::SendZoom(bool user) {
   }
 }
 
-void TabEvents::TargetURLChanged(const GURL& url) {
-  if (auto* current = observer()) {
-    current->TargetURLChanged(url);
-  }
-}
-
-void TabEvents::RendererUnresponsive(content::RenderWidgetHost* host,
-                                     base::RepeatingClosure restarter) {
-  if (auto* current = observer()) {
-    current->RendererUnresponsive(host, std::move(restarter));
-  }
-}
-
-void TabEvents::RendererResponsive(content::RenderWidgetHost* host) {
-  if (auto* current = observer()) {
-    current->RendererResponsive(host);
-  }
-}
-
-void TabEvents::ResolveUnresponsive(bool terminate) {
-  if (auto* current = observer()) {
-    current->ResolveUnresponsive(terminate);
-  }
-}
-
 ardia::desktop::DesktopTabObserver* TabEvents::observer() {
   return ardia::desktop::DesktopTabObserver::FromWebContents(&GetWebContents());
 }

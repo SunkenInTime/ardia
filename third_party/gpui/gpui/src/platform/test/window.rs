@@ -38,7 +38,8 @@ pub(crate) struct TestWindowState {
     renderer: Option<Box<dyn PlatformHeadlessRenderer>>,
     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
     close_callback: Option<Box<dyn FnOnce()>>,
-    hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+    hit_test_window_control_callback:
+        Option<Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>>,
     attached_native_views: Rc<Cell<usize>>,
     focused_native_view: Option<NativeViewId>,
     leaves_keys_to_pointer: bool,
@@ -392,9 +393,9 @@ impl TestWindow {
         self.0.lock().titlebar_double_clicks
     }
 
-    pub fn hit_test_window_control(&self) -> Option<WindowControlArea> {
+    pub fn hit_test_window_control(&self, position: Point<Pixels>) -> Option<WindowControlArea> {
         let mut callback = self.0.lock().hit_test_window_control_callback.take()?;
-        let area = callback();
+        let area = callback(position);
         self.0.lock().hit_test_window_control_callback = Some(callback);
         area
     }
@@ -1025,7 +1026,10 @@ impl PlatformWindow for TestWindow {
         self.0.lock().close_callback = Some(callback);
     }
 
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(
+        &self,
+        callback: Box<dyn FnMut(Point<Pixels>) -> Option<WindowControlArea>>,
+    ) {
         self.0.lock().hit_test_window_control_callback = Some(callback);
     }
 

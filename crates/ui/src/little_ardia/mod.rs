@@ -1396,7 +1396,7 @@ impl LittleArdiaWindowView {
         )
         .children(crate::window::caption_buttons::caption_buttons(
             theme::layout::lights::LITTLE_ARDIA_CENTER,
-            &p,
+            &self.look.ink().p,
             crate::window::caption_buttons::platform(),
             crate::window::caption_buttons::maximized_for_buttons(
                 crate::window::caption_buttons::platform(),

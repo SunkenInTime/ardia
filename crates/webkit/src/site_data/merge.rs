@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use state::model::PageEngine;
 
+use super::google_login::keep_google_logins_whole;
 use super::{
     Base, PageCookie, StorageItems, bare_domain, classify_drm_storage, cookie_expiry_minute,
     cookie_fingerprint, cookie_map, covered_by, storage_fingerprint, storage_map,
@@ -147,6 +148,9 @@ pub fn merge_site_cookies(
             replace
         });
     }
+    keep_google_logins_whole(&mut merged, &source, &dest, base, |key| {
+        to == PageEngine::Webkit || webkit_drops_count(key)
+    });
     merged
 }
 

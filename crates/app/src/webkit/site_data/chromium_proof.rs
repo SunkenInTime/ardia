@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::{
     Base, Merged, PageCookie, WebKitReadGrants, cookie_key, cookie_reaches_host, domain_of_key,
-    host_of_origin,
+    follows_google_session, hold_back, host_of_origin,
 };
 use crate::coordinator::AppCoordinator;
 
@@ -70,7 +70,6 @@ pub(super) fn filter_chromium_cookie_writes(
         }
         true
     });
-    set.retain(|cookie| !rejected.contains(&cookie_key(cookie)));
     cookie_merge.drop.retain(|(key, _)| {
         let observed_authorized =
             proof
@@ -91,5 +90,22 @@ pub(super) fn filter_chromium_cookie_writes(
         }
         true
     });
+    let parted: Vec<String> = cookie_merge
+        .put
+        .iter()
+        .chain(&cookie_merge.drop)
+        .map(|(key, _)| key)
+        .filter(|key| {
+            rejected
+                .iter()
+                .any(|session| follows_google_session(session, key))
+        })
+        .cloned()
+        .collect();
+    for key in parted {
+        hold_back(cookie_merge, cookie_base, &key);
+        rejected.insert(key);
+    }
+    set.retain(|cookie| !rejected.contains(&cookie_key(cookie)));
     remove.retain(|cookie| !rejected.contains(&cookie_key(cookie)));
 }

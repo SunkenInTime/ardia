@@ -200,7 +200,9 @@ impl Shell {
                 let graphics = crate::graphics_report::lines(cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("{text}\n{graphics}")));
             }
-            ShellEffect::CopyImage(copy) => copy.write(|item| cx.write_to_clipboard(item)),
+            ShellEffect::CopyImage(copy) => {
+                copy.write(|item, done| cx.write_to_clipboard_with_result(item, done))
+            }
             ShellEffect::SyntheticInput { window, steps } => {
                 let found = if window.as_str() == crate::synthetic_input::IMPORT_WINDOW {
                     cx.windows()

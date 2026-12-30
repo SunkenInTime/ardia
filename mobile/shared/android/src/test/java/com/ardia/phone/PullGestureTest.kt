@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import com.ardia.browser.Page
 import com.ardia.browser.PageState
 import com.ardia.browser.TouchScrollers
+import com.ardia.browsing.PullToRefreshRules
 import java.lang.reflect.Proxy
 import java.time.Duration
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,34 +69,42 @@ class PullGestureTest {
         finger(MotionEvent.ACTION_UP, moves.last().first, moves.last().second)
     }
 
+    private val triggerPullDp = PullToRefreshRules.TRIGGER_DP / (1f - PullToRefreshRules.TRIGGER_DP / PullToRefreshRules.LIMIT_DP)
+
     @Test
     fun theMoveThatTakesThePullCountsTooSoAJerkySwipeStillReloads() {
-        swipe("0", 20f to 20L, 200f to 40L)
+        swipe("0", 20f to 20L, 240f to 40L)
         assertEquals(1, reloads)
     }
 
     @Test
     fun waitingForThePageDoesNotMakeTheSwipeLonger() {
-        val needed = 20f + 64f / (1f - 64f / 130f)
+        val needed = 20f + triggerPullDp
         swipe("0", 20f to 10L, 60f to 30L, needed + 1f to 60L)
         assertEquals(1, reloads)
     }
 
     @Test
     fun aShorterSwipeStillDoesNotReload() {
-        val needed = 20f + 64f / (1f - 64f / 130f)
+        val needed = 20f + triggerPullDp
         swipe("0", 20f to 10L, 60f to 30L, needed - 2f to 60L)
         assertEquals(0, reloads)
     }
 
     @Test
+    fun aModerateDownwardSwipeDoesNotReload() {
+        swipe("0", 20f to 10L, 146f to 60L)
+        assertEquals(0, reloads)
+    }
+
+    @Test
     fun aPageThatNeverAnswersReloadsOnceTheWaitIsOver() {
-        swipe(null, 20f to 10L, 120f to 150L, 200f to 10L + PageDragDecision.REPORT_WAIT_MILLIS)
+        swipe(null, 20f to 10L, 120f to 150L, 240f to 10L + PageDragDecision.REPORT_WAIT_MILLIS)
         assertEquals(1, reloads)
     }
 
     private fun flickThen(answer: String?) {
-        swipe(null, 20f to 10L, 200f to 60L)
+        swipe(null, 20f to 10L, 240f to 60L)
         assertEquals("nothing reloads before the page has answered", 0, reloads)
         if (answer != null) says("touchKept:$answer")
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
@@ -116,7 +125,7 @@ class PullGestureTest {
 
     @Test
     fun aPageThatKeepsTheTouchIsNeverReloaded() {
-        swipe("1", 20f to 10L, 120f to 150L, 200f to 400L)
+        swipe("1", 20f to 10L, 120f to 150L, 240f to 400L)
         assertEquals(0, reloads)
     }
 }

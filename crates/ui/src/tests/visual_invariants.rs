@@ -817,17 +817,17 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
 
                 let mut header_items: Vec<(&str, Bounds<Pixels>)> = Vec::new();
                 if placement == "sidebar" {
-                    let toggle = browser.bounds(cx, "arc-sidebar-toggle").unwrap_or_else(|| {
-                        panic!("arc-sidebar-toggle missing at {sidebar_w}pt/{placement}")
+                    let toggle = browser.bounds(cx, "side-toggle").unwrap_or_else(|| {
+                        panic!("side-toggle missing at {sidebar_w}pt/{placement}")
                     });
                     if let Err(err) = check_horizontal_containment(
-                        &format!("sidebar-{sidebar_w}-{placement}/arc-sidebar-toggle"),
+                        &format!("sidebar-{sidebar_w}-{placement}/side-toggle"),
                         toggle,
                         sidebar,
                     ) {
                         violations.push(err);
                     }
-                    header_items.push(("arc-sidebar-toggle", toggle));
+                    header_items.push(("side-toggle", toggle));
 
                     let (fitting, _) =
                         crate::sidebar::header::nav_buttons_fitting(sidebar_w, true, false);
@@ -837,9 +837,9 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
                     );
                     for button in fitting {
                         let sel = match button {
-                            crate::sidebar::header::HeaderButton::Back => "arc-back",
-                            crate::sidebar::header::HeaderButton::Forward => "arc-forward",
-                            crate::sidebar::header::HeaderButton::Reload => "arc-reload",
+                            crate::sidebar::header::HeaderButton::Back => "side-back",
+                            crate::sidebar::header::HeaderButton::Forward => "side-forward",
+                            crate::sidebar::header::HeaderButton::Reload => "side-reload",
                         };
                         let b = browser.bounds(cx, sel).unwrap_or_else(|| {
                             panic!("{sel} missing at {sidebar_w}pt/{placement}")
@@ -854,11 +854,11 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
                         header_items.push((sel, b));
                     }
 
-                    let field = browser.bounds(cx, "arc-address").unwrap_or_else(|| {
-                        panic!("arc-address missing at {sidebar_w}pt/{placement}")
+                    let field = browser.bounds(cx, "side-address").unwrap_or_else(|| {
+                        panic!("side-address missing at {sidebar_w}pt/{placement}")
                     });
                     if let Err(err) = check_horizontal_containment(
-                        &format!("sidebar-{sidebar_w}-{placement}/arc-address"),
+                        &format!("sidebar-{sidebar_w}-{placement}/side-address"),
                         field,
                         sidebar,
                     ) {

@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use ui::report::identity::anonymous_identity;
 use ui::report::state::{
     Created, FailedStage, FailureClass, Recorded, RecordingState, ReportView, TraceState,
-    UploadState, failure_message,
+    UploadState, failure_message, said_by,
 };
 use ui::report::{Attach, DEFAULT_ATTACH, ReportDraft, ReportKind};
 
@@ -97,6 +97,9 @@ fn created_json(created: &Created) -> Value {
     out.insert("uploaded".into(), json!(created.uploaded));
     if !created.declared.is_empty() {
         out.insert("declared".into(), json!(created.declared));
+    }
+    if !created.asked.is_null() {
+        out.insert("asked".into(), created.asked.clone());
     }
     Value::Object(out)
 }
@@ -284,6 +287,7 @@ fn created_from(value: Option<&Value>) -> Option<Created> {
         upload_urls,
         uploaded,
         declared,
+        asked: value.get("asked").cloned().unwrap_or_default(),
     })
 }
 
@@ -337,7 +341,16 @@ pub fn restored_draft(bytes: Option<&[u8]>, exists: &dyn Fn(&str) -> bool) -> Op
     let draft = draft_from(saved.get("draft")?)?;
     let recording = recording_from(saved.get("recording"), exists);
     let trace = trace_from(saved.get("trace"), exists);
-    let upload = pending_from(saved.get("pending"));
+    let mut upload = pending_from(saved.get("pending"));
+    if let UploadState::Failed {
+        stage: FailedStage::Complete,
+        created: Some(created),
+        ..
+    } = &mut upload
+        && created.asked.is_null()
+    {
+        created.asked = said_by(&draft);
+    }
     let identity = match &upload {
         UploadState::Failed {
             created: Some(_), ..
@@ -443,6 +456,7 @@ mod tests {
             created: Some(Created {
                 id: "rep_2".into(),
                 token: "tok".into(),
+                asked: json!({"title": "Crash on open"}),
                 ..Created::default()
             }),
             class: FailureClass::Server,
@@ -469,7 +483,8 @@ mod tests {
         assert_eq!(back.identity.as_deref(), Some("one-time-id"));
         assert!(matches!(
             back.upload,
-            UploadState::Failed { status: 503, .. }
+            UploadState::Failed { status: 503, created: Some(created), .. }
+                if created.asked == json!({"title": "Crash on open"})
         ));
     }
 

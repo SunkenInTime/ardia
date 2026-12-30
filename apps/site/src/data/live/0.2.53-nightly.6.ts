@@ -184,13 +184,13 @@ export const nightly6: Scene[] = [
     ],
   },
   {
-    points: ["importing from arc works", "importing on windows and linux"],
+    points: ["importing spaces can continue", "importing on windows and linux"],
     title: "Imports bring what they can.",
     before: "Left out, not a word",
     after: "Lists what’s missing",
     props: [
-      { kind: "panel", when: "before", title: "Imported from Arc", rows: [{ text: "Personal", mark: "yes" }] },
-      { kind: "panel", when: "after", title: "Imported from Arc", rows: [{ text: "Personal", mark: "yes" }, { text: "Work", mark: "yes" }, { text: "Your search engine", mark: "yes" }, { text: "Couldn’t read 2 tabs in Travel", mark: "no" }] },
+      { kind: "panel", when: "before", title: "Import summary", rows: [{ text: "Personal", mark: "yes" }] },
+      { kind: "panel", when: "after", title: "Import summary", rows: [{ text: "Personal", mark: "yes" }, { text: "Work", mark: "yes" }, { text: "Your search engine", mark: "yes" }, { text: "Couldn’t read 2 tabs in Travel", mark: "no" }] },
     ],
   },
   {

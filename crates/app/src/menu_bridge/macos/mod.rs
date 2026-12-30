@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 use engine::EngineResult;
 use engine::macos::menu::{
     ItemEnabled, MenuBar, MenuBookmark, MenuBookmarks, MenuContext, MenuEntry, ProfileEntry,
-    SharedBookmarks, dia_menu_bar,
+    SharedBookmarks, app_menu_bar,
 };
 use state::bookmarks::BookmarkTree;
 use state::{BrowserState, TabId};
@@ -446,7 +446,7 @@ pub fn retitle(bar: &mut MenuBar, titles: &[(&str, &str)]) {
 }
 
 pub fn menu_bar(context: &MenuContext) -> MenuBar {
-    dia_menu_bar(context)
+    app_menu_bar(context)
 }
 
 #[test]

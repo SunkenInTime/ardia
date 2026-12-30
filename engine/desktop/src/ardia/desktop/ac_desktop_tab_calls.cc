@@ -404,6 +404,13 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
     ReplyOk(reply);
     return true;
   }
+  if (method == "resolveUnresponsive") {
+    if (auto* tab = DesktopTabObserver::FromWebContents(contents)) {
+      tab->ResolveUnresponsive(args.FindBool("terminate").value_or(false));
+    }
+    ReplyOk(reply);
+    return true;
+  }
   if (method == "goBack") {
     if (controller.CanGoBack()) {
       controller.GoBack();

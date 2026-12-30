@@ -100,7 +100,7 @@ fn capture(reply: serde_json::Value) -> End {
         answer: Reply::channel().0,
     };
     let mut end = End::Refused;
-    copy.write(|item| {
+    copy.write(|item, done| {
         let mut native = Vec::new();
         let written = item.entries.iter().all(|entry| {
             let gpui::ClipboardEntry::Image(image) = entry else {
@@ -116,7 +116,7 @@ fn capture(reply: serde_json::Value) -> End {
         if written {
             end = if both { End::WithBitmap } else { End::Picture };
         }
-        written
+        done(written);
     });
     end
 }
