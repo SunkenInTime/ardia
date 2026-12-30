@@ -188,11 +188,12 @@ pwsh scripts/build/windows/dev-run.ps1 -Watch
 ```
 
 The first run builds `ArdiaApp.dll`, fetches the engine and assembles a test build in `target\dev-app\Ardia` once.
-After that, every save rebuilds only what changed, swaps in the new `ArdiaApp.dll` and restarts Ardia on the scratch
-profile in `target\dev-profile`. A failed build leaves the running app alone. Save design token overrides (colors,
-spacing, radii, glass, motion) to `target\dev-profile\dev-tokens.json` and the running app restyles itself without a
-rebuild. Drop `-Watch` for a single build and launch, add `-Background` to keep it from taking focus, and see `-Help`
-for the rest.
+After that, saving a source file in `crates` or `third_party` rebuilds only what changed, swaps in the new
+`ArdiaApp.dll` and restarts Ardia on the scratch profile in `target\dev-profile`. A failed build leaves the running app
+alone. Other changes, such as the root `Cargo.toml`, don't start a rebuild: press Ctrl-C and run the command again.
+Save design token overrides (colors, spacing, radii, glass, motion) to `target\dev-profile\dev-tokens.json` and the
+running app restyles itself without a rebuild. Drop `-Watch` for a single build and launch, add `-Background` to keep it
+from taking focus, and see `-Help` for the rest.
 
 Windows Defender scanning every file the compiler writes is the biggest slowdown. Put the checkout on a
 [Dev Drive](https://learn.microsoft.com/windows/dev-drive/), or exclude it with
