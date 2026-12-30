@@ -6,6 +6,7 @@ mod launch;
 pub mod menu_pick;
 pub mod migration;
 pub mod pick;
+mod refresh;
 pub mod scripts;
 
 use std::collections::{HashMap, HashSet};
@@ -90,6 +91,8 @@ pub struct BlockerBook {
     idle_deadlines: HashMap<EngineProfileId, Instant>,
     idle_watching: HashSet<EngineProfileId>,
     default_profile: Option<EngineProfileId>,
+    source_generation: u64,
+    filter_revision: u64,
     launch: hold::Launch<EngineProfileId>,
     holds: hold::Holds<EngineProfileId>,
     writes: HashMap<EngineProfileId, hold::Writes>,
@@ -140,7 +143,7 @@ impl BlockerBook {
         self.launch.forget(profile);
         self.holds.release(profile);
         if self.default_profile == Some(profile) {
-            self.default_profile = None;
+            self.set_default(None);
         }
     }
 }
@@ -388,7 +391,7 @@ impl AppCoordinator {
         let engine = self.engine()?;
         let alive = |id: &EngineProfileId| blocker_profile_alive(engine.as_ref(), *id);
         if let Some(configured) = self.configured_default_profile().filter(alive) {
-            self.bridge.lock().blocker.default_profile = Some(configured);
+            self.bridge.lock().blocker.set_default(Some(configured));
             return Some(configured);
         }
         let known = self.bridge.lock().blocker.default_profile;
@@ -399,11 +402,11 @@ impl AppCoordinator {
             self.close_blocker_for_profile(known);
         }
         if let Some(id) = engine.default_profile().ok().filter(alive) {
-            self.bridge.lock().blocker.default_profile = Some(id);
+            self.bridge.lock().blocker.set_default(Some(id));
             return Some(id);
         }
         let stand_in = self.loaded_blocker_profiles().into_iter().find(alive)?;
-        self.bridge.lock().blocker.default_profile = Some(stand_in);
+        self.bridge.lock().blocker.set_default(Some(stand_in));
         Some(stand_in)
     }
 
@@ -1218,74 +1221,6 @@ impl AppCoordinator {
         });
     }
 
-    fn read_content_blocker(
-        &self,
-        deadline: Option<Instant>,
-    ) -> Option<impl std::future::Future<Output = bridge_read::ReadEnd> + 'static> {
-        let default = self.blocker_default_profile()?;
-        let user_filters =
-            scripts::with_hiding_rules(crate::webkit::content_rules::user_filters::READ_SCRIPT);
-        let state = if deadline.is_some() {
-            format!(
-                "Promise.all([{}, {user_filters}]).then(([state, text]) => ({{ ...state, userFilters: text }}))",
-                scripts::STATE
-            )
-        } else {
-            scripts::STATE.into()
-        };
-        let read = self.blocker_call_with_submission(default, state, true, None, deadline);
-        let me = self.weak();
-        Some(async move {
-            let mut view = match read.await {
-                Ok(read) => match parse_state(&read) {
-                    Some(view) => {
-                        crate::webkit::content_rules::settings_changed(webkit_settings(&view));
-                        if let Some(text) = read.get("userFilters").and_then(Value::as_str) {
-                            crate::webkit::content_rules::user_filters_text(text.to_owned());
-                        }
-                        view
-                    }
-                    None => unavailable(String::new(), "unavailable".into()),
-                },
-                Err(error) => unavailable(String::new(), error),
-            };
-            let mut answered = view.stats.error.is_none();
-            let user_filters = if let Some(me) = me.upgrade() {
-                let source_now = me.bridge.lock().blocker.default_profile;
-                if bridge_read::read_end(default, source_now, answered)
-                    == bridge_read::ReadEnd::Moved
-                {
-                    return bridge_read::ReadEnd::Moved;
-                }
-                let changed = {
-                    let mut bridge = me.bridge.lock();
-                    let current = &mut bridge.blocker.view;
-                    keep_known_version(&mut view, current.as_ref());
-                    let superseded = deadline.is_some()
-                        && !answered
-                        && current
-                            .as_ref()
-                            .is_some_and(|view| view.stats.error.is_none());
-                    answered |= superseded;
-                    !superseded && current.replace(view.clone()) != Some(view)
-                };
-                if changed {
-                    me.signal.emit(HostTopics::SITE);
-                }
-                (answered && deadline.is_none())
-                    .then(|| me.blocker_call(default, user_filters, true))
-            } else {
-                None
-            };
-            if let Some(user_filters) = user_filters
-                && let Ok(Value::String(text)) = user_filters.await
-            {
-                crate::webkit::content_rules::user_filters_text(text);
-            }
-            bridge_read::read_end(default, None, answered)
-        })
-    }
-
     fn blocker_changed(&self, follow: bool) {
         self.refresh_content_blocker();
         if !follow {
@@ -1929,6 +1864,7 @@ fn note_blocker_write(adds_list: bool, removes_list: bool, result: &Result<Value
 #[cfg(test)]
 mod tests {
     mod adopted_pages;
+    mod refresh;
 
     use super::*;
     use engine::ProfileCommand;

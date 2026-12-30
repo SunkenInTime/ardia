@@ -171,7 +171,7 @@ impl BrowserWindowView {
         let id = self.window_id.as_str();
         let chrome = self.state.window(id).map(|w| &w.chrome);
         let popover = chrome.and_then(|c| c.popover.as_ref());
-        let field_in_sidebar = self.state.effective_layout(id) == EffectiveLayout::ArcSidebar;
+        let field_in_sidebar = self.state.effective_layout(id) == EffectiveLayout::FieldSidebar;
         PeekHolders {
             menu: self.ui.menu.is_some(),
             rename: self.ui.rename.is_some(),
@@ -211,7 +211,10 @@ impl BrowserWindowView {
 
     fn sync_empty_window_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let empty = shows_empty_window(&self.state, self.window_id.as_str());
-        let enabled = self.empty_window_peek_enabled();
+        let restored = empty
+            && self.sidebar_edge.empty.seen.is_none()
+            && self.host.store().is_launch_window(&self.window_id);
+        let enabled = !restored && self.empty_window_peek_enabled();
         let Some(turn) = self.sidebar_edge.empty.sync(empty, enabled) else {
             return;
         };

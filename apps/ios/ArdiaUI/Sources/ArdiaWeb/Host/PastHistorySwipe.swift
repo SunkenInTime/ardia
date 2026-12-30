@@ -41,6 +41,7 @@ final class PastHistorySwipe: NSObject, UIGestureRecognizerDelegate {
     view.addGestureRecognizer(catcher)
     shade.backgroundColor = .black
     shade.isUserInteractionEnabled = false
+    followWebKitSwipes()
   }
 
   func apply(_ mode: SwipeNavigationMode) {
@@ -49,6 +50,17 @@ final class PastHistorySwipe: NSObject, UIGestureRecognizerDelegate {
     cancel()
     recognizer.isEnabled = mode != .disabled
     anywhereRecognizer.isEnabled = mode == .anywhere
+    followWebKitSwipes()
+  }
+
+  private func followWebKitSwipes() {
+    for case let swipe as UIScreenEdgePanGestureRecognizer in view?.gestureRecognizers ?? [] where swipe !== recognizer {
+      swipe.addTarget(self, action: #selector(webKitSwiped(_:)))
+    }
+  }
+
+  @objc private func webKitSwiped(_ swipe: UIScreenEdgePanGestureRecognizer) {
+    if swipe.state == .ended { tab?.lastSwipe = .now }
   }
 
   func cancel() {

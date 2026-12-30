@@ -12,7 +12,7 @@ pub(crate) fn read_end<P: Copy + Eq>(
     source_now: Option<P>,
     answered: bool,
 ) -> ReadEnd {
-    if source_now.is_some_and(|now| now != read_from) {
+    if source_now != Some(read_from) {
         ReadEnd::Moved
     } else if answered {
         ReadEnd::Answered
@@ -231,7 +231,7 @@ mod tests {
     fn a_refresh_overtaken_by_a_switch_reads_the_new_default() {
         assert_eq!(read_end(1u8, Some(2), true), ReadEnd::Moved);
         assert_eq!(read_end(1u8, Some(1), true), ReadEnd::Answered);
-        assert_eq!(read_end(1u8, None, false), ReadEnd::Failed);
+        assert_eq!(read_end(1u8, None, false), ReadEnd::Moved);
         assert!(!launch_read_stops(ReadEnd::Moved));
         assert!(refresh_reads_again(ReadEnd::Moved, 0));
         assert!(!refresh_reads_again(ReadEnd::Moved, MOVED_REREADS));

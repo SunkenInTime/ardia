@@ -1,6 +1,6 @@
 # Contributing to Ardia
 
-Ardia is a macOS browser with Dia's polish and Arc's sidebar, running on Chrome's own framework (Chromium 157). Two
+Ardia is a Chromium browser with a collapsible sidebar, split views and built-in ad blocking. Two
 people run it, with a lot of help from coding agents, and ship nightlies most days. We take bug fixes and features
 from anyone. This page is the rules, and what the owner keeps asking for in review, written down so you don't have to
 learn it there.
@@ -18,8 +18,8 @@ much you can have open at once depends on who you are.
 | Mobile releasers, `.github/MOBILE_RELEASERS.td` | Mobile releases (iOS and Android) | None |
 | Owner, `.github/OWNER.td` | Everything, including cutting desktop releases | None |
 
-A crash, a regression, and something that shipped and behaves wrong are bugs. A new setting, a new shortcut, a
-restyle, a new platform, and a Dia feature Ardia doesn't have yet are features. Both start as an issue: use the bug
+A crash, a regression, and something that shipped and behaves wrong are bugs. A new setting, a new shortcut,
+a restyle and support for a new platform are features. Both start as an issue: use the bug
 report or feature request form. If you only have a rough idea and want to talk it through first, post it in
 [Ideas](https://github.com/ardia-browser/ardia/discussions/categories/ideas).
 
@@ -35,18 +35,17 @@ requests opened from 14 November 2026; earlier ones are looked at one by one.
 
 ## What we will and won't take
 
-Ardia copies Dia's look and behaviour on purpose, and uses Arc's layout for the sidebar. A change that makes it
-behave more like Dia is almost always welcome. A change that restyles it to taste is not, unless the owner asked.
+Follow Ardia's [desktop design system](.agents/skills/design-system/SKILL.md). Use the existing controls and layout.
+Ask the owner before changing the sidebar's appearance or proposing a restyle.
 
 Out of scope:
 
 - **AI features in the base browser.** AI ships only as a first-party Plugins v3 plugin (#2462, #2463), off
-  until the user enables it. Dia's AI rows in `spec/dia-parity.md` stay ⏸ until the plugin ships them.
+  until the user enables it.
 - **Accounts or sign-in of our own.** Sync goes through the user's iCloud Drive and nothing else.
 - **Telemetry that carries browsing data.** Crash reports are opt-in and never include sites or searches.
 
-`spec/dia-parity.md` is the checklist of what's done and what isn't. If you want something to do, pick from there,
-open or claim its issue, and update its row in the same PR.
+To find work, browse the [open issues](https://github.com/ardia-browser/ardia/issues) and claim one before you start.
 
 ## Getting it running
 
@@ -149,7 +148,7 @@ When adding a new control or visual variant, add a live example in
 The GPUI invariants check references to control variants and color roles. The browser interaction
 test exercises each section and checks that the examples leave the real tab and settings alone.
 
-Use `--help` for onboarding steps. An optional source such as `arc` applies the usual preset, which
+Use `--help` for onboarding steps. An optional source such as `chrome` applies the usual preset, which
 can skip questions. Use `fresh` to see the full set. Omit `--watch` for one launch.
 
 The first build prepares the cache. Keep the same checkout, `CARGO_TARGET_DIR` and compiler flags.
@@ -195,14 +194,12 @@ Where things live:
 
 ## What a good change looks like
 
-### It matches Dia, measured
+### Measure visual changes
 
-"Looks close" isn't a match. Compare against a Dia capture of the same state with the same crop, and give the
-numbers: sizes, spacing, colours, and for motion, timing in frames. Record both browsers and step through at 30 fps.
-A bug fixed at 24 fps has come back more than once because the glitch lived between frames. `spec/dia-spec.md` holds
-the values already measured from Dia.
+Capture Ardia before and after the change in the same state and crop. Report sizes, spacing, colours and motion
+timing in frames. Step through both recordings at 30 fps. At 24 fps a glitch can disappear between frames.
 
-Parity covers behaviour too. Most bugs the owner reports are UX that any browser user expects without thinking:
+Check behaviour too. Most bugs the owner reports are UX that any browser user expects without thinking:
 
 - Dismissing something never pauses playback, opens a window, or drags you to another tab. Closing the mini player
   must not bring the browser forward.
@@ -214,7 +211,7 @@ Parity covers behaviour too. Most bugs the owner reports are UX that any browser
 - Hover never moves anything.
 - Motion animates. Sidebars slide, the toolbar eases away, the command bar grows out of the URL field. Nothing snaps
   into place or flickers, traffic lights included.
-- Shortcuts match Chrome and Dia, in every focus. On a trackpad ⌘-scroll scrolls; with a mouse it zooms. That one
+- Shortcuts work consistently wherever focus is. On a trackpad ⌘-scroll scrolls; with a mouse it zooms. That one
   has regressed twice.
 - Check every layout you touched: address bar in the sidebar, address bar on top, horizontal tabs. Several bugs only
   showed up in one of them.
@@ -289,8 +286,8 @@ prompts, re-auth) needs a strong reason in the PR.
 ## Reporting a bug
 
 Use the bug report form; blank issues are off. The form adds the `bug` label. Something Ardia doesn't do yet goes in
-the feature request form instead, which adds `enhancement`: say what you want, why it helps, and show how Dia or Arc
-does it if they do. A maintainer swaps the label when a report lands in the wrong form.
+the feature request form instead, which adds `enhancement`: say what you want, why it helps, and show the workflow
+you have in mind. A maintainer swaps the label when a report lands in the wrong form.
 
 The fastest bug to fix is one with a screen recording. Include:
 
@@ -298,7 +295,7 @@ The fastest bug to fix is one with a screen recording. Include:
 - your layout: sidebar or top address bar, sidebar or horizontal tabs,
 - how many profiles and windows you have open,
 - the steps, and how often it happens if it's only sometimes,
-- the same steps recorded in Dia, if Dia behaves differently,
+- the last version that worked, if you know it,
 - the crash report from `~/Library/Logs/DiagnosticReports`, if it crashed.
 
 ## Claiming an issue
@@ -329,22 +326,23 @@ issue.
   links an issue only for a PR into `main`; for a PR stacked on another PR's branch the check reads
   `Closes #<issue>` from the description itself.
 - **Bug fixes and features.** Anyone can send either. A feature still has to fit
-  [What we will and won't take](#what-we-will-and-wont-take): it makes Ardia behave more like Dia, or Arc for the
-  sidebar, and puts no AI in the base browser.
+  [What we will and won't take](#what-we-will-and-wont-take): it follows Ardia's design and keeps AI out of
+  the base browser.
 - **One problem per PR.** Fix one problem and include everything that fix needs: code, tests, docs. Cleanup,
   refactors and a second fix go in their own PRs. Describe the change the way a user would notice it ("dragging a
   tab onto another groups them").
 - **Show that it works.** Under Verification, say how you reproduced the bug and what you saw after the fix, with
-  screenshots, or a video when the change is about motion or timing, ideally next to Dia's. Upload them to the PR;
+  screenshots, or a video when the change is about motion or timing, showing the same steps before and after. Upload them to the PR;
   don't commit them. "Tests pass" is not evidence. A change with nothing to see still has something to show: the
   failing check before and the passing one after. You don't need a local build to open the PR: push it, let CI
   build and test it (once a maintainer starts it, if you aren't vouched), and add screenshots or a video once you
   or a maintainer can build it.
 - **Handle the review bots.** CodeRabbit reviews every PR and must finish cleanly on your latest push with all of its threads resolved before it can land (a clean Codex review on the head is also accepted); Greptile may comment too. Fix or answer each comment and resolve its thread.
-- **`ready` and `incomplete`.** A PR is `ready` when it has a screenshot or video, no open bot threads, no conflicts
-  with `main` and no failed check (the Land gate doesn't count: it only says whether a maintainer can land the PR).
-  Otherwise it is `incomplete`. The labels update on every push and once a day;
-  comment `/recheck` to update them now. We look at `ready` PRs first.
+- **`ready` and `incomplete`.** A PR is `ready` once it leaves draft, includes a screenshot or video in its body,
+  and has no unresolved bot review threads, merge conflicts or failed checks. The Land gate doesn't count.
+  A PR also waits if it exceeds the open PR limit or closes an issue someone else has claimed.
+  If the PR is `incomplete`, Vouch lists the reasons in one comment. It updates the labels and that comment
+  on edits, pushes and a daily sweep. Comment `/recheck` to refresh them now. We look at `ready` PRs first.
 - **3 open PRs per person**, unless you're vouched. A fourth gets `over-limit` and waits until one of your earlier
   ones is merged or closed.
 - **Keep it mergeable.** `main` moves fast and the owner commits straight to it. A PR that conflicts gets

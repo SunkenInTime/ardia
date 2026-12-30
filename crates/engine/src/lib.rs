@@ -52,10 +52,6 @@ pub use reply::{Reply, Responder};
 pub use services::{DownloadCommand, SecretValue, ServiceName, Services};
 pub use types::*;
 
-pub const fn engine_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
-
 pub trait BrowserEngine: ClipboardText {
     fn backend(&self) -> EngineBackend;
     fn reopens_profiles_unasked(&self) -> bool {
@@ -679,12 +675,6 @@ pub trait BrowserEngine: ClipboardText {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn engine_version_is_the_workspace_version() {
-        assert_eq!(engine_version(), env!("CARGO_PKG_VERSION"));
-        assert!(!engine_version().is_empty());
-    }
 
     #[test]
     fn the_trait_is_object_safe() {

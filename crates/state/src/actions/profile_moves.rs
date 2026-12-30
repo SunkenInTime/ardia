@@ -97,6 +97,16 @@ impl Tx<'_> {
             .unwrap_or_else(|| self.arrival_index(&w, profile));
         let mut moved = (*tab).clone();
         moved.move_to_profile(profile.clone());
+        if moved.is_pinned()
+            && self.s.tabs.values().any(|other| {
+                other.profile_id == *profile
+                    && other.pin_key() == moved.pin_key()
+                    && !same_address(other.pin_home(), moved.pin_home())
+                    && self.s.in_pinned_container(other.id.as_str())
+            })
+        {
+            moved.pin_key = Some(self.ids.tab().to_string());
+        }
         let same_data = self.s.engine_profile(&tab.profile_id) == self.s.engine_profile(profile);
         let keeps = same_data && tab.page.pending_restore().is_some();
         let saved = tab.page.wake.clone().filter(|_| keeps);

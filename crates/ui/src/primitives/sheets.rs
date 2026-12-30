@@ -571,7 +571,7 @@ mod tests {
             let (material, layers_match, border, edges) = cx
                 .update_window(window.into(), |_, window, cx| {
                     window.refresh();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     let scale = window.scale_factor();
                     let scene = window.rendered_scene();
                     let mut edges: Vec<[f32; 7]> = scene
@@ -632,7 +632,7 @@ mod tests {
                 .update_window(glass_window.into(), |_, window, cx| {
                     window.set_background_appearance(gpui::WindowBackgroundAppearance::LiquidGlass);
                     window.refresh();
-                    window.draw(cx).clear(cx);
+                    window.draw(cx);
                     window
                         .rendered_scene()
                         .liquid_glass_regions

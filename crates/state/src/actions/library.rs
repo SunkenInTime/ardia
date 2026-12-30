@@ -1,5 +1,6 @@
 use super::*;
 use crate::closed::Removed;
+use crate::history::HistoryMap;
 use crate::ids::DownloadId;
 
 impl Tx<'_> {
@@ -212,6 +213,12 @@ impl Tx<'_> {
         self.out.changes.note(Topics::DOWNLOADS, false);
     }
 
+    fn history_mut(&mut self, profile: &ProfileId) -> (&mut HistoryMap, String) {
+        let key = self.s.engine_profile(profile);
+        self.out.changes.note(Topics::HISTORY, false);
+        (Arc::make_mut(&mut self.s.history), key)
+    }
+
     pub(super) fn record_visit(
         &mut self,
         profile: ProfileId,
@@ -356,13 +363,41 @@ impl Tx<'_> {
             before: None,
         };
         self.forget_closed(&profile, removed);
+        self.drop_history_ranges(
+            profile,
+            Some(vec![(since.unwrap_or(Millis::MIN), until)]),
+            false,
+        )
+    }
+
+    pub(super) fn drop_history_ranges(
+        &mut self,
+        profile: ProfileId,
+        ranges: Option<Vec<(Millis, Millis)>>,
+        wipe_cache: bool,
+    ) -> Result<(), ActionError> {
         let (histories, engine) = self.history_mut(&profile);
-        histories.forget(engine, |history| {
-            history.remove_between(since.unwrap_or(Millis::MIN), until.saturating_add(1))
+        if wipe_cache {
+            histories.wiped(engine.clone());
+        }
+        histories.forget(engine, |history| match &ranges {
+            None => history.clear(),
+            Some(ranges) => {
+                for &(since, until) in ranges {
+                    history.remove_between(since, until.saturating_add(1));
+                }
+            }
         });
         super::changes::push_unique(&mut self.out.changes.history_deleted_profiles, &profile);
         self.edit_typed_redirects(&profile, |list, engine| {
-            list.clear_between(engine, since, until)
+            let Some(ranges) = ranges else {
+                return list.forget(engine);
+            };
+            let mut changed = false;
+            for (since, until) in ranges {
+                changed |= list.clear_between(engine, Some(since), until);
+            }
+            changed
         });
         Ok(())
     }

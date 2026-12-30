@@ -4,7 +4,7 @@ mod appkit {
 
     use engine::macos::dialogs::{Alert, FilePanel};
     use engine::macos::menu::{
-        MenuBookmark, MenuBookmarks, MenuContext, ProfileEntry, dia_menu_bar,
+        MenuBookmark, MenuBookmarks, MenuContext, ProfileEntry, app_menu_bar,
     };
     use engine::macos::{missing_classes, platform, retain_window};
     use engine::{Modifiers, NativeWindow, NativeWindowHandle};
@@ -53,7 +53,7 @@ mod appkit {
     }
 
     fn menu_bar_materializes_through_appkit(_: MainThreadMarker) -> Result<(), String> {
-        let described = dia_menu_bar(&context())
+        let described = app_menu_bar(&context())
             .build_and_describe()
             .map_err(|e| e.to_string())?;
         let menus = described["menus"].as_array().ok_or("no menus")?;
@@ -1273,8 +1273,8 @@ mod appkit {
             -> i32;
         }
 
-        extern "C-unwind" fn is_page_view(_: &AnyClass, _: Sel, _: &AnyObject) -> Bool {
-            Bool::YES
+        extern "C-unwind" fn is_page_view(_: &AnyClass, _: Sel, view: &AnyObject) -> Bool {
+            Bool::new(view.class().name() == c"ArdiaTestRenderWidget")
         }
 
         let mut page = ClassBuilder::new(c"ArdiaCorePageView", NSObject::class())
@@ -1286,20 +1286,24 @@ mod appkit {
             );
             page.register();
             let container: Retained<AnyObject> = msg_send![class!(NSView), new];
-            let widget: Retained<AnyObject> = msg_send![class!(NSView), new];
+            let renderer = ClassBuilder::new(c"ArdiaTestRenderWidget", class!(NSView))
+                .ok_or("unexpected test widget class")?
+                .register();
+            let widget: Retained<AnyObject> = msg_send![renderer, new];
             let _: () = msg_send![&*container, addSubview: &*widget];
             let _: () = msg_send![&*widget, setWantsLayer: true];
             let root: Retained<AnyObject> = msg_send![&*widget, layer];
             let tree: Retained<AnyObject> = msg_send![class!(CALayer), new];
             let _: () = msg_send![&*root, addSublayer: &*tree];
-            let frame = || -> Result<_, String> {
+            let frame_of = |target: &Retained<AnyObject>| -> Result<_, String> {
                 let mut mark = 0;
                 let mut hidden = false;
-                let view = Retained::as_ptr(&widget) as *mut c_void;
+                let view = Retained::as_ptr(target) as *mut c_void;
                 let status = ardia_bridge_page_frame(view, &mut mark, &mut hidden);
                 ensure(status == 0, format!("page frame status {status}"))?;
                 Ok((mark, hidden))
             };
+            let frame = || frame_of(&container);
             let _: () = msg_send![&*container, setHidden: true];
             ensure(frame()?.1, "no frame behind a hidden container")?;
             let host: Retained<AnyObject> = msg_send![class!(CALayerHost), new];
@@ -1325,7 +1329,47 @@ mod appkit {
             ensure(
                 !hidden && drawn != empty,
                 "software contents supply a frame",
-            )
+            )?;
+
+            let restored: Retained<AnyObject> = msg_send![renderer, new];
+            let _: () = msg_send![&*container, addSubview: &*restored];
+            let _: () = msg_send![&*restored, setWantsLayer: true];
+            let restored_root: Retained<AnyObject> = msg_send![&*restored, layer];
+            let restored_tree: Retained<AnyObject> = msg_send![class!(CALayer), new];
+            let _: () = msg_send![&*restored_root, addSublayer: &*restored_tree];
+            let _: () = msg_send![&*restored_tree, addSublayer: &*host];
+            let _: () = msg_send![&*widget, setHidden: true];
+            let _: () = msg_send![&*restored, setHidden: true];
+            let (before, hidden) = frame()?;
+            ensure(hidden, "a hidden tab still needs a frame")?;
+            let _: () = msg_send![&*restored, setHidden: false];
+            let (after, hidden) = frame()?;
+            ensure(
+                !hidden && before != after,
+                "a cached history entry masked the restored page's first frame",
+            )?;
+
+            for parent_hidden in [false, true] {
+                for first_hidden in [false, true] {
+                    for second_hidden in [false, true] {
+                        let _: () = msg_send![&*container, setHidden: parent_hidden];
+                        let _: () = msg_send![&*widget, setHidden: first_hidden];
+                        let _: () = msg_send![&*restored, setHidden: second_hidden];
+                        let expected = if first_hidden && !second_hidden {
+                            &restored
+                        } else {
+                            &widget
+                        };
+                        ensure(
+                            frame()? == frame_of(expected)?,
+                            format!(
+                                "wrong frame for parent={parent_hidden} first={first_hidden} second={second_hidden}"
+                            ),
+                        )?;
+                    }
+                }
+            }
+            Ok(())
         }
     }
 
@@ -1356,7 +1400,7 @@ mod appkit {
             url: None,
             children: Some(vec![link("inside")]),
         };
-        let bar = dia_menu_bar(&MenuContext {
+        let bar = app_menu_bar(&MenuContext {
             bookmarks: MenuBookmarks {
                 bar: vec![link("first"), folder],
                 other: vec![link("other")],
@@ -1413,7 +1457,7 @@ mod appkit {
 
     fn menu_installs_as_the_main_menu(mtm: MainThreadMarker) -> Result<(), String> {
         use engine::macos::menu::{MenuItem, Shortcut};
-        let mut bar = dia_menu_bar(&context());
+        let mut bar = app_menu_bar(&context());
         bar.install().map_err(|e| e.to_string())?;
         let app = NSApplication::sharedApplication(mtm);
         let menu = app.mainMenu().ok_or("no main menu")?;
@@ -1488,7 +1532,7 @@ mod appkit {
             roots() == after,
             "an identical install preserves every submenu",
         )?;
-        dia_menu_bar(&context())
+        app_menu_bar(&context())
             .install()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1595,7 +1639,7 @@ mod appkit {
         let app = NSApplication::sharedApplication(mtm);
         platform::install_bridge_host_for_test(note)
             .map_err(|e| format!("the bridge takes this host: {e}"))?;
-        dia_menu_bar(&context())
+        app_menu_bar(&context())
             .install()
             .map_err(|e| e.to_string())?;
         print_preview::stand_in_for_the_key_window();
@@ -1633,6 +1677,189 @@ mod appkit {
         the_child_check_passes(PRINT_PREVIEW_KEYS_CHILD, "print preview keys")
     }
 
+    fn outline(menu: &NSMenu) -> Vec<String> {
+        (0..menu.numberOfItems())
+            .filter_map(|i| menu.itemAtIndex(i))
+            .flat_map(|item| {
+                let mut lines = vec![format!(
+                    "{} {:?} {} {} {}",
+                    item.title(),
+                    item.action(),
+                    item.keyEquivalent(),
+                    item.isEnabled(),
+                    item.isHidden(),
+                )];
+                if let Some(inside) = item.submenu() {
+                    lines.push(format!("> {}", inside.title()));
+                    lines.extend(outline(&inside));
+                    lines.push("<".into());
+                }
+                lines
+            })
+            .collect()
+    }
+
+    fn bookmark_menus_are_held_between_installs(mtm: MainThreadMarker) -> Result<(), String> {
+        use engine::macos::menu::{
+            HeldMenu, ItemEnabled, MenuEntry, MenuItem, bookmark_folders, set_items_enabled,
+        };
+        let link = |id: &str| MenuBookmark {
+            id: id.into(),
+            title: id.into(),
+            url: Some("https://bookmark.example/".into()),
+            children: None,
+        };
+        let folder = |id: &str, inside: &str| MenuBookmark {
+            id: id.into(),
+            title: id.into(),
+            url: None,
+            children: Some(vec![link(inside)]),
+        };
+        let rows = |other: &str| MenuBookmarks {
+            recent: vec![link("recent")],
+            bar: vec![link("first"), folder("Folder", "inside")],
+            other: vec![link(other)],
+        };
+        let hold = |rows: &MenuBookmarks| bookmark_folders(rows).map(HeldMenu::new);
+        let bar = |rows: &MenuBookmarks, held: Option<&[HeldMenu; 2]>, closed: &[&str]| {
+            app_menu_bar(&MenuContext {
+                bookmarks: rows.clone().into(),
+                held_bookmarks: held.cloned(),
+                recently_closed: closed
+                    .iter()
+                    .map(|id| MenuEntry {
+                        id: (*id).into(),
+                        title: (*id).into(),
+                        current: false,
+                    })
+                    .collect(),
+                ..context()
+            })
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let shown = || app.mainMenu().ok_or("no main menu");
+        let folders = || -> Result<Vec<Retained<NSMenu>>, String> {
+            let bookmarks = submenu_at(&*shown()?, 5)?;
+            Ok((0..bookmarks.numberOfItems())
+                .filter_map(|i| bookmarks.itemAtIndex(i)?.submenu())
+                .collect())
+        };
+        let same = |a: &Retained<NSMenu>, b: &Retained<NSMenu>| std::ptr::eq(&**a, &**b);
+        let first = rows("other");
+        let held = hold(&first);
+        for closed in [&[][..], &["one"], &["two", "one"]] {
+            bar(&first, None, closed)
+                .install()
+                .map_err(|e| e.to_string())?;
+            let plain = outline(&*shown()?);
+            bar(&first, Some(&held), closed)
+                .install()
+                .map_err(|e| e.to_string())?;
+            ensure(
+                outline(&*shown()?) == plain,
+                format!("held menus changed the bar with {closed:?} closed"),
+            )?;
+        }
+        let before = folders()?;
+        ensure(before.len() == 2, "both bookmark folders are listed")?;
+        let mut retitled = bar(&first, Some(&held), &[]);
+        let Some(MenuItem::Command(page)) = retitled.menus[5].items.first_mut() else {
+            return Err("missing Bookmark This Page".into());
+        };
+        page.title = "Edit Bookmark".into();
+        let held_places: Vec<ItemEnabled> = retitled
+            .command_places()
+            .into_iter()
+            .filter(|place| place.held.is_some())
+            .map(|place| ItemEnabled {
+                enabled: false,
+                ..place
+            })
+            .collect();
+        ensure(!held_places.is_empty(), "held menus have places to grey")?;
+        set_items_enabled(&held_places).map_err(|e| e.to_string())?;
+        let on = |titles: &[&str]| -> Result<Vec<String>, String> {
+            let bookmarks = submenu_at(&*shown()?, 5)?;
+            let mut on = enabled_commands(&bookmarks);
+            on.retain(|title| titles.contains(&title.as_str()));
+            Ok(on)
+        };
+        let saved = ["recent", "first", "inside", "other"];
+        ensure(
+            on(&saved)? == ["recent"],
+            format!("greyed: {:?}", on(&saved)?),
+        )?;
+        retitled.install().map_err(|e| e.to_string())?;
+        let after = folders()?;
+        ensure(
+            after.len() == 2 && before.iter().zip(&after).all(|(a, b)| same(a, b)),
+            "a new title in the Bookmarks menu keeps both folders",
+        )?;
+        ensure(on(&saved)? == ["recent"], "kept folders stay greyed")?;
+        let listed: Vec<ItemEnabled> = retitled
+            .command_places()
+            .into_iter()
+            .filter(|place| place.command == "openBookmark" && place.held.is_none())
+            .map(|place| ItemEnabled {
+                enabled: false,
+                ..place
+            })
+            .collect();
+        set_items_enabled(
+            &held_places
+                .iter()
+                .cloned()
+                .map(|place| ItemEnabled {
+                    enabled: true,
+                    ..place
+                })
+                .collect::<Vec<_>>(),
+        )
+        .and_then(|()| set_items_enabled(&listed))
+        .map_err(|e| e.to_string())?;
+        ensure(
+            on(&saved)? == ["first", "inside", "other"],
+            "greying the listed bookmarks leaves the folders alone",
+        )?;
+        let second = rows("newer");
+        let [_, other] = hold(&second);
+        let held = [held[0].clone(), other];
+        bar(&second, Some(&held), &[])
+            .install()
+            .map_err(|e| e.to_string())?;
+        let changed = folders()?;
+        ensure(
+            same(&changed[0], &after[0]) && !same(&changed[1], &after[1]),
+            "only the folder that changed is built again",
+        )?;
+        ensure(
+            on(&["other", "newer"])? == ["newer"],
+            "the changed folder shows its new bookmark",
+        )?;
+        let mut broken = bar(&second, Some(&held), &["one"]);
+        broken.menus[5].items.remove(0);
+        let nested = bookmark_folders(&second).map(HeldMenu::new)[0].clone();
+        let unknown = engine::macos::menu::Menu {
+            items: vec![MenuItem::Held(nested)],
+            ..bookmark_folders(&second)[0].clone()
+        };
+        broken.menus[6].items.push(MenuItem::Submenu(unknown));
+        ensure(broken.install().is_err(), "an unknown held menu is refused")?;
+        for closed in [&[][..], &["one"]] {
+            bar(&second, Some(&held), closed)
+                .install()
+                .map_err(|e| e.to_string())?;
+            let kept = folders()?;
+            ensure(
+                kept.len() == 2 && changed.iter().zip(&kept).all(|(a, b)| same(a, b)),
+                format!("a refused install took {} folders", 2 - kept.len().min(2)),
+            )?;
+        }
+        app_menu_bar(&context())
+            .install()
+            .map_err(|e| e.to_string())
+    }
+
     const EDIT_MENU_CHECK_CHILD: &str = "--edit-menu-child";
 
     fn character_palette_items(bar: &objc2_app_kit::NSMenu) -> Result<usize, String> {
@@ -1662,7 +1889,7 @@ mod appkit {
         platform::install_background_guard().map_err(|e| e.to_string())?;
         let app = NSApplication::sharedApplication(mtm);
         app.finishLaunching();
-        let mut bar = dia_menu_bar(&context());
+        let mut bar = app_menu_bar(&context());
         bar.install().map_err(|e| e.to_string())?;
         let first = app.mainMenu().ok_or("no main menu")?;
         let customized = character_palette_items(&first)?;
@@ -2577,7 +2804,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 30] = [
+        let checks: [(&str, Check); 31] = [
             (
                 "a key the print preview hands on doesn't act on the page",
                 a_key_the_print_preview_hands_on_does_not_act_on_the_page,
@@ -2681,6 +2908,10 @@ mod appkit {
             (
                 "menu items are greyed in place",
                 menu_items_are_greyed_in_place,
+            ),
+            (
+                "bookmark menus are held between installs",
+                bookmark_menus_are_held_between_installs,
             ),
             (
                 "an Edit menu rebuild keeps Emoji & Symbols",

@@ -1630,7 +1630,8 @@ class WebContents {
   void Stop() {}
   void SetAudioMuted(bool muted) { audio_muted_ = muted; }
   bool IsAudioMuted() const { return audio_muted_; }
-  void Focus() {}
+  void Focus() { ++focus_calls_; }
+  int focus_calls_ = 0;
   void SetPageFrozen(bool) {}
   std::unique_ptr<WebContents> Clone() {
     if (!allow_clone_) return nullptr;
@@ -1771,6 +1772,7 @@ class TabStripModel {
     }
     return kNoTab;
   }
+  content::WebContents* GetActiveWebContents() { return count() ? tabs_[active_index_].get() : nullptr; }
   void ActivateTabAt(int index) { active_index_ = index; ++activate_calls_; }
   std::vector<std::unique_ptr<content::WebContents>> tabs_;
   int active_index_ = 0;
@@ -2273,6 +2275,8 @@ class DesktopTabObserver {
   const std::string& profile_name() const { return profile_name_; }
   void set_profile_name(std::string name) { profile_name_ = std::move(name); }
   bool OnlyShowedOpeningBlank() const { return false; }
+  void ResolveUnresponsive(bool terminate) { resolution = terminate; }
+  std::optional<bool> resolution;
   void SendZoom(bool) {}
   void NoteNavigation() { ++note_navigation_calls_; }
   std::optional<content::MediaPlayerId> heard_player() const { return heard_player_; }
@@ -2643,6 +2647,17 @@ void TestTabOps() {
 
   DesktopTabCallHooks hooks;
 
+  for (const bool terminate : {true, false}) {
+    DesktopTabObserver observer;
+    DesktopTabObserver::All()[tab0] = &observer;
+    base::DictValue args;
+    args.Set("terminate", terminate);
+    base::Value result;
+    DesktopTabCallReply reply = base::BindOnce([&](base::Value v) { result = std::move(v); });
+    assert(DispatchDesktopTabCall(tab0, "resolveUnresponsive", args, reply, hooks));
+    assert(result.GetDict().FindBool("ok") == true && observer.resolution == terminate);
+  }
+
   for (const bool muted : {true, false, true}) {
     base::DictValue args;
     args.Set("muted", muted);
@@ -2654,6 +2669,12 @@ void TestTabOps() {
     assert(GetTabAudioMutedReason(tab0) == TabMutedReason::kAudioIndicator);
   }
   assert(GetTabAudioMutedReason(tab1) == TabMutedReason::kNone);
+
+  assert(CallDesktopExtensionView(tab0, "focus", true).FindBool("ok") == true);
+  assert(tab0->focus_calls_ == 1);
+  assert(CallDesktopExtensionView(tab0, "focus", false).FindBool("ok") == true);
+  assert(*CallDesktopExtensionView(tab0, "loadUrl", true).FindString("error") == "unsupported");
+  assert(tab0->focus_calls_ == 1);
 
   {
     DevToolsWindow active, background;
@@ -3501,6 +3522,55 @@ int main() {
 
 
 OBSERVER_EXTRA_STUBS = {
+    'ardia/desktop/ac_desktop_host_core.h': r'''
+#pragma once
+namespace ardia::desktop {
+class DesktopExtensionWindowsDelegate;
+void InstallDesktopHostHooks(DesktopExtensionWindowsDelegate&);
+void UninstallDesktopHostHooks();
+}
+''',
+    'chrome/browser/ui/browser_window/public/browser_window_interface.h': r'''
+#pragma once
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+class BrowserWindowInterface {
+ public:
+  TabStripModel model;
+  TabStripModel* GetTabStripModel() { return &model; }
+};
+''',
+    'ardia/desktop/ac_desktop_extension_windows.h': r'''
+#pragma once
+#include "base/values.h"
+class BrowserWindowInterface;
+class Profile;
+namespace ardia::desktop {
+class DesktopExtensionWindowsDelegate {
+ public:
+  Profile* work = nullptr;
+  std::optional<std::string> DesktopNameOf(Profile* profile) const {
+    if (profile != work) return std::nullopt;
+    return "Work";
+  }
+  BrowserWindowInterface* owned = nullptr;
+  int parent = 0;
+  bool HostsBrowser(BrowserWindowInterface* browser) { return owned == browser; }
+  int ParentOfBrowser(BrowserWindowInterface*) { return parent; }
+  std::vector<base::DictValue> events;
+  void EmitToApp(std::string_view, base::DictValue event) { events.push_back(std::move(event)); }
+};
+}
+''',
+    'content/public/browser/render_widget_host_view.h': r'''
+#pragma once
+namespace content {
+class RenderWidgetHostView {
+ public:
+  bool popup = false;
+  bool IsHTMLFormPopup() const { return popup; }
+};
+}
+''',
     'base/timer/timer.h': r'''
 #pragma once
 #include <functional>
@@ -3903,7 +3973,8 @@ class RenderProcessHost {
  public:
   int GetDeprecatedID() const { return 1; }
   bool IsInitializedAndNotDead() const { return true; }
-  void Shutdown(int) {}
+  void Shutdown(int) { ++shutdowns; }
+  int shutdowns = 0;
 };
 }
 #endif
@@ -3911,10 +3982,12 @@ class RenderProcessHost {
     'content/public/browser/render_widget_host.h': r'''
 #ifndef CONTENT_PUBLIC_BROWSER_RENDER_WIDGET_HOST_H_
 #define CONTENT_PUBLIC_BROWSER_RENDER_WIDGET_HOST_H_
+#include <cassert>
 #include "content/public/browser/render_process_host.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/mojom/input/input_event_result.mojom-shared.h"
 namespace content {
+class RenderWidgetHostView;
 class RenderWidgetHostObserver;
 class RenderWidgetHost {
  public:
@@ -3924,13 +3997,20 @@ class RenderWidgetHost {
     virtual void OnInputEventAck(const RenderWidgetHost&, blink::mojom::InputEventResultSource,
                                  blink::mojom::InputEventResultState, const blink::WebInputEvent&) {}
   };
-  static RenderWidgetHost* FromID(int, int) { return nullptr; }
+  static inline RenderWidgetHost* live = nullptr;
+  static RenderWidgetHost* FromID(int, int id) { return live && live->id == id ? live : nullptr; }
+  int id = 1;
+  bool hung = true;
+  bool IsCurrentlyUnresponsive() const { return hung; }
+  RenderWidgetHostView* view = nullptr;
+  RenderWidgetHostView* GetView() const { return view; }
   RenderProcessHost* GetProcess() { return &proc_; }
-  int GetRoutingID() const { return 1; }
+  int GetRoutingID() const { return id; }
   void AddInputEventObserver(InputEventObserver*) {}
   void RemoveInputEventObserver(InputEventObserver*) {}
-  void AddObserver(RenderWidgetHostObserver*) {}
-  void RemoveObserver(RenderWidgetHostObserver*) {}
+  RenderWidgetHostObserver* observer = nullptr;
+  void AddObserver(RenderWidgetHostObserver* next) { assert(!observer); observer = next; }
+  void RemoveObserver(RenderWidgetHostObserver* prev) { assert(observer == prev); observer = nullptr; }
   RenderProcessHost proc_;
 };
 }
@@ -4123,6 +4203,20 @@ OBSERVER_TEST_MAIN = r'''
 #include "content/public/browser/web_contents.h"
 #include "ui/gfx/image/image.h"
 
+#include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_extension_windows.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "content/public/browser/render_widget_host_view.h"
+
+bool (*g_ardia_linux_off_the_record_navigation)(content::WebContents*, const GURL&) = nullptr;
+bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*, bool) = nullptr;
+bool (*g_ardia_linux_target_url)(content::WebContents*, const GURL&) = nullptr;
+bool (*g_ardia_linux_renderer_unresponsive)(content::WebContents*, content::RenderWidgetHost*,
+                                           const base::RepeatingClosure&) = nullptr;
+bool (*g_ardia_linux_renderer_responsive)(content::WebContents*, content::RenderWidgetHost*) = nullptr;
+
 namespace content {
 void (*g_ardia_media_volume)(WebContents*, const MediaPlayerId&, double) = nullptr;
 }
@@ -4163,6 +4257,131 @@ media_session::mojom::MediaSessionInfoPtr MakeInfo(
   info->is_controllable = controllable;
   info->audio_video_states = std::move(av_states);
   return info;
+}
+
+void TestPrivateLinks(DesktopExtensionWindowsDelegate& host, content::WebContents* page,
+                      std::vector<base::DictValue>& sent) {
+  auto& open = g_ardia_linux_off_the_record_navigation;
+  assert(open && !open(nullptr, GURL("https://example.org/")));
+  for (const char* other : {"", "javascript:alert(1)", "chrome://settings/", "chrome-extension://id/page.html"}) {
+    assert(!open(page, GURL(other)));
+  }
+  assert(!open(page, GURL("https://example.org/" + std::string(32 * 1024, 'a'))));
+  assert(open(page, GURL("https://example.org/")));
+  assert(sent.size() == 1 && *sent[0].FindString("name") == "openWindow");
+  const auto* data = sent[0].FindDict("data");
+  assert(*data->FindString("url") == "https://example.org/");
+  assert(*data->FindString("disposition") == "incognito" && data->FindBool("userGesture") == true);
+  sent.clear();
+  Profile work("/profiles/Work"), private_work("/profiles/Work", true, &work);
+  content::WebContents popup(&private_work);
+  assert(!open(&popup, GURL("https://example.org/")));
+  host.work = &work;
+  assert(open(&popup, GURL("file:///tmp/a.html")));
+  assert(host.events.size() == 1 && *host.events[0].FindString("event") == "openPrivateLink");
+  assert(*host.events[0].FindString("profile") == "Work");
+  assert(*host.events[0].FindString("url") == "file:///tmp/a.html");
+  host.events.clear();
+  host.work = nullptr;
+}
+
+void TestHostHooks() {
+  DesktopExtensionWindowsDelegate host;
+  BrowserWindowInterface browser, other;
+  host.owned = &browser;
+  InstallDesktopHostHooks(host);
+  assert(g_ardia_linux_present_companion && g_ardia_linux_target_url);
+  assert(g_ardia_linux_renderer_unresponsive && g_ardia_linux_renderer_responsive);
+  auto& present = g_ardia_linux_present_companion;
+  auto& hover = g_ardia_linux_target_url;
+  auto& hang = g_ardia_linux_renderer_unresponsive;
+  auto& recover = g_ardia_linux_renderer_responsive;
+  assert(!present(nullptr, true) && !present(&other, true) && !present(&browser, false));
+  assert(present(&browser, true) && host.events.empty());
+  browser.model.InsertWebContentsAt(0, std::make_unique<content::WebContents>(nullptr, 1), 1);
+  auto* page = browser.model.GetActiveWebContents();
+  content::RenderWidgetHost first, second;
+  second.id = 2;
+  content::RenderWidgetHostView view;
+  first.view = &view;
+  int restarts = 0;
+  base::RepeatingClosure restart = base::BindRepeating([&] { ++restarts; });
+  const GURL link("https://example.org/");
+  assert(!hover(nullptr, link) && !hover(page, link) && !hang(page, &first, restart));
+  std::vector<base::DictValue> sent;
+  DesktopTabObserverDelegate delegate;
+  delegate.send = base::BindRepeating([&](std::string_view, base::DictValue data) {
+    sent.push_back(std::move(data));
+  });
+  auto* tab = DesktopTabObserver::Attach(page, "tab", delegate);
+  TestPrivateLinks(host, page, sent);
+  for (bool attached : {false, true}) {
+    host.parent = attached;
+    for (bool pip : {false, true}) {
+      PictureInPictureWindowManager::GetInstance()->active_ = pip ? page : nullptr;
+      for (bool activate : {false, true}) {
+        assert(present(&browser, activate) == activate);
+        if (activate && attached) {
+          assert(host.events.size() == 1);
+          auto& event = host.events[0];
+          assert(*event.FindString("event") == "activation" && *event.FindString("key") == "tab");
+          assert(*event.FindString("reason") == (pip ? "pictureInPicture" : "page"));
+          host.events.clear();
+        }
+        assert(host.events.empty());
+      }
+    }
+  }
+  PictureInPictureWindowManager::GetInstance()->active_ = nullptr;
+  assert(hover(page, link) && hover(page, GURL()));
+  assert(sent.size() == 2 && *sent[0].FindString("name") == "status");
+  assert(*sent[0].FindDict("data")->FindString("text") == link.spec());
+  assert(sent[1].FindDict("data")->FindString("text")->empty());
+  sent.clear();
+  view.popup = true;
+  assert(!hang(page, &first, restart) && !hang(page, nullptr, restart));
+  view.popup = false;
+  assert(hang(page, &first, restart) && !recover(page, &second));
+  assert(hang(page, &second, restart) && recover(page, &first));
+  assert(sent.size() == 2 && *sent.back().FindString("name") == "unresponsive");
+  assert(recover(page, &second) && *sent.back().FindString("name") == "responsive");
+  assert(!recover(page, &second));
+  for (bool another : {false, true}) {
+    content::RenderWidgetHost closing;
+    closing.id = 3;
+    assert(hang(page, &closing, restart));
+    if (another) assert(hang(page, &first, restart));
+    if (closing.observer) closing.observer->RenderWidgetHostDestroyed(&closing);
+    assert(!closing.observer);
+    if (another) {
+      assert(*sent.back().FindString("name") == "unresponsive");
+      assert(recover(page, &first));
+    }
+    assert(*sent.back().FindString("name") == "responsive");
+  }
+  assert(hang(page, &first, restart) && hang(page, &second, restart));
+  tab->ResolveUnresponsive(false);
+  tab->ResolveUnresponsive(false);
+  assert(restarts == 2);
+  for (bool live : {false, true}) {
+    for (bool hung : {false, true}) {
+      content::RenderWidgetHost::live = live ? &first : nullptr;
+      first.hung = hung;
+      assert(hang(page, &first, restart));
+      tab->ResolveUnresponsive(true);
+      assert(first.proc_.shutdowns == (live && hung));
+    }
+  }
+  content::RenderWidgetHost::live = nullptr;
+  assert(hang(page, &second, restart));
+  tab->ReleaseKey();
+  assert(restarts == 3 && !recover(page, &second));
+  assert(!hover(page, link) && !hang(page, &first, restart));
+  assert(present(&browser, true) && host.events.empty());
+  UninstallDesktopHostHooks();
+  assert(!hover && !present && !hang && !recover && !g_ardia_linux_off_the_record_navigation);
+  browser.model.tabs_.clear();
+  assert(!first.observer && !second.observer);
 }
 
 void TestDesktopDevToolsLifetime() {
@@ -4687,6 +4906,7 @@ void TestCloseAfterUnloadHandlersRunsClosePageAndEnforcesDeadline() {
 }
 
 int main() {
+  TestHostHooks();
   TestDesktopDevToolsLifetime();
   TestPageQuestionsNameTheirTab();
   TestDesktopTabObserverMediaSession();
@@ -4793,6 +5013,7 @@ class SharedDesktopOpsTests(unittest.TestCase):
                     str(stubs),
                     '-I',
                     str(SOURCE),
+                    str(DESKTOP / 'ac_desktop_host_hooks.cc'),
                     str(DESKTOP / 'ac_desktop_tab_observer.cc'),
                     str(main_cc),
                     '-o',

@@ -38,8 +38,8 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
 - `checks.yml` starts only on the paths one of its jobs reads. The `which checks run` job uses a local Git diff
   against the merge commit’s first parent on PRs and the previous tip on pushes. It selects `typecheck and tests`
   for workspace packages and `repository, vouch and stale tests` (`test:root`) for `scripts/`, `engine/`, `.github/`,
-  `.agents/`, `packaging/`, `engine/tests/`, the site, the release notes, `spec/dia-parity.md` and any test file
-  (for the promises lock and the parity citations). Changes to `apps/docs/` also run the docs upload check.
+  `.agents/`, `packaging/`, `engine/tests/`, the site, the release notes, `spec/desktop-test-coverage.md` and any test file
+  (for the promises lock and the desktop test citations). Changes to `apps/docs/` also run the docs upload check.
   Every job runs if the diff is unavailable, the second parent differs from the PR head, a push is forced, a PR
   has at least 3,000 files, or `which checks run` fails. `scripts/ci/workflow-paths.test.mjs` keeps the
   trigger paths and the filters in step, follows the meadow check's site imports, and fails when a Linux fixture or a
@@ -348,7 +348,7 @@ deleted, renamed or its body changes. To change one on purpose:
 A fix for a bug adds its regression test with `node scripts/ci/promises.mjs --add <issue> <file> "<test name>"`
 once the issue closes. `node scripts/ci/promises.mjs` checks the lock in about 0.2 s.
 
-`spec/dia-parity.md` cites tests the same checked way: a code span holding the test file's repo path, or
+`spec/desktop-test-coverage.md` cites tests the same checked way: a code span holding the test file's repo path, or
 `path#test name` for one test in it (Python `test_*.py` files by path only). `scripts/ci/parity-tests.test.mjs` fails when a cited file or test is gone or a
 test file is named any other way (a bare name, outside a code span), and `node scripts/ci/parity-tests.mjs --list`
 prints each row with its tests.

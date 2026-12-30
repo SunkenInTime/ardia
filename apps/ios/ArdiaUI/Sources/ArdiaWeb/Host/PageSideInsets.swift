@@ -22,10 +22,17 @@ nonisolated struct PageSideInsets: Equatable {
     wanted - top
   }
 
-  var contentBottom: CGFloat { 0 }
+  func contentBottom(endRoom: CGFloat, systemBottom: CGFloat = 0) -> CGFloat {
+    max(endRoom - max(bottom, systemBottom), 0)
+  }
 
   func indicatorTop(wanted: CGFloat) -> CGFloat {
     max(contentTop(wanted: wanted), 0)
+  }
+
+  static func followedEndY(current: CGFloat, top: CGFloat, previousEnd: CGFloat, newEnd: CGFloat, interacting: Bool) -> CGFloat? {
+    guard !interacting, newEnd > previousEnd + 0.5, current > -top + 1, current >= previousEnd - 1 else { return nil }
+    return newEnd
   }
 
   static func restoredOffsetY(
@@ -51,8 +58,10 @@ extension PageSideInsets {
 
   var adjustment: UIScrollView.ContentInsetAdjustmentBehavior { .always }
 
-  func contentInset(top wanted: CGFloat) -> UIEdgeInsets {
-    UIEdgeInsets(top: contentTop(wanted: wanted), left: 0, bottom: contentBottom, right: 0)
+  func contentInset(top wanted: CGFloat, endRoom: CGFloat = 0, systemBottom: CGFloat = 0) -> UIEdgeInsets {
+    UIEdgeInsets(
+      top: contentTop(wanted: wanted), left: 0, bottom: contentBottom(endRoom: endRoom, systemBottom: systemBottom), right: 0
+    )
   }
 }
 #endif

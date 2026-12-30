@@ -464,7 +464,7 @@ fn capture_paced(stage: &Stage, cx: &mut Cx, n: usize, pace: Pace) -> Option<Fra
         w.simulate_next_frame(cx);
         if pace == Pace::EveryStep {
             w.refresh();
-            w.draw(cx).clear(cx);
+            w.draw(cx);
         }
     });
     cx.run_until_parked();
@@ -2075,7 +2075,7 @@ pub fn fold_cost(cx: &mut Cx, name: &str) -> FoldCost {
         let draw = with_win(&stage.browser, cx, |w, cx| {
             w.simulate_next_frame(cx);
             let at = std::time::Instant::now();
-            w.draw(cx).clear(cx);
+            w.draw(cx);
             at.elapsed()
         });
         cx.run_until_parked();

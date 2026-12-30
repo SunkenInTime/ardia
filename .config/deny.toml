@@ -1,9 +1,26 @@
 [graph]
-targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim", "aarch64-apple-darwin", "x86_64-unknown-linux-gnu"]
+targets = [
+  "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "aarch64-linux-android",
+  "x86_64-linux-android",
+]
 all-features = false
 
 [advisories]
 yanked = "warn"
+ignore = [
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, with no known vulnerability; GPUI and cosmic-text use it" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability; the ui crate uses it" },
+]
 
 [licenses]
 confidence-threshold = 0.9
@@ -26,3 +43,13 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+required-git-spec = "rev"
+allow-git = [
+  "https://github.com/gfx-rs/wgpu",
+  "https://github.com/longbridge/gpui-fast",
+  "https://github.com/zed-industries/font-kit",
+  "https://github.com/zed-industries/oo7",
+  "https://github.com/zed-industries/reqwest.git",
+  "https://github.com/zed-industries/scap",
+  "https://github.com/zed-industries/xim-rs.git",
+]

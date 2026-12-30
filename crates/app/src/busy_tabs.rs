@@ -1247,16 +1247,13 @@ impl AppCoordinator {
 mod tests {
     use super::*;
     use crate::tab_lifecycle::tests::World;
+    use crate::telemetry::test_client::count_field as field;
     use engine::BrowserEngine;
 
     const PID: i32 = 4242;
 
     fn taken(consent: Option<&telemetry::Consent>) -> serde_json::Map<String, Value> {
         telemetry::counts::take(consent)
-    }
-
-    fn field(counts: &serde_json::Map<String, Value>, name: &str) -> u64 {
-        counts.get(name).and_then(Value::as_u64).unwrap_or(0)
     }
 
     fn hidden_since(world: &World, tab: &TabId, at: Millis) {

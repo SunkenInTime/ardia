@@ -23,7 +23,7 @@ mod unchanged;
 pub(crate) mod unlisted;
 
 pub use load_options::LoadOptions;
-use missing::LISTS_OF_CLOSED_PAGES;
+use missing::{ControlChoices, LISTS_OF_CLOSED_PAGES};
 
 pub const SESSION: &str = "session.json";
 const RECOVERY_SESSION: &str = "session-recovery.json";
@@ -549,8 +549,8 @@ pub fn load<T>(
         newer_build: false,
         windows_realigned_to_auto_hide_tabs: 0,
     };
-    let prepared = |doc: Map<String, Value>, noted: Result<Option<Fields>, PersistError>| {
-        let (mut data, dropped) = session_from_doc(doc, options);
+    let prepared = |(mut data, dropped): (SessionData, usize),
+                    noted: Result<Option<Fields>, PersistError>| {
         data.deletions_wait = noted.is_err();
         if let Ok(Some(noted)) = noted {
             data.list_used_again(noted, dir);
@@ -599,7 +599,7 @@ pub fn load<T>(
             _ => Ok(None),
         };
         files.unlisted.on_disk = matches!(noted, Ok(Some(_)));
-        let (value, lost, realigned) = prepared(doc, noted);
+        let (value, lost, realigned) = prepared(session_from_doc(doc, options), noted);
         report.source = source;
         report.from_version = Some(from);
         report.dropped_rows = lost;
@@ -615,51 +615,49 @@ pub fn load<T>(
         };
     }
     if missing || report.problem.is_some() || report.newer_build || files.recovery_present {
-        let mut partial = None;
+        let mut chosen = None;
         if (files.target_unusable || (!report.newer_build && report.problem.is_none()))
             && let Found::Usable(doc, _, _) = find(dir, RECOVERY_SESSION)
         {
-            let (value, lost, realigned) = prepared(doc, Ok(None));
+            let (value, lost, realigned) = prepared(session_from_doc(doc, options), Ok(None));
             let source = SessionSource::Backup {
                 name: RECOVERY_SESSION.to_owned(),
                 age_days: 0,
             };
-            if lost == 0 {
-                report.source = source;
-                report.from_version = Some(SESSION_VERSION);
-                report.dropped_rows = 0;
-                report.windows_realigned_to_auto_hide_tabs = realigned;
-                files.recovering = true;
-                return Loaded {
-                    value,
-                    report,
-                    files,
-                };
-            }
-            partial = Some((value, source, lost, realigned));
+            chosen = Some((value, source, lost, realigned));
         }
-        let only_copies_are_left = missing && partial.is_none();
-        if only_copies_are_left || report.problem.is_some() || report.newer_build {
+        let only_copies_are_left = missing && chosen.is_none();
+        let mut best = chosen.as_ref().map(|(_, _, lost, _)| (true, *lost == 0));
+        if best != Some((true, true))
+            && (only_copies_are_left || report.problem.is_some() || report.newer_build)
+        {
+            let mut control = ControlChoices::default();
             for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
                 let mut doc = backup.doc;
                 if missing {
                     doc.retain(|key, _| !LISTS_OF_CLOSED_PAGES.contains(&key.as_str()));
                 }
-                let (value, lost, realigned) = prepared(doc, Ok(None));
+                let (mut data, dropped) = session_from_doc(doc, options);
+                if missing {
+                    control.keep_denials(&mut data);
+                }
+                let worth_opening = !missing || data.holds_pages();
+                let (value, lost, realigned) = prepared((data, dropped), Ok(None));
                 let source = SessionSource::Backup {
                     name: backup.name,
                     age_days: ((now - backup.at) / BACKUP_EVERY_MS).max(0),
                 };
-                if lost == 0 {
-                    partial = Some((value, source, lost, realigned));
-                    break;
+                let rank = (worth_opening, lost == 0);
+                if best.is_none_or(|best| rank > best) {
+                    best = Some(rank);
+                    chosen = Some((value, source, lost, realigned));
                 }
-                if partial.is_none() {
-                    partial = Some((value, source, lost, realigned));
+                if rank == (true, true) {
+                    break;
                 }
             }
         }
-        if let Some((value, source, lost, realigned)) = partial {
+        if let Some((value, source, lost, realigned)) = chosen {
             files.keep_recovery_aside = lost > 0
                 && matches!(&source, SessionSource::Backup { name, .. } if name == RECOVERY_SESSION);
             report.source = source;

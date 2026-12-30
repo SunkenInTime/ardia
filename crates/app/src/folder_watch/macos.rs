@@ -1,7 +1,7 @@
 use super::OnChange;
 use super::paths::{
-    MUST_SCAN_SUB_DIRS, REANCHOR_FLAGS, Root, hit_paths, hits, path_is_below, reported_paths,
-    root_matches, stream_paths,
+    MUST_SCAN_SUB_DIRS, REANCHOR_FLAGS, Root, WatchMode, hit_paths, hits, path_is_below,
+    reported_paths, root_matches, stream_paths,
 };
 use objc2_foundation::{NSArray, NSString};
 use parking_lot::Mutex;
@@ -184,18 +184,19 @@ extern "C" fn changed(
     let (hit, missed) = {
         let mut state = inner.state.lock();
         let missed = inner.report_changed_paths && missed_changes(&state.roots, &changed);
-        let ancestor_moved = state.roots.iter().any(|root| {
+        let anchor_changed = state.roots.iter().any(|root| {
             root.stream != root.real
-                && changed
-                    .iter()
-                    .any(|(path, _)| path_is_below(&root.real, path))
+                && changed.iter().any(|(path, _)| {
+                    path_is_below(&root.real, path)
+                        || (root.mode == WatchMode::Entries && path.starts_with(&root.real))
+                })
         });
         let mut hit = if inner.report_changed_paths {
             hit_paths(&state.roots, &changed)
         } else {
             hits(&state.roots, &changed)
         };
-        if (needs_reanchor || ancestor_moved) && !state.roots.is_empty() {
+        if (needs_reanchor || anchor_changed) && !state.roots.is_empty() {
             let next: Vec<Root> = state.roots.iter().map(Root::again).collect();
             let reanchored = reanchored_roots(&state.roots, &next);
             let asked_at = unsafe { FSEventsGetCurrentEventId() };
@@ -417,9 +418,17 @@ impl FolderWatcher {
     }
 
     pub(crate) fn watch_with_names(&self, paths: Vec<String>, names: Vec<PathBuf>) {
+        self.watch_roots(move || Root::list(paths, names));
+    }
+
+    pub(crate) fn watch_entries(&self, path: String) {
+        self.watch_roots(move || vec![Root::entries(path)]);
+    }
+
+    fn watch_roots(&self, roots: impl FnOnce() -> Vec<Root> + Send + 'static) {
         let asked_at = unsafe { FSEventsGetCurrentEventId() };
         self.post(false, move |info| {
-            let next = Root::list(paths, names);
+            let next = roots();
             let mut state = info.inner().state.lock();
             let same = next
                 .iter()
@@ -501,6 +510,14 @@ impl Drop for FolderWatcher {
 
 #[cfg(test)]
 impl FolderWatcher {
+    pub(crate) fn assert_watches_entries(&self, folder: &Path) {
+        let (send, recv) = std::sync::mpsc::channel();
+        self.post(true, move |info| {
+            let _ = send.send(info.inner().state.lock().roots.clone());
+        });
+        assert_eq!(recv.try_recv().unwrap(), [Root::entries(folder)]);
+    }
+
     pub(super) fn hold_queue(&self) -> std::sync::mpsc::Sender<()> {
         let (release, held) = std::sync::mpsc::channel::<()>();
         self.post(false, move |_| {

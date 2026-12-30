@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from support import ROOT, SOURCE, DESKTOP_SOURCE
@@ -23,8 +24,9 @@ class PageMessageTests(unittest.TestCase):
                 header.parent.mkdir(parents=True, exist_ok=True)
                 header.write_text(f'#include "{FIXTURE}"\n#include <limits>\n')
         cls.binary = directory / 'page-messages'
+        pie = ['-no-pie'] if sys.platform.startswith('linux') else []
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
-                        '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie', '-I', str(directory),
+                        '-fsanitize=address,undefined', '-fno-omit-frame-pointer', *pie, '-I', str(directory),
                         '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE), *map(str, FILES), str(ROOT / 'tests/page_messages_test.cc'), '-o', str(cls.binary)],
                        check=True, text=True, timeout=90)
 

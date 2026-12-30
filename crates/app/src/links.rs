@@ -1294,10 +1294,10 @@ mod tests {
     }
 
     mod incoming {
-        use crate::coordinator::{AppCoordinator, CoordinatorConfig, ShellEffect};
+        use crate::coordinator::{AppCoordinator, ShellEffect};
+        use crate::launch_open::tests::{app_with_settings, main_urls as urls};
         use crate::links::admit_incoming_url;
-        use engine::{BrowserEngine, MockBrowserEngine};
-
+        use crate::test_fixtures::settle;
         use state::actions::Action;
         use state::settings::SettingsPatch;
         use state::windows::WindowKind;
@@ -1305,41 +1305,7 @@ mod tests {
         use ui::settings::rows::Pane;
 
         fn app(patch: SettingsPatch) -> Arc<AppCoordinator> {
-            let store = Arc::new(crate::test_fixtures::fresh_store(
-                state::ids::IdGen::with_launch("incoming"),
-            ));
-            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
-            let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-            app.start();
-            settle(&app);
-            app.dispatch_action(Action::UpdateSettings {
-                patch,
-                from_sync: false,
-            })
-            .unwrap();
-            settle(&app);
-            app.take_effects();
-            app
-        }
-
-        fn settle(app: &AppCoordinator) {
-            for _ in 0..12 {
-                app.poll_parked();
-                if app.pump().rounds == 0 && app.poll_parked() == 0 {
-                    break;
-                }
-            }
-        }
-
-        fn urls(app: &AppCoordinator) -> Vec<String> {
-            let state = app.store().snapshot();
-            state
-                .window_order
-                .iter()
-                .filter(|w| state.windows[*w].kind == WindowKind::Main)
-                .flat_map(|w| state.windows[w].tab_ids.clone())
-                .map(|t| state.tabs[&t].url.clone())
-                .collect()
+            app_with_settings("incoming", patch)
         }
 
         fn little_windows(app: &AppCoordinator) -> usize {

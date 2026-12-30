@@ -95,6 +95,8 @@ public nonisolated struct CoreTabsSnapshot: Hashable, Sendable {
   public static let empty = CoreTabsSnapshot(revision: 0, tabs: [], selectedId: nil)
 
   public var selected: CoreTab? { selectedId.flatMap { id in tabs.first { $0.id == id } } }
+
+  func lostLastTab(since previous: CoreTabsSnapshot) -> Bool { !previous.tabs.isEmpty && tabs.isEmpty }
 }
 
 public nonisolated enum CoreTabAction: Hashable, Sendable {

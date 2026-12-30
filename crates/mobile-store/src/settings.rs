@@ -1,9 +1,9 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub use browsing::settings::{
-    LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings,
-    adaptive_dark_sites_from, clamp_number, custom_site_searches_of, engine_id, format_number,
-    host_list, id_list, keyboard_heights, language_code,
+    LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings, StoredSiteSearches,
+    adaptive_dark_sites_from, clamp_number, engine_id, format_number, host_list, id_list,
+    keyboard_heights, language_code,
 };
 
 use crate::error::StoreResult;
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_dark_sites_and_site_searches_only_take_clean_lists() {
+    fn adaptive_dark_sites_only_take_clean_sites_and_site_searches_only_a_list() {
         assert_eq!(
             SettingKey::AdaptiveDarkSites.parse(r#"{"a.example":true,"b.example":false}"#),
             Some(SettingValue::Text(
@@ -147,10 +147,6 @@ mod tests {
         let good =
             r#"[{"id":"s1","name":"Docs","keyword":"docs","url":"https://docs.example/?q=%s"}]"#;
         assert!(SettingKey::CustomSiteSearches.parse(good).is_some());
-        let shouting = good.replace("\"docs\"", "\"DOCS\"");
-        assert_eq!(SettingKey::CustomSiteSearches.parse(&shouting), None);
-        let script = good.replace("https://docs.example/?q=%s", "javascript:%s");
-        assert_eq!(SettingKey::CustomSiteSearches.parse(&script), None);
         assert_eq!(SettingKey::CustomSiteSearches.parse("{}"), None);
     }
 

@@ -261,6 +261,7 @@ impl Browser {
             restored,
             state::ids::IdGen::with_launch("reopened"),
         )));
+        host.note_launch();
         Self::show(cx, host, self.window)
     }
 

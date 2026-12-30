@@ -5,8 +5,10 @@ pub(crate) fn display_options() -> ui::look::DisplayOptions {
     }
 }
 
-pub(crate) fn reduce_motion() -> bool {
-    false
+pub(crate) fn observe(
+    _cx: &gpui::App,
+    weak: std::sync::Weak<crate::coordinator::AppCoordinator>,
+) -> (ui::look::DisplayOptions, bool) {
+    crate::platform::observe_contrast(weak);
+    (display_options(), false)
 }
-
-pub(crate) use crate::platform::observe_contrast as observe;

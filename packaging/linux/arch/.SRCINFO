@@ -1,5 +1,5 @@
 pkgbase = ardia-bin
-	pkgdesc = A Chromium-based browser with Arc's sidebar and Dia's polish
+	pkgdesc = A Chromium browser with a collapsible sidebar, split views and built-in ad blocking
 	pkgver = 0.2.47nightly.2
 	pkgrel = 1
 	url = https://ardia.dev

@@ -189,6 +189,25 @@ impl Tx<'_> {
         self.close_or_delete_group(group, true)
     }
 
+    fn new_group_member(
+        &mut self,
+        window: &WindowId,
+        snapshot: TabSnapshot,
+        index: Option<usize>,
+    ) -> Result<TabId, ActionError> {
+        let held = std::mem::replace(&mut self.order_held, true);
+        let result = self.new_tab(
+            window,
+            NewTab {
+                index,
+                background: true,
+                ..NewTab::restoring(snapshot)
+            },
+        );
+        self.order_held = held;
+        result
+    }
+
     pub(super) fn duplicate_group(&mut self, group: &GroupId) -> Result<GroupId, ActionError> {
         let g = self
             .s
@@ -197,53 +216,19 @@ impl Tx<'_> {
             .cloned()
             .ok_or_else(|| ActionError::NoGroup(group.to_string()))?;
         let window = g.window_id.clone();
-        let after = self
-            .s
-            .windows
-            .get(&window)
-            .and_then(|w| {
-                g.tab_ids
-                    .last()
-                    .and_then(|last| w.tab_ids.iter().position(|t| t == last))
-            })
-            .map_or(0, |i| i + 1);
-        let originals: Vec<(TabId, TabSnapshot)> = g
-            .tab_ids
-            .iter()
-            .filter_map(|t| self.s.tabs.get(t))
-            .map(|t| {
-                (
-                    t.id.clone(),
-                    TabSnapshot {
-                        pin: None,
-                        last_active_at: None,
-                        ..t.live_snapshot()
-                    },
-                )
-            })
-            .collect();
-        #[expect(
-            clippy::needless_collect,
-            reason = "originals is consumed by the loop below before sources is zipped"
-        )]
-        let sources: Vec<TabId> = originals.iter().map(|(id, _)| id.clone()).collect();
-        let mut copies = Vec::with_capacity(originals.len());
-        let mut insert_at = Some(after);
-        for (_, snapshot) in originals {
-            let id = self.new_tab(
-                &window,
-                NewTab {
-                    index: insert_at,
-                    background: true,
-                    ..NewTab::restoring(snapshot)
-                },
-            )?;
-            insert_at = self
-                .s
-                .windows
-                .get(&window)
-                .and_then(|w| w.tab_ids.iter().position(|t| t == &id))
-                .map(|i| i + 1);
+        let mut copied = HashMap::with_capacity(g.tab_ids.len());
+        let mut copies = Vec::with_capacity(g.tab_ids.len());
+        for source in &g.tab_ids {
+            let Some(tab) = self.s.tabs.get(source) else {
+                continue;
+            };
+            let snapshot = TabSnapshot {
+                pin: None,
+                last_active_at: None,
+                ..tab.live_snapshot()
+            };
+            let id = self.new_group_member(&window, snapshot, Some(usize::MAX))?;
+            copied.insert(source.clone(), id.clone());
             copies.push(id);
         }
         if copies.is_empty() {
@@ -285,8 +270,6 @@ impl Tx<'_> {
             rest.splice(pos..pos, copies.iter().cloned());
             w.tab_ids = rest;
         }
-        let copied: HashMap<TabId, TabId> =
-            sources.into_iter().zip(copies.iter().cloned()).collect();
         let mut parents: HashMap<GroupId, GroupId> = HashMap::from([(g.id.clone(), copy.clone())]);
         for nested in groups::descendants(&self.s.groups, g.id.as_str()) {
             let Some(original) = self.s.groups.get(&nested).cloned() else {
@@ -322,7 +305,12 @@ impl Tx<'_> {
             made.pinned = original.pinned;
             made.parent_id = Some(parent);
             Arc::make_mut(&mut self.s.groups).insert(id.clone(), Arc::new(made));
-            push_unique(&mut self.out.changes.groups, &id);
+            push_unique_tracked(
+                &mut self.out.changes.groups,
+                &mut self.noted_groups,
+                &mut self.noted_groups_len,
+                &id,
+            );
             parents.insert(nested, id);
         }
         self.reorder_window(&window);
@@ -353,6 +341,9 @@ impl Tx<'_> {
                 .iter()
                 .filter_map(|id| self.s.groups.get(id).cloned()),
         );
+        if self.move_regular_batch(&g.tab_ids, window, usize::MAX, &family)? {
+            return Ok(());
+        }
         for tab in &g.tab_ids {
             self.move_tab(tab, window, usize::MAX)?;
         }
@@ -553,20 +544,14 @@ impl Tx<'_> {
             })
             .flatten();
         let mut made = Vec::with_capacity(entry.tabs.len());
-        let mut insert_at = start;
         for (i, snap) in entry.tabs.iter().enumerate() {
-            let id = self.new_tab(
-                &window,
-                NewTab {
-                    background: true,
-                    index: insert_at,
-                    ..NewTab::restoring(TabSnapshot {
-                        pin: None,
-                        profile_id: profile.clone(),
-                        ..snap.clone()
-                    })
-                },
-            )?;
+            let snapshot = TabSnapshot {
+                pin: None,
+                profile_id: profile.clone(),
+                ..snap.clone()
+            };
+            let index = if i == 0 { start } else { Some(usize::MAX) };
+            let id = self.new_group_member(&window, snapshot, index)?;
             let wake = entry
                 .tab_ids
                 .as_ref()
@@ -583,12 +568,6 @@ impl Tx<'_> {
                 };
                 t.unseen = false;
             }
-            insert_at = self
-                .s
-                .windows
-                .get(&window)
-                .and_then(|w| w.tab_ids.iter().position(|t| t == &id))
-                .map(|p| p + 1);
             made.push(id);
         }
         if made.is_empty() {
@@ -620,7 +599,7 @@ impl Tx<'_> {
         root.pinned = pinned;
         restore_token(&mut root, &entry.group.id);
         let parent_span: Option<(usize, usize)> = parent.as_ref().and_then(|parent_id| {
-            let existing = self.s.groups.get(parent_id)?;
+            let existing: HashSet<_> = self.s.groups.get(parent_id)?.tab_ids.iter().collect();
             let w = self.s.windows.get(&window)?;
             let placed: HashSet<&TabId> = made.iter().collect();
             let mut min_pos: Option<usize> = None;
@@ -630,7 +609,7 @@ impl Tx<'_> {
                 if placed.contains(id) {
                     continue;
                 }
-                if existing.tab_ids.contains(id) {
+                if existing.contains(id) {
                     min_pos = Some(min_pos.map_or(rest_idx, |m| m.min(rest_idx)));
                     max_pos = Some(max_pos.map_or(rest_idx, |m| m.max(rest_idx)));
                 }
@@ -640,13 +619,9 @@ impl Tx<'_> {
         });
         root.parent_id = parent;
         groups.insert(gid.clone(), Arc::new(root));
-        let mut renamed: Vec<(GroupId, GroupId)> = vec![(entry.group.id.clone(), gid.clone())];
+        let mut renamed = HashMap::from([(entry.group.id.clone(), gid.clone())]);
         for n in &entry.nested {
-            let Some(parent) = renamed
-                .iter()
-                .find(|(old, _)| *old == n.parent_id)
-                .map(|(_, new)| new.clone())
-            else {
+            let Some(parent) = renamed.get(&n.parent_id).cloned() else {
                 continue;
             };
             let members: Vec<TabId> = n
@@ -672,7 +647,7 @@ impl Tx<'_> {
             child.pinned = pinned;
             restore_token(&mut child, &n.id);
             child.parent_id = Some(parent);
-            renamed.push((n.id.clone(), id.clone()));
+            renamed.insert(n.id.clone(), id.clone());
             groups.insert(id, Arc::new(child));
         }
         groups::hold_in_ancestors(&mut groups, &gid, &made);
@@ -684,7 +659,10 @@ impl Tx<'_> {
             (Some(at), Some((min_pos, max_pos))) => Some(at.clamp(min_pos, max_pos + 1)),
             (None, Some((_, max_pos))) => Some(max_pos + 1),
             (Some(at), None) => Some(at),
-            (None, None) => None,
+            (None, None) => self.s.windows[&window]
+                .tab_ids
+                .iter()
+                .position(|t| t == &made[0]),
         };
         if let Some(at) = splice_at
             && let Some(w) = self.window_mut(&window)

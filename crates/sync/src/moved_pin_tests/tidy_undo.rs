@@ -1,28 +1,17 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use state::actions::{Action, NewTab};
+use state::actions::Action;
 use state::model::{TabPage, TabPin};
 use state::tidy::{Tidied, TidyScope, can_undo_tidy, tidied_in, tidy_plan_in};
 use state::{TabId, WindowId};
 
-use super::edit;
 use crate::rebase_tests::default_profile;
-use crate::tests::{Mac, mac, open_win, pstr, tmp};
+use crate::tests::{Mac, edit, mac, open_page, open_win, pstr, tmp};
 
 pub(super) const MINE: &str = "https://site.example/mine";
 pub(super) const OTHER: &str = "https://site.example/other";
 pub(super) const START: &str = "https://start.example/";
-
-pub(super) fn open_page(m: &Mac, window: &WindowId, url: &str) -> TabId {
-    let tab = NewTab {
-        url: Some(url.into()),
-        ..NewTab::default()
-    };
-    let window = window.clone();
-    let made = m.store.dispatch(Action::NewTab { window, tab });
-    made.unwrap().tab.unwrap()
-}
 
 pub(super) fn pin_page(m: &Mac, window: &WindowId, url: &str) {
     let tab = open_page(m, window, url);

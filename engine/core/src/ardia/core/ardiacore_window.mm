@@ -89,7 +89,8 @@
   std::unique_ptr<content::WebContents> isolated;
   if (container.length) {
     isolated = ardia::NewContainerContents(
-        profile.chromeProfile, base::SysNSStringToUTF8(container), target);
+        profile.chromeProfile, base::SysNSStringToUTF8(container), target,
+        !foreground);
     if (!isolated) {
       return nil;
     }

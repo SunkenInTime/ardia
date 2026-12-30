@@ -1,3 +1,4 @@
+use super::launcher::commit_link;
 use super::*;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -983,7 +984,7 @@ fn launcher_reads_reopen_after_transient_windows_conflicts_and_collect_short_rea
     ]
     .into_iter();
     let mut pauses = Vec::new();
-    let bytes = os::cmd::read_bytes(
+    let bytes = os::launcher_io::read_bytes(
         || match errors.next() {
             Some(error) => Err(error),
             None => Ok((b"first".as_slice().chain(b"second".as_slice()), 11)),
@@ -995,14 +996,14 @@ fn launcher_reads_reopen_after_transient_windows_conflicts_and_collect_short_rea
     assert_eq!(pauses, [1, 2, 4]);
     let mut snapshots = [(b"old++".as_slice(), 3), (b"newer".as_slice(), 5)].into_iter();
     assert_eq!(
-        os::cmd::read_bytes(|| Ok(snapshots.next().unwrap()), |_| {}).unwrap(),
+        os::launcher_io::read_bytes(|| Ok(snapshots.next().unwrap()), |_| {}).unwrap(),
         b"newer"
     );
 }
 
 #[test]
 fn launcher_reads_bound_retries_and_reject_oversize_or_permanent_errors() {
-    use os::cmd::{LAUNCHER_LIMIT, read_bytes};
+    use os::launcher_io::{LAUNCHER_LIMIT, read_bytes};
     use std::io::{self, ErrorKind};
 
     let mut attempts = 0;
@@ -1503,6 +1504,12 @@ fn a_copy_whose_folder_cant_be_read_to_the_end_never_passes() {
 
 #[test]
 fn a_program_path_a_cmd_launcher_cant_spell_is_refused_up_front() {
+    for file in ["kit.exe", "bin/kit.ExE", "kit.com", "kit.COM"] {
+        assert!(os::cmd::native(file.as_bytes()));
+    }
+    for file in ["kit.bat", "kit.cmd", "kit.exe.cmd", "com"] {
+        assert!(!os::cmd::native(file.as_bytes()));
+    }
     assert!(os::cmd::launchable("bin/kit.cmd"));
     assert!(os::cmd::launchable("tools/v1.2/kit-cli.exe"));
     for hostile in [
@@ -1543,4 +1550,87 @@ fn a_windows_install_refuses_an_unlaunchable_program_before_switching() {
         link_target(&s.places.plugin_store("kit").join(CURRENT)),
         None
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_native_launcher_preserves_arguments_and_follows_the_active_copy() {
+    check_native_launcher("ardia.exe", false);
+    check_native_launcher("ardia.CoM", true);
+}
+
+#[cfg(windows)]
+fn check_native_launcher(file: &str, nested: bool) {
+    use std::process::Command;
+    let mut s = scratch();
+    s.places = crate::plugins::v3::programs::v3_places(s.places);
+    let base = if nested { &s.places.store } else { &s.root };
+    s.places.bin_dir = base.join("Jóse local").join("bin");
+    let (folder, text) = plugin_folder(&s.root, "cli", "1", &["ardia"]);
+    let text = text.replace("ardia.cmd", file);
+    std::fs::write(folder.join(MANIFEST_FILE), &text).unwrap();
+    let source = folder.join("bin").join(file);
+    assert!(
+        Command::new("node")
+            .args([
+                "-e",
+                "require('node:fs').copyFileSync(process.execPath,process.argv[1])"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let link = || {
+        install(
+            "cli",
+            &folder,
+            "local",
+            &approval_hash(&text, "local"),
+            Some("1"),
+            &[Program {
+                name: "ardia".into(),
+                path: format!("bin/{file}"),
+            }],
+            &s.places,
+        )
+        .unwrap()
+    };
+    let exe = s.places.bin_dir.join("ardia.exe");
+    let cmd = bin_entry(&s, "ardia");
+    let first = link();
+    assert_eq!(first.linked, ["ardia"], "{first:?}");
+    assert!(cmd.is_file());
+    assert!(exe.is_file());
+    assert_eq!(link().linked, ["ardia"]);
+    let probe = r#"
+        const { spawnSync } = require('node:child_process');
+        const args = ['a>b', '%USERPROFILE%', 'a b', '', 'a"b', 'café'];
+        const echo = 'console.log(JSON.stringify(process.argv.slice(1))); process.exitCode=23';
+        process.env.PATH = process.argv[1];
+        const result = spawnSync('ardia', ['-e', echo, ...args], { encoding: 'utf8' });
+        if (result.status !== 23 || result.stdout.trim() !== JSON.stringify(args)) {
+            console.error(result);
+            process.exitCode = 1;
+        }
+    "#;
+    let run = || {
+        Command::new("node")
+            .args(["-e", probe])
+            .arg(runnable_path(&s.places.bin_dir))
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(run());
+    let store = s.places.plugin_store("cli");
+    assert!(swap_link(&store, CURRENT, "../wrong"));
+    assert!(!run());
+    assert!(swap_link(&store, CURRENT, &first.version));
+    std::fs::remove_file(&exe).unwrap();
+    assert_eq!(link().linked, ["ardia"]);
+    assert!(run());
+    withdraw("cli", &s.places, false);
+    assert!(!exe.exists());
+    assert!(!cmd.exists());
 }

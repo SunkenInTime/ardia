@@ -38,7 +38,7 @@ import { hasPendingReaction, reactionWaits, settleReaction } from "../changes/ob
 import { SPACE_CLASS, trimSpace } from "../../util/space.ts";
 import { codePointCount, codePoints } from "../../util/codepoints.ts";
 import { formatG, groupThousands } from "../../util/numbers.ts";
-import { quoteShellWord, splitShellWords } from "../../util/shell-words.ts";
+import { splitShellWords } from "../../util/shell-words.ts";
 import { TypedError } from "../../util/exceptions.ts";
 
 export { DEFAULT_TIMEOUT, MAX_TIMEOUT, parseTimeout } from "./timeout.ts";
@@ -123,10 +123,6 @@ export function clampedLine(lines: number, wrappedLine: unknown): number | null 
 
 export function sourceLine(source: string, wrappedLine: unknown): number | null {
   return clampedLine(lineCount(source), wrappedLine);
-}
-
-export function showArgv(argv: unknown): string {
-  return (Array.isArray(argv) ? argv : []).map((word) => quoteShellWord(String(word))).join(" ");
 }
 
 function renderValue(message: Message): string | null {

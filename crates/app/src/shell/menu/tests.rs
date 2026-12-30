@@ -25,7 +25,7 @@ fn a_paused_pager_only_holds_the_menu_while_its_window_is_on_screen(cx: &mut gpu
     let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     use crate::host_window::fake::{DesktopProfile, FakeHostWindowBridge, FakeWindowEntry};
     use ::platform::{LogicalRect, WindowStateFlag};
-    use ui::sidebar::pager::with_pager;
+    use ui::sidebar::{motion_clock, pager::with_pager};
 
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(0);
@@ -36,13 +36,10 @@ fn a_paused_pager_only_holds_the_menu_while_its_window_is_on_screen(cx: &mut gpu
     let _bridge = crate::host_window::install_test_bridge(bridge.clone());
     let mut entry = FakeWindowEntry::visible(1, LogicalRect::new(0.0, 0.0, 800.0, 600.0));
     let key = shell.menu_sync_key(0, &state);
+    motion_clock::step_by_hand();
+    let work = state::ProfileId::new("work");
     with_pager(window.as_str(), |pager| {
-        pager.page_to(
-            &state::ProfileId::new("work"),
-            1,
-            std::time::Instant::now(),
-            true,
-        );
+        pager.page_to(&work, 1, motion_clock::now(), true);
     });
     for visible in [false, true] {
         for minimized in [false, true] {
@@ -80,7 +77,88 @@ fn a_paused_pager_only_holds_the_menu_while_its_window_is_on_screen(cx: &mut gpu
         assert!(shell.menu_sync_deferred());
     }
     assert_eq!(bridge.shown_checks(), before + 1);
+    entry.geometry.flags = entry
+        .geometry
+        .flags
+        .with(WindowStateFlag::ShownOnScreen, false);
+    bridge.set_window(window.clone(), entry);
+    assert!(!cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)));
+    with_pager(window.as_str(), |pager| {
+        pager.sync(&work, Some(1), motion_clock::now());
+    });
+    let before = bridge.shown_checks();
+    assert!(cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)));
+    let half = super::SLIDE_RECHECK / 2;
+    motion_clock::advance(half);
+    assert_eq!(
+        crate::host_window::slide_recheck_after(&world.app, &state, super::SLIDE_RECHECK),
+        Some(half)
+    );
+    assert_eq!(bridge.shown_checks(), before);
+    assert!(!crate::host_window::slides_on_screen(&world.app, &state));
+    assert_eq!(bridge.shown_checks(), before + 1);
+    motion_clock::advance(half);
+    assert!(!cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)));
+    assert_eq!(bridge.shown_checks(), before + 2);
+    with_pager(window.as_str(), |pager| {
+        for _ in 0..60 {
+            motion_clock::advance(std::time::Duration::from_millis(16));
+            pager.sync(&work, Some(1), motion_clock::now());
+            if !pager.animating() {
+                break;
+            }
+        }
+        assert!(!pager.moving());
+    });
+    assert!(cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)));
+    motion_clock::advance(super::SLIDE_RECHECK);
+    assert!(!cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)));
+    motion_clock::run_freely();
     with_pager(window.as_str(), |pager| *pager = Default::default());
+}
+
+#[gpui::test]
+fn a_sidebar_that_keeps_moving_holds_the_menu_for_a_second_at_most(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    use futures::{FutureExt as _, future::FusedFuture as _};
+    use std::time::Duration;
+    use ui::sidebar::motion_clock;
+    use ui::window::{hover_hold, motion};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = crate::tab_lifecycle::tests::World::new(0);
+    let mut shell = super::Shell::new(world.app.clone(), super::ShellMode::Hosted);
+    let state = world.app.store().snapshot();
+    let window = state.window_order[0].clone();
+    let key = shell.menu_sync_key(0, &state);
+    motion_clock::step_by_hand();
+    let dock = motion::Motion::rest(0.0);
+    let mut peek = motion::Motion::rest(0.0);
+    let step = Duration::from_millis(50);
+    let mut turn = |shell: &mut super::Shell, slides: bool, at: u32| {
+        let now = motion_clock::now();
+        if slides && at.is_multiple_of(2) {
+            let target = if at.is_multiple_of(4) { 1.0 } else { 0.0 };
+            peek.go(target, motion::PEEK_MOVE.0, motion::PEEK_MOVE.1, now);
+        }
+        hover_hold::note_slides(window.as_str(), &dock, &peek, now);
+        let idle = cx.update(|cx| shell.menu_idle(&key, &state, cx));
+        motion_clock::advance(step);
+        cx.executor().advance_clock(step);
+        if let Some(pending) = &mut shell.menus.pending
+            && !pending.timer.is_terminated()
+        {
+            let _ = (&mut pending.timer).now_or_never();
+        }
+        idle
+    };
+    let installed = (0..60).find(|at| turn(&mut shell, true, *at));
+    let waited = step * installed.expect("the menu never caught up");
+    assert_eq!(waited, crate::dock_draws::LONGEST_WAIT);
+    shell.menus.pending = None;
+    let still = (0..60).find(|at| turn(&mut shell, *at < 2, *at));
+    assert!(step * still.unwrap() <= motion::PEEK_MOVE.0 + step * 4);
+    motion_clock::run_freely();
 }
 
 #[gpui::test]
@@ -248,10 +326,34 @@ fn hosted_menu_coalesces_switches_and_reuses_only_current_shortcuts(cx: &mut gpu
 #[derive(Default)]
 struct NativeMenu {
     bar: engine::macos::menu::MenuBar,
+    held: Vec<u64>,
+    held_rows: Vec<(String, Option<String>)>,
+    built: usize,
     enabled: std::collections::BTreeMap<(String, Option<String>), bool>,
     installs: usize,
     last_set: Vec<(String, bool)>,
     refuses: bool,
+}
+
+fn with_held_rows(bar: &engine::macos::menu::MenuBar) -> engine::macos::menu::MenuBar {
+    use engine::macos::menu::MenuItem;
+    let mut bar = bar.clone();
+    for item in bar.menus.iter_mut().flat_map(|menu| &mut menu.items) {
+        if let MenuItem::Held(held) = item {
+            *item = MenuItem::Submenu(held.menu().clone());
+        }
+    }
+    bar
+}
+
+fn commands_in(menu: &engine::macos::menu::Menu) -> Vec<(String, Option<String>)> {
+    let bar = engine::macos::menu::MenuBar {
+        menus: vec![menu.clone()],
+    };
+    bar.commands()
+        .into_iter()
+        .map(|item| (item.command.clone(), item.arg.clone()))
+        .collect()
 }
 
 impl NativeMenu {
@@ -259,12 +361,28 @@ impl NativeMenu {
         cx.update(|cx| {
             shell.sync_menu_with(cx, None, |bar, _, _, _| {
                 self.installs += 1;
-                self.bar = bar.clone();
-                self.enabled = bar
+                self.built = serde_json::to_string(&bar.install_spec(&self.held))
+                    .unwrap()
+                    .len();
+                let kept: Vec<_> = bar
+                    .held()
+                    .filter(|held| self.held.contains(&held.id()))
+                    .flat_map(|held| commands_in(held.menu()))
+                    .map(|row| (row.clone(), self.enabled[&row]))
+                    .collect();
+                self.held = bar.held().map(|held| held.id()).collect();
+                self.held_rows = bar
+                    .held()
+                    .flat_map(|held| commands_in(held.menu()))
+                    .collect();
+                self.bar = with_held_rows(bar);
+                self.enabled = self
+                    .bar
                     .commands()
                     .into_iter()
                     .map(|item| ((item.command.clone(), item.arg.clone()), true))
                     .collect();
+                self.enabled.extend(kept);
                 true
             })
         });
@@ -486,6 +604,118 @@ fn one_place_stands_for_every_bookmark_folder(cx: &mut gpui::TestAppContext) {
     assert_eq!(folders(&native), [false; 21]);
 }
 
+fn add_bookmarks(app: &crate::AppCoordinator, count: usize) {
+    use state::actions::Action;
+    let profile = app.store().snapshot().profile_order[0].clone();
+    let other = app
+        .store()
+        .snapshot()
+        .bookmarks_of(&profile)
+        .map(|tree| tree.other())
+        .unwrap();
+    for i in 0..count {
+        app.dispatch_action(Action::AddBookmark {
+            profile: profile.clone(),
+            parent: (i % 2 == 0).then(|| other.clone()),
+            title: format!("Saved {i}"),
+            url: format!("https://saved-{i}.example/"),
+        })
+        .unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_menu_install_sends_no_bookmark_it_already_sent(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    use state::actions::Action;
+
+    let mut sizes = Vec::new();
+    for count in [10, 1_000] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(3);
+        let app = &world.app;
+        add_bookmarks(app, count);
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Hosted);
+        let mut native = NativeMenu::default();
+        native.settle(&mut shell, cx);
+        let first = native.built;
+        let held = native.held.clone();
+        app.dispatch_action(Action::ActivateTab {
+            tab: world.hidden[0].clone(),
+        })
+        .unwrap();
+        app.dispatch_action(Action::CloseTabs {
+            tabs: vec![world.hidden[1].clone()],
+            last_closes_window: false,
+        })
+        .unwrap();
+        native.settle(&mut shell, cx);
+        assert_eq!(native.installs, 2, "a closed tab changes the History menu");
+        assert_eq!(native.held, held);
+        assert!(native.built < first);
+        assert_eq!(
+            native
+                .last_set
+                .iter()
+                .filter(|(command, _)| command == "addFolderToSidebar")
+                .count(),
+            0
+        );
+        sizes.push(native.built);
+        let saved = native
+            .bar
+            .commands()
+            .into_iter()
+            .filter(|item| item.command == "openBookmark")
+            .count();
+        assert!(saved >= count, "{saved} bookmarks are in the menu");
+        add_bookmarks(app, 1);
+        native.settle(&mut shell, cx);
+        assert_eq!(native.held[0], held[0], "the bar's bookmarks didn't change");
+        assert_ne!(native.held[1], held[1], "Other Bookmarks has a new one");
+    }
+    assert!(
+        sizes[1].abs_diff(sizes[0]) < 200,
+        "an install grows with the bookmarks: {sizes:?} bytes"
+    );
+}
+
+#[gpui::test]
+fn no_shortcut_belongs_to_a_row_of_the_held_bookmark_menus(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    use state::actions::Action;
+    use state::shortcuts::{Platform, Shortcut};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = crate::tab_lifecycle::tests::World::new(0);
+    let app = &world.app;
+    add_bookmarks(app, 2);
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Hosted);
+    let mut native = NativeMenu::default();
+    native.settle(&mut shell, cx);
+    let rows: Vec<String> = native
+        .held_rows
+        .iter()
+        .map(|(command, arg)| crate::menu_marks::state_key(command, arg.as_deref()))
+        .collect();
+    assert!(rows.iter().any(|row| row.starts_with("openBookmark:")));
+    for id in &rows {
+        app.dispatch_action(Action::SetShortcut {
+            id: id.clone(),
+            shortcut: Shortcut::parse_glyphs("⌃⌘9"),
+        })
+        .unwrap();
+    }
+    let keys = app.store().snapshot().shortcut_map(Platform::Mac);
+    for id in &rows {
+        assert_eq!(
+            keys.bindings_for(id),
+            None,
+            "{id} needs its key in the menu"
+        );
+    }
+}
+
 #[gpui::test]
 fn hosted_greying_answers_as_it_did_when_every_mark_was_stored(cx: &mut gpui::TestAppContext) {
     let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
@@ -534,6 +764,7 @@ fn hosted_greying_answers_as_it_did_when_every_mark_was_stored(cx: &mut gpui::Te
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(0);
     let app = &world.app;
+    add_bookmarks(app, 6);
     let mut shell = super::Shell::new(app.clone(), super::ShellMode::Hosted);
     let mut shown = NativeMenu::default();
     let window = app.store().snapshot().window_order[0].clone();

@@ -31,6 +31,10 @@ the release selected by its official plugin pin.
   and `ardia-cli-<version>-windows-{x64,arm64}.tar.gz` (tag `cli-v<version>`), then `official-plugins.py pin cli
   <version>` here pins all four alongside the macOS and Linux ones. After a release pins them, every later
   `pin cli` requires them.
+  Linking a program adds `%LOCALAPPDATA%\Ardia\bin` to the account PATH. Open a new terminal to pick up the change.
+  Ardia removes its entry after the last program is unlinked and leaves existing entries alone. For native programs,
+  the folder holds both a compatibility `.cmd` and an `.exe` that passes arguments directly to the current version.
+  Scratch instances never change the account PATH.
 - **`packaging/cli/install.sh`** is the one file of the command kept here: `scripts/build/linux/package.py` puts it in the Linux
   packages. It is a copy of the pinned release's `install.sh`, and `scripts/release/official-plugins.py check` fails
   when it isn't.

@@ -278,6 +278,7 @@ source_set("ardia") {
     "//chrome/browser/ui/views/overlay",
     "//chrome/browser/ui/zoom",
     "//chrome/browser/web_applications",
+    "//chrome/browser/webdata_services",
     "//chrome/common",
     "//chrome/common/extensions/api",
     "//components/autofill/core/browser",
@@ -321,6 +322,8 @@ source_set("ardia") {
     "//components/tab_groups",
     "//components/tabs:public",
     "//components/web_modal",
+    "//components/webdata/common",
+    "//components/webdata_services",
     "//components/zoom",
     "//content/public/browser",
     "//content/public/common",
@@ -337,6 +340,7 @@ source_set("ardia") {
     "//services/network/public/cpp",
     "//services/network/public/mojom",
     "//skia",
+    "//sql",
     "//components/viz/common",
     "//components/viz/host",
     "//ui/gfx/codec",
@@ -361,12 +365,8 @@ source_set("ardia") {
   if (is_mac) {
     deps += [
       "//ardia/core/mojom",
-      "//chrome/browser/webdata_services",
-      "//components/webdata/common",
-      "//components/webdata_services",
       "//ipc",
       "//mojo/public/cpp/bindings",
-      "//sql",
     ]
 
     frameworks = [ "QuartzCore.framework" ]

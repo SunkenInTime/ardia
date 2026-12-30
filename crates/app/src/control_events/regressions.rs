@@ -66,6 +66,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
+        Self::with_config(name, |_| {})
+    }
+
+    fn with_config(name: &str, configure: impl FnOnce(&mut CoordinatorConfig)) -> Self {
         let hooks: Value = serde_json::from_str(HOOKS).expect("hooks");
         let data = std::env::temp_dir().join(format!(
             "fcli-{name}-{}-{}",
@@ -94,15 +98,13 @@ impl Fixture {
         ));
         let engine = Arc::new(MockBrowserEngine::started());
         let dyn_engine: Arc<dyn BrowserEngine> = engine.clone();
-        let app = AppCoordinator::new(
-            store,
-            dyn_engine,
-            CoordinatorConfig {
-                data_dir: Some(data.clone()),
-                scratch: true,
-                ..CoordinatorConfig::default()
-            },
-        );
+        let mut config = CoordinatorConfig {
+            data_dir: Some(data.clone()),
+            scratch: true,
+            ..CoordinatorConfig::default()
+        };
+        configure(&mut config);
+        let app = AppCoordinator::new(store, dyn_engine, config);
         app.set_waker(|| {});
         app.start();
         let fixture = Self {
@@ -749,34 +751,25 @@ fn share_a_group(f: &Fixture) -> (state::GroupId, TabId) {
             .expect("a shared group");
     store.replace(next);
     let member = store.snapshot().groups[&group].tab_ids[0].clone();
-    let until = Instant::now() + Duration::from_secs(5);
-    let folders = loop {
-        f.pump();
-        if let Some(installed) = crate::sync_engine::ui_bridge::shared_folders(&f.app) {
-            break installed;
-        }
-        assert!(
-            Instant::now() < until,
-            "sync never started its shared folders"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let folders =
+        crate::shared_folders::SharedFolders::new(&f.data, true, store.clone(), f.app.weak());
     let key = store.snapshot().groups[&group].pin_key().to_owned();
     let place = f.data.join("Team");
     std::fs::create_dir_all(&place).expect("folder");
-    folders.bind(
-        &state::ProfileId::new(state.windows[&window].profile_id.as_str()),
+    assert!(folders.bind(
+        &state.windows[&window].profile_id,
         &key,
         &place.to_string_lossy(),
         None,
-    );
+    ));
+    f.app.bridge.lock().shared_folders = Some(folders);
     (group, member)
 }
 
 #[test]
 fn closing_a_shared_folder_tab_or_group_from_the_ardia_command_is_refused() {
     let _scope = ControlScope::isolated();
-    let f = Fixture::new("s13");
+    let f = Fixture::with_config("s13", |config| config.data_dir = None);
     f.settings(SettingsPatch::new().set("cliControl", true));
     let (group, member) = share_a_group(&f);
     f.app

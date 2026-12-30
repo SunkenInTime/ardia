@@ -53,6 +53,19 @@ test("CLI builds cover all native targets without compiling the desktop", () => 
   assert.deepEqual(lanes(files), []);
 });
 
+test("cargo-deny covers dependency inputs and its own workflows, including on drafts", () => {
+  for (const file of [
+    "Cargo.lock", "Cargo.toml", "crates/ui/Cargo.toml", "third_party/gpui/gpui/Cargo.toml", ".config/deny.toml",
+    ".github/actions/cargo-deny/action.yml", ".github/workflows/ci.yml", ".github/workflows/maintenance.yml", "scripts/ci/plan.mjs",
+    ".cargo/config", ".cargo/config.toml", "rust-toolchain.toml",
+  ]) {
+    assert.equal(plan([file]).deny, true, file);
+    assert.equal(plan([file], { draft: true }).deny, true, file);
+  }
+  for (const file of ["crates/ui/src/lib.rs", "README.md", "plugins/pdf-viewer/engine/Cargo.lock"]) assert.equal(plan([file]).deny, false, file);
+  assert.equal(plan([], { full: true }).deny, true);
+});
+
 test("phone apps select one native build and shared mobile code selects both", () => {
   for (const files of [[], ["apps/ios/a"], ["apps/android/a"], ["apps/ios/a", "apps/android/a"], ["crates/mobile-store/a"]]) {
     const { ios, android, mobile } = plan(files);

@@ -1,6 +1,53 @@
 #[cfg(windows)]
 mod windows {
-    use super::super::recycle;
+    use super::super::{os, recycle};
+
+    #[test]
+    fn a_windows_download_hands_explorer_one_literal_path_and_returns_its_answer() {
+        let path = std::path::Path::new(r"C:\Downloads\résumé & 50% [1], 日本.pdf");
+        let caller = std::thread::current().id();
+        for accepted in [false, true] {
+            let (sent, received) = std::sync::mpsc::channel();
+            let opening = os::open_file_with(path, move |file| {
+                sent.send((std::thread::current().id(), file.to_vec()))
+                    .unwrap();
+                if accepted {
+                    Ok(())
+                } else {
+                    Err(windows_core::Error::from_hresult(windows_core::HRESULT(
+                        0x8007_06BA_u32 as i32,
+                    )))
+                }
+            });
+            assert_eq!(futures::executor::block_on(opening), accepted);
+            let (worker, literal) = received.try_recv().unwrap();
+            assert_ne!(worker, caller);
+            assert_eq!(
+                literal,
+                path.to_str().unwrap().encode_utf16().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn a_download_click_still_opens_the_file_when_the_caller_drops_the_reply() {
+        let (sent, received) = std::sync::mpsc::channel();
+        drop(os::open_file_with(
+            std::path::Path::new(r"C:\Downloads\a.pdf"),
+            move |_| {
+                sent.send(()).unwrap();
+                Ok(())
+            },
+        ));
+        received.recv().unwrap();
+    }
+
+    #[test]
+    fn a_windows_download_never_opens_a_truncated_filename() {
+        let path = std::path::Path::new("C:\\Downloads\\other.exe\0.pdf");
+        let opening = os::open_file_with(path, |_| Ok(()));
+        assert!(!futures::executor::block_on(opening));
+    }
 
     #[test]
     fn a_windows_delete_that_would_not_reach_the_recycle_bin_is_refused() {

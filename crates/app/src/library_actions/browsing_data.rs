@@ -26,16 +26,31 @@ async fn refused(what: &str, reply: Option<Reply<()>>) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn delete_engine_history_urls(
+        &self,
+        profile: &ProfileId,
+        urls: &[String],
+    ) -> Option<Reply<serde_json::Value>> {
+        let engine = self.engine()?;
+        let dir = self.service_profile_dir(profile)?;
+        let state = self.store.snapshot();
+        let urls = state::history::engine_deletions(
+            state.history_of(profile).map(AsRef::as_ref),
+            urls,
+            std::iter::empty(),
+        );
+        (!urls.is_empty()).then(|| {
+            Services::new(engine.as_ref(), &dir)
+                .history()
+                .delete_urls(&urls)
+        })
+    }
+
     pub(crate) fn forget_history_in_engine(&self, profile: &ProfileId, urls: &[String]) {
         if urls.is_empty() || profile.is_incognito() {
             return;
         }
-        let target = self.engine().zip(self.service_profile_dir(profile));
-        let reply = target.map(|(engine, profile_dir)| {
-            Services::new(engine.as_ref(), &profile_dir)
-                .history()
-                .delete_urls(urls)
-        });
+        let reply = self.delete_engine_history_urls(profile, urls);
         let me = self.weak();
         self.spawn_under(crate::counted::token(), async move {
             if let Some(reply) = reply

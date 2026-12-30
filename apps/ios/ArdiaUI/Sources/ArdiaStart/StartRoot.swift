@@ -93,11 +93,11 @@ public struct StartRoot: View {
         model.toastAnchor = .barTop(fromBottom: insets.barTopFromBottom)
         maybeAutoOpenNewTab()
       }
-      .onChange(of: hasTabs) { _, nowHasTabs in
-        if nowHasTabs {
-          autoOpenedNewTab = false
-        } else {
+      .onChange(of: model.startsWithoutTabs) { _, startsWithoutTabs in
+        if startsWithoutTabs {
           maybeAutoOpenNewTab()
+        } else {
+          autoOpenedNewTab = false
         }
       }
     }
@@ -182,13 +182,7 @@ public struct StartRoot: View {
   }
 
   private func maybeAutoOpenNewTab() {
-    guard !autoOpenedNewTab,
-      !hasTabs,
-      model.shell.surface == .start,
-      model.shell.search == nil,
-      !model.shell.isPresenting,
-      !model.shell.isOnboarding
-    else { return }
+    guard !autoOpenedNewTab, model.startOpensSearch else { return }
     autoOpenedNewTab = true
     openSearch(anchor: .startPlus)
   }

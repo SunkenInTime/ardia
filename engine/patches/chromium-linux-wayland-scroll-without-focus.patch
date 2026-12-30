@@ -12,7 +12,86 @@
    // Only wl_pointer.enter/leave reach here, so this tracks where the mouse
    // really is even while a tablet tool has borrowed pointer focus.
    wl_pointer_focused_window_ = focused ? window->AsWeakPtr() : nullptr;
-@@ -1186,6 +1191,10 @@
+@@ -1104,61 +1109,42 @@
+     float y_;   // Cumulative sum of y.
+   };
+
+-  const size_t count = pointer_scroll_data_set_.size();
+-
+-  if (count == 0) {
+-    return gfx::Vector2dF();
+-  }
+-
+-  // Prevents small jumps if someone scrolls fast, immediately stops scrolling
+-  // and then waits a little before lifting fingers from touchpad.
+-  if (pointer_scroll_data_->dt > base::Milliseconds(kFlingStartTimeoutMs)) {
+-    return gfx::Vector2dF();
+-  }
+-
+-  if (count == 1) {
+-    const auto& pointer_frame = pointer_scroll_data_set_.front();
+-    const float dt =
+-        pointer_frame.dt.InSecondsF() + pointer_scroll_data_->dt.InSecondsF();
+-    return gfx::Vector2dF(pointer_frame.dx * dt, pointer_frame.dy * dt);
+-  }
+-
+   RegressionSums sums = {0, 0, 0, 0, 0, 0};
+-
+-  float time = pointer_scroll_data_->dt.InSecondsF();
++  size_t count = 0;
++  base::TimeTicks previous = *pointer_scroll_data_->timestamp;
++  float time = 0;
+   float x_coord = 0;
+   float y_coord = 0;
+
+   // Formula matches libgestures's RegressScrollVelocity()
+   // from src/platform/gestures/src/immediate_interpreter.cc
+   for (const auto& frame : pointer_scroll_data_set_) {
+-    if (frame.axis_source &&
+-        *frame.axis_source != WL_POINTER_AXIS_SOURCE_FINGER) {
++    if (frame.axis_source != WL_POINTER_AXIS_SOURCE_FINGER ||
++        !frame.timestamp) {
+       break;
+     }
+-    time += frame.dt.InSecondsF();
+-    x_coord += frame.dx;
+-    y_coord += frame.dy;
+-
++    const auto gap = previous - *frame.timestamp;
++    if (gap.is_negative() || gap > base::Milliseconds(kFlingStartTimeoutMs)) {
++      break;
++    }
++    if (count) {
++      time += gap.InSecondsF();
++    }
++    previous = *frame.timestamp;
++    ++count;
+     sums.tt_ += time * time;
+     sums.t_ += time;
+     sums.tx_ += time * x_coord;
+     sums.ty_ += time * y_coord;
+     sums.x_ += x_coord;
+     sums.y_ += y_coord;
++    x_coord += frame.dx;
++    y_coord += frame.dy;
+   }
+   pointer_scroll_data_set_.clear();
+
+-  // Note the regression determinant only depends on the values of t, and should
+-  // never be zero so long as (1) count > 1, and (2) dt[0] != d[1]. The
+-  // condition of (1) was already caught at the beginning of the method.
+   const float det = count * sums.tt_ - sums.t_ * sums.t_;
+-  if (!det) {
+-    // This will return the average scroll value if dt values are
+-    // non-zero.
+-    if (sums.t_) {
+-      return gfx::Vector2dF(x_coord / sums.t_, y_coord / sums.t_);
+-    }
++  if (count < 2 || det <= 0) {
+     return gfx::Vector2dF();
+   }
+
+@@ -1186,6 +1172,10 @@
  // arrive.
  void WaylandEventSource::ProcessPointerScrollData() {
    CHECK(pointer_scroll_data_, base::NotFatalUntil::M163);

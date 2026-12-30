@@ -26,7 +26,7 @@ pub(super) fn field_trailing(c: &Chrome) -> (f32, Option<LittleExtensions>) {
     let count = BAR_BUTTONS
         + usize::from(c.ui.keep_on_top != KeepOnTopButton::Hidden)
         + usize::from(bar_profile(c).is_some());
-    let right = bar_trailing(c.layout.window_edge_radius) + buttons_width(count) + SMALL_FIELD_GAP;
+    let right = bar_trailing(c.layout) + buttons_width(count) + SMALL_FIELD_GAP;
     let available = c.layout.width - field_left(c.layout.window_frame) - right - SMALL_BAR_GAP;
     let room = (available - FIELD_MIN_WIDTH).max(available.min(SMALL_BAR_BUTTON));
     let extensions = LittleExtensions::new(c, room);

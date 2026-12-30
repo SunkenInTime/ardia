@@ -219,11 +219,6 @@
       "issue": 13139,
       "reason": "Password prompt resolution op is not wired in DispatchDesktopTabOp"
     },
-    "tab.resolveUnresponsive": {
-      "status": "tracked",
-      "issue": 5077,
-      "reason": "Unresponsive renderer wait/kill handler is not wired in LinuxAppHost::DispatchTabCall or DispatchDesktopTabCall"
-    },
     "tab.setContentsBackgroundColor": {
       "status": "macOS-only",
       "reason": "macOS AppKit NSView WebContents background color override"

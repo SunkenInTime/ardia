@@ -31,17 +31,24 @@ bool IsFile(const std::string& path) {
   return !path.empty() && stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
 }
 
-std::vector<std::string> ListDirectory(const std::string& path) {
-  std::vector<std::string> names;
+FileRead ListDirectory(const std::string& path, std::vector<std::string>* names) {
+  names->clear();
   DIR* directory = opendir(path.c_str());
-  if (!directory) return names;
-  while (dirent* entry = readdir(directory)) {
+  if (!directory) return errno == ENOENT ? FileRead::kMissing : FileRead::kUnreadable;
+  for (;;) {
+    errno = 0;
+    const dirent* entry = readdir(directory);
+    if (!entry) break;
     const std::string name = entry->d_name;
-    if (name != "." && name != "..") names.push_back(name);
+    if (name != "." && name != "..") names->push_back(name);
   }
-  closedir(directory);
-  std::sort(names.begin(), names.end());
-  return names;
+  const bool failed = errno != 0;
+  if (closedir(directory) != 0 || failed) {
+    names->clear();
+    return FileRead::kUnreadable;
+  }
+  std::sort(names->begin(), names->end());
+  return FileRead::kOk;
 }
 
 FileRead CopyFile(const std::string& from, const std::string& to, size_t max_bytes, const ImportObserver* observer) {
@@ -105,7 +112,9 @@ ScratchDirectory::ScratchDirectory(const std::string& root) {
 
 ScratchDirectory::~ScratchDirectory() {
   if (path_.empty()) return;
-  for (const std::string& name : ListDirectory(path_)) unlink(Join(path_, name).c_str());
+  std::vector<std::string> names;
+  if (ListDirectory(path_, &names) != FileRead::kOk) return;
+  for (const std::string& name : names) unlink(Join(path_, name).c_str());
   rmdir(path_.c_str());
 }
 
