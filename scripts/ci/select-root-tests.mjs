@@ -177,6 +177,7 @@ const ENTRY_GUARDS_SCAN_PATTERN = /\.(?:[cm]?js|m?ts)$/;
 const CONTROL_START_SCAN_PATTERN = /^scripts\/.*\.(?:mjs|ps1)$/s;
 const END_GROUP_SCAN_PATTERN = /^scripts\/(?:.*\.(?:mjs|js|py|sh)|(?:.*\/)?[^./]+)$/s;
 const SCANNED_PATHS = new Map([
+  ["apps/site/server/test/storage.test.mjs", /^infra\/(?:[^/]+\/hexclave\.deploy|shared)\.ts$/],
   ["scripts/lib/ci-status-watchers.test.mjs", /^scripts\/.*(?:\.test|-fixtures)\.mjs$/s],
   ["scripts/lib/scratch-git.test.mjs", /\.test\.(?:[cm]?js|ts)$|test.*\.py$/s],
   ["scripts/lib/packages.test.mjs", /^(?:scripts|apps\/docs\/scripts|tools\/checks|\.github|engine\/tests)\/.*\.[cm]?js$|^engine\/.*\.mjs$/s],

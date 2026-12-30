@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { check, citations, DOC, ROOT } from "./parity-tests.mjs";
 
-const doc = readFileSync(join(ROOT, "spec/dia-parity.md"), "utf8");
+const doc = readFileSync(join(ROOT, DOC), "utf8");
 
-test("every test spec/dia-parity.md cites is a file in the repo, cited by its path", () => {
+test("desktop test citations resolve to files and named tests in the repo", () => {
   const { found, problems } = check(ROOT, doc);
-  assert.ok(found.length > 0, "the doc still cites its tests");
+  assert.ok(found.some(({ test }) => test), "the guide includes named regression tests");
   assert.deepEqual(problems, []);
 });
 
@@ -41,7 +41,7 @@ test("a test file named by its bare name, outside a code span, inside other code
     [
       "| Row | `peek.test.mjs` |",
       "| Row | covered by state/windows/windowClose.test.mjs; |",
-      "| Row | `import-flow-test.mjs arc` |",
+      "| Row | `import-flow-test.mjs chrome` |",
       "| Row | `WindowDragPacingTests` |",
       "| Row | `usage_counts.peek_opens` and `WindowMove.swift` |",
       "| Row | `test_window_corners.py` |",
@@ -60,8 +60,4 @@ test("a test file named by its bare name, outside a code span, inside other code
   assert.match(check(join(outside, "checkout"), "| Row | `apps/../../escape.test.mjs` |").problems[0], /not a file in the repo/);
   assert.deepEqual(citations("| Row | ``apps/a/peek.test.mjs#a `quoted` name`` |").found.map((citation) => citation.test), ["a `quoted` name"]);
   assert.deepEqual(citations("| Row | ``apps/a/peek.test.mjs#a `quoted` name`` |").problems, []);
-});
-
-test("the windowDragPacing JS test the doc used to cite stays gone", () => {
-  assert.doesNotMatch(doc, /`windowDragPacing\.test\.mjs`/);
 });

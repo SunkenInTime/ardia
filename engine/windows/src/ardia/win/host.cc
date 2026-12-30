@@ -699,6 +699,7 @@ void Host::Start() {
     question.Set("event", ardia::desktop::KeyEventDict(event, "down"));
     return AskQuestion(question) == "true";
   };
+  ardia::desktop::InstallDesktopHostHooks(*this);
   InstallHostedPageMenus();
   InstallAutoplayPolicy();
   ardia::desktop::InstallDesktopNavigationHold();
@@ -714,6 +715,7 @@ void Host::Stop() {
     ::UnhookWinEvent(move_loop_hook_);
     move_loop_hook_ = nullptr;
   }
+  ardia::desktop::UninstallDesktopHostHooks();
   extension_windows_.StopActivations();
   g_ardia_hidden_from_extensions = nullptr;
   g_ardia_allows_hidden_navigate = nullptr;

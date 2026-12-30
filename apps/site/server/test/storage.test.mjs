@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { globSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { dirname } from "node:path";
 import { test } from "node:test";
 
 registerHooks({
@@ -11,28 +13,37 @@ registerHooks({
 
 const infra = new URL("../../../../infra/", import.meta.url);
 const groups = {};
-for (const name of ["telemetry", "site", "docs", "dashboard"]) {
-  const referenced = [];
-  const { deploy } = await import(new URL(`${name}/hexclave.deploy.ts`, infra));
-  const config = deploy({
-    secret: (secret) => `secret:${secret}`,
-    service: (service) => ({
-      hostname: () => {
-        referenced.push(service);
-        return `host:${service}`;
-      },
-    }),
-    hexclave: { projectId: "project", secretServerKey: "key" },
-  });
-  groups[name] = { services: config.services, referenced };
+const initialAllowFeedbackDeploy = process.env.ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY;
+process.env.ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY = "1";
+try {
+  for (const file of globSync("*/hexclave.deploy.ts", { cwd: infra })) {
+    const name = dirname(file);
+    const referenced = [];
+    const { deploy, deploymentGroupId } = await import(new URL(`${name}/hexclave.deploy.ts`, infra));
+    const config = deploy({
+      secret: (secret) => `secret:${secret}`,
+      service: (service) => ({
+        hostname: () => {
+          referenced.push(service);
+          return `host:${service}`;
+        },
+      }),
+      hexclave: { projectId: "project", secretServerKey: "key" },
+    });
+    groups[name] = { deploymentGroupId, services: config.services, referenced, deploy };
+  }
+} finally {
+  if (initialAllowFeedbackDeploy === undefined) delete process.env.ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY;
+  else process.env.ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY = initialAllowFeedbackDeploy;
 }
 
 const envOf = (group, service) => groups[group].services[service].env;
 const { SERVICES, SECRETS } = await import(new URL("shared.ts", infra));
 const feedbackEnv = envOf("site", "site");
-const store = groups.site.services[SERVICES.feedbackObjects];
 
-test("the site owns the report store and the feedback and donation endpoints", () => {
+test("the site serves feedback and donations using the existing feedback store", () => {
+  assert.equal(SERVICES.feedbackObjects, "ardia-feedback-objects");
+  assert.equal(Object.hasOwn(groups.site.services, SERVICES.feedbackObjects), false);
   assert.equal(feedbackEnv.OBJECTS_HOST, `host:${SERVICES.feedbackObjects}`);
   assert.equal(feedbackEnv.COLLECTOR_HOST, feedbackEnv.TELEMETRY_COLLECTOR_HOST);
   assert.equal(feedbackEnv.FEEDBACK_UPLOAD_SECRET, `secret:${SECRETS.feedbackUploadSecret}`);
@@ -48,7 +59,9 @@ test("reports are stored on a service that replays are not written to", () => {
 });
 
 test("the report store keeps reports without expiry and cannot outgrow its disk", () => {
-  assert.ok(store, "the site deployment defines the report store");
+  assert.equal(groups.feedback.deploymentGroupId, "feedback");
+  const store = groups.feedback.services[SERVICES.feedbackObjects];
+  assert.ok(store, "the feedback deployment defines the report store");
   const volumes = Object.values(store.persistentVolumes);
   assert.equal(volumes.length, 1, "the report store has one volume");
   assert.ok(!/-ttl\b/.test(store.startCommand), "reports are kept with no expiry");
@@ -62,9 +75,44 @@ test("the dashboard reads attachments from the store the report server writes to
   assert.equal(envOf("dashboard", "dashboard").FEEDBACK_OBJECTS_HOST, feedbackEnv.OBJECTS_HOST);
 });
 
-test("every service a group points at is defined by a group", () => {
-  const defined = new Set(Object.values(groups).flatMap((group) => Object.keys(group.services)));
+test("each service has one owner and every reference resolves", () => {
+  const defined = new Map();
+  for (const [name, group] of Object.entries(groups)) {
+    for (const service of Object.keys(group.services)) {
+      assert.ok(!defined.has(service), `${service} is declared by both ${defined.get(service)} and ${name}`);
+      defined.set(service, name);
+    }
+  }
   for (const [name, group] of Object.entries(groups)) {
     for (const service of group.referenced) assert.ok(defined.has(service), `${name} points at ${service}, which no group defines`);
+  }
+});
+
+test("infra/feedback/hexclave.deploy.ts refuses deployment without explicit opt-in regardless of auth env", () => {
+  const saved = {
+    HEXCLAVE_SECRET_SERVER_KEY: process.env.HEXCLAVE_SECRET_SERVER_KEY,
+    STACK_SECRET_SERVER_KEY: process.env.STACK_SECRET_SERVER_KEY,
+    ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY: process.env.ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY,
+  };
+  try {
+    delete process.env.ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY;
+    delete process.env.HEXCLAVE_SECRET_SERVER_KEY;
+    delete process.env.STACK_SECRET_SERVER_KEY;
+    assert.throws(() => groups.feedback.deploy(), /ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY=1/);
+
+    process.env.HEXCLAVE_SECRET_SERVER_KEY = "live-key";
+    assert.throws(() => groups.feedback.deploy(), /ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY=1/);
+
+    delete process.env.HEXCLAVE_SECRET_SERVER_KEY;
+    process.env.STACK_SECRET_SERVER_KEY = "stack-key";
+    assert.throws(() => groups.feedback.deploy(), /ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY=1/);
+
+    process.env.ARDIA_ALLOW_FEEDBACK_GROUP_DEPLOY = "1";
+    assert.ok(groups.feedback.deploy().services[SERVICES.feedbackObjects]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });

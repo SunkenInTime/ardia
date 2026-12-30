@@ -160,7 +160,7 @@ fn attach_and_focus_page(browser: &Browser, cx: &mut TestAppContext, tab: &TabId
 }
 
 #[gpui::test]
-fn opening_downloads_in_arc_sidebar_keeps_page_focus_and_passes_clicks_through(
+fn opening_downloads_in_field_sidebar_keeps_page_focus_and_passes_clicks_through(
     cx: &mut TestAppContext,
 ) {
     let browser = Browser::open(cx);
@@ -174,7 +174,7 @@ fn opening_downloads_in_arc_sidebar_keeps_page_focus_and_passes_clicks_through(
     let panel = browser.drawn(cx, "downloads-popover");
     assert!(
         f32::from(panel.origin.y) > 300.0,
-        "in ArcSidebar the Downloads panel opens in the bottom-left corner"
+        "in FieldSidebar the Downloads panel opens in the bottom-left corner"
     );
     assert!(
         page_holds_focus(&browser, cx, &tab),

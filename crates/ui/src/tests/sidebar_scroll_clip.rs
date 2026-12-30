@@ -75,7 +75,7 @@ fn scroll_the_list(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels>
     browser.drawn(cx, "sidebar-list")
 }
 
-fn assert_arc_list_clips_below_the_header(
+fn assert_field_list_clips_below_the_header(
     cx: &mut TestAppContext,
     hidden: FieldHidden,
     placement: Placement,
@@ -119,7 +119,7 @@ fn assert_arc_list_clips_below_the_header(
     let chrome = layout(&browser, cx);
     assert_eq!(
         chrome.layout,
-        state::model::EffectiveLayout::ArcSidebar,
+        state::model::EffectiveLayout::FieldSidebar,
         "{case}"
     );
     assert!(!chrome.sidebar_field, "{case}: the field row is hidden");
@@ -147,14 +147,14 @@ fn assert_arc_list_clips_below_the_header(
 }
 
 #[gpui::test]
-fn a_minimal_arc_sidebar_clips_scrolled_rows_below_its_header(cx: &mut TestAppContext) {
+fn a_minimal_field_sidebar_clips_scrolled_rows_below_its_header(cx: &mut TestAppContext) {
     for (placement, side, appearance) in [
         (Placement::Docked, "left", "light"),
         (Placement::Docked, "right", "dark"),
         (Placement::Floating, "left", "dark"),
         (Placement::Floating, "right", "light"),
     ] {
-        assert_arc_list_clips_below_the_header(
+        assert_field_list_clips_below_the_header(
             cx,
             FieldHidden::Minimalism,
             placement,
@@ -165,7 +165,7 @@ fn a_minimal_arc_sidebar_clips_scrolled_rows_below_its_header(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn an_arc_sidebar_whose_theme_hides_the_field_clips_scrolled_rows_below_its_header(
+fn a_sidebar_whose_theme_hides_the_field_clips_scrolled_rows_below_its_header(
     cx: &mut TestAppContext,
 ) {
     for (placement, side, appearance) in [
@@ -174,12 +174,20 @@ fn an_arc_sidebar_whose_theme_hides_the_field_clips_scrolled_rows_below_its_head
         (Placement::Floating, "left", "light"),
         (Placement::Floating, "right", "dark"),
     ] {
-        assert_arc_list_clips_below_the_header(cx, FieldHidden::Theme, placement, side, appearance);
+        assert_field_list_clips_below_the_header(
+            cx,
+            FieldHidden::Theme,
+            placement,
+            side,
+            appearance,
+        );
     }
 }
 
 #[gpui::test]
-fn a_dia_sidebar_lifts_its_scrolled_list_to_the_full_toolbar_line(cx: &mut TestAppContext) {
+fn a_sidebar_with_toolbar_lifts_its_scrolled_list_to_the_full_toolbar_line(
+    cx: &mut TestAppContext,
+) {
     let _clock = SteppedClock::start();
     for compact in [false, true] {
         let browser = open_with_overflowing_tabs(cx);
@@ -201,7 +209,7 @@ fn a_dia_sidebar_lifts_its_scrolled_list_to_the_full_toolbar_line(cx: &mut TestA
         let lift = scroll_edge::toolbar_edge_lift(full.header, full.card.y, full.toolbar);
         assert!(
             lift > 0.0,
-            "compact {compact}: Dia lifts to its toolbar line"
+            "compact {compact}: the list lifts to its toolbar line"
         );
         let sidebar = browser.drawn(cx, "sidebar");
         let list = scroll_the_list(&browser, cx);

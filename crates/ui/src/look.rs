@@ -3,7 +3,7 @@ use std::{rc::Rc, sync::Arc};
 use gpui::{BackdropLayerSpec, Hsla, WindowAppearance};
 use state::settings::{Appearance, Settings};
 use state::{BrowserState, ProfileId, profiles::Profile};
-use theme::tokens::{self, DiaTokens};
+use theme::tokens::{self, ChromeTokens};
 use theme::{
     ColorRoles, FieldSurface, RgbaColor, SidebarTextSize, Theme, WindowTreatment,
     profile_name_color,
@@ -200,13 +200,13 @@ impl Palette {
 
     pub fn new(theme: &Theme, treatment: &WindowTreatment, profile_name: RgbaColor) -> Self {
         let roles: &ColorRoles = &theme.roles;
-        let dia: &DiaTokens = tokens::dia(roles.dark);
+        let chrome: &ChromeTokens = tokens::chrome(roles.dark);
         let c = hsla;
         let chosen = theme::theme_file::base_roles(roles.dark);
         let stock = tokens::roles(roles.dark);
-        let themed = |role: fn(&ColorRoles) -> RgbaColor, dia_token: RgbaColor| {
+        let themed = |role: fn(&ColorRoles) -> RgbaColor, chrome_token: RgbaColor| {
             if role(&chosen) == role(stock) {
-                dia_token
+                chrome_token
             } else {
                 role(roles)
             }
@@ -244,17 +244,17 @@ impl Palette {
             card: c(treatment.content_fill),
             card_edge: c(roles.card_edge),
             divider: c(theme.pinned_divider),
-            hairline: c(themed(|r| r.divider, dia.primary_1200)),
+            hairline: c(themed(|r| r.divider, chrome.primary_1200)),
             popover_fill: c(roles.popover_fill),
             popover_border: c(roles.popover_border),
             popover_row_pressed: c(roles.popover_row_pressed),
-            menu_hover: c(themed(|r| r.row_hover, dia.menu_item_background_hovered)),
+            menu_hover: c(themed(|r| r.row_hover, chrome.menu_item_background_hovered)),
             row_hover: c(roles.row_hover),
             row_selected: c(roles.row_selected),
             command_selected: c(roles.command_bar_selected),
             command_hover: c(roles.command_bar_hover),
-            command_text: c(themed(|r| r.text_primary, dia.command_bar_primary_text)),
-            command_placeholder: c(themed(|r| r.placeholder, dia.command_bar_placeholder)),
+            command_text: c(themed(|r| r.text_primary, chrome.command_bar_primary_text)),
+            command_placeholder: c(themed(|r| r.placeholder, chrome.command_bar_placeholder)),
             selection: c(roles.selection),
             caret: c(theme.caret_color(FieldSurface::PopoverField)),
             chip_border: c(roles.chip_border),
@@ -304,9 +304,9 @@ impl Palette {
             badge_fill: c(roles.badge_fill),
             progress_track: c(roles.progress_track),
             scrim: c(roles.scrim),
-            group_box: c(dia.tab_group_neutral_background),
-            group_stroke: c(dia.tab_group_sidebar_stroke),
-            downloads_tint: c(themed(|r| r.icon, dia.downloads_button_tint)),
+            group_box: c(chrome.tab_group_neutral_background),
+            group_stroke: c(chrome.tab_group_sidebar_stroke),
+            downloads_tint: c(themed(|r| r.icon, chrome.downloads_button_tint)),
             prompt_fill: c(roles.prompt_fill),
             prompt_fill_hover: c(roles.prompt_fill_hover),
             prompt_fill_pressed: c(roles.prompt_fill_pressed),
@@ -509,6 +509,14 @@ impl Look {
             tinted.p.tooltip_text = look.p.tooltip_text;
             tinted.p.tooltip_ring = look.p.tooltip_ring;
             tinted.p.glass_panel_tint = look.p.glass_panel_tint;
+            tinted.p.theme_panel = look.p.theme_panel;
+            tinted.p.theme_backdrop = look.p.theme_backdrop;
+            tinted.p.panel_text = PanelText::resolve(
+                &tinted.theme.roles,
+                tinted.theme.high_contrast_text,
+                look.p.theme_panel,
+                hsla(look.treatment.content_fill),
+            );
             tinted.surface = Some(Rc::new(look.clone()));
             look.ink = Some(Rc::new(tinted));
         }
@@ -554,6 +562,14 @@ impl Look {
 
     pub fn surface(&self) -> &Look {
         self.surface.as_deref().unwrap_or(self)
+    }
+
+    pub fn panel_look(&self) -> &Look {
+        if self.glass {
+            self.surface()
+        } else {
+            self.ink()
+        }
     }
 
     pub fn is_current(
@@ -782,7 +798,7 @@ mod tests {
         ]
     }
 
-    fn fixed_dia_inks(p: &Palette) -> [Hsla; 5] {
+    fn fixed_chrome_inks(p: &Palette) -> [Hsla; 5] {
         [
             p.menu_hover,
             p.command_text,
@@ -792,14 +808,14 @@ mod tests {
         ]
     }
 
-    fn stock_dia_inks(dark: bool) -> [Hsla; 5] {
-        let dia = tokens::dia(dark);
+    fn stock_chrome_inks(dark: bool) -> [Hsla; 5] {
+        let chrome = tokens::chrome(dark);
         [
-            hsla(dia.menu_item_background_hovered),
-            hsla(dia.command_bar_primary_text),
-            hsla(dia.command_bar_placeholder),
-            hsla(dia.primary_1200),
-            hsla(dia.downloads_button_tint),
+            hsla(chrome.menu_item_background_hovered),
+            hsla(chrome.command_bar_primary_text),
+            hsla(chrome.command_bar_placeholder),
+            hsla(chrome.primary_1200),
+            hsla(chrome.downloads_button_tint),
         ]
     }
 
@@ -816,8 +832,8 @@ mod tests {
                 let look = Look::new(&state, "missing", appearance);
                 assert_eq!(look.dark, dark);
                 assert_eq!(
-                    fixed_dia_inks(&look.p),
-                    stock_dia_inks(dark),
+                    fixed_chrome_inks(&look.p),
+                    stock_chrome_inks(dark),
                     "dark {dark}, increase contrast {increase_contrast}"
                 );
                 let field = crate::primitives::text_input::InputStyle::command(
@@ -860,7 +876,7 @@ mod tests {
             let look = Look::new(&state, "missing", appearance);
             let roles = &look.theme.roles;
             assert_eq!(
-                fixed_dia_inks(&look.p),
+                fixed_chrome_inks(&look.p),
                 [
                     roles.row_hover,
                     roles.text_primary,
@@ -882,7 +898,7 @@ mod tests {
                 [given[0], given[1], given[2]],
                 "dark {dark}"
             );
-            assert_ne!(look.p.menu_hover, stock_dia_inks(dark)[0]);
+            assert_ne!(look.p.menu_hover, stock_chrome_inks(dark)[0]);
             let field = crate::primitives::text_input::InputStyle::command(
                 &look,
                 FieldSurface::PopoverField,

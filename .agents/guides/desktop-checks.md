@@ -75,8 +75,8 @@ Rules from the GPUI agent skills (https://github.com/cnwzhu/gpui-skills), each t
 | `string-churn-in-render` | warning | elements, code-quality: `.child(x.to_string())` in render instead of `SharedString` |
 
 Skill guidelines left out, because they conflict with our rules or can't be checked from syntax: avoiding `mod.rs`
-files (our crates use them), "comment only the why" (no comments at all here), the spacing scale `p_1()`/`p_2()` (Dia's
-measured pixel values win), doc comments on actions (no comments), `let _ =` on every fallible call (we discard
+files (our crates use them), "comment only the why" (no comments at all here), the spacing scale `p_1()`/`p_2()` (use
+Ardia's layout values), doc comments on actions (no comments), `let _ =` on every fallible call (we discard
 channel-send results on purpose), `WeakEntity` for back-references and safe indexing (need types; clippy's
 `indexing_slicing` is far too noisy here), focus tracking for key handlers (a focused child satisfies it, which syntax
 can't see), `use gpui::*`, `.when()` over `if`, and the `-q`/`./script/clippy` build habits.

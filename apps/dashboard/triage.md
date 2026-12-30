@@ -53,7 +53,7 @@ Each waiting draft has **Snooze 1 day** next to Mark sent and Skip. Snooze never
 
 ## Leads
 
-**Triage › Leads** lists posts from the browser crowd on X (people leaving Arc, comparing Dia, Zen, Comet or Atlas, asking what to switch to) that the triage routine sourced, each with a drafted reply. Every lead's draft is also a normal row in the reply queue (`ardia_replies`, `source = 'lead'`, `ext_id = 'L<post id>'`), so it shows up in **Reply queue** under **Leads on X** with a `lead` pill, and Mark sent, Skip, Snooze and Recheck work on it the same way. Nothing is ever posted for you: **Reply on X** opens X's composer as a reply to the post with the draft filled in, and **Copy reply** copies it.
+**Triage › Leads** lists posts from the browser crowd on X (people comparing browsers or asking what to switch to) that the triage routine sourced, each with a drafted reply. Every lead's draft is also a normal row in the reply queue (`ardia_replies`, `source = 'lead'`, `ext_id = 'L<post id>'`), so it shows up in **Reply queue** under **Leads on X** with a `lead` pill, and Mark sent, Skip, Snooze and Recheck work on it the same way. Nothing is ever posted for you: **Reply on X** opens X's composer as a reply to the post with the draft filled in, and **Copy reply** copies it.
 
 Each post renders with the dashboard's own post card (`components/triage/tweet-card.tsx`), not X's embed script or iframe: avatar, name, verified badge, handle, time, text with links, mentions and hashtags (`lib/tweet-text.ts`), photos and video previews, and the reply, repost, like, view and bookmark counts at sourcing time. Avatars and media load straight from X's image CDN with no referrer.
 

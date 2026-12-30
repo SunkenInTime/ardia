@@ -42,7 +42,7 @@
     "chromium-devtools-find-detach-keeps-selection.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Detaching clears a find the session never started"},
     "chromium-devtools-redock-display.patch": {"class": "retire-phase-4", "group": "appkit-page-view", "why": "Gives a page's NSView its own display back after a Views host drops it", "gate": "Docked DevTools is its own exported surface"},
     "chromium-devtools-screenshot-encoded-on-worker.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "DevTools screenshots are encoded on the UI thread"},
-    "chromium-devtools-window-title.patch": {"class": "permanent-core", "area": "branding", "why": "Dia's DevTools title"},
+    "chromium-devtools-window-title.patch": {"class": "permanent-core", "area": "branding", "why": "Ardia's DevTools window title"},
     "chromium-drag-always-ends.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "A renderer-started drag can stay open for good"},
     "chromium-drag-start-event-id.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Ties a drag to its press for the drag gate"},
     "chromium-embedder-discard-veto.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "The app can keep a page loaded"},

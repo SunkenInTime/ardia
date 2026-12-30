@@ -215,6 +215,7 @@ if [ "$scope" = all ]; then tested=("${all_crates[@]}"); else read -r -a tested 
 
 shared_features=()
 if [ "$(uname -s)" = Darwin ] && [ -z "${CI:-}" ]; then shared_features=(-p test-features); fi
+attached_display=(env GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24 -noreset")
 
 for step in check clippy test attached dialogs; do
   if has_step "$step"; then runtime_shaders_needed || true; break; fi
@@ -257,7 +258,9 @@ for step in "${steps[@]}"; do
               while IFS= read -r setting; do pictures+=("$setting"); done <<<"$listed"
               ;;
           esac
-          if [ "$(uname -s)" = Linux ]; then flags+=(--features gpui_platform/x11); fi
+        fi
+        if [ "$(uname -s)" = Linux ] && { [[ " ${tested[*]} " == *" gpui_platform "* ]] || [ ${#pictures[@]} -gt 0 ]; }; then
+          flags+=(--features gpui_platform/x11)
         fi
         logs="$(mktemp -d "${TMPDIR:-/tmp}/test-runner.XXXXXX")"
         stop_lanes() {
@@ -275,11 +278,7 @@ for step in "${steps[@]}"; do
           if [ "$(uname -s)" = Darwin ]; then macos_app=1; fi
           check_shims=${ARDIA_REQUIRE_TRANSLATE_SHIM:-0}
         fi
-        if [ "$macos_app" = 1 ] || [ "$check_shims" = 1 ]; then
-          cargo test --locked --no-run --message-format=json-render-diagnostics "${flags[@]}" >"$logs/build.json"
-        else
-          cargo test --locked --no-run "${flags[@]}"
-        fi
+        cargo test --locked --no-run --message-format=json-render-diagnostics "${flags[@]}" >"$logs/build.json"
         if [ "$check_shims" = 1 ]; then
           python3 -I - "$logs/build.json" <<'PY'
 import json, sys
@@ -322,6 +321,7 @@ PY
               cd "$repo"
               command=(cargo test --locked --no-fail-fast "${flags[@]}" "${selection[@]}")
               if [ "${selection[0]}" = --bins ]; then command=(env ${pictures[@]+"${pictures[@]}"} "${command[@]}"); fi
+              if [ "${selection[*]}" = "--test attached_linux" ]; then command=("${attached_display[@]}" "${command[@]}"); fi
             fi
             ${bounded[@]+"${bounded[@]}"} "${command[@]}" >>"$logs/$name.log" 2>&1 &
             current=$!
@@ -333,22 +333,32 @@ PY
           echo "$status $((SECONDS - start))" >"$logs/$name.status"
         }
         run_group race-lab "--lib race_lab::" &
-        targets="--bins"
-        harnesses=()
-        if [ "$macos_app" = 1 ]; then
-          python3 -I - "$logs/build.json" >"$logs/targets" <<'PY'
+        python3 -I - "$logs/build.json" "$macos_app" >"$logs/targets" <<'PY'
 import json, runpy, sys
 tests = {m["target"]["name"]: m["executable"] for m in map(json.loads, open(sys.argv[1]))
          if m.get("executable") and "test" in m["target"]["kind"]}
-print(tests.pop("macos_harnesses"))
-print("--bins", *(f"--test {name}" for name in sorted(tests)))
-print(*runpy.run_path("scripts/ci/test-runner.py")["MACOS_APP_CASES"])
+dispatcher = tests.pop("macos_harnesses") if sys.argv[2] == "1" else None
+ordinary = tests.keys() - {"attached_linux", "attached_windows", "attached_macos"}
+print("--bins", *(f"--test {name}" for name in sorted(ordinary)))
+if dispatcher:
+    print(dispatcher)
+    print(*runpy.run_path("scripts/ci/test-runner.py")["MACOS_APP_CASES"])
 PY
-          { read -r dispatcher; read -r targets; read -ra cases; } <"$logs/targets"
-          for name in "${cases[@]}"; do harnesses+=("macos_harnesses $name"); done
-        elif named="$(cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; tested = set(sys.argv[1:]); print(*(f"--test {name}" for name in sorted({target["name"] for package in json.load(sys.stdin)["packages"] if package["name"] in tested for target in package["targets"] if "test" in target["kind"]})))' "${tested[@]}")" && [ -n "$named" ]; then
-          targets="--bins --test *"
-          [ ${#shared_features[@]} -eq 0 ] || targets="--bins $named"
+        harnesses=()
+        {
+          read -r targets
+          if [ "$macos_app" = 1 ]; then
+            read -r dispatcher
+            read -ra cases
+            for name in "${cases[@]}"; do harnesses+=("macos_harnesses $name"); done
+          fi
+        } <"$logs/targets"
+        if [[ " ${tested[*]} " == *" gpui_platform "* ]]; then
+          case "$(uname -s)" in
+            Linux) harnesses+=("--test attached_linux") ;;
+            MINGW* | MSYS* | CYGWIN*) harnesses+=("--test attached_windows") ;;
+            Darwin) harnesses+=("--test attached_macos") ;;
+          esac
         fi
         run_group rest "--lib -- --skip race_lab::" "$targets" ${harnesses[@]+"${harnesses[@]}"} "--doc" &
         wait
@@ -376,7 +386,7 @@ PY
       ;;
     attached)
       case "$(uname -s)" in
-        Linux) GPUI_ATTACHED_REQUIRE_DISPLAY=1 xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --locked -p gpui_platform --features x11 --test attached_linux ;;
+        Linux) "${attached_display[@]}" cargo test --locked -p gpui_platform --features x11 --test attached_linux ;;
         MINGW* | MSYS* | CYGWIN*) cargo test --locked -p gpui_platform --test attached_windows ;;
         Darwin)
           set_shader_flags gpui_platform

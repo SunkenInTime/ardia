@@ -365,7 +365,7 @@ fn member_row(c: &Chrome, tab: &Arc<Tab>) -> AnyElement {
         .map(|this| {
             TabControl::content_inset(this, sidebar::ROW_CONTENT_LEFT, sidebar::ROW_CONTENT_LEFT)
         })
-        .gap(px(sidebar::DIA_ROW_TITLE_GAP))
+        .gap(px(sidebar::ROW_TITLE_TEXT_GAP))
         .map(|this| TabControl::selected_fill(this, active, &p))
         .when(!active, |this| TabControl::interactive(this, &p))
         .on_hover(move |hovered, window, cx| {

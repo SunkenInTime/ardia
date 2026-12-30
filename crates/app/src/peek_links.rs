@@ -255,9 +255,7 @@ pub fn watching_mouse() -> bool {
 
 impl AppCoordinator {
     pub fn peek_page_message(&self, engine_tab: EngineTabId, message: &PageMessage) -> bool {
-        if let Ok(mut holds) = crate::pointer_hold::HOLDS.lock()
-            && holds.note(engine_tab, message)
-        {
+        if self.pointer_holds.lock().note(engine_tab, message) {
             return true;
         }
         match message.kind.as_str() {
