@@ -53,6 +53,16 @@ test("CLI builds cover all native targets without compiling the desktop", () => 
   assert.deepEqual(lanes(files), []);
 });
 
+test("a change to the control socket or to a file the CLI job compares runs the CLI suite", () => {
+  const tracked = execFileSync("git", ["-C", root, "ls-files", "crates/app/src"], { encoding: "utf8" }).split("\n");
+  const socket = tracked.filter((path) => /^crates\/app\/src\/(coordinator\/)?(control_|ipc)/.test(path));
+  for (const path of ["control_protocol.rs", "control_ops/table.rs", "coordinator/control_socket.rs", "ipc.rs", "ipc_wire.rs", "ipc/unix/connection.rs"]) assert.ok(socket.includes(`crates/app/src/${path}`), path);
+  const compared = readFileSync(join(root, ".github/actions/cli/action.yml"), "utf8").match(/\bcrates\/[\w./-]+/g);
+  assert.ok(compared.length > 0);
+  assert.deepEqual([...socket, ...compared].filter((path) => !plan([path]).cli), []);
+  assert.equal(plan(["crates/app/src/reconcile.rs", "crates/ui/src/primitives/controls.rs"]).cli, false);
+});
+
 test("cargo-deny covers dependency inputs and its own workflows, including on drafts", () => {
   for (const file of [
     "Cargo.lock", "Cargo.toml", "crates/ui/Cargo.toml", "third_party/gpui/gpui/Cargo.toml", ".config/deny.toml",

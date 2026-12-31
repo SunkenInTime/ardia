@@ -1,8 +1,18 @@
 import CoreGraphics
 import Foundation
 
+nonisolated public struct FetchedIcon: Sendable, Equatable {
+  public let data: Data
+  public let mayStore: Bool
+
+  public init(data: Data, mayStore: Bool) {
+    self.data = data
+    self.mayStore = mayStore
+  }
+}
+
 public final class FaviconLoader {
-  public typealias Fetch = @Sendable (URL) async -> Data?
+  public typealias Fetch = @Sendable (URL) async -> FetchedIcon?
 
   private struct Site {
     let host: String
@@ -92,9 +102,9 @@ public final class FaviconLoader {
     if let data = await files?.data(for: site.key), let image = await Self.shown(data) { return image }
     for address in site.addresses {
       guard !Task.isCancelled else { return nil }
-      guard let data = await fetch(address), let image = await Self.shown(data) else { continue }
+      guard let icon = await fetch(address), let image = await Self.shown(icon.data) else { continue }
       guard !Task.isCancelled else { return nil }
-      if site.appIcon == nil || site.appIcon == address.absoluteString { await files?.save(data, for: site.key) }
+      if icon.mayStore, site.appIcon == nil || site.appIcon == address.absoluteString { await files?.save(icon.data, for: site.key) }
       return image
     }
     return nil

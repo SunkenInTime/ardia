@@ -764,7 +764,7 @@ struct FilterListPage: View {
               Text(list.source).textRole(.tiny).foregroundStyle(SemanticColor.supporting.scheme.style).textSelection(.enabled)
             }
           } footer: {
-            if list.skipped > 0 { Text("Some rules need features Safari can’t run.").textRole(.tiny) }
+            if list.skipped > 0 { Text("Some rules aren’t active.").textRole(.tiny) }
           }
           if list.isCustom {
             Section {
@@ -833,6 +833,8 @@ struct MyFiltersPage: View {
                 .allowsHitTesting(false)
             }
           }
+      } footer: {
+        if services.myFiltersSkipped > 0 { Text("Some rules aren’t active.").textRole(.tiny) }
       }
       Section {
         Link(destination: URL(string: "https://github.com/gorhill/uBlock/wiki/Static-filter-syntax")!) {

@@ -458,7 +458,6 @@ pub fn hosted_coordinator(
         let coordinator = coordinator.clone();
         let config = config.clone();
         Box::new(move || {
-            coordinator.start_blocker_before_windows();
             let store = coordinator.store().clone();
             crate::telemetry::start(
                 &config.data_dir,
@@ -867,5 +866,83 @@ mod launch_session_counts {
         let again = telemetry::counts::take(on.as_ref());
         assert_eq!(again.get("windows_realigned_to_auto_hide_tabs"), None);
         drop(store);
+    }
+
+    #[test]
+    fn hosted_launch_defers_blocker_until_after_first_window_and_holds_first_page() {
+        use engine::{BrowserEngine, MockBrowserEngine};
+        use state::persistence::session::LoadOptions;
+        use state::{Action, BrowserStore, DataDir, windows::WindowKind};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let _telemetry = crate::telemetry::test_client::start(false);
+        let dir = tempfile::tempdir().expect("dir");
+        {
+            let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default())
+                .expect("store");
+            store
+                .dispatch(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://first.example/".into()),
+                    frame: None,
+                })
+                .expect("window");
+            assert!(store.flush(Duration::from_secs(5)));
+        }
+
+        let engine = Arc::new(MockBrowserEngine::started());
+        let default = engine.default_profile().expect("default profile");
+        let boot =
+            super::hosted_coordinator(&launch_config(dir.path()), engine.clone(), true, Vec::new())
+                .expect("hosted coordinator");
+        let app = boot.coordinator.clone();
+        app.set_content_blocker_extension(Some("blocker-fixture".into()));
+
+        let kept = (boot.once_owned)();
+        assert_eq!(engine.component_loads_asked(default), 0);
+        assert!(!engine.holds_navigations(default));
+        assert!(engine.live_tabs().is_empty());
+        assert!(engine.requests().is_empty());
+
+        app.show_windows_before_tabs();
+        app.start();
+        assert!(!app.bridge.lock().gpui_requested.is_empty());
+        assert_eq!(engine.component_loads_asked(default), 0);
+        assert!(!engine.holds_navigations(default));
+        assert!(engine.live_tabs().is_empty());
+
+        app.pump();
+        assert_eq!(engine.component_loads_asked(default), 1);
+        assert!(engine.holds_navigations(default));
+        let requests = engine.requests();
+        let page = requests
+            .iter()
+            .find(|request| request.url == "https://first.example/")
+            .expect("first page requested");
+        assert!(page.held);
+        assert!(
+            requests
+                .iter()
+                .filter(|request| request.url.starts_with("https://"))
+                .all(|request| request.held),
+            "a page loaded before the blocker hold was armed: {requests:?}"
+        );
+        let page_tab = engine
+            .live_tabs()
+            .into_iter()
+            .find(|tab| {
+                engine
+                    .tab_info(*tab)
+                    .is_ok_and(|info| info.url == "https://first.example/")
+            })
+            .expect("first page tab");
+        assert_eq!(engine.extensions_at_open(page_tab), Some(1));
+
+        app.begin_shutdown();
+        let _ = app.stop_extras_by(Instant::now() + Duration::from_secs(5));
+        drop(kept);
+        crate::telemetry::quit();
     }
 }

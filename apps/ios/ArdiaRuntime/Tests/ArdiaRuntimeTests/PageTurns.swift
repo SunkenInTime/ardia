@@ -48,4 +48,5 @@ struct PageTurn: SuiteTrait, TestScoping {
 extension Trait where Self == PageTurn {
   static var loadsPages: PageTurn { PageTurn(isAlone: false) }
   static var clearsWebsiteData: PageTurn { PageTurn(isAlone: true) }
+  static var clearsRuleStore: PageTurn { PageTurn(isAlone: true) }
 }

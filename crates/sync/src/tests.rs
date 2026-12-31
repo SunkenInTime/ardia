@@ -53,6 +53,7 @@ pub(super) fn engine_on(
     let d = DeviceDetails {
         version: Some("0.3.0".into()),
         os: Some("macOS 26.1".into()),
+        machine: None,
     };
     let e = SyncEngine::with_fs(
         dir,

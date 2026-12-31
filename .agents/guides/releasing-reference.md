@@ -150,7 +150,7 @@ phones a build that isn't a release says Dev.
   through `android-release.yml`, as a draft prerelease `android-v<version>` that only the owner publishes
   (see `apps/android/README.md`). Publishing it deploys the site with the new APK link (`android-site.yml`).
   No Play listing.
-- **CLI.** It has its own version and releases in ardia-browser/plugins (`cli-v<version>`). Each Ardia release, nightly
+- **CLI.** It has its own version and releases in this repo (`cli-v<version>`, `release-plugins.yml`). Each Ardia release, nightly
   or stable, bundles the version pinned in `spec/data/official-plugins.json` and signs it with the app
   (`spec/cli.md`); a new command reaches users when the pin moves and the next Ardia release ships.
 - **Windows.** A release dispatched with `windows=true` (off by default while the GPUI Windows app is new) builds it in

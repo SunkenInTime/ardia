@@ -370,7 +370,8 @@ public final class SyncCoordinator {
     let store = ProtectedLocalStore(directory: paths.sync)
     do {
       let started = try await client.startSync(
-        SyncStart(deviceId: pairing.deviceId, secret: secret, folderIdentity: pairing.folderIdentity, chainSeen: pairing.chainSeen),
+        SyncStart(
+          deviceId: pairing.deviceId, secret: secret, folderIdentity: pairing.folderIdentity, chainSeen: pairing.chainSeen, takesMacEngine: true),
         folder: folder,
         store: store
       )

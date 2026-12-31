@@ -598,9 +598,10 @@ pub(crate) fn button_rect_in(
         .strip_hidden()
         .then(|| crate::window::layout::strip_rect(layout.width));
     if let Some(strip) = layout.strip.or(peeked) {
-        let corner_room = crate::window::caption_buttons::strip_corner_room(
+        let corner_room = crate::sidebar::tab_strip::strip_controls_room(
             layout,
             crate::window::caption_buttons::platform(),
+            strip,
         );
         let x = strip.right() - crate::sidebar::strip_layout::CONTROLS_INSET - corner_room - size;
         return Some(Rect::new(

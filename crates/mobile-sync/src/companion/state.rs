@@ -1,4 +1,5 @@
 use super::adapters::Titles;
+use super::spaces::SpaceReceipts;
 use crate::clock;
 use crate::host::Host;
 use crate::js;
@@ -259,6 +260,7 @@ impl CompanionState {
                         js_json(&to_json(&s.extra)),
                         js_json(&to_json(&s.seen)),
                         js_json(&to_json(&s.skipped_oversized)),
+                        js_json(&to_json(&s.other)),
                     ]
                     .join("|"),
                 ))
@@ -317,6 +319,7 @@ pub struct Companion {
     saved_json: String,
     saved_print: String,
     view_json: String,
+    pub(crate) receipts: SpaceReceipts,
 }
 
 impl Companion {

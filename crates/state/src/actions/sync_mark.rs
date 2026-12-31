@@ -9,6 +9,7 @@ use crate::state::BrowserState;
 
 const SYNC_MARK: &str = "syncMark";
 const SYNC_RETIRED: &str = "syncRetired";
+const SYNC_DELETED: &str = "syncDeleted";
 
 impl BrowserState {
     pub fn sync_mark(&self) -> &str {
@@ -20,9 +21,17 @@ impl BrowserState {
     }
 
     pub fn sync_retired(&self) -> Vec<String> {
+        self.sync_list(SYNC_RETIRED)
+    }
+
+    pub fn sync_deleted(&self) -> Vec<String> {
+        self.sync_list(SYNC_DELETED)
+    }
+
+    fn sync_list(&self, name: &str) -> Vec<String> {
         self.persisted
             .extra
-            .get(SYNC_RETIRED)
+            .get(name)
             .and_then(Value::as_array)
             .map(|ids| {
                 ids.iter()
@@ -44,13 +53,13 @@ impl Tx<'_> {
         self.out.changes.note(Topics::BOOKKEEPING, false);
     }
 
-    fn put_sync_retired(&mut self, ids: Vec<String>) {
+    fn put_sync_list(&mut self, name: &str, ids: Vec<String>) {
         let extra = &mut Arc::make_mut(&mut self.s.persisted).extra;
         if ids.is_empty() {
-            extra.shift_remove(SYNC_RETIRED);
+            extra.shift_remove(name);
         } else {
             extra.insert(
-                SYNC_RETIRED.to_owned(),
+                name.to_owned(),
                 Value::Array(ids.into_iter().map(Value::String).collect()),
             );
         }
@@ -64,7 +73,17 @@ impl Tx<'_> {
         let mut ids = self.s.sync_retired();
         ids.retain(|id| id != profile.as_str());
         ids.push(profile.as_str().to_owned());
-        self.put_sync_retired(ids);
+        self.put_sync_list(SYNC_RETIRED, ids);
+    }
+
+    pub(super) fn set_sync_deleted(&mut self, profile: &ProfileId, deleted: bool) {
+        let mut ids = self.s.sync_deleted();
+        if ids.iter().any(|id| id == profile.as_str()) == deleted {
+            return;
+        }
+        ids.retain(|id| id != profile.as_str());
+        ids.extend(deleted.then(|| profile.to_string()));
+        self.put_sync_list(SYNC_DELETED, ids);
     }
 
     pub(super) fn forget_sync_retired(&mut self, profiles: &[String]) {
@@ -75,7 +94,7 @@ impl Tx<'_> {
             .cloned()
             .collect();
         if left.len() != ids.len() {
-            self.put_sync_retired(left);
+            self.put_sync_list(SYNC_RETIRED, left);
         }
     }
 }

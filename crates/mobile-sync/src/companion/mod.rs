@@ -5,6 +5,7 @@ pub mod logins;
 pub mod pinned;
 pub mod saves;
 pub mod send_state;
+pub mod spaces;
 pub mod state;
 pub mod theme;
 pub mod view;
@@ -15,5 +16,6 @@ pub use cycle::{
 };
 pub use saves::LoginInput;
 pub use send_state::{SendPublished, SendState};
+pub use spaces::{DeletedSpace, SpaceReceipts};
 pub use state::{Companion, CompanionError, CompanionState, LoadInput, Loaded, Saved};
 pub use view::View;

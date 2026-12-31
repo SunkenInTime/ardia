@@ -153,6 +153,7 @@ public final class LiveServices {
     web.prewarm()
     web.blocker.source = rules
     settings.ruleCount = { [weak rules] id in rules?.ruleCount(for: id) }
+    settings.leftOutCount = { [weak rules] id in rules?.leftOutCount(for: id) ?? 0 }
     nightShade.watch(web)
     watchPrivateBrowsingEnd()
     watchRecentTabs()
@@ -182,7 +183,11 @@ public final class LiveServices {
       nightShadeChanged: { [weak nightShade] in nightShade?.applyAll() },
       setNotifications: { [weak notifications] kind, on in notifications?.set(kind, on: on) }
     )
-    sync.onViewChanged = { [weak self] view in
+    var listedSpaces: Set<String> = []
+    sync.onViewChanged = { [weak self, runtime] view in
+      let listed = Set(view?.profiles.map(\.syncId) ?? [])
+      if !listedSpaces.isSubset(of: listed) { runtime.unlistIcons() }
+      listedSpaces = listed
       self?.writeWidgets(view)
       if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
       self?.watchUnlistedIcons()

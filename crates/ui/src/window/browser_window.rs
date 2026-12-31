@@ -4319,6 +4319,8 @@ impl BrowserWindowView {
             },
             morph,
         );
+        computed.resize_corner =
+            crate::window::client_frame::top_right_resize_corner(window, corner.current);
         let minimalism = self.state.minimalism_in(id);
         if self.state.settings.rounds_frameless_cards(minimalism) {
             computed.frame = computed.frame.rounding_frameless_cards(corner.windowed);

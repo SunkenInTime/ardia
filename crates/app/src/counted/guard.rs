@@ -178,7 +178,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("shell/effects.rs apply executor", "token-captured"),
     ("shell/effects.rs ask_confirm executor", "token-captured"),
     (
-        "shell/downloads.rs ask_about_downloads executor",
+        "shell/downloads.rs ask_about_downloads_until executor",
         "token-captured",
     ),
     ("shell/images.rs install executor", "no-telemetry"),

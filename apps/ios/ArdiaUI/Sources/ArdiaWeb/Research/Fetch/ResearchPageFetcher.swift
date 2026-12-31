@@ -24,6 +24,7 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
     let charset: String?
     let body: Data
     let isWhole: Bool
+    let mayStore: Bool
   }
 
   fileprivate struct RawResponse: Sendable {
@@ -35,14 +36,19 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
 
   private let makeProxy: @Sendable () -> ResearchProxy
   private let onRefused: @Sendable () -> Void
+  private let configure: @Sendable (URLSessionConfiguration) -> Void
   private let lock = NSLock()
   private var running: RunningRoute?
   private var starting: Task<RunningRoute?, Never>?
   private var generation: UInt64 = 0
 
-  init(makeProxy: @escaping @Sendable () -> ResearchProxy, onRefused: @escaping @Sendable () -> Void) {
+  init(
+    makeProxy: @escaping @Sendable () -> ResearchProxy, onRefused: @escaping @Sendable () -> Void,
+    configure: @escaping @Sendable (URLSessionConfiguration) -> Void = { _ in }
+  ) {
     self.makeProxy = makeProxy
     self.onRefused = onRefused
+    self.configure = configure
   }
 
   func stop() {
@@ -78,6 +84,7 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
     let deadline = ContinuousClock.now + timeout
     var current = url
     var headers = firstHeaders
+    var mayStore = true
     for _ in 0...Self.maximumRedirects {
       guard ResearchAddressPolicy.allows(current) else {
         onRefused()
@@ -88,6 +95,7 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
       guard remaining > .zero else { return nil }
       if current.scheme?.lowercased() == "http" {
         guard let response = await fetchPlainHTTP(current, headers: headers, route: route, limit: limit, deadline: deadline) else { return nil }
+        mayStore = mayStore && Self.allowsStoring(response.headers["cache-control"])
         if [301, 302, 303, 307, 308].contains(response.statusCode), let location = response.headers["location"] {
           guard let next = URL(string: location, relativeTo: current)?.absoluteURL else { return nil }
           if !Self.sameOrigin(current, next) { for name in Self.crossOriginDropped { headers[name] = nil } }
@@ -96,7 +104,7 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
         }
         let contentType = (response.headers["content-type"] ?? "").lowercased()
         guard (200...299).contains(response.statusCode), admits(contentType) else { return nil }
-        return Answer(url: current, charset: Self.charset(from: contentType), body: response.body, isWhole: response.isWhole)
+        return Answer(url: current, charset: Self.charset(from: contentType), body: response.body, isWhole: response.isWhole, mayStore: mayStore)
       }
       var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: remaining.researchInterval)
       request.httpMethod = "GET"
@@ -104,6 +112,7 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
       for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
       let (bytes, response) = try await route.session.bytes(for: request)
       guard let http = response as? HTTPURLResponse else { return nil }
+      mayStore = mayStore && Self.allowsStoring(http.value(forHTTPHeaderField: "Cache-Control"))
       if [301, 302, 303, 307, 308].contains(http.statusCode), let location = http.value(forHTTPHeaderField: "Location") {
         bytes.task.cancel()
         guard let next = URL(string: location, relativeTo: current)?.absoluteURL else { return nil }
@@ -118,7 +127,7 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
       }
       let (data, isWhole) = try await Self.read(bytes, limit: limit, deadline: deadline)
       bytes.task.cancel()
-      return Answer(url: http.url ?? current, charset: http.textEncodingName, body: data, isWhole: isWhole)
+      return Answer(url: http.url ?? current, charset: http.textEncodingName, body: data, isWhole: isWhole, mayStore: mayStore)
     }
     return nil
   }
@@ -154,6 +163,13 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
       }
     }
     return nil
+  }
+
+  static func allowsStoring(_ cacheControl: String?) -> Bool {
+    !(cacheControl ?? "").lowercased().split(separator: ",").contains { directive in
+      let name = directive.prefix { $0 != "=" }.trimmingCharacters(in: .whitespaces)
+      return name == "no-store" || name == "private"
+    }
   }
 
   static func sameOrigin(_ first: URL, _ second: URL) -> Bool {
@@ -246,7 +262,11 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
         guard let colon = line.firstIndex(of: ":") else { continue }
         let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
         let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-        if headers[name] == nil { headers[name] = value }
+        if name == "cache-control", let earlier = headers[name] {
+          headers[name] = "\(earlier), \(value)"
+        } else if headers[name] == nil {
+          headers[name] = value
+        }
       }
       break
     }
@@ -313,6 +333,7 @@ nonisolated final class ResearchPageFetcher: NSObject, URLSessionTaskDelegate, @
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.configure(configuration)
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         let running = RunningRoute(proxy: proxy, endpoint: endpoint, session: session)
         let kept = self.lock.withLock { () -> Bool in

@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 pub use browsing::settings::{
     LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings, StoredSiteSearches,
     adaptive_dark_sites_from, clamp_number, engine_id, format_number, host_list, id_list,
-    keyboard_heights, language_code,
+    keyboard_heights, language_code, stored_search_engines,
 };
 
 use crate::error::StoreResult;
@@ -43,6 +45,14 @@ pub fn read_meta(conn: &Connection, key: &str) -> StoreResult<Option<String>> {
             |row| row.get(0),
         )
         .optional()?)
+}
+
+pub fn read_metas(conn: &Connection, prefix: &str) -> StoreResult<BTreeMap<String, String>> {
+    let mut rows = conn.prepare(
+        "SELECT substr(key, length(?1) + 1), value FROM meta WHERE substr(key, 1, length(?1)) = ?1",
+    )?;
+    let found = rows.query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(found.collect::<Result<_, _>>()?)
 }
 
 pub fn write_meta(tx: &Transaction<'_>, key: &str, value: &str) -> StoreResult<()> {

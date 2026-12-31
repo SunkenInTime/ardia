@@ -9,6 +9,7 @@ use crate::window::caption_buttons::platform;
 
 pub const EDGE: f32 = 5.0;
 pub const CORNER: f32 = 10.0;
+const MAC_CORNER_TAPER: f32 = 3.0;
 
 const TILING_DESKTOPS: [&str; 13] = [
     "hyprland",
@@ -102,6 +103,19 @@ fn open_edges(window: &Window) -> Option<Tiling> {
     match window.window_decorations() {
         Decorations::Client { tiling } => Some(tiling),
         Decorations::Server => None,
+    }
+}
+
+pub(crate) fn top_right_resize_corner(window: &Window, edge_radius: f32) -> [f32; 2] {
+    let scale = crate::scale::current();
+    match platform() {
+        Platform::Mac => [edge_radius, edge_radius - MAC_CORNER_TAPER / scale],
+        Platform::Linux
+            if open_edges(window).is_some_and(|tiling| !tiling.top && !tiling.right) =>
+        {
+            [CORNER / scale; 2]
+        }
+        _ => [0.0; 2],
     }
 }
 

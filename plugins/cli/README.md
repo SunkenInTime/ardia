@@ -37,10 +37,10 @@ lists the rest.
 ## Release
 
 The command has its own version and releases, apart from Ardia's. Bump `version` in `plugin.json`, merge, and push
-`cli-v<version>`: `.github/workflows/cli-release.yml` builds macOS and Linux with Bun, and publishes the release with
-every artifact and its `.sha256` (pull requests run it as a dry run). Ardia then pins it with
-`scripts/release/official-plugins.py pin cli <version>` in ardia-browser/ardia, and its next release bundles, signs
-(Developer ID, hardened runtime) and notarizes it (`docs/cli.md` › Build and release).
+`cli-v<version>`: `.github/workflows/release-plugins.yml` builds macOS and Linux with Bun, signs and notarizes the macOS
+build, and publishes the release in this repo with every artifact, `plugins/cli/install.sh` and a `.sha256` for each.
+Then pin it with `scripts/release/official-plugins.py pin --write-installer packaging/cli/install.sh cli <version>`, and
+the next Ardia release takes it (`docs/cli.md` › Build and release).
 
 ## Test
 

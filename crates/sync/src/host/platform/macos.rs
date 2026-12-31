@@ -22,6 +22,16 @@ pub(crate) fn os_label() -> Option<String> {
     None
 }
 
+pub(crate) fn machine_id() -> Option<String> {
+    let mut id = [0u8; 16];
+    let wait = libc::timespec {
+        tv_sec: 1,
+        tv_nsec: 0,
+    };
+    let found = unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) } == 0;
+    found.then(|| uuid::Uuid::from_bytes(id).to_string())
+}
+
 pub(crate) fn computer_name() -> Option<String> {
     objc2::rc::autoreleasepool(|_| localized_host_name())
 }

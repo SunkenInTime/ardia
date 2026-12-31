@@ -121,6 +121,24 @@ class LinuxWorkflowPathTests(unittest.TestCase):
             self.assertIn(package, install.split())
         self.assertLess(command.index(install), command.index('scripts/build/linux/release.sh'))
 
+    def test_release_installs_the_smoke_runtime_packages_before_testing(self):
+        test_job = WORKFLOW.split('\n  test:\n', 1)[1]
+        step = test_job.split('      - name: Install Linux smoke runtime packages\n', 1)[1].split('\n      - ', 1)[0]
+        self.assertIn("if: inputs.mode == 'release'", step)
+        self.assertNotIn('matrix.cpu', step)
+        command = step_command('Install Linux smoke runtime packages')
+        install, = (line.strip() for line in command.splitlines() if line.strip().startswith('scripts/build/linux/apt-install.sh '))
+        for package in (
+            'xvfb', 'xauth', 'x11-utils', 'libxtst6', 'libgbm1', 'libvulkan1', 'mesa-vulkan-drivers',
+            'libegl1', 'libgl1', 'libgl1-mesa-dri', 'libxcb-xinput0', 'libxcb-xkb1', 'libxkbcommon-x11-0',
+            'libgtk-3-0t64', 'libsecret-1-0', 'libasound2t64', 'bubblewrap', 'gdb',
+        ):
+            self.assertIn(package, install.split())
+        self.assertLess(
+            test_job.index('name: Install Linux smoke runtime packages'),
+            test_job.index('name: Verify packages, install and smoke test'),
+        )
+
     @unittest.skipUnless(shutil.which('cargo') or os.environ.get('CI'), 'needs cargo')
     def test_every_in_tree_crate_the_linux_binaries_build_from_triggers_the_linux_workflow(self):
         ci = (REPO / '.github/workflows/ci.yml').read_text()

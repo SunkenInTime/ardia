@@ -182,7 +182,7 @@ pub struct Shell {
     opened_browser: bool,
     onboarding_waits: Option<UtilityWindowKind>,
     pending_focus: Option<(WindowId, Option<String>)>,
-    quit_question: std::rc::Weak<AnyWindowHandle>,
+    pub(crate) quit_question: std::rc::Weak<AnyWindowHandle>,
     interface_scale: f32,
     health_refreshed: Option<std::time::Instant>,
 }

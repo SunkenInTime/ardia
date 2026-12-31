@@ -112,7 +112,7 @@ test("pinned and verified: the local copy the release smoke installs from, and t
   run(["--pin", pin, "--from", artifacts, "pin", "cli", "0.3.0"]);
   const pinned = JSON.parse(readFileSync(pin, "utf8")).plugins[0];
   assert.match(pinned.artifacts["macos-arm64"].sha256, /^[0-9a-f]{64}$/);
-  assert.equal(pinned.release, "https://github.com/ardia-browser/plugins/releases/download/cli-v0.3.0");
+  assert.equal(pinned.release, "https://github.com/ardia-browser/ardia/releases/download/cli-v0.3.0", "releases come from this repo, whatever repo the last pin named");
   run(["--pin", pin, "--from", artifacts, "fixtures", join(dir, "fixtures")]);
   assert.deepEqual(readdirSync(join(dir, "fixtures")), ["cli-plugin-0.3.0-macos-arm64.tar.gz"]);
   const signed = JSON.parse(run(["--pin", pin, "signed-pin"]));
@@ -144,7 +144,8 @@ test("Linux gets the pinned command under the app's version, the name its engine
 
 test("each CLI platform pins separate plugin and standalone archives for the same release", () => {
   const cli = realPin.plugins.find((plugin) => plugin.name === "cli");
-  assert.equal(cli.release, `https://github.com/ardia-browser/plugins/releases/download/cli-v${cli.version}`);
+  assert.match(cli.release, /^https:\/\/github\.com\/ardia-browser\/(ardia|plugins)\/releases\/download\/[^/]+$/);
+  assert.ok(cli.release.endsWith(`/cli-v${cli.version}`), cli.release);
   for (const platform of ["macos-arm64", "linux-arm64", "linux-x64", "windows-x64", "windows-arm64"]) {
     if (platform.startsWith("windows-") && !cli.artifacts[platform] && !cli.artifacts[`${platform}-standalone`]) continue;
     assert.equal(cli.artifacts[platform].file, `cli-plugin-${cli.version}-${platform}.tar.gz`);

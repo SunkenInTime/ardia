@@ -2453,6 +2453,14 @@ WebContents::~WebContents() {
 }
 }
 
+namespace ardia::desktop {
+std::string answered_app_link;
+void ResolveDesktopExternalApp(const std::string& id, bool open, bool remember) {
+  answered_app_link = id + (open ? " open" : " closed") + (remember ? " always" : "");
+}
+base::ListValue DesktopExternalLaunchesForTest() { return {}; }
+}
+
 namespace {
 
 using namespace ardia::desktop;
@@ -2831,6 +2839,15 @@ void TestEngineOpsAndInstallPrompt() {
     assert(HostContentSettingsMapFactory::GetForProfile(&later_profile)->settings_[ContentSettingsType::AUTO_PICTURE_IN_PICTURE] == CONTENT_SETTING_ALLOW);
   }
 
+  {
+    base::DictValue answer;
+    answer.Set("requestId", "x7");
+    answer.Set("open", true);
+    answer.Set("remember", true);
+    auto taken = DispatchDesktopEngineOp("resolveExternalApp", answer, hooks);
+    assert(taken && taken->GetDict().FindBool("ok") == true);
+    assert(ardia::desktop::answered_app_link == "x7 open always");
+  }
   {
     base::DictValue args;
     args.Set("pauses", true);

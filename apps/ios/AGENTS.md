@@ -131,6 +131,9 @@ Storage
   history data must be added to `LiveServices.forgetStoredBrowsing`.
 - Talk to Me's old `UserDefaults` copy stays until a later launch finds the Rust value saved, and follows changes until
   then, because store writes are queued and one can be lost (#14812).
+- A synced iPhone copies the Mac's search engine once (`crates/mobile/src/mac_engine.rs`), then keeps its own, so a later
+  change on the Mac does nothing on purpose (#14099). `search.engineSettled` marks the copy, or an engine picked on the
+  phone, as final. Android never copies.
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
@@ -229,8 +232,9 @@ Sync
   `Ardia Sync` still allows the matching older folder (#19413).
 - `movePairing` puts back the `chainSeen` from before the folder check on purpose: a sync that ends during the check
   saw the old folder, not the new one (#15734).
-- Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark
-  outbox item and never edits, moves or deletes.
+- Spaces belong to the Mac and are read-only on the phone. The phone clears a deleted Space only when
+  the conditions in [Deleted Spaces](../../crates/sync/README.md#deleted-spaces) hold. Bookmarks are add-only.
+  The phone queues a SaveBookmark outbox item and never edits, moves or deletes.
 - Not in this pass: Google Drive transport and compaction on the phone.
 
 UI
@@ -446,6 +450,10 @@ always the replacement identity.
   `crates/app/resources/ubol-webkit.sh` (the Mac app's converter) and copies the `.rules` files of the lists it
   enables by default plus `annoyances-cookies`. A Release build fails without them, a Debug build warns, and without
   the folder Block Ads falls back to the few dozen hosts in `BuiltInBlockRules.swift`.
+- WebKit refuses a whole group for one bad rule, so `ContentBlocker` finds the bad ones, builds the group again without
+  them and Settings shows how many were left out (#15501). `manifest.json` keeps their hashes until the iOS version changes.
+  Blocking rules a search had no checks left for are left out of their own list until the next list edit. Exceptions it
+  didn't get to stay in, because every list needs them.
 - The `release` job in `release-mobile.yml` archives this app on GitHub's `xcode-27` runner. Keep its
   `DEVELOPER_DIR` identical to the `ios` job in `_mobile.yml` when updating Xcode (#19426).
 - Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read

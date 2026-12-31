@@ -135,6 +135,8 @@ pub struct SyncStart {
     pub secret: Vec<u8>,
     pub folder_identity: String,
     pub chain_seen: bool,
+    #[uniffi(default = false)]
+    pub takes_mac_engine: bool,
 }
 
 impl std::fmt::Debug for SyncStart {
@@ -144,6 +146,7 @@ impl std::fmt::Debug for SyncStart {
             .field("secret", &"<redacted>")
             .field("folder_identity", &self.folder_identity)
             .field("chain_seen", &self.chain_seen)
+            .field("takes_mac_engine", &self.takes_mac_engine)
             .finish()
     }
 }

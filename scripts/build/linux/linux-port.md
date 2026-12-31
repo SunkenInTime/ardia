@@ -876,8 +876,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     (`scripts/build/linux/update-verify.sh` builds it for `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`; a package without it reports
     `unsupported noVerifier` and never updates itself), and `lib/ardia/linux-update.pem` (0644), the Ed25519 public
     key the manifests are signed for;
-  - `lib/ardia/cli/` (with `--cli`): `ardia-cli-install.sh` (`packaging/cli/install.sh`, the pinned installer from
-    ardia-browser/plugins; `scripts/release/official-plugins.py check` holds it to the pin, mode 0755),
+  - `lib/ardia/cli/` (with `--cli`): `ardia-cli-install.sh` (`packaging/cli/install.sh`, the pinned CLI
+    release's installer; `scripts/release/official-plugins.py check` holds it to the pin, mode 0755),
     `ardia-cli-<version>-linux-x64.tar.gz` and `ardia-cli.sha256` (the digest is its first token), the `ardia`
     command's installer, tarball and pinned digest. When the CLI is turned on, the browser installs from these files
     with `ardia-cli-install.sh --version <VERSION> --sha256 <digest>` and `ARDIA_CLI_URL=file://…`;

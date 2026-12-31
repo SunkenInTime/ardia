@@ -9,7 +9,7 @@ the release selected by its official plugin pin.
 - **The pin.** `spec/data/official-plugins.json` names each official plugin Ardia bundles: its version, the GitHub
   release it comes from and the SHA-256 of each artifact (`macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64` and
   `windows-arm64`, the plugin folders; `<platform>-standalone`, the command's tarballs; `installer`, `install.sh`). A `null` SHA-256 means not published yet, and every release step that needs it
-  refuses. `scripts/release/official-plugins.py pin cli <version>` writes the hashes of a published release, and
+  refuses. `scripts/release/official-plugins.py pin --write-installer packaging/cli/install.sh cli <version>` writes the hashes of a published release, and
   `check` (in the tests) holds the file well formed and `packaging/cli/install.sh` equal to the pinned installer. The app's
   official catalogue (`state/plugins/official.ts`) is held equal to it by a test.
 - **macOS.** The Release workflow's `build` job, which holds no secrets, fetches the pinned folder, checks its SHA-256 and
@@ -17,8 +17,7 @@ the release selected by its official plugin pin.
   version). The `sign` job signs its Mach-Os inside out with the app's Developer ID and hardened runtime, writes each
   plugin's payload digest into `Info.plist` (`ArdiaBuiltInPlugins`) and the program registry its manifests' `claim`s and
   the pin's `legacyInstall` make (`ArdiaProgramRegistry`, `spec/plugins.md`), then signs the app; `verify.sh`
-  recomputes both on the signed app and checks every Mach-O's signature and runtime flag. The plugins repo never needs the
-  signing identity. The release no longer publishes an `ardia-cli-*.tar.gz` of its own.
+  recomputes both on the signed app and checks every Mach-O's signature and runtime flag. The CLI release has its own signing job. The release no longer publishes an `ardia-cli-*.tar.gz` of its own.
 - **Linux** has no plugins yet, so the package carries the command for its installer: `official-plugins.py linux-cli
   <app version>` fetches the pinned linux-x64 tarball, checks it, and renames it `ardia-cli-<app version>-linux-x64.tar.gz`
   with that top folder, the name the Linux engine's installer (`ac_linux_cli.cc`) expects; `scripts/build/linux/package.py`
@@ -27,7 +26,7 @@ the release selected by its official plugin pin.
 - **Windows** installs the same way as macOS and Linux, from the `windows-x64` or `windows-arm64` plugin folder (its
   manifest runs `bin/ardia.exe`; `fetch` refuses a Windows folder whose programs don't end in `.exe`, `.com`, `.cmd` or
   `.bat` or aren't in the archive). The app lists Command Line on Windows only once the pin has that folder, so it
-  ships in two steps: the plugins repo's `cli-release.yml` publishes `cli-plugin-<version>-windows-{x64,arm64}.tar.gz`
+  ships in two steps: a release here has to carry `cli-plugin-<version>-windows-{x64,arm64}.tar.gz`
   and `ardia-cli-<version>-windows-{x64,arm64}.tar.gz` (tag `cli-v<version>`), then `official-plugins.py pin cli
   <version>` here pins all four alongside the macOS and Linux ones. After a release pins them, every later
   `pin cli` requires them.
@@ -35,9 +34,15 @@ the release selected by its official plugin pin.
   Ardia removes its entry after the last program is unlinked and leaves existing entries alone. For native programs,
   the folder holds both a compatibility `.cmd` and an `.exe` that passes arguments directly to the current version.
   Scratch instances never change the account PATH.
-- **`packaging/cli/install.sh`** is the one file of the command kept here: `scripts/build/linux/package.py` puts it in the Linux
-  packages. It is a copy of the pinned release's `install.sh`, and `scripts/release/official-plugins.py check` fails
-  when it isn't.
+- **Releases.** `.github/workflows/release-plugins.yml` publishes `cli-v<version>` in this repo, and `pin` always points
+  the pin here. The archived ardia-browser/plugins keeps the releases up to 0.12.1; go back to one of those by reverting
+  the pin's commit.
+- **Two installers, on purpose.** `plugins/cli/install.sh` is the source: edit that one, and the next CLI release
+  publishes it. `packaging/cli/install.sh` is the pinned release's copy, which `scripts/build/linux/package.py` puts in the
+  Linux packages, and `scripts/release/official-plugins.py check` fails when it isn't. They differ from an edit until its
+  release is pinned: never copy the packaged one back over the source or publish it. The 0.11.0 copy deletes leases while it
+  prunes, which can remove a version in use (ardia-browser/plugins#410). Move both together with
+  `scripts/release/official-plugins.py pin --write-installer packaging/cli/install.sh cli <version>`.
 
 ## Installing it
 

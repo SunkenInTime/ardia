@@ -1,3 +1,4 @@
+* text=auto eol=lf
 engine/desktop/src/ardia/desktop/generated/** text eol=lf
 engine/linux/src/ardia/linux/bootstrap.js text eol=lf
 apps/ios/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json linguist-generated=true

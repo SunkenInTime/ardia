@@ -126,13 +126,13 @@ public nonisolated final class LiveOmnibox: OmniboxServices, SpaceIdleSource {
   }
 
   public func siteSearches() -> [OmniboxSiteSearch] {
-    runtime.client?.omnibox.siteSearches().map(Self.siteSearch) ?? []
+    runtime.client?.omnibox.siteSearches(kind: .site).map(Self.siteSearch) ?? []
   }
 
   public func saveSiteSearch(id: String?, name: String, keyword: String, url: String, brandColor: String) throws(ArdiaShell.CoreError) -> OmniboxSiteSearchSave {
     guard let client = runtime.client else { throw .closed }
     do {
-      switch try client.omnibox.saveSiteSearch(id: id, name: name, keyword: keyword, url: url, brandColor: brandColor) {
+      switch try client.omnibox.saveSiteSearch(kind: .site, id: id, name: name, keyword: keyword, url: url, brandColor: brandColor) {
       case .saved(let search): return .saved(Self.siteSearch(search))
       case .refused(let message): return .refused(message)
       }
@@ -144,7 +144,7 @@ public nonisolated final class LiveOmnibox: OmniboxServices, SpaceIdleSource {
   public func removeSiteSearch(id: String) throws(ArdiaShell.CoreError) -> Bool {
     guard let client = runtime.client else { throw .closed }
     do {
-      return try client.omnibox.removeSiteSearch(id: id)
+      return try client.omnibox.removeSiteSearch(kind: .site, id: id)
     } catch {
       throw CoreMapping.error(folding: error)
     }

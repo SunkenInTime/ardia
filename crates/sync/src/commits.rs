@@ -700,7 +700,7 @@ impl Writer {
     }
 }
 
-pub const LEGACY_MARKERS: [&str; 2] = ["legacyInput", "legacyStopped"];
+pub const LEGACY_MARKERS: [&str; 3] = ["legacyInput", "legacyStopped", "spaces"];
 
 pub fn carry_legacy_markers(from: &SyncDoc, into: &mut SyncDoc) {
     for key in LEGACY_MARKERS {

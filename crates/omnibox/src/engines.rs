@@ -1,3 +1,4 @@
+use crate::site_search::{CustomSiteSearch, same_shortcut};
 use crate::url::{host_of, search_url_for};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -14,20 +15,7 @@ pub struct SearchEngine {
     pub brand_color: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomSearchEngine {
-    pub id: String,
-    pub name: String,
-    pub keyword: String,
-    pub url: String,
-    #[serde(
-        default,
-        deserialize_with = "string_brand_color",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub brand_color: Option<String>,
-}
+pub type CustomSearchEngine = CustomSiteSearch;
 
 pub(crate) fn string_brand_color<'de, D: Deserializer<'de>>(
     deserializer: D,
@@ -475,6 +463,23 @@ pub fn validate_engine_with_color(
         url: url.into(),
         brand_color,
     })
+}
+
+pub fn validate_custom_engine(
+    name: &str,
+    keyword: &str,
+    url: &str,
+    brand_color: &str,
+    sites: &[CustomSiteSearch],
+    engines: &[SearchEngine],
+    ignore_id: Option<&str>,
+) -> Result<CustomSearchEngine, String> {
+    let engine = validate_engine_with_color(name, keyword, url, brand_color, engines, ignore_id)?;
+    let keyword = &engine.keyword;
+    if sites.iter().any(|s| same_shortcut(&s.keyword, keyword)) {
+        return Err(format!("“{keyword}” is already used by a site search."));
+    }
+    Ok(engine)
 }
 
 #[cfg(test)]

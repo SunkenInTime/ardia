@@ -22,7 +22,7 @@ pub(crate) trait ShellBackend {
     fn observe_utility(&self, kind: UtilityWindowKind, handle: AnyWindowHandle, cx: &mut App);
     fn restore_minimized(window: &mut Window);
     fn activate_app(cx: &mut App);
-    fn dismiss_quit_question(attempt: u64);
+    fn dismiss_quit_question(&mut self, attempt: u64);
     fn utility_placement(
         kind: UtilityWindowKind,
         data_dir: Option<&std::path::Path>,

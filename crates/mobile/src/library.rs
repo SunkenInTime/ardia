@@ -320,7 +320,11 @@ impl Settings {
             (SettingKey::ClearDataOnExit, _) => Some(false),
             _ => None,
         };
-        self.inner.store.set_setting(key, &value)?;
+        if key == SettingKey::SearchEngine {
+            self.inner.store.choose_search_engine(&value)?;
+        } else {
+            self.inner.store.set_setting(key, &value)?;
+        }
         if let Some(on) = clears_on_exit {
             self.inner.exit_clear.lock().switched();
             self.inner.mark_uncleared(on)?;

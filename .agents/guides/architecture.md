@@ -21,7 +21,7 @@ Ardia is a desktop and mobile browser built on Chrome's own framework (`Chromium
 - **Shared cores**: `spec/data` (the bang and TLD lists the Rust omnibox embeds, plus the small TS helpers the site, dashboard and release scripts import), `crates/sync-core`, and `crates` (Rust cores for sync, import, update, migration linked by GPUI and phone).
 - **Mobile (`apps/ios`, `apps/android`, `mobile/shared`)**: native SwiftUI iPhone app and native Compose Android app backed by the shared Rust core (`crates/mobile`). See `apps/ios/AGENTS.md` and `apps/android/README.md`.
 - **Site, docs, dashboard, videos**: `apps/site` (ardia.dev, Astro), `apps/docs` (ardia.dev/docs, Doccupine), `apps/dashboard` (telemetry and triage), `apps/videos` (Remotion), `infra/` (deploy configs), `extras/` (Raycast extension).
-- **CLI**: the `ardia` command lives in `ardia-browser/plugins` (`plugins/cli`), pinned in `spec/data/official-plugins.json` as the Command Line plugin.
+- **CLI**: the `ardia` command lives in `plugins/cli`, pinned in `spec/data/official-plugins.json` as the Command Line plugin.
 - **Patched npm dependencies**: live in `patches/` (`patchedDependencies` in `pnpm-workspace.yaml`). To edit one: `pnpm patch <pkg>@<version> --edit-dir <scratch>`, edit, then `scripts/dev/agent/locked pod -- pnpm patch-commit <scratch>` and inspect the diff (drop bogus `deleted file` entries if pnpm emits them, then reinstall under the same lock).
 
 ## ArdiaCore Code Map

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read as _;
 use std::path::Path;
 
@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::FORMAT;
 use crate::packer::{self, NetworkRule};
+use crate::refused::{drop_lines, drop_rules};
 use crate::user_filters;
 
 pub const PHONE_PREFIX: &str = "ardia-phone-";
@@ -43,6 +44,7 @@ pub struct Chunk {
     pub identifier: String,
     pub version: String,
     pub rule_count: u64,
+    pub own_rule_count: u64,
     pub json: String,
 }
 
@@ -50,6 +52,8 @@ pub struct Chunk {
 pub struct Built {
     pub chunks: Vec<Chunk>,
     pub skipped: Vec<(String, ListProblem)>,
+    pub left_out: HashMap<String, u64>,
+    pub exceptions: HashMap<String, u64>,
 }
 
 struct Loaded {
@@ -144,6 +148,16 @@ fn version_of(json: &str) -> String {
 
 #[must_use]
 pub fn build(bundled_dir: Option<&Path>, lists: &[PhoneList]) -> Built {
+    build_without(bundled_dir, lists, &[], &HashMap::new())
+}
+
+#[must_use]
+pub fn build_without(
+    bundled_dir: Option<&Path>,
+    lists: &[PhoneList],
+    refused: &[String],
+    untested: &HashMap<String, Vec<String>>,
+) -> Built {
     let mut built = Built::default();
     let mut wanted: BTreeMap<&str, &PhoneList> = BTreeMap::new();
     for list in lists {
@@ -162,8 +176,25 @@ pub fn build(bundled_dir: Option<&Path>, lists: &[PhoneList]) -> Built {
     let mut allows = Vec::new();
     let mut loaded = Vec::new();
     for (id, list) in wanted {
-        match load(bundled_dir, list, &mut allows) {
-            Ok(list) => loaded.push((id, list)),
+        let mut own = Vec::new();
+        match load(bundled_dir, list, &mut own) {
+            Ok(mut list) => {
+                let untested = untested.get(id).into_iter().flatten();
+                let out: HashSet<&str> =
+                    refused.iter().chain(untested).map(String::as_str).collect();
+                if !out.is_empty() {
+                    let dropped = drop_lines(&mut list.lines, &out)
+                        + drop_rules(&mut list.blocks, &out)
+                        + drop_rules(&mut own, &out);
+                    let count = (dropped > 0).then(|| (id.to_owned(), dropped as u64));
+                    built.left_out.extend(count);
+                }
+                if !own.is_empty() {
+                    built.exceptions.insert(id.to_owned(), own.len() as u64);
+                }
+                allows.append(&mut own);
+                loaded.push((id, list));
+            }
             Err(problem) => built.skipped.push((id.to_owned(), problem)),
         }
     }
@@ -175,20 +206,21 @@ pub fn build(bundled_dir: Option<&Path>, lists: &[PhoneList]) -> Built {
         } else {
             vec![list.lines]
         };
-        let lists: Vec<String> = packer::lists(&texts, &extra)
+        let lists: Vec<_> = packer::lists_with_counts(&texts, &extra)
             .into_iter()
-            .filter(|json| json.contains(ACTION_MARK))
+            .filter(|(json, _)| json.contains(ACTION_MARK))
             .collect();
         if lists.is_empty() {
             built.skipped.push((id.to_owned(), ListProblem::NoRules));
             continue;
         }
         let total = lists.len();
-        for (index, json) in lists.into_iter().enumerate() {
+        for (index, (json, own)) in lists.into_iter().enumerate() {
             built.chunks.push(Chunk {
                 list_id: id.to_owned(),
                 identifier: format!("{PHONE_PREFIX}{id}-{index}of{total}"),
                 version: version_of(&json),
+                own_rule_count: own as u64,
                 rule_count: u64::try_from(json.matches(ACTION_MARK).count()).unwrap_or(u64::MAX),
                 json,
             });
@@ -251,6 +283,9 @@ mod tests {
                 .ends_with(&format!("{}]", packer::IGNORE_TOP_DOCUMENTS))
         );
         assert_eq!(ads[0].rule_count, 4);
+        assert_eq!(ads[0].own_rule_count, 2);
+        assert_eq!(built.chunks[1].own_rule_count, 1);
+        assert_eq!(built.exceptions, HashMap::from([("unbreak".to_owned(), 1)]));
         let again = build(Some(dir.path()), &[bundled("ads"), bundled("unbreak")]);
         assert_eq!(again, built);
         write_rules(dir.path(), "ads", &format!("b1\t{}\n", rule("block", 9)));

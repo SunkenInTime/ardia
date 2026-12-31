@@ -123,6 +123,10 @@ pub struct Vault {
 }
 
 impl Vault {
+    pub(crate) fn chain_tag(&self) -> &str {
+        self.keys.chain_tag()
+    }
+
     pub fn new(folder: &Path, keys: Arc<SyncKeys>, ubiquity: Arc<dyn Ubiquity>) -> Self {
         Vault {
             folder: folder.to_path_buf(),

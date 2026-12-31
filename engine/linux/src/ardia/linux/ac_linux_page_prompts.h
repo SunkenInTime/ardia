@@ -29,6 +29,7 @@ struct LinuxPagePromptsDelegate {
 
 void StartLinuxPagePrompts(LinuxPagePromptsDelegate delegate);
 void InstallLinuxAgentPermissionPrompts();
+std::string LinuxProgramForLinks(const std::string& scheme, const std::string& name);
 
 bool LinuxPagePromptCallHandles(std::string_view name);
 std::string LinuxPagePromptCall(int window, std::string_view name, const base::DictValue& input);

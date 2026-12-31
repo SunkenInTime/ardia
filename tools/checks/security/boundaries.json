@@ -2099,13 +2099,15 @@
     {
       "id": "iphone-favicons:siteIcon",
       "source": "page",
-      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, plus, for the five Google apps on docs.google.com, a fixed ssl.gstatic.com address that the shared core picks (browsing shared_hosts::app_icon), through the checked fetcher in iphone-page-images:addresses. The loader itself keeps at most 8 MB of icon files in Caches/SiteIcons, named by a hash of the host or of that fixed address, and clearing deletes that folder. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. The loader has no network access until the app gives it that fetcher. Files over 1 MiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded",
+      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, plus, for the five Google apps on docs.google.com, a fixed ssl.gstatic.com address that the shared core picks (browsing shared_hosts::app_icon), through the checked fetcher in iphone-page-images:addresses. The loader itself keeps at most 8 MB of icon files in Caches/SiteIcons, named by a hash of the host or of that fixed address, and clearing deletes that folder. An icon is saved only when neither it nor any redirect to it said Cache-Control: no-store or private. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. The loader has no network access until the app gives it that fetcher. Files over 1 MiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded",
       "checks": [
         "apps/ios/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#nonisolated static func siteHost",
         "apps/ios/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#public func load",
         "apps/ios/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#incognitoNeverAsksForAnIcon",
         "apps/ios/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#onlyTheSiteItselfIsAsked",
-        "apps/ios/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#clearingLeavesNoIconInMemoryOrOnDisk"
+        "apps/ios/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#clearingLeavesNoIconInMemoryOrOnDisk",
+        "apps/ios/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#anIconThatMayNotBeStoredStaysInMemoryOnly",
+        "apps/ios/ArdiaUI/Tests/ArdiaWebTests/PageImageFetcherTests.swift#aSecureIconMayBeStoredOnlyWhenEveryHopAllowsIt"
       ],
       "detected": false
     },
@@ -2530,6 +2532,14 @@
       "guard": "Port of the boolean profile flags (sync-adapter:profileAdapters.ts#profileTopAppsAdapter and #profileOpenTabsAdapter): a boolean",
       "checks": [
         "crates/sync/src/adapters/app.rs#impl Adapter for ProfileFlagAdapter"
+      ]
+    },
+    {
+      "id": "rust-sync-adapter:sync/src/adapters/spaces.rs#ComputerSpacesAdapter",
+      "source": "sync",
+      "guard": "Which Spaces each computer has or deleted: apply uses nothing, and what this computer writes comes from its own profiles",
+      "checks": [
+        "crates/sync/src/adapters/spaces.rs#impl Adapter for ComputerSpacesAdapter"
       ]
     },
     {
@@ -4376,6 +4386,18 @@
         "crates/omnibox/src/safety.rs#const BLOCKED_TOP_LEVEL",
         "crates/mobile/src/lib.rs#pub fn validate_external_url(",
         "crates/omnibox/tests/safety_corpus.rs"
+      ],
+      "detected": false
+    },
+    {
+      "id": "mobile-core:deletedSpaces",
+      "source": "sync",
+      "guard": "The phone requires an explicit deletion, complete sync records, no known computer holding the Space and a surviving Space. It checks the Space id and saves a receipt in the same transaction as the history deletion and tab archive.",
+      "checks": [
+        "crates/mobile-sync/src/companion/spaces.rs#fn every_computer_said(",
+        "crates/mobile-sync/src/companion/spaces.rs#fn note_deleted_spaces(",
+        "crates/mobile-store/src/store_spaces.rs#pub fn clear_deleted_space(",
+        "crates/mobile-sync/tests/integration/deleted_spaces.rs#fn a_space_is_deleted_only_when_a_computer_said_so_and_every_other_one_surely_lacks_it("
       ],
       "detected": false
     },

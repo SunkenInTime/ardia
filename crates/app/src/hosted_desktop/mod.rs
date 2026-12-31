@@ -164,6 +164,7 @@ fn boot(engine: Arc<dyn BrowserEngine>, config: &LaunchConfig) -> anyhow::Result
     coordinator.set_waker(move || {
         let _ = sender.try_send(());
     });
+    coordinator.start_blocker_before_windows();
     let mut kept = once_owned();
     kept.extend(platform::save_before_the_session_ends(&coordinator));
     Ok(Booted {

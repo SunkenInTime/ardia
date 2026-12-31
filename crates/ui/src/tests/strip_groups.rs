@@ -787,6 +787,12 @@ impl Drop for StripWithoutWindowButtons {
 
 fn crowded_with(cx: &mut TestAppContext, active: usize) -> World {
     let w = crowded(cx);
+    let size = w.browser.update(cx, |_, window, _| window.viewport_size());
+    let corner = gpui::px(8.0);
+    w.browser
+        .visual(cx)
+        .simulate_resize(gpui::size(size.width + corner, size.height));
+    w.browser.redraw(cx);
     w.browser.activate_tab(cx, &w.tabs[active]);
     settle(&w.browser, cx);
     w

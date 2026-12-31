@@ -99,6 +99,10 @@ impl SyncFolder {
         }
     }
 
+    pub(crate) fn chain_tag(&self) -> &str {
+        self.vault.chain_tag()
+    }
+
     pub(crate) fn status_unless_quitting(&self) -> Option<ChainStatus> {
         self.unless_quitting(Vault::status)
     }

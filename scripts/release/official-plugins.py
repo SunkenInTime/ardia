@@ -26,6 +26,7 @@ VERSION = re.compile(r"^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[a-z]{1,16}\.[0-9]{1
 SHA = re.compile(r"^[0-9a-f]{64}$")
 FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 RELEASE = re.compile(r"^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._-]+$")
+RELEASES = "https://github.com/ardia-browser/ardia/releases/download"
 ARTIFACTS = {
     "macos-arm64": "the plugin folder Ardia fetches on Install on macOS",
     "macos-arm64-standalone": "the macOS arm64 standalone command",
@@ -584,7 +585,7 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
     pin = load(path)
     plugin = plugin_of(pin, name)
     plugin["version"] = version
-    plugin["release"] = re.sub(r"/[^/]+$", f"/{name}-v{version}", plugin["release"])
+    plugin["release"] = f"{RELEASES}/{name}-v{version}"
     artifacts = plugin["artifacts"]
     candidates = {key: dict(artifact) for key, artifact in artifacts.items()}
     if name == "cli":

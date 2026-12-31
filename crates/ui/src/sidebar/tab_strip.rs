@@ -4262,6 +4262,19 @@ pub fn strip_tabs_left(
     })
 }
 
+pub(crate) fn strip_controls_room(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: state::shortcuts::Platform,
+    strip: Rect,
+) -> f32 {
+    let captions = crate::window::caption_buttons::strip_corner_room(layout, platform);
+    captions
+        + layout.resize_corner_room(
+            strip.right() - CONTROLS_INSET - captions,
+            strip.y + (STRIP_HEIGHT - crate::sidebar::header::DOWNLOADS_SIZE) / 2.0,
+        )
+}
+
 pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
     let platform = crate::window::caption_buttons::platform();
     let left = strip_tabs_left(
@@ -4289,7 +4302,7 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
         } else {
             0.0
         };
-    let corner_room = crate::window::caption_buttons::strip_corner_room(c.layout, platform);
+    let corner_room = strip_controls_room(c.layout, platform, rect);
     let right = strip_right(controls) + corner_room;
     div()
         .id("tab-strip-frame")
