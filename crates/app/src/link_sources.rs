@@ -14,34 +14,15 @@ use crate::control_scope::{ControlScope, PerScope};
 
 pub use crate::platform::link_sources::current_sender;
 
-const REMEMBERED: usize = 64;
-
 static SAVER: PerScope<Arc<Saver>> = PerScope::new();
 static RECENT: PerScope<Recent> = PerScope::new();
-static SENDERS: Mutex<VecDeque<(String, LinkSource)>> = Mutex::new(VecDeque::new());
 
-pub fn remember(urls: &[String], source: &LinkSource) {
-    if source.bundle_id.is_none() && source.app_name.is_none() {
-        return;
+pub(crate) fn from_sender(sender: Option<engine::UrlSender>) -> LinkSource {
+    let sender = sender.unwrap_or_default();
+    LinkSource {
+        bundle_id: sender.bundle_id,
+        app_name: sender.app_name,
     }
-    let mut senders = SENDERS.lock();
-    for url in urls.iter().filter(|u| !u.is_empty()) {
-        senders.retain(|(known, _)| known != url);
-        senders.push_back((url.clone(), source.clone()));
-    }
-    while senders.len() > REMEMBERED {
-        senders.pop_front();
-    }
-}
-
-pub fn take(url: &str) -> LinkSource {
-    let mut senders = SENDERS.lock();
-    let at = senders
-        .iter()
-        .position(|(known, _)| known == url || known.trim() == url);
-    at.and_then(|i| senders.remove(i))
-        .map(|(_, source)| source)
-        .unwrap_or_default()
 }
 
 pub fn source_app_of(source: &LinkSource) -> Option<SourceApp> {
@@ -333,16 +314,6 @@ mod tests {
         told.recv_timeout(std::time::Duration::from_secs(20))
             .unwrap();
         assert!(ask().is_empty());
-    }
-
-    #[test]
-    fn senders_are_kept_per_url_and_taken_once() {
-        let slack = source(Some("com.tinyspeck.slackmacgap"), Some("Slack"));
-        remember(&["https://a.test/one".into()], &slack);
-        remember(&["https://a.test/two".into()], &LinkSource::default());
-        assert_eq!(take("https://a.test/one"), slack);
-        assert_eq!(take("https://a.test/one"), LinkSource::default());
-        assert_eq!(take("https://a.test/two"), LinkSource::default());
     }
 
     #[test]

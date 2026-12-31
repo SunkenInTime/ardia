@@ -21,8 +21,8 @@ pub use order::{assign_positions, folder_children};
 pub use scope::{
     Adapter, ApplyRecords, CycleResult, ExtractContext, Extraction, FileKind, FileMeta, Listing,
     LogFile, Op, RecoveryRead, ScopeOptions, ScopeState, SnapshotFile, SyncFile, SyncRecord,
-    SyncScopeArgs, Transport, TransportError, compact, flush, parse_sync_file, pull, pull_settled,
-    recover_removed_outgoing, restore_journal, sync_scope,
+    SyncScopeArgs, Transport, TransportError, compact, flush, has_refused_files, parse_sync_file,
+    pull, pull_settled, recover_removed_outgoing, restore_journal, sync_scope,
 };
 pub use sync_core;
 

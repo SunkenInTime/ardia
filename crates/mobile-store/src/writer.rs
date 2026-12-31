@@ -11,12 +11,13 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 use crate::error::{StoreError, StoreResult};
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+type AfterFlush = Box<dyn FnOnce(StoreResult<&mut Connection>) + Send>;
 type BatchStep = Box<dyn Fn(&Transaction<'_>) -> StoreResult<()> + Send>;
 
 enum Message {
     Run(Job),
     Batch(BatchStep),
-    Flush(SyncSender<StoreResult<()>>),
+    Flush(AfterFlush),
     Close(SyncSender<StoreResult<()>>),
 }
 
@@ -40,13 +41,23 @@ fn report(on_error: &OnError, error: &StoreError) {
     let _ = catch_unwind(AssertUnwindSafe(|| on_error(error)));
 }
 
-fn commit_steps(conn: &mut Connection, steps: &[BatchStep]) -> StoreResult<()> {
+fn transaction<T>(
+    conn: &mut Connection,
+    work: impl FnOnce(&Transaction<'_>) -> StoreResult<T>,
+) -> StoreResult<T> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for step in steps {
-        guarded(|| step(&tx))?;
-    }
+    let value = work(&tx)?;
     tx.commit()?;
-    Ok(())
+    Ok(value)
+}
+
+fn commit_steps(conn: &mut Connection, steps: &[BatchStep]) -> StoreResult<()> {
+    transaction(conn, |tx| {
+        for step in steps {
+            guarded(|| step(tx))?;
+        }
+        Ok(())
+    })
 }
 
 fn commit_alone(conn: &mut Connection, step: &BatchStep) -> StoreResult<()> {
@@ -136,7 +147,7 @@ fn run_loop(mut conn: Connection, receiver: &Receiver<Message>, on_error: &OnErr
                     }
                 }
                 Message::Flush(reply) => {
-                    let _ = reply.send(pending.commit(&mut conn));
+                    reply(pending.commit(&mut conn).map(|()| &mut conn));
                 }
                 Message::Close(reply) => {
                     closing = Some(reply);
@@ -210,19 +221,30 @@ impl Writer {
         &self,
         work: impl FnOnce(&Transaction<'_>) -> StoreResult<T> + Send + 'static,
     ) -> StoreResult<T> {
-        self.call(move |conn| {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let value = work(&tx)?;
-            tx.commit()?;
-            Ok(value)
-        })
+        self.call(move |conn| transaction(conn, work))
+    }
+
+    pub(crate) fn run_after_flush<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Transaction<'_>) -> StoreResult<T> + Send + 'static,
+    ) -> StoreResult<T> {
+        self.after_flush(move |conn| transaction(conn, work))
     }
 
     pub fn flush(&self) -> StoreResult<()> {
+        self.after_flush(|_| Ok(()))
+    }
+
+    fn after_flush<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> StoreResult<T> + Send + 'static,
+    ) -> StoreResult<T> {
         #[cfg(feature = "wait-probe")]
         crate::wait_probe::waiting_for("the store writer to flush");
         let (reply, answer) = mpsc::sync_channel(1);
-        self.send(Message::Flush(reply))?;
+        self.send(Message::Flush(Box::new(move |result| {
+            let _ = reply.send(result.and_then(|conn| guarded(|| work(conn))));
+        })))?;
         answer.recv().map_err(|_| StoreError::Closed)?
     }
 

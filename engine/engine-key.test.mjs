@@ -505,6 +505,7 @@ function frozenScript() {
       '        self.entries = {}\n        self.load(roots)\n\n    def load(self, paths):\n        listing = git('],
     ['        self.steps, self.skipped_patches, self.skipped_layers, self.borrowed = [], set(), set(), []\n',
       "        self.steps, self.skipped_patches, self.skipped_layers, self.borrowed = [], set(), {'engine/windows', 'engine/prebuilt', 'engine/scripts', 'engine/vendor', 'engine/tests', 'engine/ios'}, []\n"],
+    ["GN_PLATFORMS = {'is_mac': 'mac', 'is_linux': 'linux'}\n", "GN_PLATFORMS = {'is_mac': 'mac', 'is_linux': 'linux', '!is_mac': 'linux'}\n"],
     ['CHECKOUT = pathlib.Path(__file__).resolve().parents[1]\n', `CHECKOUT = pathlib.Path(${JSON.stringify(repo)}).resolve()\n`],
     ["    path = CHECKOUT / 'engine/patches/series.py'\n", `    path = pathlib.Path(${JSON.stringify(join(scratch, 'engine/patches/series.py'))})\n`],
   ]
@@ -1054,7 +1055,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       assert.ok(specs.includes(':(exclude,glob)engine/engine-key.*'))
     }
     assert.ok(macos.includes(':(exclude)engine/linux'))
-    assert.ok(macos.includes(`:(exclude)${ardia}/ac_external_apps_linux.cc`))
+    assert.ok(macos.includes(`:(exclude)${ardia}/ac_external_apps_desktop.cc`))
     assert.ok(macos.includes(':(exclude)engine/patches/chromium-linux-window-state.patch'))
     assert.ok(macos.includes(':(exclude)engine/ios'))
     assert.ok(!linux.includes(':(exclude)engine/ios'))

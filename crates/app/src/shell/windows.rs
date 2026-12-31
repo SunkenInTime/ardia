@@ -1,3 +1,7 @@
+use std::sync::Weak;
+
+use gpui::WindowHandle;
+
 use crate::shell::{
     AnyWindowHandle, App, AppCoordinator, Arc, Shell, ShellBackend, ShellMode, UtilityWindowKind,
     WINDOWS_APP_ID, WINDOWS_APP_NAME, Window, WindowId, WindowKind,
@@ -26,9 +30,31 @@ impl ShellBackend for Shell {
     }
 
     fn install_controls(_: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {}
-    fn observe_browser(&self, _: &WindowId, _: WindowKind, _: AnyWindowHandle, _: &mut App) {}
+    fn observe_browser(&self, _: &WindowId, _: WindowKind, handle: AnyWindowHandle, cx: &mut App) {
+        let app = Arc::downgrade(&self.coordinator);
+        if let Some(browser) = handle.downcast::<ui::BrowserWindowView>() {
+            reconsider_pop_outs_with(browser, app, cx);
+        } else if let Some(little) = handle.downcast::<ui::little_ardia::LittleArdiaWindowView>() {
+            reconsider_pop_outs_with(little, app, cx);
+        }
+    }
     fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
     fn restore_minimized(_: &mut Window) {}
     fn activate_app(_: &mut App) {}
     fn dismiss_quit_question(_: u64) {}
+}
+
+fn reconsider_pop_outs_with<V: gpui::Render + 'static>(
+    window: WindowHandle<V>,
+    app: Weak<AppCoordinator>,
+    cx: &mut App,
+) {
+    let _ = window.update(cx, |_, window, cx| {
+        cx.observe_window_visibility(window, move |_, _, _, _| {
+            if let Some(app) = app.upgrade() {
+                app.ask_to_reconsider_pop_outs();
+            }
+        })
+        .detach();
+    });
 }

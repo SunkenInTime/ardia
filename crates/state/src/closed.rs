@@ -577,7 +577,7 @@ impl ClosedLists {
             .into_iter()
             .flatten()
             .fold(None, |best: Option<ClosedEntry<'_>>, e| match &best {
-                Some(b) if b.closed_at() >= e.closed_at() => best,
+                Some(b) if b.close_order() >= e.close_order() => best,
                 _ => Some(e),
             })
     }

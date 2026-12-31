@@ -31,6 +31,10 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     var flushTask: Task<Void, Never>?
     var pump: Task<Void, Never>?
     var rules: (signature: String, rules: LiveContentRules)?
+    var listed = ""
+    var refusedRules: Set<String>?
+    var untestedRules: [String: [String]] = [:]
+    var rulesTurn: UInt64 = 0
     var syncCycle: (@Sendable () async -> Void)?
     var remoteSuggestions = true
     var syncView: SyncView?
@@ -48,10 +52,12 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   static let signposter = OSSignposter(subsystem: AppIdentity.current.bundleRoot, category: "launch")
   private static let tabsChangeLimit = 32
+  private static let system = ProcessInfo.processInfo.operatingSystemVersionString
 
   private let state = Mutex(State())
   private let flushDelay: Duration
   private let rulesCache: ContentRulesCache
+  private let savingRules = Mutex(())
   private let opener: Opener
   private let recover: Opener?
   private let unlocked: @Sendable () async -> Void
@@ -288,6 +294,8 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
       }
     }
   }
+
+  func unlistIcons() { broadcast([.iconsUnlisted]) }
 
   private func broadcast(_ events: [ArdiaShell.CoreEvent]) {
     let listeners = state.withLock { Array($0.listeners.values) }
@@ -704,15 +712,28 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     }
   }
 
-  @concurrent
   public func contentRules(bundledDir: String?, lists: [CoreFilterList]) async throws(ArdiaShell.CoreError) -> (any CoreContentRules)? {
+    try await contentRules(bundledDir: bundledDir, lists: lists, turn: nextRulesTurn())
+  }
+
+  func nextRulesTurn() -> UInt64 {
+    state.withLock { state in
+      state.rulesTurn &+= 1
+      return state.rulesTurn
+    }
+  }
+
+  @concurrent
+  func contentRules(bundledDir: String?, lists: [CoreFilterList], turn: UInt64) async throws(ArdiaShell.CoreError) -> LiveContentRules? {
     guard !lists.isEmpty else { return nil }
     guard let client = await openedClient() else { throw .closed }
-    let signature = ContentRulesCache.signature(bundledDir: bundledDir, lists: lists, coreVersion: mobileCoreVersion())
+    let listed = ContentRulesCache.signature(bundledDir: bundledDir, lists: lists, coreVersion: mobileCoreVersion() + "/" + Self.system)
+    let left = rulesLeftOut(listed: listed, turn: turn)
+    let signature = "\(listed)/\(left.refused.count)"
     if let cached = state.withLock({ $0.rules }), cached.signature == signature { return cached.rules }
     let prefix = mobileRulesPrefix()
     if let manifest = rulesCache.load(signature: signature), await Self.storeHasAll(manifest.chunks) {
-      let rules = LiveContentRules(prefix: prefix, chunks: manifest.coreChunks, rules: nil)
+      let rules = LiveContentRules(prefix: prefix, manifest: manifest, rules: nil)
       state.withLock { $0.rules = (signature, rules) }
       return rules
     }
@@ -728,22 +749,43 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     }
     let built: ContentRules
     do {
-      built = try await client.core.contentRules(bundledDir: bundledDir, lists: inputs)
+      built = try await client.core.contentRules(bundledDir: bundledDir, lists: inputs, refused: Array(left.refused), untested: left.untested)
     } catch {
       throw CoreMapping.error(folding: error)
     }
-    let chunks = built.chunks()
-    rulesCache.save(
-      ContentRulesManifest(
-        signature: signature,
-        chunks: chunks.map { .init(listId: $0.listId, identifier: $0.identifier, version: $0.version, ruleCount: $0.ruleCount) }))
-    let rules = LiveContentRules(
-      prefix: prefix,
-      chunks: chunks.map { CoreContentRuleChunk(listId: $0.listId, identifier: $0.identifier, version: $0.version, ruleCount: $0.ruleCount) },
-      rules: built
-    )
+    let manifest = ContentRulesManifest(
+      signature: signature, system: Self.system, refused: left.refused.sorted(), leftOut: built.leftOut(), exceptions: built.exceptions(),
+      chunks: built.chunks().map {
+        .init(listId: $0.listId, identifier: $0.identifier, version: $0.version, ruleCount: $0.ruleCount, ownRuleCount: $0.ownRuleCount)
+      })
+    savingRules.withLock { _ in
+      let newest = state.withLock { "\($0.listed)/\($0.refusedRules?.count ?? 0)" }
+      if newest == signature { rulesCache.save(manifest) }
+    }
+    let rules = LiveContentRules(prefix: prefix, manifest: manifest, rules: built)
     state.withLock { $0.rules = (signature, rules) }
     return rules
+  }
+
+  private func rulesLeftOut(listed: String, turn: UInt64) -> (refused: Set<String>, untested: [String: [String]]) {
+    let saved = state.withLock { $0.refusedRules } ?? rulesCache.refused(system: Self.system)
+    return state.withLock { state in
+      let refused = state.refusedRules ?? saved
+      state.refusedRules = refused
+      if state.listed != listed {
+        guard turn == state.rulesTurn else { return (refused, [:]) }
+        (state.listed, state.untestedRules) = (listed, [:])
+      }
+      return (refused, state.untestedRules)
+    }
+  }
+
+  func leaveOut(refused: [String], untested: [String], of listId: String) {
+    state.withLock { state in
+      state.refusedRules = (state.refusedRules ?? []).union(refused)
+      state.untestedRules[listId, default: []] += untested
+      state.rules = nil
+    }
   }
 
   @MainActor

@@ -831,7 +831,10 @@ class AndroidSync(
     }
 
     private fun showView(view: SyncView, syncedAtMs: Long?) {
+        val shown = view.profiles.mapTo(HashSet()) { it.syncId }
+        val lostSpace = stateFlow.value.view?.profiles.orEmpty().any { it.syncId !in shown }
         stateFlow.update { it.copy(view = view, lastSyncedAtMs = syncedAtMs ?: it.lastSyncedAtMs) }
+        if (lostSpace) store.noteIconsUnlisted()
     }
 
     private suspend fun pair(location: SyncLocation, entropy: ByteArray): Boolean {

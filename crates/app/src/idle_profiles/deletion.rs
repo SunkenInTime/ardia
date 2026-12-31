@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use engine::{BrowserEngine, EngineError, EngineProfileId};
@@ -12,7 +12,7 @@ use state::windows::ToastKind;
 use state::{BrowserState, ProfileId};
 use ui::settings::DeletedData;
 
-use super::folders::{container_folder, data_folder, is_linked_folder, same_folder_in};
+use super::folders::{DataFolder, container_folder, is_linked_folder, same_folder_in};
 use crate::coordinator::{AppCoordinator, ContainerData};
 use crate::reconcile::{canonical_profile_folder, chromium_profile_folder};
 
@@ -78,7 +78,7 @@ pub(crate) struct ProfileFolder {
 
 struct FolderUse {
     name: String,
-    data: Option<PathBuf>,
+    data: Option<DataFolder>,
     current_engine: Option<EngineProfileId>,
     orphaned: Vec<(String, EngineProfileId)>,
     others: Vec<(String, Option<EngineProfileId>)>,
@@ -88,7 +88,7 @@ struct FolderUse {
 
 impl FolderUse {
     fn compare_on_disk(self) -> ProfileFolder {
-        let same = |a: &str, b: &str| same_folder_in(self.data.as_deref(), a, b);
+        let same = |a: &str, b: &str| same_folder_in(self.data.as_ref(), a, b);
         let current = self.current_engine.map(|id| (self.name.clone(), id));
         let mut engines = Vec::from_iter(current);
         for (folder, id) in self.orphaned {
@@ -130,7 +130,7 @@ impl AppCoordinator {
             said_to_stay: false,
             data: self
                 .engine()
-                .and_then(|engine| data_folder(engine.as_ref())),
+                .and_then(|engine| DataFolder::of(engine.as_ref())),
             current_engine,
             others: others
                 .map(|other| {
@@ -413,13 +413,9 @@ impl AppCoordinator {
                 .is_some_and(|engine| engine.profile_info(*id).is_ok())
         });
         let on_disk = self.engine().and_then(|engine| {
-            let data = data_folder(engine.as_ref())?;
-            let folder = engine::desktop::profile_folder_on_disk(
-                &container.folder,
-                engine.backend() == engine::EngineBackend::Windows,
-            );
+            let data = DataFolder::of(engine.as_ref())?;
             Some(
-                data.join(folder)
+                data.profile(&container.folder)
                     .join(container_folder(container.container.as_str())),
             )
         });
@@ -447,7 +443,7 @@ impl AppCoordinator {
             return vec![futures::future::ready(DataLeft::Unanswered).boxed_local()];
         };
         let engine = engine.as_ref();
-        let data = data_folder(engine);
+        let data = DataFolder::of(engine);
         let mut asked = Vec::new();
         for (name, id) in folder.engines {
             let path = match engine.profile_info(id) {
@@ -461,9 +457,9 @@ impl AppCoordinator {
             let recorded = Path::new(&path)
                 .file_name()
                 .and_then(|recorded| recorded.to_str())
-                .filter(|recorded| same_folder_in(data.as_deref(), recorded, &name))
+                .filter(|recorded| same_folder_in(data.as_ref(), recorded, &name))
                 .unwrap_or(&name);
-            if !is_linked_folder(data.as_deref(), recorded) {
+            if !is_linked_folder(data.as_ref(), recorded) {
                 asked.push((Some(id), recorded.to_owned()));
             } else if !self.close_orphaned_engine_profile(id, engine) {
                 self.leave_to_idle_sweep(name, id);

@@ -3608,7 +3608,10 @@ mod history_tests {
             epoch: None,
             saved: std::time::SystemTime::now(),
         };
-        let writer = std::thread::spawn(move || write_history(save).is_ok());
+        let (send, writer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(write_history(save));
+        });
         let waiting = || {
             let mut waiting: libc::c_int = 0;
             unsafe { libc::ioctl(reader.as_raw_fd(), libc::FIONREAD, &mut waiting) };
@@ -3629,21 +3632,45 @@ mod history_tests {
                 }
                 free
             });
-        let flags = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) };
-        assert!(flags >= 0);
-        assert_eq!(
-            unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) },
-            0
-        );
-        let mut written = Vec::new();
-        std::io::Read::read_to_end(&mut reader, &mut written).unwrap();
         assert!(mid_write, "the history write never reached the file");
-        assert!(writer.join().unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut written = 0;
+        let mut buffer = [0; 16384];
+        let mut finished = false;
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out draining the history write after {written} bytes"
+            );
+            if !finished {
+                match writer.try_recv() {
+                    Ok(result) => {
+                        assert!(result.expect("write history"));
+                        finished = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(error) => panic!("the history writer stopped: {error}"),
+                }
+            }
+            match std::io::Read::read(&mut reader, &mut buffer) {
+                Ok(0) => {}
+                Ok(count) => {
+                    written += count;
+                    continue;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("reading the history write: {error}"),
+            }
+            if finished {
+                break;
+            }
+            std::thread::yield_now();
+        }
         assert!(
             free,
             "navigation and tab close don't wait on a history write"
         );
-        assert!(written.len() > 4 * 1024 * 1024);
+        assert!(written > 4 * 1024 * 1024);
     }
 
     #[test]

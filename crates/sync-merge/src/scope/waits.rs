@@ -171,6 +171,10 @@ pub fn pull_settled(state: &ScopeState) -> bool {
         && !state.files.values().any(|f| f.k == FileKind::Bad)
 }
 
+pub fn has_refused_files(state: &ScopeState) -> bool {
+    !state.runtime.retry_at.is_empty()
+}
+
 #[cfg(test)]
 #[path = "waits_tests.rs"]
 mod tests;

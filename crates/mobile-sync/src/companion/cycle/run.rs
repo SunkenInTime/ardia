@@ -5,6 +5,9 @@ use crate::companion::adapters::{
     history_expired,
 };
 use crate::companion::logins::LOGIN_SAVE_LIFETIME_MS;
+use crate::companion::spaces::{
+    Deletions, SpaceReceipts, computers_say_what_they_have, is_deleted, note_deleted_spaces,
+};
 use crate::companion::state::{CompanionState, Num};
 use crate::companion::view::{data_owner, default_profile_id, live_profiles};
 use crate::host::{Host, HostTransport};
@@ -18,6 +21,7 @@ use sync_merge::{
     Adapter, Clock, IndexMap, LogFile, Millis, ScopeOptions, SyncScopeArgs, TransportError,
     pull_settled, recover_removed_outgoing, sync_scope,
 };
+use sync_protocol::spaces::SPACES_SCOPE;
 
 fn send_deadline(key: &str, value: &Value) -> Option<f64> {
     if !key.starts_with("send:") || value.is_null() {
@@ -50,6 +54,7 @@ pub(super) struct Run<'a> {
     pub(super) changed: usize,
     pub(super) pending: u64,
     pub(super) recovered: bool,
+    pub(super) deletions: Deletions,
 }
 
 impl Run<'_> {
@@ -192,6 +197,7 @@ pub(super) fn scopes_run(
     c: &mut CompanionState,
     work: &Shared,
     input: &CycleInput,
+    receipts: &SpaceReceipts,
     run: &mut Run,
 ) -> Result<(), TransportError> {
     let ghosts: Vec<String> = c.ghosts.iter().map(|g| g.id.clone()).collect();
@@ -208,6 +214,10 @@ pub(super) fn scopes_run(
         ))],
         false,
     )?;
+    if computers_say_what_they_have(&c.scopes) {
+        run.scope(c, SPACES_SCOPE, Vec::new(), false)?;
+    }
+    run.deletions = note_deleted_spaces(&mut c.scopes, receipts);
     prune_queued_logins(c, work, now);
     if run.retiring {
         let profile_scopes: Vec<String> = c
@@ -241,8 +251,15 @@ pub(super) fn scopes_run(
         .keys()
         .map(|id| (id.clone(), data_owner(app, id)))
         .collect();
+    let is_hidden = |space: &Option<String>| {
+        let space = app.zip(space.as_ref());
+        space.is_some_and(|(app, space)| is_deleted(app, space))
+    };
     let mut tabs_of: IndexMap<String, Vec<LocalTab>> = IndexMap::new();
     for t in input.tabs.iter().flatten() {
+        if is_hidden(&t.p) {
+            continue;
+        }
         if let Some(p) = profile_of(&profiles, fallback.as_ref(), t.p.as_ref()) {
             tabs_of.entry(p).or_default().push(t.clone());
         }
@@ -251,6 +268,9 @@ pub(super) fn scopes_run(
     {
         let mut w = work.lock();
         for v in input.visits.iter().flatten() {
+            if is_hidden(&v.p) {
+                continue;
+            }
             let Some(p) = profile_of(&profiles, fallback.as_ref(), v.p.as_ref()) else {
                 continue;
             };

@@ -221,7 +221,8 @@ test("desktop CI lints first-party crates without vendored GPUI and runs the ful
       assert.ok(commands.includes("cargo test --locked -p gpui_platform --no-run"), name);
       assert.ok(commands.some((command) => command.endsWith("cargo test --locked --workspace --exclude gpui_platform")), name);
       const macTest = workflows["_os-macos"].jobs.test;
-      assert.equal(macTest["runs-on"], "macos-26");
+      assert.equal(macTest["runs-on"], "${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}");
+      assert.match(macTest.strategy.matrix.cpu, /\["arm64", "x64"\].*\|\| '\["arm64"\]'/);
       const keyboard = macTest.steps.find((step) => step.name === "AppKit keyboard and activation regressions");
       assert.equal(keyboard.env.ARDIA_REQUIRE_KEYBOARD, "1");
     } else if (name === "linux") {

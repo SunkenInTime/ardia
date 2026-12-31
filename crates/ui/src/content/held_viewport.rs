@@ -356,6 +356,31 @@ impl BrowserWindowView {
         let g = l.frame.split_gap;
         Some(held_split_geometry(sp, l.page(), h, g, r))
     }
+    pub fn hosted_page_at(&self, position: gpui::Point<Pixels>, window: &Window) -> Option<TabId> {
+        let layout = self.layout?;
+        let (x, y) = crate::scale::logical_point(position);
+        let page = layout.page();
+        if !page.contains(x, y) || layout.peek.is_some_and(|peek| peek.contains(x, y)) {
+            return None;
+        }
+        let raster = Raster::new(window.scale_factor());
+        let Some(split) = self.held_split(
+            &layout,
+            self.ui.native_page,
+            layout.page_full_screen,
+            raster,
+        ) else {
+            return self
+                .state
+                .fullscreen_tab(self.window_id.as_str())
+                .or_else(|| self.state.active_tab(self.window_id.as_str()))
+                .map(|tab| tab.id.clone());
+        };
+        let index =
+            crate::content::pane_handle::pane_at(&split.panes, None, x - page.x, y - page.y)?;
+        Some(split.panes[index].0.clone())
+    }
+
     pub(crate) fn active_pane(&self, page: Rect, tab: &TabId) -> Rect {
         let Some(sp) = self.state.split_of(tab.as_str()) else {
             return page;

@@ -30,6 +30,19 @@ impl AppCoordinator {
         run(&mut self.bridge.lock().stray_rewrites)
     }
 
+    pub(crate) fn note_stray_rewrite(&self, tab: EngineTabId, original: &str, target: &str) {
+        let rewrite = StrayRewrite {
+            original: original.to_owned(),
+            target: target.to_owned(),
+            consent: telemetry::counts::consent_in_scope(),
+        };
+        self.with_stray_rewrites(|rewrites| rewrites.insert(tab, rewrite));
+    }
+
+    pub(crate) fn has_stray_rewrite(&self, tab: EngineTabId) -> bool {
+        self.with_stray_rewrites(|rewrites| rewrites.contains_key(&tab))
+    }
+
     pub(crate) fn forget_stray_rewrite(&self, tab: EngineTabId) {
         self.with_stray_rewrites(|rewrites| rewrites.remove(&tab));
     }
@@ -410,16 +423,7 @@ impl AppCoordinator {
                     bridge.strays.insert(little, engine_tab);
                 }
                 if let Some(target) = rewrite {
-                    self.with_stray_rewrites(|rewrites| {
-                        rewrites.insert(
-                            engine_tab,
-                            StrayRewrite {
-                                original: url.to_owned(),
-                                target: target.to_owned(),
-                                consent: telemetry::counts::consent_in_scope(),
-                            },
-                        )
-                    });
+                    self.note_stray_rewrite(engine_tab, url, target);
                 }
                 let landing = rewrite.unwrap_or(url).to_owned();
                 self.dispatch_quietly(Action::UpdatePage {

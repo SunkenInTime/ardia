@@ -12,7 +12,7 @@ mod page_slot;
 mod tab_offer;
 pub use container_id::{MAX_CONTAINER_ID_BYTES, valid_container_id};
 pub use page_slot::{PageHole, PageSlot};
-pub use tab_offer::{OfferClick, TabOffer};
+pub use tab_offer::{OfferClick, PopupBounds, TabOffer};
 
 macro_rules! engine_id {
     ($name:ident, $prefix:literal) => {

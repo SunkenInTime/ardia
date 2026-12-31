@@ -1278,6 +1278,8 @@ impl X11WindowStatePtr {
             if fullscreen_changed {
                 self.notify_resize();
             }
+        } else if event.atom == state.atoms._ARDIA_FOCUS_MOVED {
+            self.native_views.focus_moved_at(event.time);
         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
             self.set_edge_constraints(state)?;
         }

@@ -897,7 +897,9 @@ mod tests {
 
     const GIVE_UP: Duration = Duration::from_secs(60);
 
-    fn silent_battery(root: &Path) -> PathBuf {
+    fn silent_battery(root: &Path) -> File {
+        use std::os::unix::fs::OpenOptionsExt;
+
         supply(
             root,
             "BAT0",
@@ -906,12 +908,17 @@ mod tests {
         let kind = root.join("BAT0/type");
         let name = std::ffi::CString::new(kind.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        kind
+        File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(kind)
+            .expect("hold the battery type open")
     }
 
     fn a_silent_battery_never_holds_the_caller(uevents: fn() -> Option<OwnedFd>) {
         let root = tempfile::tempdir().expect("tempdir");
-        let kind = silent_battery(root.path());
+        let mut answer = silent_battery(root.path());
         let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(read_memory_now())));
         let (tell, notices) = std::sync::mpsc::channel();
         hub.subscribe(Arc::new(move || {
@@ -940,7 +947,7 @@ mod tests {
         assert!(first.physical_memory > 0);
         assert!(notices.try_recv().is_err());
 
-        let mut answer = std::fs::OpenOptions::new().write(true).open(&kind).unwrap();
+        let kind = root.path().join("BAT0/type");
         assert!(hub.snapshot().power_unread);
         let plain = root.path().join("BAT0/plain");
         std::fs::write(&plain, "Battery\n").unwrap();
@@ -967,7 +974,7 @@ mod tests {
             |_, _, _| Err(std::io::Error::other("no more threads")),
         ] {
             let root = tempfile::tempdir().expect("tempdir");
-            silent_battery(root.path());
+            let _battery = silent_battery(root.path());
             let calm = SystemState {
                 physical_memory: 16 << 30,
                 power_unread: true,
@@ -1014,7 +1021,7 @@ mod tests {
             ..calm
         };
         let root = tempfile::tempdir().expect("tempdir");
-        silent_battery(root.path());
+        let _battery = silent_battery(root.path());
         let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(calm)));
         let (tell, notices) = std::sync::mpsc::channel();
         hub.subscribe(Arc::new(move || {

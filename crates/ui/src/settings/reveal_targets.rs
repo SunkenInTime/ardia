@@ -38,7 +38,7 @@ pub fn enabler(when: When, settings: &Settings, system: &System) -> Option<&'sta
         When::CentredCommandBar if !minimalism => "appearance.commandBarPlacement",
         When::Framed if !minimalism => "appearance.pageFrame",
         When::Frameless => "appearance.pageFrame",
-        When::NewTabPage if settings.new_tab_opens != NewTabOpens::Page => "tabs.newTabOpens",
+        When::NewTabPage if !minimalism => "tabs.newTabOpens",
         When::NewTabCommandBar if settings.new_tab_opens() != NewTabOpens::CommandBar => {
             "appearance.newTabOpens"
         }
@@ -72,6 +72,66 @@ pub fn enabler(when: When, settings: &Settings, system: &System) -> Option<&'sta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_address_reveals_the_first_editable_setting() {
+        let system = System::default();
+        for (minimalism_mode, new_tab_opens, expected) in [
+            (true, NewTabOpens::CommandBar, "appearance.minimalismMode"),
+            (true, NewTabOpens::Page, "appearance.minimalismMode"),
+            (false, NewTabOpens::CommandBar, "tabs.newTabOpens"),
+            (false, NewTabOpens::Page, "tabs.newTabUrl"),
+        ] {
+            let settings = Settings {
+                minimalism_mode,
+                new_tab_opens,
+                ..Settings::default()
+            };
+            let row = target("tabs.newTabUrl", &settings, &system).unwrap();
+            assert_eq!(row.id, expected);
+        }
+    }
+
+    #[test]
+    fn hidden_search_results_never_reveal_a_hidden_or_locked_setting() {
+        for minimalism_mode in [false, true] {
+            for new_tab_opens in [NewTabOpens::Page, NewTabOpens::CommandBar] {
+                let settings = Settings {
+                    minimalism_mode,
+                    new_tab_opens,
+                    ..Settings::default()
+                };
+                for top in [false, true] {
+                    check_search_targets(
+                        &settings,
+                        &System {
+                            top_tabs: Some(top),
+                            calendar_source: true,
+                            webkit: true,
+                            ..System::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_search_targets(settings: &Settings, system: &System) {
+        for row in rows::ROWS {
+            if !row.searchable_in(settings, system) || row.shown_in(settings, system) {
+                continue;
+            }
+            let next = target(row.id, settings, system).unwrap();
+            let locked = settings.minimalism_mode
+                && next.control == rows::Control::Custom(rows::Custom::NewTabOpens);
+            assert!(
+                next.shown_in(settings, system) && !locked,
+                "{} → {}",
+                row.id,
+                next.id
+            );
+        }
+    }
 
     #[test]
     fn every_hint_names_a_setting_that_exists() {

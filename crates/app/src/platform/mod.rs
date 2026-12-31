@@ -33,6 +33,7 @@ pub(crate) mod bundle_icon;
 pub(crate) mod calendar;
 #[path = "../capture/platform.rs"]
 pub(crate) mod capture;
+#[cfg(not(windows))]
 #[path = "../child_cpu/stub.rs"]
 pub(crate) mod child_cpu_stub;
 #[path = "../close_warnings/platform.rs"]
@@ -56,12 +57,13 @@ pub(crate) mod folder_sharing;
 pub mod folder_watch;
 #[path = "../full_screen_menu_bar/platform.rs"]
 pub(crate) mod full_screen_menu_bar;
-#[cfg(test)]
+#[cfg(any(test, windows))]
 #[path = "../mouse_gestures/dispatch.rs"]
 mod gesture_dispatch;
 #[path = "../global_hotkey/shortcut.rs"]
 mod global_shortcut;
-#[path = "../gpu_access/platform.rs"]
+#[cfg_attr(windows, path = "../gpu_access/windows.rs")]
+#[cfg_attr(not(windows), path = "../gpu_access/platform.rs")]
 pub(crate) mod gpu_access;
 #[path = "../host_window/gpui.rs"]
 pub(crate) mod gpui_window;
@@ -91,7 +93,8 @@ pub mod menu_catalog;
 pub(crate) mod menu_pick;
 #[path = "../menu_swatch.rs"]
 pub mod menu_swatch;
-#[path = "../mouse_gestures/platform.rs"]
+#[cfg_attr(windows, path = "../mouse_gestures/windows.rs")]
+#[cfg_attr(not(windows), path = "../mouse_gestures/platform.rs")]
 pub(crate) mod mouse_gestures;
 #[path = "../mouse_shortcuts/platform.rs"]
 pub(crate) mod mouse_shortcuts;

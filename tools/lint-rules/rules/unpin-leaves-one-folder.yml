@@ -1,0 +1,55 @@
+id: unpin-leaves-one-folder
+language: rust
+severity: error
+message: "Unpin sends RemoveFromGroups, which leaves only the innermost folder, so a tab in a folder nested in a pinned folder stays pinned"
+note: "Send Action::PinTabs { pin: None, .. }, which leaves every folder at once (#7293)."
+files:
+  - crates/ui/src/**/*.rs
+ignores:
+  - crates/ui/src/tests/**
+rule:
+  kind: struct_expression
+  has:
+    field: name
+    regex: '(^|::)RemoveFromGroups$'
+  inside:
+    stopBy: end
+    kind: call_expression
+    any:
+      - all:
+          - has:
+              field: function
+              kind: field_expression
+              all:
+                - has:
+                    field: field
+                    regex: '^msg$'
+                - has:
+                    field: value
+                    any:
+                      - matches: unpin-menu-item
+                      - has:
+                          stopBy: end
+                          matches: unpin-menu-item
+      - all:
+          - has:
+              field: function
+              regex: '^with_msgs$'
+          - has:
+              field: arguments
+              has:
+                stopBy: end
+                matches: unpin-menu-item
+utils:
+  unpin-menu-item:
+    kind: call_expression
+    all:
+      - has:
+          field: function
+          regex: '^MenuItem::new$'
+      - has:
+          field: arguments
+          has:
+            stopBy: end
+            kind: string_literal
+            regex: '^"Unpin'

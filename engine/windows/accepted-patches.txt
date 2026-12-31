@@ -166,6 +166,7 @@ chromium-win-data-dir-picks-profile.patch
 chromium-win-hosted-page-fills-window.patch
 chromium-win-hosted-no-browser-shortcuts.patch
 chromium-win-relaunch-to-app.patch
+chromium-win-app-shortcuts-start-ardia.patch
 chromium-win-reauth-app-window.patch
 chromium-win-hosted-popups-and-menus.patch
 chromium-win-strict-login-list.patch

@@ -44,6 +44,9 @@ pub(crate) unsafe fn start(api: *const ArdiaEngineApi) -> anyhow::Result<()> {
         engine.host_launch_args(),
         std::env::args_os(),
     ));
+    if !config.open_urls.is_empty() {
+        config.opened_by = engine.host_opened_by();
+    }
     let profile = shared_profile(&config, engine.host_user_data_dir().as_deref())?;
     config.crash_profile = crash_profile(
         cfg!(windows),

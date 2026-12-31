@@ -13,6 +13,7 @@ mod cli_model_parity;
 mod close_counts;
 mod close_in_group;
 mod close_shared_top_app;
+mod closed_order;
 mod closed_pin_copies;
 mod closed_window_profiles;
 mod closing_window_keeps_page;

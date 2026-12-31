@@ -76,7 +76,7 @@ pub use crate::capabilities::{
 };
 pub use crate::content_rules::{
     ContentRuleChunk, ContentRules, FilterListInput, FilterListProblem, FilterListSource,
-    SkippedFilterList, content_rules_prefix,
+    RuleSearch, SkippedFilterList, content_rules_prefix,
 };
 pub use crate::core::{
     Bookmarks, Core, CoreConfig, Downloads, History, HistoryScope, ImportCounts, LegacyImport,

@@ -19,9 +19,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 mod snap;
+mod under;
 
 pub(crate) use snap::page_may_focus;
 use snap::{Shown, Snap, WINDOWS_KEYS, give_back, watch_for_snap_key, windows_key_let_go};
+pub(crate) use under::{page_under, shares_its_window};
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";

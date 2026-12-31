@@ -2,6 +2,7 @@ use super::adapters::last_visit_of;
 use super::legacy::from_legacy;
 use super::logins::{ViewLoginOwner, view_logins};
 use super::pinned::{ViewPinned, pinned_area};
+use super::spaces::is_deleted;
 use super::theme::{ViewTheme, theme_of};
 use crate::collate::locale_compare;
 use crate::js;
@@ -156,8 +157,9 @@ pub fn live_profiles(app: Option<&ScopeState>) -> IndexMap<String, Value> {
     let mut out = IndexMap::new();
     let Some(app) = app else { return out };
     for (k, v) in visible(app, "prof:") {
-        if v.is_object() || v.is_array() {
-            out.insert(rest(k, "prof:").to_owned(), v.clone());
+        let id = rest(k, "prof:");
+        if (v.is_object() || v.is_array()) && !is_deleted(app, id) {
+            out.insert(id.to_owned(), v.clone());
         }
     }
     out

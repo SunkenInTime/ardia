@@ -2,6 +2,7 @@
 mod common;
 
 mod crypto;
+mod deleted_spaces;
 mod engine;
 mod properties;
 mod pure;

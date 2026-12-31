@@ -12,6 +12,7 @@ public final class DemoSettingsServices: SettingsServices {
   public var notifications = NotificationsState()
   public var filterLists = DemoSettingsServices.lists
   public var myFilters = ""
+  public var myFiltersSkipped = 0
   public var trustedHosts: [String] = ["news.ycombinator.com", "nytimes.com"]
   public var siteEntries: [String: SiteEntry] = [:]
   public var sitePermissions = [SitePermissionRow(host: "meet.google.com", kinds: ["camera", "microphone"]), SitePermissionRow(host: "maps.apple.com", kinds: ["location"])]

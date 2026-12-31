@@ -1,0 +1,11 @@
+id: pin-memory-written-uncounted
+language: rust
+severity: error
+message: "Pins and open tabs are skipped while sync's memory hasn't changed, so a write through slot would go unnoticed"
+note: "Call AdapterMemory::update to write, which counts a change, and AdapterMemory::read to read."
+files:
+  - crates/sync/src/adapters/pinned/**
+rule:
+  any:
+    - pattern: $MEMORY.slot($$$ARGS)
+    - pattern: $MEMORY.slot::<$TYPE>($$$ARGS)

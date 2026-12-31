@@ -58,6 +58,7 @@ pub enum HostCapability {
     SupportsIcloudSync = 1 << 8,
     SupportsFolderSync = 1 << 9,
     AnnouncesSystemWake = 1 << 10,
+    AppPopsOutVideos = 1 << 11,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -85,7 +86,8 @@ impl HostCapabilities {
                 .with(HostCapability::NeedsPageHoles, true)
                 .with(HostCapability::CanSetWindowOrigin, true)
                 .with(HostCapability::CanKeepOnTop, true)
-                .with(HostCapability::SupportsFolderSync, true),
+                .with(HostCapability::SupportsFolderSync, true)
+                .with(HostCapability::AppPopsOutVideos, true),
             OsKind::Linux => Self::EMPTY
                 .with(HostCapability::AppOwnsWindows, true)
                 .with(HostCapability::QuitsWithLastWindow, true)
@@ -155,6 +157,10 @@ impl HostCapabilities {
 
     pub const fn announces_system_wake(self) -> bool {
         self.contains(HostCapability::AnnouncesSystemWake)
+    }
+
+    pub const fn app_pops_out_videos(self) -> bool {
+        self.contains(HostCapability::AppPopsOutVideos)
     }
 }
 

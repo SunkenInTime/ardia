@@ -238,7 +238,7 @@ impl AppCoordinator {
                     Ok(listed) => {
                         let listed = crate::extension_package::localized_listing(
                             listed,
-                            std::path::Path::new(&dir),
+                            &crate::idle_profiles::profile_dir_on_disk(engine.as_ref(), &dir),
                         );
                         let ids = enabled_extension_ids(&listed);
                         let grants = if ids.is_empty() {
@@ -1278,23 +1278,28 @@ mod tests {
 
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_password_file_on_a_slow_drive_never_holds_the_main_thread() {
+        use crate::path_picker::slow_file_tests::{SlowFile, finish};
         use futures::FutureExt;
         let engine = engine::MockBrowserEngine::started();
         engine.set_service_handler("ac_passwords_add", |_, _| Ok(json!({ "ok": true })));
-        let mut file = crate::path_picker::slow_file_tests::SlowFile::holding(
+        let file = SlowFile::new();
+        let release = file.hold();
+        std::fs::write(
+            file.path(),
             "url,username,password\nhttps://a.example/,alex,pw\n",
-        );
+        )
+        .unwrap();
         let (answer, chosen) = oneshot::channel();
         answer.send(Ok(Some(file.path()))).unwrap();
         let services = engine::Services::new(&engine, "/mock/Default");
         let mut import = std::pin::pin!(import_passwords_csv(services, chosen));
         assert_eq!(import.as_mut().now_or_never(), None);
-        file.answer();
+        assert!(file.scheduled(), "the password read was never scheduled");
+        release.send(()).expect("release password read");
         assert_eq!(
-            futures::executor::block_on(import),
+            finish("password import", import),
             Ok(json!({ "saved": 1, "skipped": 0 }))
         );
     }

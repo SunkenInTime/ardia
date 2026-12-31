@@ -898,6 +898,9 @@ void DesktopTabObserver::PrimaryMainFrameRenderProcessGone(
 }
 
 void DesktopTabObserver::WasDiscarded() {
+  if (!web_contents() || !web_contents()->WasDiscarded()) {
+    return;
+  }
   ClearMediaSession();
   discarded_ = true;
   base::DictValue data;
