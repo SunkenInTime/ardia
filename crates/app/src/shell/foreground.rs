@@ -18,7 +18,12 @@ pub(super) fn ardia_in_front(window_active: bool) -> Option<bool> {
     if cfg!(test) {
         return Some(window_active);
     }
-    belongs_to_ardia(unsafe { GetForegroundWindow() })
+    let front = belongs_to_ardia(unsafe { GetForegroundWindow() });
+    SEEN.with(|seen| known(front, seen))
+}
+
+fn known(front: Option<bool>, seen: &Cell<Option<bool>>) -> Option<bool> {
+    front.or(seen.get())
 }
 
 fn belongs_to_ardia(window: HWND) -> Option<bool> {
@@ -104,6 +109,16 @@ mod tests {
         assert_eq!(belongs_to_ardia(unsafe { GetDesktopWindow() }), Some(false));
         assert_eq!(belongs_to_ardia(std::ptr::null_mut()), None);
         unsafe { DestroyWindow(window) };
+    }
+
+    #[test]
+    fn leaving_ardia_is_known_even_when_no_window_is_in_front_for_a_moment() {
+        let seen = Cell::new(Some(true));
+        assert!(turned(&seen, Some(false)));
+        assert_eq!(known(None, &seen), Some(false));
+        assert!(!turned(&seen, Some(false)));
+        assert_eq!(known(Some(true), &seen), Some(true));
+        assert_eq!(known(None, &Cell::new(None)), None);
     }
 
     #[test]
