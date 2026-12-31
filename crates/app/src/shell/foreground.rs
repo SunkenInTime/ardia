@@ -4,7 +4,8 @@ use std::sync::{Arc, Weak};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetWindowThreadProcessId, WINEVENT_OUTOFCONTEXT,
+    EVENT_SYSTEM_FOREGROUND, GA_ROOTOWNER, GetAncestor, GetForegroundWindow,
+    GetWindowThreadProcessId, WINEVENT_OUTOFCONTEXT,
 };
 
 use crate::coordinator::AppCoordinator;
@@ -27,9 +28,13 @@ fn known(front: Option<bool>, seen: &Cell<Option<bool>>) -> Option<bool> {
 }
 
 fn belongs_to_ardia(window: HWND) -> Option<bool> {
-    let mut process = 0;
-    let thread = unsafe { GetWindowThreadProcessId(window, &raw mut process) };
-    (thread != 0).then(|| process == std::process::id())
+    let ours = |window| {
+        let mut process = 0;
+        let thread = unsafe { GetWindowThreadProcessId(window, &raw mut process) };
+        (thread != 0).then(|| process == std::process::id())
+    };
+    let opened_from = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+    ours(window).map(|own| own || ours(opened_from) == Some(true))
 }
 
 fn turned(seen: &Cell<Option<bool>>, now: Option<bool>) -> bool {
