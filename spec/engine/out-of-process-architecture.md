@@ -171,8 +171,9 @@ meant for an engine that was already replaced returns `BackpressureError::Engine
 `try_recv`, lifecycle events (`Started`, `Lost`) first and then engine events. Replies are correlated by `CommandSeq`,
 never awaited.
 
-Lifecycle events travel on their own bounded channel, and the supervisor keeps any that don't fit and retries them on
-every tick, so a saturated event queue can delay `Started { replacing }` but never drop it. The supervisor queues an
+Lifecycle events travel on their own bounded channel, and the supervisor keeps any that don't fit and retries them when
+`poll_events` makes room, so a saturated event queue can delay `Started { replacing }` but never drop it. `Overflowed`
+counts that wait there add up to one notice, so a burst of drops can't push out a `Lost` or `Started`. The supervisor queues an
 epoch's `Started` before it wires that engine's reader. The client also holds back any engine event from an epoch
 whose `Started` it hasn't delivered yet, re-checking the lifecycle channel at once. Two independent channels can't
 order themselves, so this hold is what guarantees `Started` reaches the UI before that epoch's `Ready` or any other
@@ -194,7 +195,7 @@ The ast-grep rule `engine-ipc-client-blocking` rejects `recv`, `recv_timeout`, `
 rejects any `allow`/`expect` of `clippy::unwrap_used`, `expect_used` or `panic` in the crate, which denies all three.
 
 Every place that may wait lives on the host's threads. The supervisor never blocks on the command queue; it drains
-it with `try_recv` and parks for at most the poll interval, and `submit_command` unparks it. That matters because
+it with `try_recv` and parks until something is due ([Supervision](#supervision)), and `submit_command` unparks it. That matters because
 std's `mpsc` takes the channel's waker mutex on `try_send` whenever a receiver is parked in `recv_timeout`. The writer
 blocks on the socket and the reader blocks on the socket. A frozen engine fills the socket,
 then the writer's bounded outbox, then the client's bounded queue, and the UI sees `Full`; it never sees a stall.
@@ -299,6 +300,12 @@ any live ─Shutdown─▶ Stopping ─Exited or Tick(grace)─▶ Kill ─▶ S
   retries on each engine frame, so a heartbeat is enough. An event after a gap never reaches the UI ahead of it. Killing the
   engine's process group ends its intake with EOF. Teardown sets a cancel flag and then wakes the delivery, so delivery
   ends even when the UI never polls again, or when a silent engine survives the kill and keeps its channel open.
+- The supervisor doesn't poll. It parks until its next deadline (heartbeat, hang, startup, backoff or shutdown grace) and
+  never longer than `heartbeat_interval_ms`, so an idle engine costs about 4 wakes a second. A command, an engine's first frame, a dropped event, an
+  engine exit, a shutdown, a dropped client and a `poll_events` that made room for lifecycle events unpark it. Only a
+  command waiting for a full writer queue is retried every `poll_interval`.
+- Liveness carries the time of the engine's last frame, not of the wake that noticed it, so parking doesn't delay hang
+  detection. The time is never more than one heartbeat old: a supervisor that overslept still lets the engine answer.
 - Backoff doubles from `backoff_base_ms` up to `backoff_max_ms` (shift capped at 16, saturating multiply). After
   `stable_after_ms` of uninterrupted life the consecutive count resets; after `max_consecutive_restarts` crashes in a
   row the supervisor stops in `Failed` and the UI shows the engine error page instead of a restart storm.
@@ -363,13 +370,17 @@ The UI never learns about a hang by blocking on it. The sequence on a hang:
 
 The live test `crates/engine-ipc/tests/sigstop_engine_freeze_immunity.rs` proves this on a real child process:
 it runs a 120 Hz loop (8.33 ms cadence) that submits two commands and polls events every tick, `SIGSTOP`s the engine
-for at least 300 ms, and requires every tick's client calls to finish in under 75 ms, the client calls made during the
-freeze to add up to less than a fifth of it, backpressure observed, the frozen process and its group gone with no
-zombie, epoch 2 current with a fresh pid, and no event delivered out of epoch order. During the freeze each tick submits
-64 navigations instead of one, more than the queues and socket can hold, so a single tick is enough to see `Full`. Fewer
-than 64 may be accepted over the whole freeze, because a host that dropped commands instead of stalling would also
-return `Full`. The test measures time inside client calls, not how many ticks ran, because sleep wake-ups on CI Macs are
-late even when nothing holds the UI (#15505).
+for at least 300 ms, and requires every tick's client calls to finish in under 75 ms. During the freeze, client calls
+must take less than a fifth of the freeze in total and each burst less than half that budget. The window ends at
+the configured hang timeout (400 ms) or when the UI observes the hang, whichever comes first. Late wake-ups on
+CI Macs neither extend the budget nor count as client work (#15505, #19270).
+
+Each frozen tick submits 64 navigations instead of one, more than the queues and socket can hold, so a single tick
+is enough to see `Full`. Fewer than 64 may be accepted over the whole freeze. A separate host test blocks a
+one-slot writer queue, fills the stalled command slot and the client queue, then drains the writer one frame at
+a time. Every accepted navigation must reach the writer in order, even if the live test ran only one frozen tick.
+The live test also checks that the frozen process and its group are gone with no zombie, epoch 2 is current with
+a fresh pid, and no event arrived out of epoch order.
 
 ## Formal verification
 
@@ -381,6 +392,7 @@ Kani harnesses (`crates/engine-ipc/src/proofs.rs`, run with
 | `epoch_fence_never_admits_an_epoch_older_than_one_already_seen` | Over any interleaving of observed and delivered epochs, nothing older than the highest seen epoch is admitted and admitted epochs never go backwards. |
 | `the_supervisor_stays_bounded_and_monotone_under_any_input` | Over any inputs and clock steps: epochs never decrease, each `Spawn` names a strictly newer epoch, kills and heartbeats name the current one, the restart count stays under its cap and backoff never exceeds its max. |
 | `shutdown_from_any_reachable_state_stops_within_the_grace_period_and_never_spawns_again` | From any reachable state, `Shutdown` reaches a terminal state by the grace deadline whatever else arrives, and no `Spawn` follows. |
+| `a_resting_supervisor_never_sleeps_past_a_moment_it_has_to_act` | From any reachable state, no tick before the end of the supervisor's rest does anything, and a rest is at least 1 ms and at most one heartbeat. |
 | `backoff_never_overflows` | Backoff for any base, max and attempt stays within the max. |
 | `the_frame_decoder_never_panics_or_reads_past_its_input` | Any byte slice decodes without panic; a decoded frame lies inside the input and within the cap. |
 | `text_decoding_never_panics_or_reads_past_its_input` | Length-prefixed UTF-8 text decodes without panic for any bytes, and the decoded text is never longer than the input after its length prefix. |
@@ -391,6 +403,10 @@ Kani harnesses (`crates/engine-ipc/src/proofs.rs`, run with
 `every_three_step_sequence_keeps_each_tab_on_its_own_newest_current_frame` walks every three-step sequence of offers
 (3 epochs, 2 tabs, 3 frame sequences), fence advances and forgets against a reference model in `cargo test`. CBMC's
 model of the slot's `Vec` passed 6 GB at two steps, so a bounded harness for it would not finish on a shared Mac.
+
+`resting_until_the_next_deadline_acts_exactly_when_polling_every_millisecond_does` (`supervisor.rs`) runs every pattern
+of frames over 12 ms with an exit and a shutdown at any moment (692,224 timelines), and compares each action and its
+time with a supervisor that polls every millisecond.
 
 Tab recovery holds a map of strings, so it is walked exhaustively in `cargo test` too:
 

@@ -2,6 +2,46 @@ use crate::plugins::programs::{CURRENT, Cause, link_target, tests::*, withdraw, 
 use std::collections::BTreeSet;
 
 #[test]
+fn publish_and_withdraw_a_browser_launcher_under_a_non_utf8_prefix() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut s = scratch();
+    s.places.confined = None;
+    let system = s.root.join("system");
+    std::fs::create_dir(&system).unwrap();
+    let entry = system.join("ardia");
+    let bin = bin_entry(&s, "ardia");
+    let pointer = s.browser_launcher("cli");
+    let current = s.places.plugin_store("cli").join(CURRENT);
+    for (prefix, version) in [(b"usr-\xff", "1.0.0"), (b"usr-\xfe", "1.1.0")] {
+        let launch = launcher_fixtures::runtime(&s.root.join(OsStr::from_bytes(prefix)));
+        if entry.is_symlink() {
+            std::fs::remove_file(&entry).unwrap();
+        }
+        std::os::unix::fs::symlink(&launch, &entry).unwrap();
+        let installed = install_version(&s, "cli", version, &["ardia"]).unwrap();
+        assert!(installed.refused.is_empty(), "{:?}", installed.refused);
+        assert_eq!(installed.linked, ["ardia"]);
+        assert_eq!(std::fs::read_link(&pointer).unwrap(), launch);
+        assert_eq!(std::fs::canonicalize(&bin).unwrap(), launch);
+        assert!(
+            std::fs::read_to_string(current.join("bin/ardia"))
+                .unwrap()
+                .contains(version)
+        );
+    }
+    withdraw("cli", &s.places, true);
+    assert!(entry.is_file());
+    for path in [bin, pointer, current] {
+        assert_eq!(
+            std::fs::symlink_metadata(path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
 fn both_path_orders_reach_ardias_own_launcher() {
     use launcher_fixtures::{executable, installed_stub, runtime};
     let _started = crate::telemetry::test_client::start_isolated(true);

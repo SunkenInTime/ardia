@@ -585,6 +585,57 @@ fn the_search_bars_own_shortcut_opens_and_closes_it(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+fn a_linux_restart_waits_for_front_tabs_before_onboarding(cx: &mut gpui::TestAppContext) {
+    use super::{Shell, ShellEffect, ShellMode, UtilityWindowKind};
+    use state::{Action, windows::WindowKind};
+
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for kind in [UtilityWindowKind::Intro, UtilityWindowKind::Onboarding] {
+        for close_front in [false, true] {
+            let (app, engine) = crate::coordinator::tests::unstarted_app_with(
+                "restore-onboarding",
+                crate::CoordinatorConfig::default(),
+            );
+            let mut shell = Shell::new(app.clone(), ShellMode::Standalone);
+            app.show_windows_before_tabs();
+            app.open_the_front_window_last();
+            let open = |url: &str| {
+                app.dispatch_action(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some(url.to_owned()),
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .unwrap()
+            };
+            let behind = open("https://behind.example/");
+            let front = open("https://front.example/");
+            app.take_effects();
+            app.effect(ShellEffect::OpenUtility(kind));
+            app.start();
+            assert!(cx.update(|cx| shell.apply_effects(cx)));
+            assert!(app.gpui_window(&behind).is_some());
+            assert!(app.gpui_window(&front).is_some());
+            assert!(engine.live_tabs().is_empty());
+            assert_eq!(shell.onboarding_waits, Some(kind));
+            assert!(!shell.utility.contains_key(&kind));
+            if close_front {
+                app.dispatch_action(Action::CloseWindow { window: front })
+                    .unwrap();
+            }
+            app.pump();
+            cx.update(|cx| shell.apply_effects(cx));
+            assert!(!engine.live_tabs().is_empty());
+            assert_eq!(shell.onboarding_waits, None);
+            assert!(shell.utility.contains_key(&kind));
+        }
+    }
+}
+
+#[gpui::test]
 fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 
@@ -1758,5 +1809,153 @@ fn a_quit_question_that_cannot_show_keeps_an_open_window_and_its_download(
         assert!(!cx.has_pending_prompt(), "there's nowhere to ask");
         assert_eq!(app.is_shutting_down(), !window_is_open);
         assert_eq!(app.quit_attempt_is_live(attempt), !window_is_open);
+    }
+}
+
+#[gpui::test]
+fn an_ended_system_quit_leaves_no_question_behind(cx: &mut gpui::TestAppContext) {
+    use super::{AnyWindowHandle, Shell, ShellEffect, ShellMode, WindowId};
+    use crate::AppCoordinator;
+    use engine::{EngineEvent, GlobalCommand, MockBrowserEngine, mock::MockCall};
+    use std::sync::Arc;
+    use ui::host::UiHost as _;
+
+    if !OsKind::current().is_linux() {
+        return;
+    }
+    let _scope = crate::control_scope::ControlScope::isolated();
+    cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+    for downloading in [true, false] {
+        let engine = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(
+            Arc::new(crate::test_fixtures::fresh_store(
+                state::ids::IdGen::with_launch("ended-quit"),
+            )),
+            engine.clone(),
+            crate::CoordinatorConfig::default(),
+        );
+        if downloading {
+            let id = format!("{}1", crate::webkit::downloads::ID_PREFIX);
+            let row = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "url": "https://files.example/big.zip",
+                "filename": "big.zip",
+                "state": "downloading",
+            }))
+            .expect("a download row");
+            app.dispatch_quietly(state::Action::UpsertDownload {
+                download: Box::new(row),
+            });
+        } else {
+            app.dispatch_quietly(state::Action::UpdateSettings {
+                patch: state::settings::SettingsPatch::new().set("warnBeforeQuitting", true),
+                from_sync: false,
+            });
+        }
+        let windows: [AnyWindowHandle; 2] = ["left", "right"].map(|name| {
+            let handle = cx.add_window(|_, _| gpui::Empty).into();
+            app.register_gpui_window(WindowId::new(name), handle);
+            handle
+        });
+        let mut shell = Shell::new(app.clone(), ShellMode::Standalone);
+        let mut hears = |command: &str, attempt: &str, cx: &mut gpui::TestAppContext| {
+            engine.emit(EngineEvent::MenuCommand {
+                command: command.into(),
+                arg: Some(attempt.into()),
+            });
+            app.pump();
+            for effect in app.take_effects() {
+                if matches!(
+                    effect,
+                    ShellEffect::Confirm(_)
+                        | ShellEffect::ComeForwardToAsk { .. }
+                        | ShellEffect::ConfirmQuitWithDownloads { .. }
+                        | ShellEffect::DismissQuitQuestion { .. }
+                ) {
+                    cx.update(|cx| shell.apply(effect, cx));
+                }
+            }
+            for _ in 0..4 {
+                app.poll_parked();
+                cx.run_until_parked();
+            }
+        };
+        let keyboard_moves_to = |window: AnyWindowHandle, cx: &mut gpui::TestAppContext| {
+            let mut native = gpui::VisualTestContext::from_window(window, cx);
+            native.update(|window, _| window.activate_window());
+            native.run_until_parked();
+        };
+        let asking = |cx: &mut gpui::TestAppContext| {
+            windows.map(|window| {
+                window
+                    .update(cx, |_, window, _| window.has_active_prompt())
+                    .expect("an open window")
+            })
+        };
+
+        keyboard_moves_to(windows[0], cx);
+        hears("terminateRequested", "1", cx);
+        assert_eq!(asking(cx), [true, false], "downloading: {downloading}");
+        hears("terminateUnanswered", "1", cx);
+        assert_eq!(asking(cx), [false, false], "downloading: {downloading}");
+
+        hears("terminateRequested", "2", cx);
+        assert_eq!(asking(cx), [true, false], "downloading: {downloading}");
+        keyboard_moves_to(windows[1], cx);
+        hears("terminateRequested", "3", cx);
+        assert_eq!(asking(cx), [false, true], "downloading: {downloading}");
+
+        hears("terminateRequested", "4", cx);
+        assert_eq!(asking(cx), [false, true], "downloading: {downloading}");
+        cx.simulate_keystrokes(windows[1], "escape");
+        cx.run_until_parked();
+        app.poll_parked();
+        assert_eq!(asking(cx), [false, false], "downloading: {downloading}");
+        let answers: Vec<_> = engine
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                MockCall::Global(GlobalCommand::AnswerTerminate { quit, attempt }) => {
+                    Some((quit, attempt))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            [(false, Some("4".into()))],
+            "downloading: {downloading}"
+        );
+
+        let mut attempt = 4;
+        let mut asked_in = None;
+        for steps in 0..4_u32.pow(3) {
+            for place in 0..3 {
+                match steps / 4_u32.pow(place) % 4 {
+                    window @ (0 | 1) => {
+                        attempt += 1;
+                        asked_in = Some(window as usize);
+                        keyboard_moves_to(windows[window as usize], cx);
+                        hears("terminateRequested", &attempt.to_string(), cx);
+                    }
+                    2 => {
+                        asked_in = None;
+                        hears("terminateUnanswered", &attempt.to_string(), cx);
+                    }
+                    _ => {
+                        if let Some(window) = asked_in.take() {
+                            cx.simulate_keystrokes(windows[window], "escape");
+                            cx.run_until_parked();
+                            app.poll_parked();
+                        }
+                    }
+                }
+                assert_eq!(
+                    asking(cx),
+                    [asked_in == Some(0), asked_in == Some(1)],
+                    "downloading: {downloading}, steps {steps} at {place}"
+                );
+            }
+        }
     }
 }

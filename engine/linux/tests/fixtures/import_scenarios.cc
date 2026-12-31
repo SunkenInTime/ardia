@@ -1,5 +1,8 @@
+#include <dirent.h>
+
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -334,7 +337,39 @@ void Units() {
 
 }
 
+static std::string_view scan_path;
+static int fail_at = -1;
+static int read_index;
+static DIR* scan;
+
+extern "C" DIR* __real_opendir(const char* path);
+extern "C" dirent* __real_readdir(DIR* directory);
+
+extern "C" DIR* __wrap_opendir(const char* path) {
+  DIR* directory = __real_opendir(path);
+  scan = scan_path == path ? directory : nullptr;
+  read_index = 0;
+  return directory;
+}
+
+extern "C" dirent* __wrap_readdir(DIR* directory) {
+  if (directory != scan) return __real_readdir(directory);
+  if (read_index++ == fail_at) {
+    errno = EIO;
+    return nullptr;
+  }
+  dirent* entry = __real_readdir(directory);
+  if (entry) errno = EIO;
+  return entry;
+}
+
 int main(int argc, char** argv) {
+  if (argc >= 5 && std::string_view(argv[1]) == "scan") {
+    scan_path = argv[2];
+    fail_at = std::atoi(argv[3]);
+    argc -= 3;
+    argv += 3;
+  }
   if (argc < 2) return 2;
   const std::string command = argv[1];
   if (command == "units") {

@@ -23,9 +23,21 @@ const readFromOutside = (app) => [...new Set(globSync(`apps/${app}/{*.{ts,mjs},{
 const web = workflows.ci.jobs.web;
 for (const app of web.strategy.matrix.app) {
   test(`apps/${app} receives its type checks and external inputs`, () => {
+    const run = web.steps.at(-1).run;
     assert.equal(plan([`apps/${app}/package.json`]).web, true);
     assert.equal(web.steps[0].with["sparse-checkout"], undefined);
-    assert.match(web.steps.at(-1).run, /typecheck/);
+    assert.match(run, /typecheck/);
+    if (isFile(`apps/${app}/bloody.json`)) {
+      assert.ok(isFile(`infra/${app}/deploy.sh`), `apps/${app} uses Bloody without infra/${app}/deploy.sh`);
+      assert.match(run, /bloody\.json/);
+      assert.match(run, /"infra\/\$APP\/deploy\.sh" build/);
+    } else {
+      assert.ok(isFile(`apps/${app}/package.json`), `apps/${app} is missing package.json`);
+      assert.ok(
+        isFile(`apps/${app}/package-lock.json`) || isFile(`apps/${app}/pnpm-lock.yaml`),
+        `apps/${app} is missing a lockfile`,
+      );
+    }
     for (const file of readFromOutside(app)) {
       const path = file.replace("packages/core/src/", "spec/data/").replace("crates/ardia-web-demo/", "crates/web-demo/");
       assert.equal(plan([path]).web, true, path);

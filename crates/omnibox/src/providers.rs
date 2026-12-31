@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use super::engines::declare_utf8;
 use super::suggest::{CommandAction, Suggestion, match_actions, page_key};
 use super::url::{encode_uri_component, host_of};
 
@@ -479,10 +480,10 @@ pub fn provider_configs(value: &Value) -> Vec<ProviderConfig> {
 
 pub fn match_provider_rows(rows: &[ProviderRow], text: &str) -> Vec<ProviderRow> {
     let lower = text.trim().to_lowercase();
-    let tokens: Vec<&str> = lower.split_whitespace().collect();
-    let Some(&first) = tokens.first() else {
+    let Some(first) = lower.split_whitespace().next() else {
         return rows.to_vec();
     };
+    let mut tokens = crate::bar_keywords::FilterWords::new(&lower);
     let mut buckets = [Vec::new(), Vec::new(), Vec::new()];
     let [prefix, word, other] = &mut buckets;
     for row in rows {
@@ -492,7 +493,7 @@ pub fn match_provider_rows(rows: &[ProviderRow], text: &str) -> Vec<ProviderRow>
             row.subtitle.as_deref().unwrap_or("").to_lowercase(),
             row.url.to_lowercase()
         );
-        if !tokens.iter().all(|t| haystack.contains(t)) {
+        if !tokens.all(|t| haystack.contains(t)) {
             continue;
         }
         let at_word = title.match_indices(first).any(|(i, _)| {
@@ -590,9 +591,9 @@ pub fn fill_provider_template(template: &str, query: &str) -> Option<String> {
     if q.is_empty() {
         return None;
     }
-    provider_url(Some(
-        &template.replace(QUERY_SLOT, &encode_uri_component(q)),
-    ))
+    provider_url(Some(&declare_utf8(
+        template.replace(QUERY_SLOT, &encode_uri_component(q)),
+    )))
 }
 
 pub fn provider_scope_rows(
@@ -780,6 +781,13 @@ mod tests {
         ];
         let matched = match_provider_rows(&rows, "guide");
         assert_eq!(matched[0].title, "Guide");
+        assert_eq!(
+            match_provider_rows(&rows, "GUIDE example guide EXAMPLE"),
+            matched
+        );
+        assert_eq!(match_provider_rows(&rows, "example guide example"), rows);
+        assert_eq!(match_provider_rows(&rows, "guide guide zeta"), rows[..1]);
+        assert!(match_provider_rows(&rows, "guide guide missing").is_empty());
         let section = ProviderSection {
             id: "config:x".into(),
             title: "X".into(),

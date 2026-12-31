@@ -647,7 +647,7 @@ impl Tx<'_> {
                 self.reorder_window(window);
             }
         }
-        self.detach_closed_from_splits(&gone);
+        self.detach_closing_from_splits(&gone, |tab| gone.contains(tab));
         for (w, _) in windows {
             if let Some(active) = self
                 .s
@@ -761,11 +761,11 @@ impl Tx<'_> {
             .iter()
             .filter(|id| self.s.tabs.contains_key(*id))
             .cloned()
-            .partition(|id| record && self.s.in_pinned_container(id.as_str()));
+            .partition(|id| record && self.s.keeps_pin_on_close(&self.s.tabs[id]));
         let left_top_apps = self.pinned_panes(&pinned);
         self.forget_returns_to(&left_top_apps);
-        self.close_pinned(&pinned);
         let gone: HashSet<&TabId> = regular.iter().collect();
+        self.close_pinned(&pinned, &gone);
         let mut emptied = Vec::new();
         for w in self.s.windows.values() {
             let view: Vec<&TabId> = w
@@ -1127,7 +1127,7 @@ impl Tx<'_> {
         self.most_recent(self.awake_first(live).into_iter())
     }
 
-    pub(super) fn close_pinned(&mut self, asked: &[TabId]) {
+    fn close_pinned(&mut self, asked: &[TabId], also_closing: &HashSet<&TabId>) {
         if asked.is_empty() {
             return;
         }
@@ -1180,7 +1180,6 @@ impl Tx<'_> {
                 }
             }
         }
-        let batch: HashSet<TabId> = unloading.iter().cloned().collect();
         for id in &unloading {
             let keeps = self
                 .s
@@ -1188,7 +1187,7 @@ impl Tx<'_> {
                 .get(id)
                 .is_some_and(|t| !pin_homes::reopens_at_pinned_url(&self.s.settings, t));
             if keeps {
-                self.copy_kept_page(id, &batch);
+                self.copy_kept_page(id, &gone);
             }
         }
         self.list_closed_pins(unloaded, &had_page, left);
@@ -1228,7 +1227,7 @@ impl Tx<'_> {
             })
             .cloned()
             .collect();
-        self.detach_unloaded_from_splits(&leaving_splits);
+        self.detach_closing_from_splits(&leaving_splits, |tab| also_closing.contains(tab));
         for (window, profile, shown, replacement) in planned {
             let replacement = match replacement {
                 Some(tab) => tab,

@@ -1,0 +1,67 @@
+A new call description can give a header extension of a running audio sender another number, or drop it.
+ConfigureStream registered the new number of the audio level and of the stream ID (MID) while the old one was still
+registered, and never released a dropped MID, so its number stayed taken. Either way RegisterRtpHeaderExtension was
+refused and its RTC_CHECK ended the renderer. Every number that changes is now released before any is registered.
+
+--- a/third_party/webrtc/audio/audio_send_stream.cc
++++ b/third_party/webrtc/audio/audio_send_stream.cc
+@@ -274,6 +274,28 @@ void AudioSendStream::ConfigureStream(
+   const ExtensionIds old_ids = FindExtensionIds(old_config.rtp.extensions);
+   const ExtensionIds new_ids = FindExtensionIds(new_config.rtp.extensions);
+ 
++  if (new_ids.audio_level != old_ids.audio_level) {
++    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(
++        AudioLevelExtension::Uri());
++  }
++  if (new_ids.mid != old_ids.mid) {
++    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(RtpMid::Uri());
++  }
++  if (first_time || new_ids.abs_send_time != old_ids.abs_send_time) {
++    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(AbsoluteSendTime::Uri());
++  }
++  bool transport_seq_num_id_changed =
++      new_ids.transport_sequence_number != old_ids.transport_sequence_number;
++  if (first_time ||
++      (transport_seq_num_id_changed && !allocate_audio_without_feedback_)) {
++    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(
++        TransportSequenceNumber::Uri());
++  }
++  if (first_time || new_ids.abs_capture_time != old_ids.abs_capture_time) {
++    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(
++        AbsoluteCaptureTimeExtension::Uri());
++  }
++
+   // Audio level indication
+   if (first_time || new_ids.audio_level != old_ids.audio_level) {
+     channel_send_->SetSendAudioLevelIndicationStatus(new_ids.audio_level);
+@@ -281,14 +303,11 @@ void AudioSendStream::ConfigureStream(
+ 
+   if (first_time || new_ids.abs_send_time != old_ids.abs_send_time) {
+     absl::string_view uri = AbsoluteSendTime::Uri();
+-    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(uri);
+     if (new_ids.abs_send_time.IsSet()) {
+       rtp_rtcp_module_->RegisterRtpHeaderExtension(uri, new_ids.abs_send_time);
+     }
+   }
+ 
+-  bool transport_seq_num_id_changed =
+-      new_ids.transport_sequence_number != old_ids.transport_sequence_number;
+   if (first_time ||
+       (transport_seq_num_id_changed && !allocate_audio_without_feedback_)) {
+     if (!first_time) {
+@@ -296,7 +315,6 @@ void AudioSendStream::ConfigureStream(
+     }
+ 
+     absl::string_view uri = TransportSequenceNumber::Uri();
+-    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(uri);
+ 
+     if (!allocate_audio_without_feedback_ &&
+         new_ids.transport_sequence_number.IsSet()) {
+@@ -321,7 +339,6 @@ void AudioSendStream::ConfigureStream(
+ 
+   if (first_time || new_ids.abs_capture_time != old_ids.abs_capture_time) {
+     absl::string_view uri = AbsoluteCaptureTimeExtension::Uri();
+-    rtp_rtcp_module_->DeregisterSendRtpHeaderExtension(uri);
+     if (new_ids.abs_capture_time.IsSet()) {
+       rtp_rtcp_module_->RegisterRtpHeaderExtension(uri,
+                                                    new_ids.abs_capture_time);

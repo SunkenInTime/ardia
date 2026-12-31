@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { maskLiterals, readCode } from "../../../scripts/lib/gpui-source.mjs";
+import { functionBody, maskLiterals, readCode } from "../../../scripts/lib/gpui-source.mjs";
+
+test("background pages get the widget layer fit when parked, before the toolbar resizes the shelf (#19291)", () => {
+  const park = functionBody(maskLiterals(readCode("crates/app/src/hidden_pages/macos.rs")), "park");
+  assert.match(park, /shelf,\s*addSubview:\s*&\*(\w+)\];\s*\}\s*gpui_macos::fit_page_layers\(&\1\)/,
+    "a parked page can follow the toolbar before it commits a document or joins a visible container");
+});
 
 test("a new page view is fitted when its document commits, not at the next resize (#18857)", () => {
   const bridge = maskLiterals(readCode("crates/engine/src/macos/bridge.mm"));

@@ -257,8 +257,10 @@ describe("parallel agents get their own sessions", () => {
       [103, 101, "rtk", "Mon Nov 24 10:00:07 2026"],
       [104, 101, "python3", "Mon Nov 24 10:00:08 2026"],
       [105, 104, "sandbox-exec", "Mon Nov 24 10:00:09 2026"],
+      [106, 100, "powershell", "Mon Nov 24 10:00:10 2026"],
+      [107, 106, "cmd", "Mon Nov 24 10:00:11 2026"],
     ]);
-    const ids = [101, 102, 103, 104, 105].map((parent) => deriveAutoSession(cwd, withWrappers, parent, ""));
+    const ids = [101, 102, 103, 104, 105, 106, 107].map((parent) => deriveAutoSession(cwd, withWrappers, parent, ""));
     expect(new Set(ids).size).toBe(1);
     expect(ids[0]).toMatch(/^a-[0-9a-f]{10}$/u);
   });

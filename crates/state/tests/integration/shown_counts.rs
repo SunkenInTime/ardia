@@ -1,13 +1,5 @@
-use crate::common::World;
+use crate::common::{World, counted};
 use state::{Action, GroupPatch};
-
-fn counted(counts: &[(&'static str, u64)], field: &str) -> u64 {
-    counts
-        .iter()
-        .filter(|(name, _)| *name == field)
-        .map(|(_, by)| by)
-        .sum()
-}
 
 fn collapse(group: &state::GroupId, collapsed: bool) -> Action {
     Action::UpdateGroup {

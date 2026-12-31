@@ -48,9 +48,18 @@ class PageRequest internal constructor(val kind: Kind, val host: String, complet
         private set
 
     fun answer(answer: Answer) {
-        val completion = synchronized(this) { completion.also { this.completion = null } } ?: return
-        isAnswered = true
-        completion(answer)
+        tryAnswer(answer)
+    }
+
+    fun tryAnswer(answer: Answer): Boolean {
+        val callback = synchronized(this) {
+            val pending = completion ?: return false
+            completion = null
+            isAnswered = true
+            pending
+        }
+        callback(answer)
+        return true
     }
 
     fun dismiss() = answer(Answer.Dismissed)

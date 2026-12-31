@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
+import { delimiter, dirname, isAbsolute, parse } from "node:path";
 import { installedDataDir } from "../control.ts";
-import { installRoot } from "../install.ts";
+import { installRoot, isCompiledPath } from "../install.ts";
 import { parseText, type Value } from "../json.ts";
 import { codeOf, envSet, errnoOf, expandUser, home, purePath, realpath, strerror } from "../paths.ts";
 import { Interrupted } from "./output.ts";
@@ -13,7 +14,9 @@ import { splitlines, trimSpace } from "../util/space.ts";
 
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".css"];
 const CHROME_TARGET = "chrome130";
-const ESBUILD_PACKAGE = process.platform === "linux" ? `linux-${process.arch}` : "darwin-arm64";
+const WINDOWS = process.platform === "win32";
+const ESBUILD_PACKAGE = process.platform === "darwin" ? "darwin-arm64" : `${process.platform}-${process.arch}`;
+const ESBUILD_BINARY = WINDOWS ? "esbuild.exe" : "bin/esbuild";
 const STOP_POLL_MS = 50;
 const ESBUILD_TIMEOUT_MS = 60_000;
 
@@ -40,16 +43,16 @@ function isSymlink(path: string): boolean {
 const TEST_ESBUILD = "ARDIA_TEST_ESBUILD";
 
 export function bundledEsbuild(root: string | null): string | null {
-  return root === null ? null : `${root}/libexec/esbuild`;
+  return root === null ? null : `${root}/libexec/esbuild` + (WINDOWS ? ".exe" : "");
 }
 
 function parentsOf(path: string): string[] {
   const found: string[] = [];
   let current = path;
   for (;;) {
-    const parent = current.slice(0, current.lastIndexOf("/")) || "/";
+    const parent = dirname(current);
+    if (parent === current) return found;
     found.push(parent);
-    if (parent === current || parent === "/") return found;
     current = parent;
   }
 }
@@ -62,16 +65,16 @@ function pnpmCandidates(modules: string): string[] {
     return [];
   }
   return names
-    .map((name) => `${modules}/.pnpm/${name}/node_modules/@esbuild/${ESBUILD_PACKAGE}/bin/esbuild`)
+    .map((name) => `${modules}/.pnpm/${name}/node_modules/@esbuild/${ESBUILD_PACKAGE}/${ESBUILD_BINARY}`)
     .filter((path) => fs.existsSync(path))
     .sort()
     .reverse();
 }
 
 export function which(name: string): string | null {
-  const search = process.env.PATH ?? (process.platform === "darwin" ? "/usr/bin:/bin:/usr/sbin:/sbin" : "/bin:/usr/bin");
+  const search = process.env.PATH ?? (WINDOWS ? "" : process.platform === "darwin" ? "/usr/bin:/bin:/usr/sbin:/sbin" : "/bin:/usr/bin");
   if (!search) return null;
-  for (const dir of search.split(":")) {
+  for (const dir of search.split(delimiter)) {
     const candidate = `${dir || "."}/${name}`;
     try {
       if (fs.statSync(candidate).isDirectory()) continue;
@@ -84,7 +87,7 @@ export function which(name: string): string | null {
 }
 
 export function packagedExecutable(modulePath: string = decodeURIComponent(new URL(import.meta.url).pathname)): boolean {
-  return modulePath.startsWith("/$bunfs/");
+  return isCompiledPath(modulePath);
 }
 
 export function findEsbuild(root: string | null = installRoot(), packaged: boolean = packagedExecutable()): string | null {
@@ -96,12 +99,12 @@ export function findEsbuild(root: string | null = installRoot(), packaged: boole
   if (override !== undefined) return override;
   for (const parent of root === null ? [] : [root, ...parentsOf(root)]) {
     const modules = `${parent}/node_modules`;
-    const native = `${modules}/@esbuild/${ESBUILD_PACKAGE}/bin/esbuild`;
+    const native = `${modules}/@esbuild/${ESBUILD_PACKAGE}/${ESBUILD_BINARY}`;
     if (executable(native)) return native;
     const pnpm = pnpmCandidates(modules).find(executable);
     if (pnpm !== undefined) return pnpm;
   }
-  return which("esbuild");
+  return which(WINDOWS ? "esbuild.exe" : "esbuild");
 }
 
 export function installed(packaged: boolean = packagedExecutable()): boolean {
@@ -122,7 +125,7 @@ function lineage(path: string): (Identity | null)[] {
   const found: (Identity | null)[] = [];
   for (;;) {
     found.push(identity(current));
-    const parent = current.slice(0, current.lastIndexOf("/")) || "/";
+    const parent = dirname(current);
     if (parent === current) return found;
     current = parent;
   }
@@ -156,24 +159,19 @@ export function checkFile(real: string, forbidden: Set<Identity>, label: string)
   return chain;
 }
 
-function parentDir(path: string): string {
-  const at = path.lastIndexOf("/");
-  return at <= 0 ? (path.startsWith("/") ? "/" : ".") : path.slice(0, at);
-}
-
 export function checkInputs(inputs: string[], base: string, entry: string, dataDirs: readonly string[]): void {
   const forbidden = forbiddenSet(dataDirs);
-  const folder = parentDir(entry);
+  const folder = dirname(entry);
   const tree = identity(folder);
-  const shallow = tree === identity(home() || ".") || tree === identity("/");
+  const shallow = tree === identity(home() || ".") || tree === identity(parse(entry).root);
   for (const name of inputs) {
     if (name.startsWith("<data:")) continue;
     if (name.startsWith("<")) throw new ScriptError(`refusing to bundle ${name}: only files in the script's folder can be imported`);
-    const real = realpath(name.startsWith("/") ? name : `${base}/${name}`);
+    const real = realpath(isAbsolute(name) ? name : `${base}/${name}`);
     const chain = checkFile(real, forbidden, "imports");
     if (identity(real) === identity(entry)) continue;
     if (shallow) throw new ScriptError(`refusing to bundle ${real}: a script in ${folder} may only import files in a folder of its own; move it into one`);
-    if (!chain.slice(1).includes(tree)) throw new ScriptError(`refusing to bundle ${real}: imports must stay inside ${folder} (symlinks resolved)`);
+    if (tree === null || !chain.slice(1).includes(tree)) throw new ScriptError(`refusing to bundle ${real}: imports must stay inside ${folder} (symlinks resolved)`);
   }
 }
 
@@ -241,7 +239,7 @@ export async function build(given: string, sourcemap = false, dataDirs: readonly
     if (sourcemap) command.push("--sourcemap=external");
     let done: { code: number; stderr: string };
     try {
-      done = await esbuildRun(command, parentDir(entry), stopped);
+      done = await esbuildRun(command, dirname(entry), stopped);
     } catch (error) {
       if (error instanceof Cancelled) throw new Interrupted();
       if (error instanceof RunTimedOut) throw new ScriptError("esbuild took over 60 s");
@@ -256,7 +254,7 @@ export async function build(given: string, sourcemap = false, dataDirs: readonly
     } catch {
       throw new ScriptError("esbuild didn't say which files it bundled");
     }
-    checkInputs(inputs, parentDir(entry), entry, dataDirs);
+    checkInputs(inputs, dirname(entry), entry, dataDirs);
     const js = readText(out);
     let mapping: RawSourceMap | null = null;
     if (sourcemap && fs.existsSync(`${out}.map`)) {

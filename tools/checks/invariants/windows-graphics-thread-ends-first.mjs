@@ -18,9 +18,10 @@ test("the Windows threads that a process must not stop halfway end before their 
   const platform = production(read(`${windows}/platform.rs`));
   const teardown = platform.slice(platform.indexOf("impl Drop for WindowsPlatform {"));
   const joined = teardown.indexOf("drop(self.early_devices.borrow_mut().take());");
-  assert.ok(joined > 0 && joined < teardown.indexOf("OleUninitialize()"), "the platform waits for the thread first");
+  const destroyed = teardown.indexOf("DestroyWindow(self.handle)");
+  assert.ok(joined > 0 && joined < destroyed, "the platform waits for the thread first");
   const prewarmed = teardown.indexOf("helper.finish_prewarm();");
-  assert.ok(prewarmed > 0 && prewarmed < teardown.indexOf("OleUninitialize()"), "the platform waits for the drag and drop thread (#18491)");
+  assert.ok(prewarmed > 0 && prewarmed < destroyed, "the platform waits for the drag and drop thread (#18491)");
   const dragDrop = production(read(`${windows}/fast/drop_target_helper.rs`));
   assert.match(dragDrop, /helper\.prewarm\.set\(spawn_com_server_prewarm\(\)\);/);
   assert.match(functionBody(dragDrop, "finish_prewarm"), /self\.prewarm\.take\(\)[^}]*prewarm\.join\(\)/);

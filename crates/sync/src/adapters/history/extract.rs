@@ -1,12 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::Value;
 use state::ProfileId;
 use state::history::{History, HistoryEntry, MAX_ENTRIES};
-use state::sync_engine::scope::{ExtractContext, Extraction};
-use state::sync_engine::{IndexMap, canonical};
+use state::sync_engine::scope::{ApplyRecords, ExtractContext, Extraction};
+use state::sync_engine::{IndexMap, canonical, hlc_wall};
 use sync_protocol::history::history_since_ms;
 
 use super::{
@@ -17,6 +17,7 @@ use crate::adapters::AdapterMemory;
 
 #[derive(Default)]
 struct HistoryExtractAnchor {
+    source: std::sync::Weak<History>,
     state: Option<AnchorState>,
     #[cfg(test)]
     incremental_hits: usize,
@@ -33,6 +34,49 @@ struct AnchorState {
     twice_live: Arc<HashSet<String>>,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Unions(HashMap<String, (String, Vec<i64>)>);
+
+fn unions_slot(profile: &ProfileId) -> String {
+    format!("history_unions:{}", profile.as_str())
+}
+
+impl Unions {
+    fn holds(&self, key: &str, stamp: &str, visits: &[i64]) -> bool {
+        self.0
+            .get(key)
+            .is_some_and(|(at, known)| at == stamp && visits.iter().all(|t| near(known, *t)))
+    }
+}
+
+pub(super) fn note_accepted<'a>(
+    memory: &Mutex<AdapterMemory>,
+    profile: &ProfileId,
+    records: &ApplyRecords,
+    entries: impl Iterator<Item = &'a HistoryEntry>,
+) {
+    let mut guard = memory.lock();
+    let unions = Arc::make_mut(guard.slot::<Arc<Unions>>(&unions_slot(profile)));
+    unions
+        .0
+        .retain(|key, (stamp, _)| records.record(key).is_some_and(|r| r.h == *stamp));
+    for entry in entries {
+        let key = format!("{HISTORY}{}", entry.url);
+        let Some(record) = records
+            .record(&key)
+            .filter(|_| !unions.0.contains_key(&key))
+        else {
+            continue;
+        };
+        let visits = local_value(entry).vt;
+        if history_value(Some(&record.v))
+            .is_some_and(|shared| !visits.iter().all(|t| near(&shared.vt, *t)))
+        {
+            unions.0.insert(key, (record.h.clone(), visits));
+        }
+    }
+}
+
 pub(super) fn source_of(history: &Arc<History>, day: i64) -> u64 {
     (Arc::as_ptr(history) as u64) ^ (day as u64).rotate_left(48)
 }
@@ -43,6 +87,8 @@ fn entry_value(
     cx: &ExtractContext,
     outside: &impl Fn(i64) -> bool,
     ignored: &mut HashSet<String>,
+    replaced: &mut HashSet<String>,
+    unions: &Unions,
 ) -> Value {
     let local = local_value(entry);
     let Some(base) = cx.base_json(key) else {
@@ -59,6 +105,15 @@ fn entry_value(
     if known.as_ref().is_some_and(|v| outside(v.last_visit())) && cx.state().base.contains_key(key)
     {
         ignored.insert(key.to_owned());
+    }
+    if let Some(base) = &known
+        && let Some(record) = cx.state().records.get(key)
+        && !record.v.is_null()
+        && local.last_visit() < hlc_wall(&record.h)
+        && near(&local.vt, base.last_visit())
+        && unions.holds(key, &record.h, &local.vt)
+    {
+        replaced.insert(key.to_owned());
     }
     merged_visit(local, known).to_value()
 }
@@ -81,15 +136,24 @@ pub(super) fn extract_full(
     history: &History,
     now: i64,
     cx: &ExtractContext,
+    unions: &Unions,
 ) -> (Extraction, HashSet<String>) {
     let since = history_since_ms(now);
     let floor = floor_of(history);
     let outside = |last| last < since || floor.is_some_and(|f| last <= f);
     let mut ignored = HashSet::new();
-    let (mut values, older) = extract_entries(history, now, |key, entry| {
-        entry_value(key, entry, cx, &outside, &mut ignored)
-    });
     let mut replaced = HashSet::new();
+    let (mut values, older) = extract_entries(history, now, |key, entry| {
+        entry_value(
+            key,
+            entry,
+            cx,
+            &outside,
+            &mut ignored,
+            &mut replaced,
+            unions,
+        )
+    });
     let mut twice_live = HashSet::new();
     for key in cx.base_keys(HISTORY) {
         if values.contains_key(&key) || older.contains(&key) {
@@ -126,10 +190,12 @@ fn try_incremental(
     now: i64,
     day: i64,
     cx: &ExtractContext,
+    unions: &Unions,
 ) -> Option<Extraction> {
     let state = cx.state();
     let writes = state.base_writes(HISTORY);
-    if state.extracted(HISTORY) != Some((prev.source, writes, true)) {
+    let (source, before, joined) = state.extracted(HISTORY)?;
+    if source != prev.source || !joined {
         return None;
     }
     if prev.day != day
@@ -140,6 +206,17 @@ fn try_incremental(
         return None;
     }
     let delta = history.changed_since(&prev.history)?;
+    if writes != before || state.applying.is_some() {
+        let [entry] = delta.changed.as_slice() else {
+            return None;
+        };
+        if !delta.removed.is_empty()
+            || before.checked_add(1) != Some(writes)
+            || cx.single_apply?.strip_prefix(HISTORY)? != entry.url
+        {
+            return None;
+        }
+    }
     if delta.changed.iter().any(|entry| {
         prev.history
             .get(&entry.url)
@@ -159,6 +236,7 @@ fn try_incremental(
     let mut values = IndexMap::with_capacity(delta.changed.len());
     let mut older = HashSet::new();
     let mut ignored = HashSet::new();
+    let mut replaced = HashSet::new();
     for entry in delta.changed {
         if !is_web_url(&entry.url) {
             continue;
@@ -168,7 +246,15 @@ fn try_incremental(
             older.insert(key);
             continue;
         }
-        let visit = entry_value(&key, entry, cx, &outside, &mut ignored);
+        let visit = entry_value(
+            &key,
+            entry,
+            cx,
+            &outside,
+            &mut ignored,
+            &mut replaced,
+            unions,
+        );
         values.insert(key, visit);
     }
     let mut removed = Vec::with_capacity(delta.removed.len());
@@ -188,6 +274,7 @@ fn try_incremental(
     }
     Some(
         Extraction::of(values)
+            .replacing(move |key| replaced.contains(key))
             .only_removing(removed)
             .ignoring(move |key| {
                 older.contains(key) || ignored.contains(key) || !is_web_url(record_id(HISTORY, key))
@@ -204,8 +291,10 @@ pub(super) fn extract_for_adapter(
 ) -> Extraction {
     let slot_key = format!("history_extract:{}", profile.as_str());
     let state = cx.state();
-    let can_anchor =
-        state.joined && state.applying.is_none() && state.rebase.is_none() && !cx.has_overrides();
+    let can_anchor = state.joined
+        && (state.applying.is_none() || cx.single_apply.is_some())
+        && state.rebase.is_none()
+        && !cx.has_overrides();
     let day = now / 86_400_000;
     let source = source_of(&history, day);
     let prev = if can_anchor {
@@ -217,16 +306,20 @@ pub(super) fn extract_for_adapter(
     } else {
         None
     };
+    let unions = memory
+        .lock()
+        .slot::<Arc<Unions>>(&unions_slot(profile))
+        .clone();
     let mut used_incremental = false;
     let (extraction, twice_live) = prev
         .as_ref()
         .and_then(|anchor| {
-            let res = try_incremental(anchor, &history, now, day, cx)?;
+            let res = try_incremental(anchor, &history, now, day, cx, &unions)?;
             used_incremental = true;
             Some((res, anchor.twice_live.clone()))
         })
         .unwrap_or_else(|| {
-            let (extraction, twice_live) = extract_full(&history, now, cx);
+            let (extraction, twice_live) = extract_full(&history, now, cx, &unions);
             (extraction, Arc::new(twice_live))
         });
     let mut guard = memory.lock();
@@ -239,6 +332,7 @@ pub(super) fn extract_for_adapter(
     }
     #[cfg(not(test))]
     let _ = used_incremental;
+    slot.source = Arc::downgrade(&history);
     slot.state = can_anchor.then_some(AnchorState {
         history,
         day,
@@ -253,35 +347,19 @@ pub(super) fn extract_for_adapter(
 mod tests {
     use super::*;
     use crate::adapters::data_engine::fake;
+    use crate::adapters::history::tests::entry;
     use crate::adapters::history::{HISTORY_KEPT_MS, HistoryAdapter};
-    use crate::adapters::tests_support::{MemoryTransport, run_cycle, run_cycle_with_clock};
+    use crate::adapters::tests_support::{
+        MemoryTransport, joined, run_cycle, run_cycle_with_clock,
+    };
     use state::BrowserState;
     use state::sync_engine::scope::{Adapter, ScopeState};
-
-    fn entry(url: &str, title: &str, times: &[i64]) -> HistoryEntry {
-        HistoryEntry {
-            url: url.into(),
-            title: title.into(),
-            favicon: None,
-            visits: times.len() as u32,
-            last_visit: *times.last().unwrap(),
-            visit_times: times.to_vec(),
-            earlier_visit: None,
-        }
-    }
 
     fn state_with(history: History) -> BrowserState {
         let mut state = BrowserState::default();
         let engine = state.engine_profile(&ProfileId::default_profile());
         Arc::make_mut(&mut state.history).insert(engine, Arc::new(history));
         state
-    }
-
-    fn joined() -> ScopeState {
-        ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        }
     }
 
     fn step_rng(seed: &mut u64) -> u64 {
@@ -502,7 +580,7 @@ mod tests {
             let t0 = std::time::Instant::now();
             let full_cx = ExtractContext::new(&scope_full, now + i + 1);
             let h = cx.view.state().history_of(&profile).unwrap().clone();
-            let _ = extract_full(&h, now + i + 1, &full_cx);
+            let _ = extract_full(&h, now + i + 1, &full_cx, &Unions::default());
             full_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
 
             let t1 = std::time::Instant::now();

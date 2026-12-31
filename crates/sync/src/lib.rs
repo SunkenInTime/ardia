@@ -25,6 +25,7 @@ mod setting_edits;
 pub mod store;
 pub mod summary;
 mod sync_folder;
+mod sync_spaces;
 pub mod telemetry_events;
 pub mod vault;
 mod vault_cloud;
@@ -70,6 +71,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
+use state::store::now_ms;
 use state::sync::SyncDoc;
 use state::sync_api::{
     FolderInfo, FolderRecreateResult, PhraseProblem, SyncState, google_drive_account,
@@ -86,7 +88,7 @@ use telemetry::Consent;
 use adapters::{AdapterMemory, CycleContext, CycleView, DeviceDetails};
 use commits::{Live, Step, Writer};
 use host::SyncHost;
-pub use host::device_name;
+pub use host::{device_name, this_device_details};
 pub use keys::phrase_entropy;
 use keys::{KeyState, KeyStore};
 use outside::EngineOutside;
@@ -251,10 +253,6 @@ impl TurnOnError {
 
 pub use state::platform_copy::{COMPUTER, COMPUTER_TITLE, OS_NAME, SECRET_STORE};
 
-fn now_ms() -> i64 {
-    state::store::now_ms()
-}
-
 pub fn folder_answer_with(
     chosen: Option<FolderInfo>,
     cleanup_pending: bool,
@@ -311,13 +309,6 @@ fn is_drive(path: &str) -> bool {
         (chars.next(), chars.next(), chars.next()),
         (Some(letter), Some(':'), None) if letter.is_ascii_alphabetic()
     )
-}
-
-pub fn this_device_details(version: String) -> DeviceDetails {
-    DeviceDetails {
-        version: Some(version),
-        os: host::os_label(),
-    }
 }
 
 impl SyncEngine {
@@ -755,7 +746,7 @@ impl SyncEngine {
             return;
         }
         if enabled && let Some(device) = device {
-            let unlocked = self.unlock(&device);
+            let unlocked = !self.copied_from_elsewhere() && self.unlock(&device);
             self.inner.lock().writer.run_launch_effects();
             if unlocked {
                 self.load_saved_state();
@@ -1793,6 +1784,7 @@ impl SyncEngine {
                     });
             }
             writer.owe_acks(retired.unlinked);
+            self.note_spaces(&mut meta, &state, vault.chain_tag());
             links::app_scope_of(&mut meta, scopes, writer.outside().clocks());
             links::freeze_removals(&mut meta, scopes, &state);
         }
@@ -1804,6 +1796,7 @@ impl SyncEngine {
         let mut app_list = adapters::app_adapters(&cx, retiring);
         self.sync_one(inner, APP_SCOPE, vault, device, &mut app_list, Some(&view))?;
         drop(app_list);
+        let spaces_pending = self.sync_spaces(inner, vault, device, &view)?;
         {
             let Inner {
                 doc,
@@ -1830,6 +1823,7 @@ impl SyncEngine {
             }
         }
         let mut pending = inner.scopes.get(APP_SCOPE).map_or(0, |s| s.pending);
+        pending += spaces_pending;
         let links_now: Vec<(String, state::sync::ProfileLink)> = inner
             .doc
             .lock()
@@ -1986,6 +1980,7 @@ impl SyncEngine {
             }
             let recovering = self.ready_for_setup(writer)?;
             let here = self.host.state();
+            self.note_spaces(&mut fresh, &here, keys.chain_tag());
             session_marks::mark_new_sync(&mut fresh, writer, here.sync_mark());
             writer.outside().using(Some(device), Some(folder));
             let setup = store::new_setup();
@@ -2077,7 +2072,8 @@ impl SyncEngine {
         let locked = {
             let inner = self.inner.lock();
             let doc = inner.doc.lock();
-            (doc.enabled && inner.status.state == SyncState::Locked)
+            let copied = adapters::spaces::copied_from_elsewhere(&doc, &self.details.machine);
+            (doc.enabled && inner.status.state == SyncState::Locked && !copied)
                 .then(|| (doc.device_id.clone(), doc.folder.clone()))
         };
         let (device, folder, rejoin) = match locked {
@@ -2176,12 +2172,12 @@ impl SyncEngine {
         claimed: &mut Option<Claimed<'_>>,
     ) -> Result<(), String> {
         let _remote_edits = self.remote_edits.lock();
-        {
-            let mut schedule = self.schedule.lock();
-            schedule.forget_wakes();
-        }
-        let shown = self.inner.lock().doc.lock().folder.clone();
-        let drive_account = shown
+        let deletion = delete_data.then(|| self.prepare_delete()).transpose()?;
+        self.schedule.lock().forget_wakes();
+        let drive_account = self
+            .doc
+            .lock()
+            .folder
             .as_deref()
             .and_then(google_drive_account)
             .map(str::to_owned);
@@ -2223,7 +2219,9 @@ impl SyncEngine {
             writer.consent_from(consent.clone());
             let device = doc.lock().device_id.clone();
             writer.outside().using(None, None);
-            let target = delete_data.then(|| folder.clone().or(shown)).flatten();
+            let target = deletion
+                .as_ref()
+                .map(|request| (request.device.as_str(), request.folder.as_str()));
             let unmigrated = writer.deferred();
             let stalled = self
                 .store_in_use()
@@ -2236,7 +2234,19 @@ impl SyncEngine {
                     fresh.clone(),
                     target,
                 ),
-                _ => writer.with_store(|store, at| store.stop(at, fresh.clone(), target)),
+                _ => writer.with_store(|store, at| {
+                    let head = store.head();
+                    if target.is_some()
+                        && target != head.device.as_deref().zip(head.doc.folder.as_deref())
+                    {
+                        return Err(CommitError::WrongSetup);
+                    }
+                    store.stop(
+                        at,
+                        fresh.clone(),
+                        target.map(|(_, folder)| folder.to_owned()),
+                    )
+                }),
             };
             #[cfg(test)]
             let hook = self.hooks.lock().stop_saved.take();
@@ -2247,7 +2257,7 @@ impl SyncEngine {
                 *writer = Writer::new(Ok(handle), writer.outside().clone(), None);
                 writer.consent_from(consent);
             }
-            let made = writer.regenerated(made);
+            let made = writer.regenerated_with(made, deletion.as_ref());
             match &made {
                 Ok(_) | Err(CommitError::Unsynced(_)) => {
                     writer.migrated();

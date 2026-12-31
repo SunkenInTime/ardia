@@ -30,9 +30,9 @@ describe("scripts/build.sh", () => {
     const lines = fs.readFileSync(path.join(CLI, "scripts", "build.sh"), "utf8").split("\n");
     const runs = lines
       .map((line) => line.trimStart())
-      .filter((line) => line.includes('"$root/bin/ardia"') && !/^(cp |chmod |--out )/.test(line) && !line.includes("--version"));
+      .filter((line) => /"\$root\/bin\/ardia(?:\$suffix)?"/.test(line) && !/^(cp |chmod |--out )/.test(line) && !line.includes("--version"));
     expect(runs.length).toBeGreaterThan(0);
-    for (const line of runs) expect(line).toMatch(/^ARDIA_CLI_HOME="\$work\/[^"]+" ARDIA_TELEMETRY=off "\$root\/bin\/ardia" /);
+    for (const line of runs) expect(line).toMatch(/^ARDIA_CLI_HOME="\$work\/[^"]+" ARDIA_TELEMETRY=off "\$root\/bin\/ardia(?:\$suffix)?" /);
   });
 
   test.skipIf(!APPLE_SILICON)("a missing or other bun stops the build before any download", () => {

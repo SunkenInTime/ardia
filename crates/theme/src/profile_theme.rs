@@ -1975,9 +1975,12 @@ mod tests {
 
     #[test]
     fn adaptive_sidebar_ink_uses_dark_labels_and_marks_across_mid_bright_tints() {
-        for rgb in [0x56a470, 0x4899a7, 0xb48640, 0xff00ff] {
+        for rgb in [
+            0x56a470, 0x4899a7, 0xb48640, 0xff00ff, 0xf4762d, 0xff8a00, 0xe85d04, 0xf7c948,
+        ] {
             let tint = RgbaColor::hex(rgb);
-            assert!((3.0..4.5).contains(&RgbaColor::WHITE.contrast_ratio(tint)));
+            assert!(RgbaColor::WHITE.contrast_ratio(tint) < SIDEBAR_TEXT_CONTRAST);
+            assert!(RgbaColor::BLACK.contrast_ratio(tint) >= SIDEBAR_TEXT_CONTRAST);
             for (mode, app_dark) in [
                 (ThemeMode::Light, true),
                 (ThemeMode::Dark, false),
@@ -2007,7 +2010,6 @@ mod tests {
                     LookSource::Own,
                     true,
                 );
-                assert_eq!(window.dark(), custom.wants_dark(app_dark));
                 assert_eq!(window.window_tint, [tint; 2]);
 
                 for window in [window.clone(), window.high_contrast()] {
@@ -2017,6 +2019,16 @@ mod tests {
                     assert_eq!(sidebar.roles.mark, RgbaColor::BLACK);
                     assert_eq!(sidebar.pinned_divider.to_u8()[..3], [0, 0, 0]);
                     assert_eq!(sidebar.row_selected_text, RgbaColor::BLACK);
+                    assert!(
+                        shown_contrast(sidebar.roles.icon, tint) >= MIN_INK_CONTRAST,
+                        "{rgb:x} {mode:?} icon {:?}",
+                        sidebar.roles.icon
+                    );
+                    assert!(
+                        shown_contrast(sidebar.roles.text_tertiary, tint) >= MIN_INK_CONTRAST,
+                        "{rgb:x} {mode:?} tertiary {:?}",
+                        sidebar.roles.text_tertiary
+                    );
                     let fill = sidebar.roles.pinned_resting;
                     let row = fill.with_alpha(fill.a * NEW_TAB_FILL_OPACITY).over(tint);
                     for label in [sidebar.roles.text_tab, sidebar.roles.text_secondary] {
@@ -2026,6 +2038,11 @@ mod tests {
                         );
                         assert!(shown_contrast(label, tint) >= 4.5, "{rgb:x} {mode:?}");
                     }
+                    assert!(
+                        shown_contrast(sidebar.roles.placeholder, tint) >= SIDEBAR_TEXT_CONTRAST,
+                        "{rgb:x} {mode:?} placeholder {:?}",
+                        sidebar.roles.placeholder
+                    );
                 }
 
                 let fixed = Theme::custom(

@@ -6,6 +6,7 @@ mod cold_init;
 mod consent;
 mod control_writes;
 mod explorer;
+pub(crate) mod held_key;
 mod off_main;
 mod pinned_close;
 mod quit_close;

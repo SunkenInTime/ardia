@@ -8,7 +8,7 @@ import vm from "node:vm";
 
 import { OfflineError, patchedUblock } from "../../scripts/lib/ublock-pinned.mjs";
 
-const UBO_SH = new URL("../scripts/ubo.sh", import.meta.url);
+const UBO_SH = new URL("../../crates/app/resources/ubo.sh", import.meta.url);
 const built = await patchedUblock(UBO_SH).catch((error) => {
   if (error instanceof OfflineError) return { missing: error.message };
   throw error;

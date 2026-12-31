@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ERROR_CODES, COMMAND_SLOT } from "../src/browse/remedies.ts";
@@ -79,7 +79,7 @@ test("the skill folder on disk regenerates to itself", () => {
   try {
     for (const [name, text] of SKILL_FILES) {
       const file = path.join(folder, name);
-      Bun.spawnSync(["mkdir", "-p", path.dirname(file)], { timeout: 20_000 });
+      mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, text);
     }
     expect(stale(folder)).toEqual([]);

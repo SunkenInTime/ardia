@@ -8,7 +8,7 @@ import vm from "node:vm";
 import { CHROMIUM, CHROMIUM_MISSING } from "../../scripts/lib/test-chromium.mjs";
 import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "./headless-dom.mjs";
 
-const script = readFileSync(new URL("../scripts/ubo.sh", import.meta.url), "utf8");
+const script = readFileSync(new URL("../../crates/app/resources/ubo.sh", import.meta.url), "utf8");
 const cleanup = /^hiding_cleanup = r'''\n([\s\S]*?)^'''$/m.exec(script)?.[1];
 
 
@@ -268,8 +268,8 @@ test("the cleanup runs before the engines load, holds back My filters reads and 
   assert.match(script, /"µb\.loadUserFilters = async function\(\) \{\\n"\n\s+"    await ardiaCleanupGate;\\n"/);
   assert.match(script, /patch\("js\/start\.js",\n\s+"    \/\/ Prime the filtering engines before first use\.\\n",\n\s+"    await µb\.ardiaRemoveSplitHidingRules\(\);/);
   assert.match(script, /rawText = µb\.ardiaCleanHidingRules\(rawText\)\.text;/);
-  assert.match(script, /compiledMagic: 176,/);
-  assert.match(script, /selfieMagic: 176,/);
+  assert.match(script, /compiledMagic: 177,/);
+  assert.match(script, /selfieMagic: 177,/);
   assert.match(script, /selfie\/staticArdia2/);
 });
 

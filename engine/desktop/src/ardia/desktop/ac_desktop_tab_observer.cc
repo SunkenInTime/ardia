@@ -153,7 +153,7 @@ DesktopTabObserver::DesktopTabObserver(
 
 DesktopTabObserver::~DesktopTabObserver() {
   media_session_receiver_.reset();
-  StopWatchingKeys();
+  StopWatchingWidgets();
   if (auto* popups = LivePopups()) {
     popups->manager()->RemoveObserver(this);
   }
@@ -305,6 +305,7 @@ void DesktopTabObserver::ReleaseKey(bool notify_close) {
     Send("windowClose", base::DictValue());
   }
   key_.clear();
+  ResolveUnresponsive(false);
 }
 
 void DesktopTabObserver::NoteNavigation() {
@@ -897,6 +898,9 @@ void DesktopTabObserver::PrimaryMainFrameRenderProcessGone(
 }
 
 void DesktopTabObserver::WasDiscarded() {
+  if (!web_contents() || !web_contents()->WasDiscarded()) {
+    return;
+  }
   ClearMediaSession();
   discarded_ = true;
   base::DictValue data;
@@ -927,7 +931,7 @@ void DesktopTabObserver::WebContentsDestroyed() {
   media_session_sample_ = {};
   media_position_.reset();
   last_now_playing_.reset();
-  StopWatchingKeys();
+  StopWatchingWidgets();
   audible_subscription_ = {};
   favicon_observation_.Reset();
   if (auto* popups = LivePopups()) {
@@ -1000,12 +1004,30 @@ void DesktopTabObserver::OnInputEventAck(
 void DesktopTabObserver::RenderWidgetHostDestroyed(
     content::RenderWidgetHost* widget_host) {
   auto found = std::ranges::find(key_widgets_, widget_host);
-  if (found == key_widgets_.end()) {
-    return;
+  if (found != key_widgets_.end()) {
+    key_widgets_.erase(found);
+    widget_host->RemoveInputEventObserver(this);
   }
-  key_widgets_.erase(found);
-  widget_host->RemoveInputEventObserver(this);
+  std::erase(watched_widgets_, widget_host);
   widget_host->RemoveObserver(this);
+  if (!unresponsive_.empty()) {
+    RendererResponsive(widget_host);
+  }
+}
+
+void DesktopTabObserver::WatchWidget(content::RenderWidgetHost* widget) {
+  if (std::ranges::find(watched_widgets_, widget) == watched_widgets_.end()) {
+    watched_widgets_.push_back(widget);
+    widget->AddObserver(this);
+  }
+}
+
+void DesktopTabObserver::StopWatchingWidgets() {
+  StopWatchingKeys();
+  unresponsive_.clear();
+  for (content::RenderWidgetHost* widget : std::exchange(watched_widgets_, {})) {
+    widget->RemoveObserver(this);
+  }
 }
 
 void DesktopTabObserver::WatchKeys() {
@@ -1027,7 +1049,7 @@ void DesktopTabObserver::WatchKeysOf(content::RenderFrameHost* frame) {
   }
   key_widgets_.push_back(widget);
   widget->AddInputEventObserver(this);
-  widget->AddObserver(this);
+  WatchWidget(widget);
 }
 
 void DesktopTabObserver::StopWatchingKeys() {
@@ -1036,7 +1058,6 @@ void DesktopTabObserver::StopWatchingKeys() {
   key_widgets_.clear();
   for (content::RenderWidgetHost* widget : widgets) {
     widget->RemoveInputEventObserver(this);
-    widget->RemoveObserver(this);
   }
 }
 
@@ -1144,46 +1165,54 @@ double DesktopTabObserver::ZoomFactor(content::WebContents* contents) {
 
 void DesktopTabObserver::TargetURLChanged(const GURL& url) {
   base::DictValue data;
-  data.Set("text", url.spec());
+  data.Set("text", url.is_valid() ? url.spec() : std::string());
   Send("status", std::move(data));
 }
 
 void DesktopTabObserver::RendererUnresponsive(
     content::RenderWidgetHost* host,
     base::RepeatingClosure restarter) {
-  if (host) {
-    unresponsive_ = std::make_pair(host->GetProcess()->GetDeprecatedID(),
-                                   host->GetRoutingID());
-  }
-  hang_monitor_restarter_ = std::move(restarter);
+  const auto id = std::make_pair(host->GetProcess()->GetDeprecatedID(),
+                                 host->GetRoutingID());
+  WatchWidget(host);
+  unresponsive_[id] = std::move(restarter);
   Send("unresponsive", base::DictValue());
 }
 
-void DesktopTabObserver::RendererResponsive(content::RenderWidgetHost* host) {
-  if (!unresponsive_ ||
-      (host && *unresponsive_ != std::make_pair(host->GetProcess()->GetDeprecatedID(),
-                                                host->GetRoutingID()))) {
-    return;
+bool DesktopTabObserver::RendererResponsive(content::RenderWidgetHost* host) {
+  const auto id = std::make_pair(host->GetProcess()->GetDeprecatedID(),
+                                 host->GetRoutingID());
+  if (!unresponsive_.erase(id)) {
+    return false;
   }
-  unresponsive_.reset();
-  hang_monitor_restarter_.Reset();
-  Send("responsive", base::DictValue());
+  if (unresponsive_.empty()) {
+    Send("responsive", base::DictValue());
+  }
+  return true;
 }
 
 void DesktopTabObserver::ResolveUnresponsive(bool terminate) {
-  content::RenderWidgetHost* host =
-      unresponsive_ ? content::RenderWidgetHost::FromID(unresponsive_->first,
-                                                         unresponsive_->second)
-                    : nullptr;
-  base::RepeatingClosure restarter = std::move(hang_monitor_restarter_);
-  hang_monitor_restarter_.Reset();
-  if (terminate) {
-    unresponsive_.reset();
-    if (host && host->GetProcess()->IsInitializedAndNotDead()) {
+  if (!terminate) {
+    std::vector<base::RepeatingClosure> restarts;
+    for (auto& [id, restart] : unresponsive_) {
+      if (restart) {
+        restarts.push_back(std::exchange(restart, {}));
+      }
+    }
+    if (key_.empty()) {
+      unresponsive_.clear();
+    }
+    for (const auto& restart : restarts) {
+      restart.Run();
+    }
+    return;
+  }
+  for (const auto& [id, restart] : std::exchange(unresponsive_, {})) {
+    auto* host = content::RenderWidgetHost::FromID(id.first, id.second);
+    if (host && host->IsCurrentlyUnresponsive() &&
+        host->GetProcess()->IsInitializedAndNotDead()) {
       host->GetProcess()->Shutdown(content::RESULT_CODE_HUNG);
     }
-  } else if (restarter) {
-    restarter.Run();
   }
 }
 

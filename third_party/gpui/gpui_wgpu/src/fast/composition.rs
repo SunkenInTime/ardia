@@ -29,6 +29,7 @@ impl WgpuRenderer {
         let window_handle = window
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
+        let is_x11 = crate::fast::present_mode::is_x11(window_handle.as_raw());
         let context_ref = gpu_context.borrow();
         let context = context_ref
             .as_ref()
@@ -43,6 +44,7 @@ impl WgpuRenderer {
             false,
             self.compositor_gpu,
             self.atlas.clone(),
+            is_x11,
         )?;
         renderer.set_subpixel_layout(self.is_bgr);
         Ok(renderer)
@@ -72,9 +74,13 @@ impl WgpuRenderer {
     }
 }
 
-pub(crate) fn clamp_present_mode(renderer: &mut WgpuRenderer, surface: &wgpu::Surface<'static>) {
-    let mode = renderer.surface_config.present_mode;
-    let supported = {
+pub(crate) fn clamp_present_mode(
+    renderer: &mut WgpuRenderer,
+    surface: &wgpu::Surface<'static>,
+    is_x11: bool,
+) {
+    let preferred = renderer.preferred_present_mode;
+    let (supported, adapter_info) = {
         let Some(context) = renderer.context.as_ref() else {
             return;
         };
@@ -84,45 +90,11 @@ pub(crate) fn clamp_present_mode(renderer: &mut WgpuRenderer, surface: &wgpu::Su
         let Some(context) = context_ref.as_ref() else {
             return;
         };
-        surface.get_capabilities(&context.adapter).present_modes
+        (
+            surface.get_capabilities(&context.adapter).present_modes,
+            context.adapter.get_info(),
+        )
     };
-    renderer.surface_config.present_mode = supported_present_mode(Some(mode), &supported);
-}
-
-fn supported_present_mode(
-    preferred: Option<wgpu::PresentMode>,
-    supported: &[wgpu::PresentMode],
-) -> wgpu::PresentMode {
-    preferred
-        .filter(|mode| supported.contains(mode))
-        .unwrap_or(wgpu::PresentMode::Fifo)
-}
-
-#[cfg(test)]
-mod present_mode_tests {
-    use super::supported_present_mode;
-    use wgpu::PresentMode;
-
-    #[test]
-    fn falls_back_to_fifo_when_preferred_mode_is_unsupported() {
-        assert_eq!(
-            supported_present_mode(Some(PresentMode::Mailbox), &[PresentMode::Fifo]),
-            PresentMode::Fifo
-        );
-        assert_eq!(
-            supported_present_mode(None, &[PresentMode::Mailbox]),
-            PresentMode::Fifo
-        );
-    }
-
-    #[test]
-    fn keeps_preferred_mode_when_supported() {
-        assert_eq!(
-            supported_present_mode(
-                Some(PresentMode::Mailbox),
-                &[PresentMode::Fifo, PresentMode::Mailbox]
-            ),
-            PresentMode::Mailbox
-        );
-    }
+    renderer.surface_config.present_mode =
+        crate::fast::present_mode::select(preferred, &supported, &adapter_info, is_x11);
 }

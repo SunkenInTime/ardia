@@ -1,7 +1,8 @@
-use std::cmp::Reverse;
 use std::sync::Arc;
 
-use state::history::{History, HistoryEntry};
+use state::history::{History, HistoryDelta, HistoryEntry};
+
+use super::history_layout::{Visit, newest_first};
 
 fn has_punycode(entry: &HistoryEntry) -> bool {
     entry
@@ -16,13 +17,9 @@ fn has_punycode(entry: &HistoryEntry) -> bool {
             .any(|w| w.eq_ignore_ascii_case(b"xn--"))
 }
 
-fn order_key(entry: (i64, usize)) -> (Reverse<i64>, usize) {
-    (Reverse(entry.0), entry.1)
-}
-
 pub(super) fn sync_order(
     cached: &mut Option<Arc<History>>,
-    order: &mut Vec<(i64, usize)>,
+    order: &mut Vec<Visit>,
     punycode: &mut bool,
     incoming: Option<&Arc<History>>,
 ) {
@@ -35,8 +32,7 @@ pub(super) fn sync_order(
     if let Some(prev) = cached.as_deref()
         && incoming.slots() >= prev.slots()
         && let Some(delta) = incoming.changed_since(prev)
-        && delta.removed.is_empty()
-        && apply_delta(prev, incoming, &delta.changed, order, punycode)
+        && apply_delta(prev, incoming, &delta, order, punycode)
     {
         *cached = Some(Arc::clone(incoming));
         return;
@@ -51,37 +47,47 @@ pub(super) fn sync_order(
         }
         order.push((entry.last_visit, slot));
     }
-    order.sort_by_key(|&k| order_key(k));
+    order.sort_by_key(|&visit| newest_first(visit));
+}
+
+fn take_out(order: &mut Vec<Visit>, visit: Visit) -> bool {
+    let found = order.binary_search_by_key(&newest_first(visit), |&known| newest_first(known));
+    found.map(|at| order.remove(at)).is_ok()
 }
 
 fn apply_delta(
     prev: &History,
     incoming: &History,
-    changed: &[&HistoryEntry],
-    order: &mut Vec<(i64, usize)>,
+    delta: &HistoryDelta<'_>,
+    order: &mut Vec<Visit>,
     punycode: &mut bool,
 ) -> bool {
-    for entry in changed {
+    for url in &delta.removed {
+        let old = prev
+            .slot_of(url)
+            .and_then(|slot| Some((prev.entry_at(slot)?.last_visit, slot)));
+        if !old.is_some_and(|old| take_out(order, old)) {
+            return false;
+        }
+    }
+    for entry in &delta.changed {
         let Some(slot) = incoming.slot_of(&entry.url) else {
             return false;
         };
         if !*punycode && has_punycode(entry) {
             *punycode = true;
         }
-        let next_item = (entry.last_visit, slot);
         if let Some(old) = prev.entry_at(slot) {
             if old.last_visit == entry.last_visit {
                 continue;
             }
-            let old_key = order_key((old.last_visit, slot));
-            let Ok(pos) = order.binary_search_by_key(&old_key, |&k| order_key(k)) else {
+            if !take_out(order, (old.last_visit, slot)) {
                 return false;
-            };
-            order.remove(pos);
+            }
         }
-        let target = order_key(next_item);
-        let at = order.partition_point(|&k| order_key(k) < target);
-        order.insert(at, next_item);
+        let visit = (entry.last_visit, slot);
+        let at = order.partition_point(|&known| newest_first(known) < newest_first(visit));
+        order.insert(at, visit);
     }
     true
 }

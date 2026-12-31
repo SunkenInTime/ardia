@@ -12,7 +12,7 @@ use super::submission::{self, Gather};
 use super::{
     Instant, MainThreadMarker, NSError, NSString, NSURL, Rc, RcBlock, RefCell, Retained, SendBox,
     WKContentRuleList, WKContentRuleListStore, app_compile_ended, compile_again, finish_loading,
-    identifiers, isolate_uncompiled, on_main, remove_stale, save_marker, store, user_filters, with,
+    identifiers, isolate_uncompiled, on_main, remove_lists, remove_stale, save_marker, store, with,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,8 +252,9 @@ pub(super) fn compile_lists(
             if let Some(failure) = failure {
                 log::warn!("[blocker] WebKit rules didn't compile: {failure}");
                 let failure = failure.to_string();
+                remove_lists(&all_names);
                 app_compile_ended(&wanted);
-                if !user.is_empty() {
+                if !user.is_empty() && with(|b| b.loaded_key != wanted) {
                     isolate_uncompiled(user.to_vec(), failure, wanted.clone());
                     return;
                 }
@@ -265,12 +266,9 @@ pub(super) fn compile_lists(
                 "[blocker] WebKit rules for {} compiled in {ms:.0} ms",
                 rulesets.join(",")
             );
-            let previous = with(|b| {
-                b.last_error = user_filters::rejection_message(&b.user, b.rejected_user.as_ref());
-                b.lists_key.clone()
-            });
+            let previous = with(|b| b.lists_key.clone());
             finish_loading(wanted.clone(), Some(lists));
-            if with(|b| b.lists_key == wanted) {
+            if with(|b| b.lists_key == wanted && b.desired_key == wanted) {
                 remove_stale(all_names.iter().cloned().collect(), previous);
             }
         };

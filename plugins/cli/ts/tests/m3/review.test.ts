@@ -4,7 +4,7 @@ import { ForbiddenCommand } from "../../src/browse/cdp/guard.ts";
 import { CdpLink, ConnectionLost as LinkLost, linkLog, OpenFailed } from "../../src/browse/cdp/link.ts";
 import { BrowseError, CdpTimeout, ConnectionLost, Unreachable } from "../../src/browse/daemon-errors.ts";
 import { begin } from "../../src/browse/metrics.ts";
-import { type Conn, echo, RawPeer, until } from "./rawpeer.ts";
+import { type Conn, echo, expireAfter, RawPeer, until } from "./rawpeer.ts";
 
 setDefaultTimeout(30_000);
 const TOKEN = "DUMMY-TOKEN-6f1c";
@@ -142,11 +142,12 @@ describe("review fixes", () => {
     cleanup.push(() => browser.close());
     await browser.open();
     for (let index = 0; index < MAX_LATE_ATTACHES; index++) {
-      expect(await caught(browser.send("Target.attachToTarget", { targetId: `T${index}` }, { timeout: 0.01 }))).toBeInstanceOf(CdpTimeout);
+      expect(await expireAfter(10, () => caught(browser.send("Target.attachToTarget", { targetId: `T${index}` }, { timeout: 0.01 })))).toBeInstanceOf(CdpTimeout);
     }
     const refused = (await caught(browser.send("Target.attachToBrowserTarget", null, { session: "S" }))) as BrowseError;
     expect(refused.code).toBe("attaches_unanswered");
     expect(await caught(claimedAttach(browser, "Target.attachToTarget", { targetId: "x" }))).toHaveProperty("code", "attaches_unanswered");
+    await browser.send("Test.echo");
     expect(on.methods("Target.attachToTarget").length).toBe(16);
     expect(on.methods("Target.attachToBrowserTarget")).toEqual([]);
     const first = on.methods("Target.attachToTarget")[0] as Record<string, any>;

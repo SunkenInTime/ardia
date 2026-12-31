@@ -41,6 +41,7 @@ mod icon_face;
 mod library;
 mod listed_icons;
 mod logging;
+mod mac_engine;
 mod omnibox;
 mod ranked_tabs;
 mod remote;
@@ -76,7 +77,7 @@ pub use crate::capabilities::{
 };
 pub use crate::content_rules::{
     ContentRuleChunk, ContentRules, FilterListInput, FilterListProblem, FilterListSource,
-    SkippedFilterList, content_rules_prefix,
+    RuleSearch, SkippedFilterList, content_rules_prefix,
 };
 pub use crate::core::{
     Bookmarks, Core, CoreConfig, Downloads, History, HistoryScope, ImportCounts, LegacyImport,
@@ -95,13 +96,15 @@ pub use crate::icon_face::{IconFace, icon_face};
 pub use crate::library::{BookmarkAdded, GonePages, SettingEntry, Settings, Space};
 pub use crate::logging::{CoreLogger, LogLevel, clear_logger, set_logger};
 pub use crate::omnibox::{
-    CustomEngine, EngineInfo, InputKind, Omnibox, RemoteSite, RemoteSuggestions, SearchConfig,
-    SuggestOptions, SuggestResult, Suggestion,
+    EngineInfo, InputKind, Omnibox, RemoteSite, RemoteSuggestions, SearchConfig, SuggestOptions,
+    SuggestResult, Suggestion,
 };
-pub use crate::site_searches::{SearchScopeInfo, SearchScopeKind, SiteSearchInfo, SiteSearchSave};
+pub use crate::site_searches::{
+    SavedSearchKind, SearchScopeInfo, SearchScopeKind, SiteSearchInfo, SiteSearchSave,
+};
 pub use crate::sync::{
     CachedSyncView, LocalStore, LocalStoreError, SyncAttention, SyncCycle, SyncFolder,
-    SyncFolderError, SyncSearch, SyncSession, SyncSnapshot, SyncStart, SyncStarted, SyncView,
+    SyncFolderError, SyncSession, SyncSnapshot, SyncStart, SyncStarted, SyncView,
     sync_check_folder, sync_entropy_of, sync_folder_at, sync_generate_entropy, sync_material_of,
     sync_new_device_id, sync_phrase_of, sync_prepare_fresh, sync_store_at,
 };
@@ -246,6 +249,8 @@ mod delivery_tests;
 mod exit_clear_tests;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod mac_engine_tests;
 #[cfg(test)]
 mod main_thread_tests;
 #[cfg(test)]

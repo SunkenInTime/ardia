@@ -28,6 +28,7 @@ use crate::window::layout::Rect;
 
 mod actions;
 mod band;
+mod corner;
 mod edge_motion;
 mod incognito;
 mod little_extensions;
@@ -39,6 +40,7 @@ use actions::toolbar_popover_button;
 pub use actions::{PageAction, page_action, send_all, translate_tooltip};
 
 use crate::chrome_slots::{self, SlotId};
+pub(crate) use corner::plan_clear_of_resize_corner;
 use trailing::{leading_width, slot_needed, trailing, trailing_row};
 
 pub use band::band_corners;
@@ -1538,7 +1540,9 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         .left(px(left))
         .top_0()
         .w(px(pane.width))
-        .h(px(toolbar::row(c.state.settings.compact_toolbar).height))
+        .h(px(
+            toolbar::row(c.state.settings.compact_toolbar).height + c.layout.caption_row
+        ))
         .child(chrome_slots::compose(
             SlotId::ToolbarRoot,
             window,
@@ -1608,26 +1612,37 @@ fn stock_pane_bar(
         upper,
         pane.in_split.then_some(badges),
     );
-    let mut plan = trail.fitted(update_room(c, leading), |trail| {
-        let mut plan = plan(
-            row,
-            width,
-            corners.top_right,
-            sidebar_toggle,
-            casting,
-            shown_actions,
-            trail,
-        );
-        if sidebar_toggle {
-            plan.slide_toggle(row, drift);
-        }
-        if !pane.in_split {
-            plan.reserve_plugins(c, tab);
-        }
-        plan
-    });
+    let pane_right = c.layout.card.x + pane.left + inset + width;
+    let planned = |room: f32| {
+        trail.fitted(update_room(c, leading), |trail| {
+            let mut plan = plan(
+                row,
+                width - room,
+                corners.top_right,
+                sidebar_toggle,
+                casting,
+                shown_actions,
+                trail,
+            );
+            if sidebar_toggle {
+                plan.slide_toggle(row, drift);
+            }
+            if !pane.in_split {
+                plan.reserve_plugins(c, tab);
+            }
+            plan
+        })
+    };
+    let mut plan = if upper && !pane.in_split {
+        plan_clear_of_resize_corner(c.layout, row, pane_right, corners.top_right, planned)
+    } else {
+        planned(0.0)
+    };
     let window_id = c.window.id.as_str();
     let mut split_room = split_trailing(row);
+    if upper {
+        corner::clear_split_buttons(c.layout, row, pane_right, &mut split_room);
+    }
     let mut folded = plan.navigation_left.is_some();
     sidebar_toggle &= plan.navigation_left != Some(0.0);
     let mut show_field = true;
@@ -1892,6 +1907,7 @@ fn stock_pane_bar(
                 .child(button),
         );
     }
+    let height = row.height + c.layout.caption_row;
     window_menu::toolbar(upper, right)
         .id(SharedString::from(format!("toolbar:{key}")))
         .debug_selector(|| "toolbar".into())
@@ -1904,12 +1920,12 @@ fn stock_pane_bar(
         .left(px(offset))
         .top_0()
         .w(px(pane.width))
-        .h(px(row.height))
+        .h(px(height))
         .child(Band {
             key: SharedString::from(format!("toolbar-band:{key}")),
             color: bar.ink.fill,
             corners,
-            height: row.height,
+            height,
         })
         .child(Dimmed {
             key: SharedString::from(format!("toolbar-dim:{key}")),
@@ -1993,7 +2009,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
             active,
             card,
             height,
-            row.height,
+            row.height + c.layout.caption_row,
             || {
                 pane_bar(
                     c,

@@ -73,7 +73,7 @@ fn with_a_shared_pin() -> (BrowserState, WindowId, WindowId) {
 }
 
 impl World {
-    fn new() -> World {
+    fn before_switch() -> World {
         let scope = ControlScope::isolated();
         let (state, first, second) = with_a_shared_pin();
         let ids = IdGen::with_launch("renewal");
@@ -99,6 +99,11 @@ impl World {
         world.settle();
         assert_eq!(world.shots(), 0);
         world.pictures_work(true);
+        world
+    }
+
+    fn new() -> World {
+        let world = Self::before_switch();
         world.act(Action::SelectTabAt {
             window: world.second.clone(),
             index: Some(0),
@@ -433,4 +438,183 @@ fn a_renewal_whose_timer_does_not_start_is_tried_again() {
     }
     println!("WAKES with a timer {}, refused once {}", woken[0], woken[1]);
     assert!(woken[1] <= woken[0], "it doesn't wake the app itself");
+}
+
+#[test]
+fn commands_during_pin_capture_act_on_the_incoming_page() {
+    for command in ["closeTab", "reload", "forceReload"] {
+        for pictured in [false, true] {
+            let world = World::before_switch();
+            let app = &world.app;
+            let page = app.engine_tab(&world.page).unwrap();
+            let (revision, before) = app.store.current();
+            let request = {
+                let mut bridge = app.bridge.lock();
+                let handoffs = &mut bridge.pin_handoffs;
+                let request = handoffs
+                    .begin(&before, &TabId::new("pin-b"), revision)
+                    .unwrap();
+                if pictured {
+                    let picture = Arc::new(Image::from_bytes(gpui::ImageFormat::Jpeg, vec![0]));
+                    handoffs.bridge(&request, picture);
+                }
+                request
+            };
+            let start = world.engine.calls().len();
+            app.run_command_at(command, None, Some(world.second.clone()), None)
+                .unwrap();
+            let after = app.store.snapshot();
+            assert!(
+                after.tabs.contains_key(&world.plain),
+                "{command} closed the outgoing tab"
+            );
+            assert!(!app.bridge.lock().pin_handoffs.bridged(&world.first));
+            app.commit_handoff(request, before);
+            world.settle();
+            let settled = app.store.snapshot();
+            assert_eq!(
+                settled.tabs.len(),
+                after.tabs.len(),
+                "a late move added a tab"
+            );
+            if command == "closeTab" {
+                assert!(app.engine_tab(&world.page).is_none());
+                assert_eq!(
+                    settled.active_tab(world.second.as_str()).unwrap().id,
+                    world.plain
+                );
+            } else {
+                assert_eq!(
+                    after.active_tab(world.second.as_str()).unwrap().id,
+                    world.page
+                );
+                let calls = world.engine.calls();
+                let reloads: Vec<_> = calls[start..]
+                    .iter()
+                    .filter_map(|call| match call {
+                        MockCall::Tab(tab, engine::TabCommand::Reload) => Some((*tab, false)),
+                        MockCall::Tab(tab, engine::TabCommand::ReloadIgnoringCache) => {
+                            Some((*tab, true))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(reloads, [(page, command == "forceReload")]);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn close_shortcut_during_pin_capture_keeps_the_outgoing_tab(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let world = World::before_switch();
+    let app = &world.app;
+    let target = ui::OpenWindowTarget {
+        window_id: world.second.clone(),
+        ..Default::default()
+    };
+    let handle = cx
+        .update(|cx| ui::open_browser_window(app.clone(), target, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let tasks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink = tasks.clone();
+    app.attach_spawner(move |task| sink.borrow_mut().push(task));
+    world.show(&TabId::new("pin-b"));
+    assert_eq!(
+        app.store
+            .snapshot()
+            .active_tab(world.second.as_str())
+            .unwrap()
+            .id,
+        world.plain
+    );
+    let close = ui::keybindings::RunCommand {
+        id: "closeTab".into(),
+        shortcut_modifiers: None,
+    };
+    handle
+        .update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(close), cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let after = app.store.snapshot();
+    assert!(after.tabs.contains_key(&world.plain));
+    assert!(!after.tabs[&world.page].page.has_page());
+    handle
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    app.begin_shutdown();
+}
+
+#[test]
+fn only_an_implicit_command_in_the_destination_finishes_pin_capture() {
+    let world = World::before_switch();
+    let app = &world.app;
+    let (revision, before) = app.store.current();
+    let request = app
+        .bridge
+        .lock()
+        .pin_handoffs
+        .begin(&before, &TabId::new("pin-b"), revision)
+        .unwrap();
+    for (window, tab) in [
+        (&world.first, None),
+        (&world.second, Some(world.plain.clone())),
+    ] {
+        app.run_command_at("reload", None, Some(window.clone()), tab)
+            .unwrap();
+        assert!(
+            app.bridge
+                .lock()
+                .pin_handoffs
+                .still_wanted(&request, &app.store.snapshot())
+        );
+    }
+    app.for_ui(Some(world.second.clone()), "reload", None)
+        .unwrap();
+    assert_eq!(
+        app.store
+            .snapshot()
+            .active_tab(world.second.as_str())
+            .unwrap()
+            .id,
+        world.page
+    );
+}
+
+#[test]
+fn close_dismisses_an_open_bar_before_finishing_pin_capture() {
+    let world = World::before_switch();
+    let window = world.second.clone();
+    world.act(Action::SetCommandBar {
+        window: window.clone(),
+        state: state::windows::CommandBarState {
+            open: true,
+            ..Default::default()
+        },
+    });
+    let app = &world.app;
+    let (revision, before) = app.store.current();
+    assert!(before.windows[&window].chrome.command_bar.open);
+    let request = app
+        .bridge
+        .lock()
+        .pin_handoffs
+        .begin(&before, &TabId::new("pin-b"), revision)
+        .unwrap();
+    app.run_command_at("closeTab", None, Some(window.clone()), None)
+        .unwrap();
+    app.commit_handoff(request, before);
+    world.settle();
+    let after = app.store.snapshot();
+    assert!(!after.windows[&window].chrome.command_bar.open);
+    assert_eq!(after.active_tab(window.as_str()).unwrap().id, world.plain);
+    assert_eq!(
+        after.active_tab(world.first.as_str()).unwrap().id,
+        world.page
+    );
+    assert!(after.tabs[&world.page].page.has_page());
 }

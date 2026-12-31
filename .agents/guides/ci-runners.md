@@ -15,14 +15,14 @@ keychains and refuses any machine but GitHub's, and `crash-report-test.test.mjs`
 loopback, which Blacksmith doesn't give), signing and notarizing, Windows verification, and the release and packaging jobs in
 `release.yml`, `linux.yml` and `windows.yml`.
 
-GitHub's five Macs are left to these jobs, which `GITHUB_MAC_JOBS` in `scripts/ci/runners.test.mjs` lists:
+GitHub's five Macs are left to these jobs:
 - `agent-check.yml` runs that ask for `--runner macos-26` or `--runner macos-15`. Only these need that macOS version, so
   they wait for a free Mac.
 - `release.yml` `sign-package`, `intel-sign-package`, `appcast-deltas`, `intel-appcast-deltas`, `macos-smoke`, `macos-smoke-rn` and
   `gpui-update-smoke`, which hold signing keys or the team's certificate. `invariants` reads the app's windows through
   Accessibility, which macOS withholds on Blacksmith's Macs because their screen is locked (#16308). `macos-tests (signed)`
   runs `signed-carryover.test.mjs`, which changes keychains and skips itself anywhere but on GitHub's machines.
-- `ios-release.yml` `upload` and `engine-pgo.yml` `train` for Mac engines.
+- `release-mobile.yml` `release` and `upload`, and `engine-pgo.yml` `train` for Mac engines.
 - `macos-scripts.yml` `test`, a few minutes on a pull request that changes a Mac-only script test or a script it names
   (#10104). A free Linux job decides first, so other pull requests take no Mac.
 - `mac-keyboard.yml` `test`, about ten minutes on a pull request that changes keyboard or activation code in Ardia's Mac windows (#18152).
@@ -37,7 +37,7 @@ most. `scripts/release/nightly.mjs` does both for the builds it starts. `scripts
 workflows don't obey it yet (#13659).
 Start any other workflow by hand with `scripts/dev/agent/start-workflow <workflow>.yml --ref <branch>`, which waits for the
 hold and then runs `gh workflow run` with the same arguments (#18780). Plain `gh workflow run` skips the hold, so only a
-release's own workflows (`release.yml`, `arch.yml`, `deploy.yml`, `ios-release.yml`) are started with it. Before you
+release's own workflows (`release.yml`, `arch.yml`, `deploy.yml`, `release-mobile.yml`) are started with it. Before you
 re-run a workflow by hand, look at `scripts/dev/agent/ci-lane show`. The switch is a file on the `ci-lane` branch, read through git, so it costs no API quota.
 
 ## GitHub runners (short jobs)
@@ -46,7 +46,8 @@ re-run a workflow by hand, look at `scripts/dev/agent/ci-lane show`. The switch 
 | - | - | - |
 | `ubuntu-24.04-arm` | Native arm64 | `scripts/dev/agent/run --runner ubuntu-24.04-arm`; otherwise reserved for lightweight native ARM64 checks |
 | `ubuntu-24.04` | 4 vCPU, 16 GB | the Land gate, vouch, CLA, stale, the PR shepherd, caches, every `gate`, `changes`, `plan`, `identity`, `coverage`, `tables` and verdict job, `checks.yml`, conventions, the site and telemetry deploys, symbolication, the engine bots, `gpui.yml`'s `GPUI Linux shards` check and Linux `engine-smoke`, the `linux.yml` and `windows.yml` GPUI jobs of a pull request that skips the package build, the Windows source pack, the release's `preflight`, `checks`, `checks-macos`, `linux-sign`, `linux-rpm-sign`, `windows-sign`, `publish` and `aur`, the iPhone release's App Store Connect jobs |
-| `macos-26` | M1, 3 vCPU, 7 GB | `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `invariants`, `macos-smoke`, `macos-smoke-rn` and `gpui-update-smoke`, `ios-release.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests (signed)`, `macos-scripts.yml` `test`, `scripts/dev/agent/run --runner macos-26` on CI |
+| `xcode-27` | Apple silicon | `release-mobile.yml` `release` archives, signs and exports the iPhone app with the same Xcode pin as `_mobile.yml` (#19426) |
+| `macos-26` | M1, 3 vCPU, 7 GB | `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `invariants`, `macos-smoke`, `macos-smoke-rn` and `gpui-update-smoke`, `release-mobile.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests (signed)`, `macos-scripts.yml` `test`, `scripts/dev/agent/run --runner macos-26` on CI |
 | `macos-15` | M1, 3 vCPU, 7 GB | only `scripts/dev/agent/run --runner macos-15`, by hand, to try something on the oldest macOS GitHub still has (Ardia supports 14 and later); no Cargo cache |
 | `windows-latest` | 4 vCPU, 16 GB | `windows.yml` `gpui-x64`, `gpui-x64-smoke`, `gpui-x64-update` and `gpui-x64-installer` (packaging, smoke and installer checks of full runs and releases), `gpui.yml` Windows `engine-smoke`, `core-rs (windows-latest)`, `scripts/dev/agent/run --runner windows-latest` (commands that need the desktop, such as `film-flow`) |
 | `windows-11-arm` | 4 vCPU, 16 GB | the native Windows Arm64 installer verification (`windows.yml` `gpui-arm64`, `gpui-arm64-update` and `gpui-arm64-installer`, packaging the binaries `gpui-arm64-build` cross-compiled), `scripts/dev/agent/run --runner windows-arm` |
@@ -86,7 +87,7 @@ runners with fewer than 6 cores `test-runner.py` builds the test binaries before
 | `blacksmith-8vcpu-windows-2025` | `scripts/dev/agent/run --runner windows` (the same commands took 17 to 50 minutes on four-core `windows-latest`) |
 | `blacksmith-16vcpu-windows-2025` | `gpui.yml` `windows-build` (compiles the Windows GPUI tests and runs them in place, GUI harnesses included), `windows.yml` `gpui-x64-build` (a run without installers also assembles and smoke tests the app here; full runs and releases do that on free `windows-latest`), and `windows.yml` `gpui-arm64-build` (cross-compiles `aarch64-pc-windows-msvc` before `gpui-arm64` runs native verification on `windows-11-arm`) |
 | `blacksmith-12vcpu-macos-27` | `gpui.yml` `macos` (runs on every ready pull request that touches macOS-native/shared UI/GPUI/workspace code so it stays well under 4 minutes), `engine-ci.yml` `pr-mac` and `main-mac` (incremental engine builds, kept off the contended 6-vCPU Mac pool, #16256; `main-mac` overlaps `publish.sh` with `mac_tree.sh pack`), `mobile-core.yml` `xcframework` (Simulator-only `mobile-ci` + Debug Xcode CAS), `engine-pgo.yml` `build` (macOS and Windows arm64 need the Apple Silicon engine builder for the instrumented Chromium compile), `engine-seed-mac.yml` `chunk`, `engine-series-base.yml` `pack-mac`, `release.yml` `build` and `intel-build` (compile and hand off unsigned archives with dSYMs) |
-| `blacksmith-6vcpu-macos-27` | `scripts/dev/agent/run --runner macos`, and `--ci` runs whose command needs a Mac, `gpui.yml` `macos-lint`, `rust.yml` `core-macos`, `perf-gate.yml` `test`, `ios-release.yml` `release` (archives, signs and exports the `.ipa` on Xcode 27.1; TestFlight upload runs on free `macos-26` and App Store Connect polling runs on free `ubuntu-24.04`), `mobile-core.yml` `ui` (`swift test` on its own machine, because behind the simulator tests and app build it pushed iPhone pull requests past 5 minutes; it still ends before `xcframework`, #16333), `gpui.yml` `bundle` (PR/tag DMG only; skipped on `main` pushes), `release.yml` `macos-tests` (sync and four root suites when preflight needs fresh coverage; no secrets), `release.yml` `intel-launch` (Rosetta 2 launch check: on free `macos-26` the `x86_64` app hung past 180 s with an empty `app.out.log` and an orphaned `Ardia` process, #10622) |
+| `blacksmith-6vcpu-macos-27` | `_os-macos.yml` `test (x64)` (Rosetta 2 Intel release launch check: on free `macos-26` the `x86_64` app hangs past 180 s with an empty `app.out.log` and an orphaned `Ardia` process, #10622, #19937), plus legacy `scripts/dev/agent/run --runner macos`, `gpui.yml` `macos-lint`, `rust.yml` `core-macos`, `perf-gate.yml` `test`, `mobile-core.yml` `ui` (`swift test` on its own machine, because behind the simulator tests and app build it pushed iPhone pull requests past 5 minutes; it still ends before `xcframework`, #16333), `gpui.yml` `bundle` (PR/tag DMG only; skipped on `main` pushes), `release.yml` `macos-tests` (sync and four root suites when preflight needs fresh coverage; no secrets) |
 
 Keep arm64 deltas parallel with smoke and invariant checks. Serial `BinaryDelta` on `macos-26` previously
 delayed both by 18–30 minutes (#11803). Update smoke and publication still require the verified feed.
@@ -120,8 +121,8 @@ recompiles every dependency. Releases and x64 keep the stable single-threaded fr
 without it took 183 to 199 seconds against 95 for the fast build (#17449).
 
 `deploy.yml` builds the docs and dashboard on the runner, in the same pinned Alpine image production uses, and sends
-Hexclave a Dockerfile and one `app.tar` (#16292). Hexclave's own builder has one worker and a slow disk: there the docs' npm installs
-and Next.js build took 190–420 seconds and copying the dashboard's 48,000 `node_modules` files took 35. Keep `RUN` out
+Hexclave a Dockerfile and one `app.tar` (#16292). Hexclave's own builder has one worker and a slow disk: there copying the
+dashboard's 48,000 `node_modules` files took 35 seconds. Keep `RUN` out
 of each Dockerfile's last stage, and the deploy key out of the build step (`scripts/ci/infra-deploy.test.mjs`).
 
 `linux.yml` and `windows.yml` build the x64 app, package it and smoke test it on `main`, on a release, on a pull

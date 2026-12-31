@@ -17,6 +17,8 @@ mod commands;
 mod icons;
 mod popup_focus;
 pub(crate) mod popup_height;
+#[cfg(test)]
+mod popup_lifecycle_tests;
 mod popup_lost;
 mod side_panel_close;
 
@@ -189,6 +191,7 @@ pub struct SidePanelCard {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SidePanelEntry {
+    pub profile: ProfileId,
     pub extension_id: String,
     pub engine_tab: Option<EngineTabId>,
     pub tab: Option<TabId>,
@@ -204,6 +207,7 @@ pub struct SidePanelEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PopupEntry {
+    pub profile: ProfileId,
     pub extension_id: String,
     pub anchor: Option<Rect>,
     pub name: String,
@@ -967,12 +971,10 @@ impl AppCoordinator {
         let states = engine
             .extension_action_states(engine_tab, &ids)
             .unwrap_or_default();
-        if self
-            .store
-            .snapshot()
-            .window(window.as_str())
-            .is_some_and(|w| w.profile_id.is_incognito())
-        {
+        let Some((owner, private)) = self.extension_profile(window) else {
+            return;
+        };
+        if private {
             telemetry::counts::count("private_window_extension_opens");
         }
         let Some(url) = popup_url(&states, extension_id) else {
@@ -1011,15 +1013,12 @@ impl AppCoordinator {
         };
         self.close_popup(window);
         let name = self
-            .extension_profile(window)
-            .and_then(|(profile, _)| {
-                self.bridge
-                    .lock()
-                    .extension_lists
-                    .get(&profile)
-                    .and_then(|items| items.iter().find(|(item, _)| item.id == extension_id))
-                    .map(|(item, _)| item.name.clone())
-            })
+            .bridge
+            .lock()
+            .extension_lists
+            .get(&owner)
+            .and_then(|items| items.iter().find(|(item, _)| item.id == extension_id))
+            .map(|(item, _)| item.name.clone())
             .unwrap_or_else(|| extension_id.to_owned());
         if let Some(chrome) = self
             .store
@@ -1045,6 +1044,7 @@ impl AppCoordinator {
             bridge.popups.insert(
                 window.clone(),
                 PopupEntry {
+                    profile: owner,
                     extension_id: extension_id.to_owned(),
                     anchor,
                     name,
@@ -1107,28 +1107,7 @@ impl AppCoordinator {
         let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(&profile)) else {
             return;
         };
-        let open = self
-            .bridge
-            .lock()
-            .popups
-            .iter()
-            .filter(|(_, popup)| popup.extension_id == extension_id)
-            .map(|(window, _)| window.clone())
-            .collect::<Vec<_>>();
-        for window in open {
-            self.close_popup(&window);
-        }
-        let panels: Vec<WindowId> = self
-            .bridge
-            .lock()
-            .side_panels
-            .iter()
-            .filter(|(_, panel)| panel.extension_id == extension_id)
-            .map(|(window, _)| window.clone())
-            .collect();
-        for window in panels {
-            self.shut_side_panel(&window);
-        }
+        self.close_extension_views(&profile, extension_id);
         let reply = Services::new(engine.as_ref(), &dir)
             .extensions()
             .uninstall(extension_id);
@@ -1279,17 +1258,21 @@ impl AppCoordinator {
     }
 
     fn open_side_panel(&self, window: &WindowId, page: Option<TabId>, extension_id: &str) {
+        let Some((profile, _)) = self.extension_profile(window) else {
+            return;
+        };
         let reopening = self
             .bridge
             .lock()
             .side_panels
             .get(window)
-            .is_none_or(|panel| panel.extension_id != extension_id);
+            .is_none_or(|panel| panel.extension_id != extension_id || panel.profile != profile);
         if reopening {
             self.shut_side_panel(window);
             self.bridge.lock().side_panels.insert(
                 window.clone(),
                 SidePanelEntry {
+                    profile,
                     extension_id: extension_id.to_owned(),
                     hidden: true,
                     ..SidePanelEntry::default()
@@ -1302,7 +1285,7 @@ impl AppCoordinator {
         if let Some(entry) = self.bridge.lock().side_panels.get_mut(window) {
             entry.opened = SIDE_PANEL_OPENS.fetch_add(1, Ordering::Relaxed) + 1;
         }
-        self.sync_side_panel_on(window, page);
+        self.sync_panel_card(window, page, extension_id);
     }
 
     fn renew_side_panel_if_closed(&self, window: &WindowId, tab: &TabId) {
@@ -1361,12 +1344,31 @@ impl AppCoordinator {
     }
 
     fn sync_side_panel_on(&self, window: &WindowId, page: Option<TabId>) {
-        let Some((extension_id, closed, pages_before_reopen)) = ({
+        let Some((profile, _)) = self.extension_profile(window) else {
+            return;
+        };
+        let Some((extension_id, changed)) = self
+            .bridge
+            .lock()
+            .side_panels
+            .get(window)
+            .map(|panel| (panel.extension_id.clone(), panel.profile != profile))
+        else {
+            return;
+        };
+        if changed {
+            self.open_side_panel(window, page, &extension_id);
+        } else {
+            self.sync_panel_card(window, page, &extension_id);
+        }
+    }
+
+    fn sync_panel_card(&self, window: &WindowId, page: Option<TabId>, extension_id: &str) {
+        let Some((closed, pages_before_reopen)) = ({
             let mut bridge = self.bridge.lock();
             bridge.side_panels.get_mut(window).map(|entry| {
                 entry.synced_for = page.clone();
                 (
-                    entry.extension_id.clone(),
                     page.as_ref().is_some_and(|t| entry.closed_tabs.contains(t)),
                     page.as_ref()
                         .and_then(|t| entry.pages_before_reopen.remove(t)),
@@ -1392,7 +1394,7 @@ impl AppCoordinator {
         ) else {
             return;
         };
-        let url = match engine.side_panel_url(engine_tab, &extension_id) {
+        let url = match engine.side_panel_url(engine_tab, extension_id) {
             Ok(Some(url)) if url.starts_with("chrome-extension://") => Some(url),
             Ok(_) => None,
             Err(problem) => {

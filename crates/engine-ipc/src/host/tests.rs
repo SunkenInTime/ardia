@@ -2,15 +2,17 @@ use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use telemetry::{consent_now, counts, test_client};
 
-use super::{Driver, EngineHost, HostConfig, Shared};
-use crate::client::{EngineClient, connect};
+use super::{Driver, EngineHost, HostConfig, MAX_PENDING_LIFECYCLE, Shared};
+use crate::client::{EngineClient, LIFECYCLE_CAPACITY, connect};
 use crate::process::EngineProcess;
-use crate::supervisor::SupervisorConfig;
+use crate::supervisor::{Supervisor, SupervisorConfig, SupervisorInput};
 use crate::teardown::tests::{REFUSED, idle_engine, really_kill};
 use crate::teardown::{PATIENCE, Teardown, TeardownError};
+use crate::{BackpressureError, Command, EngineEpoch, EngineEvent, LossReason, ShellMessage};
 
 type Killed = Arc<Mutex<Vec<u32>>>;
 
@@ -130,4 +132,94 @@ fn a_panicked_supervisor_is_not_a_finished_teardown() {
         host.shutdown().outcome(),
         Err(TeardownError::SupervisorPanicked)
     );
+}
+
+#[test]
+fn a_blocked_writer_delivers_every_accepted_navigation_in_order() {
+    let (mut driver, mut client, _) = driver(0, 0);
+    driver.feed(SupervisorInput::Start);
+    let Some(generation) = driver.generation.as_mut() else {
+        unreachable!("the idle engine starts")
+    };
+    let (outbox, writer) = std::sync::mpsc::sync_channel(1);
+    generation.outbox = outbox;
+    let navigate = |tab| Command::Navigate {
+        tab,
+        url: format!("https://ardia.dev/{tab}"),
+    };
+    let mut expected = Vec::new();
+    for tab in 1..=3 {
+        let command = navigate(tab);
+        let Ok(seq) = client.submit_command(command.clone()) else {
+            unreachable!("the writer, stalled slot and client queue each hold one command")
+        };
+        expected.push(ShellMessage::Command {
+            seq: seq.0,
+            command,
+        });
+        driver.pump_commands();
+    }
+    assert_eq!(
+        client.submit_command(navigate(4)),
+        Err(BackpressureError::Full(navigate(4)))
+    );
+    for message in expected {
+        let Ok(frame) = message.to_frame() else {
+            unreachable!("a short navigation fits in a frame")
+        };
+        assert_eq!(writer.try_recv(), Ok(frame));
+        driver.pump_commands();
+    }
+    assert!(writer.try_recv().is_err());
+}
+
+#[test]
+fn an_idle_engine_lets_its_supervisor_rest_until_the_next_heartbeat() {
+    let (mut driver, _client, _killed) = driver(0, 0);
+    driver.supervisor = Supervisor::new(SupervisorConfig::default());
+    driver.feed(SupervisorInput::Start);
+    let epoch = driver.supervisor.epoch();
+    driver.feed(SupervisorInput::Alive { epoch });
+    let heartbeat = Duration::from_millis(SupervisorConfig::default().heartbeat_interval_ms);
+    let rest = driver.rest_for();
+    assert!(
+        rest > heartbeat / 2 && rest <= heartbeat,
+        "an idle supervisor rests {rest:?}"
+    );
+    driver.stalled = Some(Vec::new());
+    assert_eq!(driver.rest_for(), driver.config.poll_interval);
+    driver.shared.stop.store(true, Ordering::Release);
+    assert_eq!(driver.rest_for(), Duration::ZERO);
+}
+
+#[test]
+fn a_burst_of_overflows_never_pushes_a_loss_out_of_the_waiting_notices() {
+    let (mut driver, mut client, _killed) = driver(0, 0);
+    let epoch = EngineEpoch::FIRST;
+    let reason = LossReason::Crashed;
+    driver.emit(epoch, EngineEvent::Lost { reason });
+    let bursts = LIFECYCLE_CAPACITY + MAX_PENDING_LIFECYCLE * 2;
+    for _ in 0..LIFECYCLE_CAPACITY {
+        driver.report_overflow(epoch, 1);
+    }
+    driver.emit(epoch, EngineEvent::Lost { reason });
+    for _ in LIFECYCLE_CAPACITY..bursts {
+        driver.report_overflow(epoch, 1);
+    }
+    let mut seen = Vec::new();
+    client.poll_events(&mut seen, usize::MAX);
+    driver.flush_lifecycle();
+    client.poll_events(&mut seen, usize::MAX);
+    let losses = seen
+        .iter()
+        .filter(|event| event.value == EngineEvent::Lost { reason });
+    assert_eq!(losses.count(), 2);
+    let dropped: u64 = seen
+        .iter()
+        .filter_map(|event| match event.value {
+            EngineEvent::Overflowed { dropped } => Some(dropped),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(usize::try_from(dropped), Ok(bursts));
 }

@@ -1,6 +1,6 @@
 #[path = "windows/in_place.rs"]
 mod in_place;
-pub(crate) use in_place::rewrite;
+pub(crate) use in_place::{rewrite, stage_rewrite, transaction};
 
 pub(crate) mod process {
     pub(crate) use super::strip_verbatim_str;
@@ -52,7 +52,10 @@ pub(crate) mod pointer {
         )
     }
 
-    pub fn swap(folder: &Path, name: &str, target: &str) -> bool {
+    pub fn swap(folder: &Path, name: &str, target: &std::ffi::OsStr) -> bool {
+        let Some(target) = target.to_str() else {
+            return false;
+        };
         let text = text_of(target);
         if target.is_empty() || text.len() > LIMIT || target.contains(['\r', '\n', '\0']) {
             return false;

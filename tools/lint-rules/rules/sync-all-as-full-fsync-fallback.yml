@@ -1,0 +1,19 @@
+id: sync-all-as-full-fsync-fallback
+language: rust
+severity: error
+message: "On Apple systems sync_all and sync_data are F_FULLFSYNC again, so they can't stand in for a full flush the volume refused"
+note: "Call libc::fsync on the file's descriptor, the plain flush."
+files:
+  - crates/**/src/**/*.rs
+rule:
+  all:
+    - any:
+        - pattern: $F.sync_all()
+        - pattern: $F.sync_data()
+    - inside:
+        stopBy: end
+        kind: function_item
+        has:
+          stopBy: end
+          kind: scoped_identifier
+          regex: '^libc::F_FULLFSYNC$'

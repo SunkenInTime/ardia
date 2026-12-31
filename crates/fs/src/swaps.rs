@@ -4,6 +4,27 @@ use std::time::Duration;
 const STAGED_WRITE_PREFIX: &str = ".replace-";
 const PAUSES_MS: [u64; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
 
+pub fn retry_windows_rename(
+    mut rename: impl FnMut() -> io::Result<()>,
+    mut pause: impl FnMut(Duration),
+) -> io::Result<()> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    for wait in PAUSES_MS {
+        let Err(error) = rename() else {
+            return Ok(());
+        };
+        match error.raw_os_error() {
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => {
+                pause(Duration::from_millis(wait));
+            }
+            _ => return Err(error),
+        }
+    }
+    rename()
+}
+
 pub fn is_staged_write(name: &str) -> bool {
     name.strip_prefix(STAGED_WRITE_PREFIX).is_some_and(|rest| {
         rest.len() == 32
@@ -255,5 +276,71 @@ mod tests {
     fn a_write_that_is_given_up_leaves_the_file_missing_in_every_order() {
         let start = World::new(None, &[Stage(1), Discard(1)]);
         in_every_order(&start, |world, read| assert_eq!(read, None, "{world:?}"));
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn every_sequence_of_windows_locks_stops_at_the_first_settled_move_or_the_budget() {
+        let locks = [5, 32, 33];
+        for count in 0..=8 {
+            for mut order in 0..locks.len().pow(count) {
+                let mut errors = Vec::new();
+                for _ in 0..count {
+                    errors.push(locks[order % locks.len()]);
+                    order /= locks.len();
+                }
+                for last in [None, Some(2), Some(80), Some(183), Some(87), Some(112)]
+                    .into_iter()
+                    .chain(locks.into_iter().map(Some).filter(|_| count == 8))
+                {
+                    let mut attempts = errors.iter().copied().map(Some).chain([last]);
+                    let mut elapsed = Duration::ZERO;
+                    let result = retry_windows_rename(
+                        || match attempts.next().expect("retried a settled move") {
+                            Some(code) => Err(io::Error::from_raw_os_error(code)),
+                            None => Ok(()),
+                        },
+                        |delay| elapsed += delay,
+                    );
+                    assert_eq!(attempts.next(), None);
+                    assert_eq!(result.err().map(|e| e.raw_os_error().unwrap()), last);
+                    assert_eq!(elapsed, Duration::from_millis((1 << count) - 1));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_download_moves_once_a_reader_shares_delete_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join("setup.exe.partial");
+        let ready = dir.path().join("setup.exe");
+        std::fs::write(&partial, b"verified").unwrap();
+        let mut held = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&partial)
+                .unwrap(),
+        );
+        retry_windows_rename(
+            || std::fs::rename(&partial, &ready),
+            |_| {
+                assert!(!ready.exists());
+                drop(held.take());
+            },
+        )
+        .unwrap();
+        assert!(held.is_none());
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read(ready).unwrap(), b"verified");
     }
 }

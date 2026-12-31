@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import argparse
-import concurrent.futures
 import datetime
 import hashlib
 import json
@@ -17,6 +16,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CHECKOUT = HERE.parents[2]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
+import interruptible
 import runtime_files
 
 TABLES = {'x64': CHECKOUT / 'engine/prebuilt/linux-x64.tsv',
@@ -358,8 +358,8 @@ def publish(out, source, dest, repo, do_upload, cpu):
         unstripped = (engine / 'chrome').stat().st_size
         symbols_stage = pathlib.Path(symbols_scratch)
         keep_symbols(engine, symbols_stage / runtime_files.symbols_root(cpu), tools)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-            symbols_future = pool.submit(write_archive, symbols_stage, symbols, runtime_files.symbols_root(cpu))
+
+        def build_runtime():
             strip(engine, tools)
             runtime_files.check_shared_wayland(engine)
             chrome = engine / 'chrome'
@@ -379,7 +379,11 @@ def publish(out, source, dest, repo, do_upload, cpu):
             (engine / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
             say(f'chrome {unstripped} bytes, {chrome.stat().st_size} stripped')
             write_archive(stage, archive, runtime_files.archive_root(cpu))
-            symbols_future.result()
+
+        with interruptible.Pool(2, children=True) as pool:
+            symbols_future = pool.submit(write_archive, symbols_stage, symbols, runtime_files.symbols_root(cpu))
+            interruptible.result(pool.submit(build_runtime))
+            interruptible.result(symbols_future)
     digest = sha256(archive)
     checksum.write_text(f'{digest}  {archive.name}\n')
     symbols_checksum.write_text(f'{sha256(symbols)}  {symbols.name}\n')
@@ -413,4 +417,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    interruptible.run(main)

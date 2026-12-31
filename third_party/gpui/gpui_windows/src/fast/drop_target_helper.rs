@@ -26,10 +26,7 @@ use gpui_util::ResultExt;
 use windows::Win32::{
     Foundation::{HWND, POINT},
     System::{
-        Com::{
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize, IDataObject,
-        },
+        Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject},
         Ole::DROPEFFECT,
     },
     UI::Shell::{CLSID_DragDropHelper, IDropTargetHelper},
@@ -95,14 +92,10 @@ fn spawn_com_server_prewarm() -> Option<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("gpui-dragdrop-prewarm".into())
         .spawn(|| {
-            let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-            if initialized.is_ok() {
+            if let Ok(_apartment) = crate::dialog::Apartment::new() {
                 let helper: windows::core::Result<IDropTargetHelper> =
                     unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) };
                 std::mem::drop(helper);
-                unsafe {
-                    CoUninitialize();
-                }
             }
         })
         .ok()
@@ -164,6 +157,7 @@ mod tests {
         spawn_com_server_prewarm,
     };
     use crate::platform::WindowsPlatform;
+    use crate::util::OleApartment;
     use std::process::Command;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{
@@ -175,7 +169,7 @@ mod tests {
             CLSCTX_INPROC_SERVER, CoCreateInstance, FORMATETC, IAdviseSink, IDataObject,
             IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM,
         },
-        Ole::{DROPEFFECT_COPY, OleInitialize, OleUninitialize},
+        Ole::DROPEFFECT_COPY,
     };
     use windows::Win32::UI::{
         Shell::{
@@ -296,7 +290,7 @@ mod tests {
     #[test]
     fn lazy_drop_target_helper_initializes_on_demand_and_shares_instance() {
         crate::fast::winrt_factory::keep_factories_loaded();
-        unsafe { OleInitialize(None).unwrap() };
+        let _ole = OleApartment::new().unwrap();
         let helper = new_cold_helper();
         let cloned = helper.clone();
 
@@ -309,13 +303,12 @@ mod tests {
 
         drop(helper);
         drop(cloned);
-        unsafe { OleUninitialize() };
     }
 
     #[test]
     fn drag_lifecycle_across_two_windows_and_repeated_drags() {
         crate::fast::winrt_factory::keep_factories_loaded();
-        unsafe { OleInitialize(None).unwrap() };
+        let _ole = OleApartment::new().unwrap();
         let prewarm = spawn_com_server_prewarm().unwrap();
         prewarm.join().unwrap();
 
@@ -399,7 +392,6 @@ mod tests {
         drop(win1);
         drop(helper_win2);
         drop(helper_win1);
-        unsafe { OleUninitialize() };
     }
 
     #[test]

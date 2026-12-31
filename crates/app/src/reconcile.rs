@@ -1,3 +1,4 @@
+mod launch_order;
 mod placement;
 mod reload;
 mod service_profile;
@@ -18,6 +19,7 @@ use state::windows::{BrowserWindow, WindowKind};
 use state::{BrowserState, ProfileId, TabId, WindowId};
 use ui::UtilityWindowKind;
 use ui::host::Opening;
+use ui::primitives::favicon::readers::IconKey;
 
 use crate::coordinator::{AppCoordinator, Applied, HostedWindow, ShellEffect};
 use placement::{Placement, Refusal, Refused, Slot};
@@ -300,12 +302,11 @@ impl AppCoordinator {
                 .shows_windows_before_tabs
                 .load(std::sync::atomic::Ordering::Acquire);
         let shows_before_tabs = show_windows_first && holding_for_primary;
-        let primary = primary_browser_window(&state);
-        let only_window = primary.as_ref().filter(|_| holding_for_primary);
-        self.open_new_windows(&state, &engine, only_window);
+        let order = self.launch_order(&state, holding_for_primary);
+        self.open_new_windows(&state, &engine, order.only_window(), order.opens_last());
         self.hold_wanted_pages();
         if shows_before_tabs && self.bridge.lock().gpui_requested.len() > requested {
-            *self.launch_spare_after_present.lock() = primary.clone();
+            *self.launch_spare_after_present.lock() = order.front;
             self.windows_waiting_to_show
                 .store(true, std::sync::atomic::Ordering::Release);
             self.mark_dirty();
@@ -344,9 +345,9 @@ impl AppCoordinator {
             .iter()
             .filter_map(|id| state.window(id.as_str()))
         {
-            if window.kind.has_tabs() {
+            if window.kind.has_tabs() && !order.holds_tabs_of(&window.id) {
                 let shown = self.show_window_tabs(&state, window, &engine);
-                if primary.as_ref() == Some(&window.id) {
+                if order.front.as_ref() == Some(&window.id) {
                     primary_tabs = Some(shown);
                 }
             }
@@ -354,17 +355,18 @@ impl AppCoordinator {
         self.bridge.lock().lifecycle.end_pass();
         self.note_shown_tabs(&state, crate::tab_lifecycle::lifecycle_now());
         self.release_closed_hidden_pages();
-        if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
+        if !primary_tabs_shown && self.primary_tabs_released(order.front.is_some(), primary_tabs) {
             self.first_window_tabs_shown
                 .store(true, std::sync::atomic::Ordering::Release);
             let state = self.shown_state();
             let before = self.bridge.lock().gpui_requested.len();
-            self.open_new_windows(&state, &engine, None);
-            if self.bridge.lock().gpui_requested.len() > before {
-                if shows_before_tabs {
-                    self.windows_waiting_to_show
-                        .store(true, std::sync::atomic::Ordering::Release);
-                }
+            self.open_new_windows(&state, &engine, None, None);
+            let opened_more = self.bridge.lock().gpui_requested.len() > before;
+            if opened_more && shows_before_tabs {
+                self.windows_waiting_to_show
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            if opened_more || order.front_opens_last {
                 self.mark_dirty();
             }
         }
@@ -377,6 +379,7 @@ impl AppCoordinator {
         let state = self.shown_state();
         self.sync_extension_windows(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
+        self.reconsider_pop_outs();
         if !swiping {
             self.apply_unhurried_settings(&engine);
         }
@@ -434,12 +437,9 @@ impl AppCoordinator {
         state: &BrowserState,
         engine: &Arc<dyn BrowserEngine>,
         only_window: Option<&WindowId>,
+        opens_last: Option<&WindowId>,
     ) {
-        for window in state
-            .window_order
-            .iter()
-            .filter_map(|id| state.window(id.as_str()))
-        {
+        for window in launch_order::opening_order(state, opens_last) {
             if let Some(only) = only_window
                 && &window.id != only
             {
@@ -727,7 +727,19 @@ impl AppCoordinator {
             };
             match (adoption, placeholder) {
                 (Ok(Adoption::Adopted), Some(placeholder)) => {
-                    self.bind_tab(&placeholder, stray, &window);
+                    let seen = engine.tab_info(stray).unwrap_or_default();
+                    let moved_on = !self.has_stray_rewrite(stray)
+                        && state
+                            .window(window.as_str())
+                            .is_some_and(|window| window.kind != WindowKind::Incognito);
+                    let outdated = state
+                        .tab(placeholder.as_str())
+                        .is_some_and(|tab| tab.url.is_empty() || (moved_on && tab.url != seen.url));
+                    if outdated && !seen.url.is_empty() {
+                        self.bind_listed_tab(&placeholder, stray, &window, seen);
+                    } else {
+                        self.bind_tab(&placeholder, stray, &window);
+                    }
                     self.apply_stray_rewrite(stray, Some(&placeholder));
                 }
                 (Ok(Adoption::Adopted), None) => self.apply_stray_rewrite(stray, None),
@@ -742,9 +754,7 @@ impl AppCoordinator {
                             },
                         });
                     }
-                    log::info!(
-                        "a private page couldn't move to its private window, so it reloads there"
-                    );
+                    log::info!("a page couldn't move to its own window, so it reloads there");
                     self.bridge.lock().closing_tabs.insert(stray);
                     let _ = engine.close_now(stray);
                     self.mark_dirty();
@@ -1037,7 +1047,7 @@ impl AppCoordinator {
             }) {
                 Some(Ok(())) => {
                     if !was_visible {
-                        self.touch(window.clone());
+                        self.touch_page(window.clone());
                     }
                 }
                 Some(Err(problem)) if problem.is_gone() => {
@@ -1706,6 +1716,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_profile_binding(&self, profile: &ProfileId) {
+        self.close_profile_extension_views(profile);
         let state = self.store().snapshot();
         let mut bridge = self.bridge.lock();
         bridge.bump_profile_generation(profile);
@@ -1984,7 +1995,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
                 self.sync_profile_scripts(profile);
                 self.push_memory_saver();
                 self.wake_lifecycle();
@@ -2210,7 +2221,7 @@ impl AppCoordinator {
                 self.watch_chromium_groups(profile);
                 self.note_profile_loaded(profile);
                 self.note_profile_reloaded(profile);
-                self.page_icons_profile_opened();
+                self.icons_changed([IconKey::Profile(profile.clone())]);
             }
             Err(problem) => {
                 if let ExpectedProfile::Private {
@@ -2690,6 +2701,7 @@ impl AppCoordinator {
             (replaced, woke)
         };
         if replaced {
+            self.forget_page_overlay(tab);
             self.end_upload_arms_for_unbound_tab(tab);
             self.clear_page_media(tab);
             self.drop_page_requests(tab, false);
@@ -2810,6 +2822,9 @@ impl AppCoordinator {
             }
             (engine_tab, share_idle, left_profile)
         };
+        if engine_tab.is_some() {
+            self.forget_page_overlay(tab);
+        }
         if let Some(left_profile) = left_profile {
             self.note_profile_without_pages(left_profile);
         }
@@ -5599,6 +5614,68 @@ mod tests {
 
         fn fail_next_show(&self, msg: &str) {
             self.transport.fail_shows.lock().push_back(msg.into());
+        }
+    }
+
+    #[test]
+    fn return_on_the_address_already_shown_leaves_no_navigation_pending() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = ControlScope::isolated();
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let key = h.show_calls()[0]["key"].clone();
+            for (shown, typed) in [
+                ("chrome://settings/", "chrome://settings/"),
+                ("https://a.example/", "https://a.example/"),
+                ("https://a.example/", "a.example/"),
+                ("https://a.example/", "https://a.example"),
+            ] {
+                let arrives = || {
+                    h.engine_sends(
+                        "tab",
+                        json!({"key": key, "name": "navigation", "data": {"url": shown}}),
+                    );
+                    let state = h.app.store().snapshot();
+                    let tab = &state.tabs[&h.tab];
+                    (tab.url.clone(), tab.live.navigation.clone())
+                };
+                arrives();
+                h.app.send(HostCommand::Navigate(
+                    h.window.clone(),
+                    h.tab.clone(),
+                    typed.into(),
+                ));
+                h.pump_all();
+                assert_eq!(arrives(), (shown.to_owned(), None), "{backend:?} {typed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_placed_in_its_slot_redraws_the_page_and_not_the_whole_window() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = ControlScope::isolated();
+            let h = SlotApp::build(backend, false);
+            h.pump_all();
+            h.app.page_slots(
+                h.window.clone(),
+                vec![(h.tab.clone(), h.frame.into())],
+                Vec::new(),
+            );
+            let mut page = false;
+            for _ in 0..8 {
+                let report = h.app.pump();
+                assert!(
+                    report.repaint.is_empty(),
+                    "{backend:?}: placing a page drops no cached row"
+                );
+                page |= report.page.contains(&h.window);
+                if report.rounds == 0 {
+                    break;
+                }
+            }
+            assert_eq!(h.show_calls().len(), 1, "{backend:?}: the page is placed");
+            assert!(page, "{backend:?}: the window redraws its page");
         }
     }
 

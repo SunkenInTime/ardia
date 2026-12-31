@@ -1,4 +1,4 @@
-use crate::engines::CustomSearchEngine;
+use crate::engines::{CustomSearchEngine, declare_utf8};
 use crate::url::encode_uri_component;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -303,7 +303,7 @@ impl Bangs {
             let url = if query.is_empty() {
                 bang.home.clone()
             } else {
-                fill_template(&bang.template, &query)
+                declare_utf8(fill_template(&bang.template, &query))
             };
             if stays_on_site(&url, &bang.template) {
                 return Some(BangMatch { bang, query, url });

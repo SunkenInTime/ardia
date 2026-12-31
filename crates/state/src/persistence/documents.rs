@@ -36,8 +36,15 @@ pub enum DocRead {
     Unusable(&'static str),
 }
 
+fn limits_of(name: &str) -> Limits {
+    match name {
+        DOWNLOADS | BOOKMARKS_CACHE => Limits::LIBRARY,
+        _ => Limits::DOCUMENT,
+    }
+}
+
 pub fn read_versioned(dir: &DataDir, name: &str, field: &str, version: u64) -> DocRead {
-    let value = match dir.read_json(name, Limits::DOCUMENT) {
+    let value = match dir.read_json(name, limits_of(name)) {
         Ok(None) => return DocRead::Missing,
         Ok(Some(value)) => value,
         Err(PersistError::Json(problem)) => return DocRead::Unusable(problem.code()),
@@ -53,7 +60,7 @@ pub fn read_versioned(dir: &DataDir, name: &str, field: &str, version: u64) -> D
     }
 }
 
-fn usable(read: DocRead) -> Option<Fields> {
+pub(crate) fn usable(read: DocRead) -> Option<Fields> {
     match read {
         DocRead::Usable { doc, .. } => Some(doc),
         _ => None,
@@ -167,16 +174,16 @@ impl<'de> serde::de::DeserializeSeed<'de> for VersionSeed<'_> {
 }
 
 fn check_versioned(dir: &DataDir, name: &str, field: &str, version: u64) -> VersionCheck {
-    let bytes = match dir.read(name, Limits::DOCUMENT.max_bytes) {
+    let limits = limits_of(name);
+    let bytes = match dir.read(name, limits.max_bytes) {
         Ok(None) => return VersionCheck::Missing,
         Ok(Some(bytes)) => bytes,
         Err(_) => return VersionCheck::Unusable,
     };
-    let probe =
-        match crate::persistence::guard::parse_with(&bytes, Limits::DOCUMENT, VersionSeed(field)) {
-            Ok(probe) => probe,
-            Err(_) => return VersionCheck::Unusable,
-        };
+    let probe = match crate::persistence::guard::parse_with(&bytes, limits, VersionSeed(field)) {
+        Ok(probe) => probe,
+        Err(_) => return VersionCheck::Unusable,
+    };
     let VersionProbe::Object(found) = probe else {
         return VersionCheck::Unusable;
     };
@@ -214,14 +221,17 @@ fn write_versioned_serializable<T: Serialize>(
     version: u64,
     body: &T,
 ) -> Result<Option<usize>, PersistError> {
-    match check_versioned(dir, name, field, version) {
-        VersionCheck::Newer => return Ok(None),
-        VersionCheck::Unusable => {
-            dir.keep_aside(name, crate::store::now_ms())?;
-        }
-        VersionCheck::Missing | VersionCheck::Usable => {}
+    let existing = check_versioned(dir, name, field, version);
+    if matches!(existing, VersionCheck::Newer) {
+        return Ok(None);
     }
     let bytes = serde_json::to_vec(body).map_err(std::io::Error::other)?;
+    if matches!(name, DOWNLOADS | BOOKMARKS_CACHE) && bytes.len() > limits_of(name).max_bytes {
+        return Ok(None);
+    }
+    if matches!(existing, VersionCheck::Unusable) {
+        dir.keep_newest_aside(name, crate::store::now_ms())?;
+    }
     dir.write_atomic(name, &bytes)?;
     Ok(Some(bytes.len()))
 }
@@ -731,6 +741,24 @@ mod tests {
             1,
             "a good document is not copied again"
         );
+    }
+
+    #[test]
+    fn repeated_damage_keeps_three_copies_with_the_latest_among_them() {
+        let (_t, data) = dir();
+        let empty = crate::downloads::DownloadList::default();
+        for n in 0..5 {
+            let damage = format!("{{\"damaged\": {n}");
+            data.write_atomic(DOWNLOADS, damage.as_bytes()).unwrap();
+            save_downloads(&data, &empty).unwrap().unwrap();
+            let copies = data.list("downloads-unreadable-");
+            assert_eq!(copies.len(), (n + 1).min(3));
+            assert!(
+                copies
+                    .iter()
+                    .any(|copy| data.read(copy, 100).unwrap().unwrap() == damage.as_bytes())
+            );
+        }
     }
 
     #[test]

@@ -192,6 +192,7 @@ mod tests {
 
     use super::*;
     use crate::coordinator::CoordinatorConfig;
+    use crate::test_fixtures::settle;
 
     fn open(kind: WindowKind, url: Option<&str>) -> Action {
         Action::OpenWindow {
@@ -199,15 +200,6 @@ mod tests {
             profile: None,
             url: url.map(str::to_owned),
             frame: None,
-        }
-    }
-
-    fn settle(app: &AppCoordinator) {
-        for _ in 0..12 {
-            app.poll_parked();
-            if app.pump().rounds == 0 && app.poll_parked() == 0 {
-                break;
-            }
         }
     }
 

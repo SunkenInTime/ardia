@@ -24,8 +24,13 @@ writeFileSync(
   `#!/bin/bash
 echo "$*" >> "$FAKE_GH_LOG"
 [ -z "$FAKE_GH_PARENT_LOG" ] || echo "$PPID" >> "$FAKE_GH_PARENT_LOG"
-[ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
-[ "$GH_TOKEN" = "expired" ] && { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
+[ -n "$FAKE_GH_DOWN" ] && { [ -z "$FAKE_GH_DOWN_STATUS" ] || printf 'HTTP/2.0 %s\\r\\n\\r\\n{}' "$FAKE_GH_DOWN_STATUS"; echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit "\${FAKE_GH_DOWN_EXIT:-1}"; }
+[ -n "$FAKE_GH_REFUSE" ] && case "$*" in *"$FAKE_GH_REFUSE"*)
+  [ -z "$FAKE_GH_REFUSED_RESET" ] || printf 'HTTP/2.0 401 Unauthorized\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{}' "$FAKE_GH_REFUSED_RESET"
+  echo "gh: Bad credentials (HTTP 401)" >&2
+  exit 1 ;;
+esac
+{ [ "$GH_TOKEN" = "expired" ] || [ -e "$FAKE_DIR/expired-$GH_TOKEN" ]; } && { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
 [ -n "$FAKE_GH_LISTS_DOWN" ] && case "$*" in *"actions/runs?status=$FAKE_GH_LISTS_DOWN"*) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;; esac
 [ -n "$FAKE_GH_SPENT_UNTIL" ] && { printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}' "$FAKE_GH_SPENT_UNTIL"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"

@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::{marker::PhantomData, sync::OnceLock};
 
 use gpui_util::ResultExt;
 use windows::{
@@ -6,7 +6,12 @@ use windows::{
         Color,
         ViewManagement::{UIColorType, UISettings},
     },
-    Win32::{Foundation::*, Graphics::Dwm::*, UI::WindowsAndMessaging::*},
+    Win32::{
+        Foundation::*,
+        Graphics::Dwm::*,
+        System::Ole::{OleInitialize, OleUninitialize},
+        UI::WindowsAndMessaging::*,
+    },
     core::BOOL,
 };
 
@@ -126,6 +131,21 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     )
 }
 
+pub(crate) struct OleApartment(PhantomData<*const ()>);
+
+impl OleApartment {
+    pub(crate) fn new() -> windows::core::Result<Self> {
+        unsafe { OleInitialize(None)? };
+        Ok(Self(PhantomData))
+    }
+}
+
+impl Drop for OleApartment {
+    fn drop(&mut self) {
+        unsafe { OleUninitialize() };
+    }
+}
+
 /// This function is used to configure the dark mode for the window built-in title bar.
 pub(crate) fn configure_dwm_dark_mode(
     hwnd: HWND,
@@ -188,9 +208,40 @@ fn is_color_light(color: &Color) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn in_single_threaded_apartment() -> bool {
+    use windows::Win32::System::Com::{
+        APTTYPE, APTTYPE_MAINSTA, APTTYPE_STA, APTTYPEQUALIFIER, CoGetApartmentType,
+    };
+
+    let mut apartment = APTTYPE::default();
+    let mut qualifier = APTTYPEQUALIFIER::default();
+    unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) }.is_ok()
+        && [APTTYPE_STA, APTTYPE_MAINSTA].contains(&apartment)
+}
+
+#[cfg(test)]
 mod tests {
-    use super::apply_dark_mode;
+    use super::{OleApartment, apply_dark_mode, in_single_threaded_apartment};
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE};
+
+    #[test]
+    fn a_start_that_fails_halfway_leaves_the_ole_apartment() {
+        fn fails_after_ole() -> anyhow::Result<()> {
+            crate::fast::winrt_factory::keep_factories_loaded();
+            let _ole = OleApartment::new()?;
+            assert!(in_single_threaded_apartment());
+            anyhow::bail!("no text system")
+        }
+
+        std::thread::spawn(|| {
+            assert!(!in_single_threaded_apartment());
+            let error = fails_after_ole().unwrap_err();
+            assert_eq!(error.to_string(), "no text system");
+            assert!(!in_single_threaded_apartment());
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn dark_mode_selects_attribute_for_windows_build() {

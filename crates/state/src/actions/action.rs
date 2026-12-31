@@ -503,6 +503,10 @@ pub enum Action {
         patch: SettingsPatch,
         from_sync: bool,
     },
+    ApplyConfigSettings {
+        patch: SettingsPatch,
+        since: crate::settings::SettingsEdits,
+    },
     ApplySyncedSettings {
         patch: SettingsPatch,
         choice_revisions: Vec<(String, u64)>,
@@ -603,6 +607,11 @@ pub enum Action {
     DropHistoryPages {
         profile: ProfileId,
         urls: Vec<String>,
+    },
+    DropHistoryRanges {
+        profile: ProfileId,
+        ranges: Option<Vec<(Millis, Millis)>>,
+        wipe_cache: bool,
     },
     ClearHistory {
         profile: ProfileId,

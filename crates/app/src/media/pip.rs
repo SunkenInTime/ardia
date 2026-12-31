@@ -24,6 +24,10 @@ impl MediaState {
     pub(crate) fn tabs_with_pip(&self) -> impl Iterator<Item = &TabId> {
         self.book.pip_open.iter().chain(&self.pip_asked_to_close)
     }
+
+    pub(crate) fn pip_keeps_page_awake(&self, tab: &TabId) -> bool {
+        self.book.pip_open.contains(tab) || self.pip_asked_to_close.contains(tab)
+    }
 }
 
 impl AppCoordinator {
@@ -31,6 +35,7 @@ impl AppCoordinator {
         let Some(tab) = self.engine_media_tab(tab) else {
             return;
         };
+        let now = self.clock_now();
         let changed = {
             let mut bridge = self.bridge.lock();
             if state.active {
@@ -38,8 +43,10 @@ impl AppCoordinator {
             } else {
                 bridge.media.pip_kinds.remove(&tab);
             }
+            bridge.media.pop_outs.reported(&tab, state.active, now);
             bridge.media.pip_reported(&tab, state.active)
         };
+        self.ask_to_reconsider_pop_outs();
         if !changed {
             return;
         }

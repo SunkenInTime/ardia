@@ -1,0 +1,94 @@
+---
+title: "Command bar"
+description: "Open sites, search the web, find open tabs and run browser commands from the command bar."
+date: "2026-12-01"
+---
+
+The command bar is Ardia's address bar and launcher in one: type to open a site, search, jump to an open tab or run a command.
+
+## Open the command bar
+
+| To | Mac | Linux and Windows |
+|---|---|---|
+| Edit the current page's address | <kbd>⌘L</kbd>, or click the address | <kbd>Ctrl+L</kbd>, <kbd>Alt+D</kbd> or <kbd>F6</kbd> |
+| Open a new tab | <kbd>⌘T</kbd> | <kbd>Ctrl+T</kbd> |
+| Search your open tabs | <kbd>⇧⌘A</kbd> | <kbd>Ctrl+Shift+A</kbd> |
+
+Pressing <kbd>⌘L</kbd> a second time closes the bar and hands the keyboard back to the page.
+
+### Choose where it appears
+
+- **Settings › Appearance › Toolbar** sets where <kbd>⌘L</kbd> opens the bar: **At the address**, or **In the center** of the window. **Clicking the address opens it in the center too** makes a click do the same.
+- **Settings › Tabs › New tab opens** decides what <kbd>⌘T</kbd> shows: the **New Tab Page**, or the **Command Bar** over the current page. With the New Tab page, you can set a **Custom address** to open instead.
+
+## What you can type
+
+- **An address:** `github.com` or `localhost:3000`. As you type, Ardia completes sites you've visited before. Press <kbd>→</kbd> to accept the completion.
+- **A search:** anything that isn't an address goes to your search engine.
+- **An open tab's title or address:** matching tabs appear as **Switch to Tab**, so you don't open a second copy.
+- **Your history and bookmarks:** matching pages are listed as you type.
+- **A sum:** type `12*7` and the answer shows in the bar. Press <kbd>↩</kbd> to copy it.
+- **A command:** type what you want to do, like `close duplicate tabs`, `share` or `keyboard shortcuts`, and choose it from the list.
+- **Something new:** type `new` and a word to create a document straight away: `new doc`, `new sheet`, `new meeting`, `new notion`, `new linear`, `new jira`, `new figma`, `new repo` and more.
+
+## Keys in the command bar
+
+| Key | What it does |
+|---|---|
+| <kbd>↩</kbd> | Open in this tab |
+| <kbd>⌘↩</kbd> | Open in a new tab |
+| <kbd>⌥↩</kbd> | Open in a split view to the right |
+| <kbd>⇧↩</kbd> | Open in a new window |
+| <kbd>⇧⌘↩</kbd> | Search for exactly what you typed, even if it looks like an address |
+| <kbd>⌃↩</kbd> | Add `www.` and `.com` to a single word |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Move through the suggestions |
+| <kbd>⌃N</kbd> / <kbd>⌃P</kbd> (Mac only) | Move to the next or previous suggestion |
+| <kbd>Tab</kbd> | Start a site search if offered, accept the completion, or fill in the selected page's address. Otherwise, move to the next suggestion |
+| <kbd>⇧Tab</kbd> | Move to the previous suggestion |
+| <kbd>⇧⌦</kbd> (<kbd>⇧</kbd> <kbd>Fn</kbd> <kbd>⌫</kbd> on a Mac laptop) | Remove the selected page from your history suggestions |
+| <kbd>Esc</kbd> | Close the bar |
+
+On Linux and Windows, the keys that differ from the Mac are:
+
+| Key | What it does |
+|---|---|
+| <kbd>Alt</kbd>+<kbd>↩</kbd> | Open in a new tab |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>↩</kbd> | Open in a split view to the right |
+| <kbd>Shift</kbd>+<kbd>Super</kbd>+<kbd>↩</kbd> | Search for exactly what you typed, even if it looks like an address |
+| <kbd>Ctrl</kbd>+<kbd>↩</kbd> | Add `www.` and `.com` to a single word |
+
+On Linux and Windows, use <kbd>↑</kbd> and <kbd>↓</kbd> to move through suggestions. By default, <kbd>Ctrl+N</kbd> opens a new window and <kbd>Ctrl+P</kbd> prints the current page.
+
+<kbd>Super</kbd> is the Windows key on Windows.
+
+You can also remove a history suggestion by hovering it and clicking its close button.
+
+## Search a site directly
+
+Type a site you've set up as a search engine, like `youtube.com`, then press <kbd>Tab</kbd> (or <kbd>Space</kbd>). The bar switches to searching that site. Press <kbd>⌫</kbd> in the empty field to go back to a normal search.
+
+Add your own site searches and keywords in **Settings › General › Search › Other search engines**.
+
+### Bangs
+
+Ardia understands DuckDuckGo-style bangs. Add `!` and a site's shortcut to search that site directly:
+
+- `!gh react` searches GitHub for "react"
+- `react !w` searches Wikipedia
+- `!yt` on its own opens YouTube
+
+## Paste and Go
+
+Right-click the address field and choose **Paste and Go** (or **Paste and Search** for text that isn't an address). Ardia strips tracking parameters from links it opens this way.
+
+## Search engine and suggestions
+
+Each profile has its own search settings, in **Settings › Profiles**:
+
+| Setting | What it does |
+|---|---|
+| **Search engine** | The engine the command bar and the New Tab page use. Pick a built-in one, a custom engine, or one an extension adds. |
+| **Other search engines** | Site searches and their shortcuts. |
+| **Suggest while typing** | Search suggestions and pages from your history as you type. |
+| **Switch to open tabs first** | On, Return goes to an open or pinned tab that matches what you type. Off, Return opens the page in a new tab and the open tab is listed below it as **Switch to Tab**. |
+| **Search button on selected text** | Shows a **Search** button when you select text on a page. |

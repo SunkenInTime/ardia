@@ -1,0 +1,25 @@
+{
+  "$schema": "https://bloodydocs.com/bloody.schema.json",
+  "title": "Ardia",
+  "description": "Learn how to set up Ardia, organize tabs in the sidebar and manage profiles.",
+  "origin": "https://ardia.dev",
+  "root": "/docs",
+  "baseUrl": "",
+  "content": "docs",
+  "github": "https://github.com/ardia-browser/ardia",
+  "logo": "logo.svg",
+  "favicon": ["/favicon.ico", "/icon.png", "/apple-icon.png"],
+  "image": "/og.png",
+  "cards": { "on": false },
+  "publisher": { "name": "Ardia", "url": "https://ardia.dev/docs", "logo": "/icon.png" },
+  "links": [
+    { "text": "ardia.dev", "url": "https://ardia.dev" }
+  ],
+  "theme": {
+    "lede": "paragraph",
+    "sans": { "name": "Allo", "file": "/fonts/allo.woff2" }
+  },
+  "serve": { "mcp": ["/api/mcp", "/mcp"], "search": "/api/search" },
+  "style": "style.css",
+  "head": "head.html"
+}

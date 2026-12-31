@@ -13,6 +13,8 @@ pub use scheduler::{
     DedicatedExecutor, FallibleTask, LocalExecutor as SchedulerLocalExecutor, Priority, Task,
 };
 
+pub(crate) const MAX_DELAY: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+
 /// A pointer to the executor that is currently running,
 /// for spawning background tasks.
 #[derive(Clone)]
@@ -201,7 +203,7 @@ impl BackgroundExecutor {
         if duration.is_zero() {
             return Task::ready(());
         }
-        self.spawn(self.inner.scheduler().timer(duration))
+        self.spawn(self.inner.scheduler().timer(duration.min(MAX_DELAY)))
     }
 
     /// In tests, run an arbitrary number of tasks (determined by the SEED environment variable)
@@ -477,7 +479,8 @@ impl ForegroundExecutor {
         duration: Duration,
         future: Fut,
     ) -> Result<R, impl Future<Output = R> + use<R, Fut>> {
-        self.inner.block_with_timeout(duration, future)
+        self.inner
+            .block_with_timeout(duration.min(MAX_DELAY), future)
     }
 
     #[doc(hidden)]
@@ -601,6 +604,22 @@ mod test {
 
         dispatcher.run_until_parked();
         assert_eq!(task.now_or_never(), Some(42));
+    }
+
+    #[test]
+    fn delays_too_long_for_the_clock_do_not_panic() {
+        let dispatcher = TestDispatcher::new(0);
+        let arc_dispatcher = Arc::new(dispatcher.clone());
+        let background_executor = BackgroundExecutor::new(arc_dispatcher.clone());
+        let foreground_executor = ForegroundExecutor::new(arc_dispatcher);
+
+        let never = background_executor.timer(Duration::MAX);
+        background_executor.advance_clock(Duration::from_secs(60 * 60));
+        dispatcher.run_until_parked();
+        assert!(never.now_or_never().is_none());
+
+        let result = foreground_executor.block_with_timeout(Duration::MAX, async { 42 });
+        assert_eq!(result.ok(), Some(42));
     }
 
     #[test]

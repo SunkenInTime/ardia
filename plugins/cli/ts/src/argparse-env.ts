@@ -1,7 +1,7 @@
 import specsText from "./argparse-specs.json" with { type: "text" };
 import { type Environment, errorWith, type Exit, helpWith, type Parsed, parseWith, type ParserSpec, terminalColumns } from "./argparse.ts";
 import { defaultFolder } from "./config-files.ts";
-import { expandUser, join, LINUX, purePath } from "./paths.ts";
+import { expandUser, join, LINUX, purePath, WINDOWS } from "./paths.ts";
 import { cliVersion } from "./version.ts";
 
 export type Constants = {
@@ -33,12 +33,13 @@ export function defaultConfigFolder(linux: boolean = LINUX): string {
   return linux ? defaultFolder(true) : purePath(join(expandUser("~"), ".config", "ardia"));
 }
 
-export type Overrides = { linux?: boolean; columns?: number; version?: string; configFolder?: string };
+export type Overrides = { linux?: boolean; windows?: boolean; columns?: number; version?: string; configFolder?: string };
 
 export function environment(overrides: Overrides = {}): Environment {
   const all = specs();
   const linux = overrides.linux ?? LINUX;
-  const platform = all.parsers[linux ? "linux" : "macos"] ?? {};
+  const windows = overrides.windows ?? (WINDOWS && !linux);
+  const platform = { ...all.parsers[linux ? "linux" : "macos"], ...(windows ? all.parsers.windows : {}) };
   const common = all.parsers.common ?? {};
   let folder: string | undefined;
   let columns: number | undefined;

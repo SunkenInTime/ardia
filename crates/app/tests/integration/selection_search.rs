@@ -59,7 +59,7 @@ fn windows_sends_the_default_to_chromiums_page_menu_like_linux() {
         default_search_requests(&h),
         [json!({
             "op": "setDefaultSearchEngine", "name": "Google",
-            "keyword": "google.com", "url": "https://www.google.com/search?q=%s",
+            "keyword": "google.com", "url": "https://www.google.com/search?q=%s&ie=UTF-8",
         })]
     );
     h.engine_choice("bing");
@@ -100,7 +100,7 @@ fn linux_sends_the_default_to_chromiums_page_menu_on_start_and_when_it_changes()
     };
     let google = [json!({
         "op": "setDefaultSearchEngine", "name": "Google",
-        "keyword": "google.com", "url": "https://www.google.com/search?q=%s",
+        "keyword": "google.com", "url": "https://www.google.com/search?q=%s&ie=UTF-8",
     })];
     assert_eq!(requests(), google);
     h.open_active("https://page.example/");

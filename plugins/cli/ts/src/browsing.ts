@@ -1,15 +1,19 @@
 import { Database } from "bun:sqlite";
-import { chmodSync, closeSync, writeSync, copyFileSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
-import { openAt } from "./libc.ts";
-import { constants, tmpdir } from "node:os";
+import { chmodSync, writeSync, copyFileSync, constants as fsConstants, fstatSync, lstatSync, mkdtempSync, readdirSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closePath, followed, O_DIRECTORY, openAt, openPath } from "./libc.ts";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { now } from "./clock.ts";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
+import type { ControlTarget } from "./control.ts";
 import { EndpointError, requireControl } from "./control-file.ts";
 import { dumps, Float, type JsonObject, object, parse, type Value } from "./json.ts";
 import { spawnSync } from "node:child_process";
+import { isCompiledPath } from "./install.ts";
 import { HISTORY_ARGUMENT } from "./flush-argument.ts";
-import { errnoOf, join, LINUX, strerror } from "./paths.ts";
+import { baseName, codeOf, errnoOf, join, LINUX, strerror, WINDOWS } from "./paths.ts";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "./privatefs.ts";
+import { mkdirPrivateWindows, privateWindows } from "./windows.ts";
 import { reprText, strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
 
@@ -28,7 +32,6 @@ const COPY_ATTEMPTS = 3;
 const SNAPSHOT_PREFIX = "ardia-history-";
 const SNAPSHOT_FILES = ["History", "History-wal", "History-journal"];
 const STALE_SNAPSHOT_MS = 60 * 60 * 1000;
-const { O_DIRECTORY } = fsConstants;
 
 export class BrowsingDataError extends Error {}
 export class OutOfTime extends BrowsingDataError {}
@@ -44,40 +47,36 @@ function outOfTime(deadline: number, what: string): void {
   if (monotonic() > deadline) throw new OutOfTime(`${what} ran out of time`);
 }
 
-function checkedRoot(root: string, named: boolean): string {
+function checkedRoot(target: ControlTarget): string {
   try {
-    return dirname(requireControl(root, named).file);
+    return dirname(requireControl(target).file);
   } catch (error) {
     if (error instanceof EndpointError) throw new NotRunning(error.message);
     throw error;
   }
 }
 
-function directoryFlag(): number {
-  return O_DIRECTORY;
-}
-
 function openBeneath(root: string, parts: string[]): number | undefined {
   const path = join(root, ...parts);
   let folder: number;
   try {
-    folder = openSync(root, O_RDONLY | directoryFlag());
+    folder = openPath(followed(root), O_RDONLY | O_DIRECTORY);
   } catch (error) {
-    if (errnoOf(error) === constants.errno.ENOENT) return undefined;
+    if (codeOf(error) === "ENOENT") return undefined;
     throw new BrowsingDataError(`can't read ${path} (${strerror(errnoOf(error))})`);
   }
   try {
     for (const part of parts.slice(0, -1)) {
-      const inner = openAt(folder, part, O_RDONLY | directoryFlag() | O_NOFOLLOW, 0);
-      closeSync(folder);
+      const inner = openAt(folder, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+      closePath(folder);
       folder = inner;
     }
     return openAt(folder, parts.at(-1) as string, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
   } catch (error) {
-    if (errnoOf(error) === constants.errno.ENOENT) return undefined;
+    if (codeOf(error) === "ENOENT") return undefined;
     throw new BrowsingDataError(`can't read ${path} (${strerror(errnoOf(error))})`);
   } finally {
-    closeSync(folder);
+    closePath(folder);
   }
 }
 
@@ -99,7 +98,7 @@ function readJson(root: string, parts: string[], deadline: number, limit: number
       chunks.push(chunk.subarray(0, got));
     }
   } finally {
-    closeSync(fd);
+    closePath(fd);
   }
   const value = parse(Buffer.concat(chunks), 100_000);
   if (value === undefined) throw new BrowsingDataError(`${path} isn't valid JSON (Ardia may be writing it; try again)`);
@@ -115,7 +114,7 @@ function isPrivateName(suffix: string): boolean {
 }
 
 export function regularProfileFolder(name: Value | undefined): name is string {
-  if (typeof name !== "string" || name.includes("/") || name.includes("\0")) return false;
+  if (typeof name !== "string" || name.includes("/") || (WINDOWS && name.includes("\\")) || name.includes("\0")) return false;
   if (name === "Default") return true;
   if (!name.startsWith("Profile ") || name === "Profile ") return false;
   return !isPrivateName(name.slice("Profile ".length));
@@ -243,10 +242,10 @@ function orderedWindows(session: JsonObject): JsonObject[] {
   return windows.map((window) => ({ window, rank: rank(window) })).sort((a, b) => a.rank - b.rank).map(({ window }) => window);
 }
 
-export function pinned(root: string, named = false): Row[] {
+export function pinned(target: ControlTarget): Row[] {
   const deadline = monotonic() + HISTORY_BUDGET_S;
-  const chromium = checkedRoot(root, named);
-  const session = readSession(root, chromium, deadline);
+  const chromium = checkedRoot(target);
+  const session = readSession(target.root, chromium, deadline);
   const names = profileNames(session);
   const savedOrder = strings(session.get("profileOrder"));
   const order = [...savedOrder.filter((pid) => names.has(pid)), ...[...names.keys()].filter((pid) => !savedOrder.includes(pid))];
@@ -344,10 +343,6 @@ function profileDirs(chromium: string, session: JsonObject): [Value, string][] {
   return out;
 }
 
-function baseName(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1);
-}
-
 function pickProfiles(found: [Value, string][], profile: string | undefined): [Value, string][] {
   if (profile === undefined) return found;
   const chosen = found.filter(([label, folder]) => label === profile || baseName(folder) === profile);
@@ -372,11 +367,20 @@ function clear(work: string): void {
   for (const name of SNAPSHOT_FILES) rmSync(join(work, name), { force: true });
 }
 
+function privateFolder(path: string): boolean {
+  const fd = openPath(path, O_RDONLY | O_DIRECTORY);
+  try {
+    return privateWindows(fd);
+  } finally {
+    closePath(fd);
+  }
+}
+
 function ownWorkDir(work: unknown): work is string {
-  if (typeof work !== "string" || !work.startsWith(`${tmpdir()}/${SNAPSHOT_PREFIX}`) || work.slice(tmpdir().length + 1).includes("/")) return false;
+  if (typeof work !== "string" || dirname(work) !== dirname(join(tmpdir(), SNAPSHOT_PREFIX)) || !basename(work).startsWith(SNAPSHOT_PREFIX)) return false;
   try {
     const info = lstatSync(work);
-    return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700;
+    return info.isDirectory() && (WINDOWS ? privateFolder(work) : info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700);
   } catch {
     return false;
   }
@@ -412,7 +416,7 @@ function snapshot(history: string, work: string, deadline: number): string {
         try {
           if (lstatSync(history + suffix).isFile()) copyRegular(history + suffix, target + suffix);
         } catch (error) {
-          if (errnoOf(error) !== constants.errno.ENOENT) throw error;
+          if (codeOf(error) !== "ENOENT") throw error;
         }
       }
       check(target);
@@ -474,11 +478,12 @@ function storable(value: unknown): Value {
   return null;
 }
 
-function inCompiledProgram(): boolean {
-  return (process.argv[1] ?? "").startsWith("/$bunfs/");
-}
-
 function newWorkDir(): string {
+  if (WINDOWS) {
+    const folder = join(tmpdir(), SNAPSHOT_PREFIX + randomUUID());
+    mkdirPrivateWindows(folder);
+    return folder;
+  }
   const work = mkdtempSync(join(tmpdir(), SNAPSHOT_PREFIX));
   chmodSync(work, 0o700);
   return work;
@@ -487,10 +492,10 @@ function newWorkDir(): string {
 function readProfileBounded(folder: string, cutoff: bigint, deadline: number): Value[][] {
   const work = newWorkDir();
   try {
-    if (!inCompiledProgram()) return readProfile(folder, work, cutoff, deadline);
+    if (!isCompiledPath(process.argv[1] ?? "")) return readProfile(folder, work, cutoff, deadline);
     const remaining = Math.max(1, Math.ceil((deadline - monotonic()) * 1000));
     const input = dumps(object([["folder", folder], ["work", work], ["cutoff", cutoff], ["budget_ms", BigInt(remaining)]]), "compact");
-    const child = spawnSync(process.execPath, [HISTORY_ARGUMENT], { input, timeout: remaining, killSignal: "SIGKILL", maxBuffer: 1 << 30 });
+    const child = spawnSync(process.execPath, [HISTORY_ARGUMENT], { input, windowsHide: true, timeout: remaining, killSignal: "SIGKILL", maxBuffer: 1 << 30 });
     if (child.error !== undefined || child.signal !== null) throw new OutOfTime("reading history ran out of time");
     const answer = parse(child.stdout, 100);
     if (!(answer instanceof Map)) throw new BrowsingDataError(`can't read ${baseName(folder)}'s history (the reader gave no answer)`);
@@ -516,7 +521,7 @@ export function cleanStaleSnapshots(): void {
     const path = join(base, name);
     try {
       const info = lstatSync(path);
-      if (info.isDirectory() && info.uid === process.getuid?.() && info.mtimeMs < oldest) rmSync(path, { recursive: true, force: true });
+      if (info.isDirectory() && (WINDOWS || info.uid === process.getuid?.()) && info.mtimeMs < oldest) rmSync(path, { recursive: true, force: true });
     } catch {}
   }
 }
@@ -581,10 +586,10 @@ function hostOf(url: string): string {
 
 export type HistoryOptions = { days: number; limit: number | undefined; profile: string | undefined; domains: boolean };
 
-export function history(root: string, options: HistoryOptions, named = false): Row[] {
+export function history(target: ControlTarget, options: HistoryOptions): Row[] {
   const deadline = monotonic() + HISTORY_BUDGET_S;
-  const chromium = checkedRoot(root, named);
-  const session = readSession(root, chromium, deadline);
+  const chromium = checkedRoot(target);
+  const session = readSession(target.root, chromium, deadline);
   const profiles = pickProfiles(profileDirs(chromium, session), options.profile);
   const cutoff = BigInt(Math.trunc((now() - options.days * 86400 + WEBKIT_EPOCH_OFFSET) * 1_000_000));
   const rows: Row[] = [];

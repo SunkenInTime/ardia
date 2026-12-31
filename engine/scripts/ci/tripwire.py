@@ -16,7 +16,6 @@ no seal; it leaves its table at S so seal re-hashes only what the build changed.
 """
 
 import argparse
-import concurrent.futures
 import gzip
 import hashlib
 import hmac
@@ -27,6 +26,9 @@ import pathlib
 import shutil
 import stat
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "scripts/build/linux"))
+import interruptible
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import tree_scan
@@ -53,6 +55,7 @@ def unescape(value):
 
 def init_worker(reuse):
     global reuse_rows
+    interruptible.let_go()
     os.environ.pop("TRIPWIRE_KEY", None)
     reuse_rows = reuse
 
@@ -122,13 +125,13 @@ def use_fork_pool():
 
 def make_pool(max_workers):
     if use_fork_pool():
-        return concurrent.futures.ProcessPoolExecutor(
-            max_workers=max_workers,
+        return interruptible.executor(
+            max_workers,
             mp_context=multiprocessing.get_context("fork"),
             initializer=init_worker,
             initargs=({},),
         )
-    return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+    return interruptible.executor(max_workers)
 
 
 def v2_metadata_matches(records, blob):
@@ -160,8 +163,8 @@ def collect_records(root, expected_blob=None):
             records.extend(collect_shard(job))
         sealed = decode(expected_blob) if expected_blob is not None else None
     else:
-        with make_pool(walk_workers) as pool:
-            chunks = pool.map(collect_shard, jobs)
+        with interruptible.Pool(make_pool(walk_workers)) as pool:
+            chunks = pool.ordered(collect_shard, jobs)
             sealed = decode(expected_blob) if expected_blob is not None else None
             for chunk in chunks:
                 records.extend(chunk)
@@ -188,8 +191,8 @@ def hash_records(records, reuse=None):
                 for idx, value in hash_batch(batch):
                     digests[idx] = value
         else:
-            with make_pool(max_workers) as pool:
-                for result in pool.map(hash_batch, batches):
+            with interruptible.Pool(make_pool(max_workers)) as pool:
+                for result in pool.ordered(hash_batch, batches):
                     for idx, value in result:
                         digests[idx] = value
     rows = []
@@ -309,4 +312,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    interruptible.run(main)

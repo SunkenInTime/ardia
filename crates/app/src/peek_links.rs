@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use engine::{BrowserEngine, EngineError, EngineTabId, PageMessage};
+use engine::{BrowserEngine, EngineError, EngineTabId, LinkActivation, PageMessage};
 use serde_json::{Value, json};
 use state::settings::{PeekModifier, SplitLinkModifier};
 use state::splits::SplitSide;
@@ -75,6 +75,7 @@ pub enum EngineLinkOpen {
     Link(LinkAction),
     Window,
     Background,
+    Private,
 }
 
 pub fn engine_link_open(data: &Value) -> Option<(EngineLinkOpen, String)> {
@@ -84,11 +85,15 @@ pub fn engine_link_open(data: &Value) -> Option<(EngineLinkOpen, String)> {
     if data.get("userGesture").and_then(Value::as_bool) != Some(true) {
         return None;
     }
-    let url = data
-        .get("url")
-        .and_then(Value::as_str)
-        .filter(|url| url.len() <= MAX_PEEK_URL && web_url(url))?;
-    let open = match data.get("disposition").and_then(Value::as_str)? {
+    let url = data.get("url").and_then(Value::as_str)?;
+    let disposition = data.get("disposition").and_then(Value::as_str)?;
+    if disposition == "incognito" {
+        return private_link_url(url).then(|| (EngineLinkOpen::Private, url.to_owned()));
+    }
+    if url.len() > MAX_PEEK_URL || !web_url(url) {
+        return None;
+    }
+    let open = match disposition {
         "peek" => EngineLinkOpen::Link(LinkAction::Peek),
         "split" => EngineLinkOpen::Link(LinkAction::Split),
         "window" => EngineLinkOpen::Window,
@@ -96,6 +101,13 @@ pub fn engine_link_open(data: &Value) -> Option<(EngineLinkOpen, String)> {
         _ => return None,
     };
     Some((open, url.to_owned()))
+}
+
+fn private_link_url(url: &str) -> bool {
+    let file = url
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"));
+    (file || web_url(url)) && crate::links::is_openable(url)
 }
 
 pub fn link_keys(state: &BrowserState) -> (&'static str, &'static str) {
@@ -369,6 +381,11 @@ impl AppCoordinator {
             EngineLinkOpen::Link(action) => self.open_link(tab, action, url, click),
             EngineLinkOpen::Window => self.open_link_window(&tab, url),
             EngineLinkOpen::Background => self.open_link_background(&tab, url),
+            EngineLinkOpen::Private => {
+                if let Some(listed) = self.store.snapshot().tab(tab.as_str()) {
+                    self.open_private_link(listed.profile_id.suggestion_source(), url);
+                }
+            }
         }
     }
 
@@ -410,6 +427,55 @@ impl AppCoordinator {
         };
         if let Err(problem) = self.dispatch_action(action) {
             log::debug!("a link didn't open in a new window: {problem}");
+        }
+    }
+
+    pub(crate) fn open_popup_private_link(&self, profile: engine::EngineProfileId, url: String) {
+        if let Some(owner) = self.engine_profiles.owner(profile) {
+            self.open_private_link(owner.original().clone(), url);
+        }
+    }
+
+    fn open_private_link(&self, profile: state::ProfileId, url: String) {
+        let state = self.shown_state();
+        if !private_link_url(&url) || !state.profiles.contains_key(&profile) {
+            return;
+        }
+        let open = state
+            .focus_order
+            .iter()
+            .chain(state.window_order.iter())
+            .filter_map(|id| state.windows.get(id))
+            .find(|w| {
+                w.kind == WindowKind::Incognito
+                    && w.profile_id.incognito_original() == profile
+                    && !self
+                        .engine_windows
+                        .left(&w.id)
+                        .is_some_and(|id| self.closing_engine_windows.contains_key(&id))
+            });
+        let Some(private) = open else {
+            if let Err(problem) = self.dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: Some(profile),
+                url: Some(url),
+                frame: None,
+            }) {
+                log::warn!("a link didn't open in a new private window: {problem}");
+            }
+            return;
+        };
+        match self.dispatch_action(Action::NewTab {
+            window: private.id.clone(),
+            tab: state::actions::NewTab {
+                url: Some(url),
+                profile: Some(private.profile_id.clone()),
+                require_profile: Some(private.profile_id.clone()),
+                ..state::actions::NewTab::default()
+            },
+        }) {
+            Ok(_) => self.focus_existing_link_window(private.id.clone(), LinkActivation::Normal),
+            Err(problem) => log::warn!("a link didn't open in the private window: {problem}"),
         }
     }
 
@@ -638,12 +704,7 @@ mod tests {
         }
 
         fn pump(&self) {
-            for _ in 0..12 {
-                self.app.poll_parked();
-                if self.app.pump().rounds == 0 && self.app.poll_parked() == 0 {
-                    break;
-                }
-            }
+            crate::test_fixtures::settle(&self.app);
         }
 
         fn engine_asks(&self, disposition: &str, url: &str) {
@@ -677,24 +738,35 @@ mod tests {
     }
 
     #[test]
-    fn a_peek_the_desktop_engine_opens_from_a_shift_or_alt_click_shows_over_its_tab() {
+    fn linux_shift_clicks_open_peeks_that_escape_closes_without_adding_tabs() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let live = Live::new("engine-peek");
-        live.engine_asks("peek", "https://example.com/peeked");
-        let state = live.app.store().snapshot();
-        let peek = state
-            .window(live.window.as_str())
-            .and_then(|w| w.chrome.peek.clone())
-            .expect("the engine's peek request opened a peek");
-        assert_eq!(peek.source_tab_id.as_ref(), Some(&live.tab));
-        assert_eq!(
-            state.tab(peek.tab_id.as_str()).map(|t| t.url.as_str()),
-            Some("https://example.com/peeked")
-        );
-        assert_eq!(
-            state.tab(live.tab.as_str()).map(|t| t.url.as_str()),
-            Some("https://source.example/"),
-            "the page itself stays where it was"
-        );
+        let window = live.window.as_str();
+        let engine_window = live.app.engine_window(&live.window).expect("engine window");
+        let before = live.app.store().snapshot();
+        let sidebar = &before.window(window).unwrap().tab_ids;
+        let clicks: [Value; 2] =
+            serde_json::from_str(include_str!("../tests/fixtures/peek-clicks.json")).unwrap();
+        for data in clicks {
+            live.engine_sends(&live.tab, data.clone());
+            let state = live.app.store().snapshot();
+            let peek = state.shown_peek(window).expect("Peek over the source tab");
+            assert_eq!(peek.source_tab_id.as_ref(), Some(&live.tab));
+            assert_eq!(
+                state.shown_page(window).unwrap().url,
+                data["url"].as_str().unwrap()
+            );
+            assert_eq!(&state.window(window).unwrap().tab_ids, sidebar);
+            assert!(live.app.handle_unclaimed_escape(engine_window));
+            live.pump();
+            let closed = live.app.store().snapshot();
+            assert!(closed.window(window).unwrap().chrome.peek.is_none());
+            assert!(closed.tab(peek.tab_id.as_str()).is_none());
+            assert_eq!(&closed.window(window).unwrap().tab_ids, sidebar);
+            let source = closed.shown_page(window).unwrap();
+            assert_eq!(source.id, live.tab);
+            assert_eq!(source.url, "https://source.example/");
+        }
     }
 
     #[test]
@@ -829,6 +901,224 @@ mod tests {
             opened[0].profile_id.incognito_original(),
             personal,
             "it keeps the private window's own profile, not the last active one"
+        );
+    }
+
+    fn private_windows(state: &BrowserState) -> Vec<&state::windows::BrowserWindow> {
+        state
+            .windows
+            .values()
+            .filter(|w| w.kind == WindowKind::Incognito)
+            .map(|w| w.as_ref())
+            .collect()
+    }
+
+    fn page_urls(state: &BrowserState, window: &state::WindowId) -> Vec<String> {
+        state
+            .window(window.as_str())
+            .into_iter()
+            .flat_map(|w| w.tab_ids.iter())
+            .filter_map(|tab| state.tab(tab.as_str()))
+            .map(|tab| tab.url.clone())
+            .collect()
+    }
+
+    #[test]
+    fn open_link_in_incognito_opens_a_focused_private_window_and_the_next_link_joins_it() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let live = Live::new("engine-private-link");
+        let personal = live.app.store().snapshot().profile_order[0].clone();
+        live.engine_asks("incognito", "https://example.com/first");
+        let state = live.app.store().snapshot();
+        let private = private_windows(&state);
+        assert_eq!(private.len(), 1, "a private window opened");
+        let private = private[0].id.clone();
+        assert_eq!(
+            state
+                .window(private.as_str())
+                .map(|w| w.profile_id.incognito_original()),
+            Some(personal)
+        );
+        assert_eq!(
+            page_urls(&state, &private),
+            ["https://example.com/first".to_owned()]
+        );
+        assert_eq!(state.focus_order.first(), Some(&private));
+        assert_eq!(
+            state.tab(live.tab.as_str()).map(|t| t.url.as_str()),
+            Some("https://source.example/")
+        );
+
+        live.open(Action::FocusWindow {
+            window: live.window.clone(),
+        });
+        live.app.take_effects();
+        live.engine_asks("incognito", "file:///tmp/second%20page.html");
+        let state = live.app.store().snapshot();
+        assert_eq!(private_windows(&state).len(), 1, "no second private window");
+        assert_eq!(
+            page_urls(&state, &private),
+            [
+                "https://example.com/first".to_owned(),
+                "file:///tmp/second%20page.html".to_owned()
+            ]
+        );
+        assert_eq!(
+            state.active_tab(private.as_str()).map(|t| t.url.as_str()),
+            Some("file:///tmp/second%20page.html")
+        );
+        assert_eq!(state.focus_order.first(), Some(&private));
+        assert!(
+            live.app.take_effects().iter().any(|effect| matches!(
+                effect,
+                crate::coordinator::ShellEffect::FocusWindow { window } if *window == private
+            )),
+            "the private window comes to the front"
+        );
+    }
+
+    #[test]
+    fn a_private_link_opens_web_and_file_addresses_of_any_length_and_nothing_else() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let live = Live::new("engine-private-link-kinds");
+        for refused in [
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "chrome://settings/",
+            "https://example.com/\nsecond-line",
+        ] {
+            live.engine_asks("incognito", refused);
+        }
+        live.engine_sends(
+            &live.tab,
+            json!({ "url": "https://example.com/unasked", "disposition": "incognito" }),
+        );
+        assert!(private_windows(&live.app.store().snapshot()).is_empty());
+        let long = format!("https://example.com/{}", "a".repeat(MAX_PEEK_URL));
+        live.engine_asks("incognito", &long);
+        let state = live.app.store().snapshot();
+        let private = private_windows(&state);
+        assert_eq!(private.len(), 1);
+        assert_eq!(page_urls(&state, &private[0].id), [long]);
+    }
+
+    #[test]
+    fn a_private_link_never_joins_another_profiles_private_window() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let live = Live::new("engine-private-link-profile");
+        let personal = live.app.store().snapshot().profile_order[0].clone();
+        let work = live
+            .open(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .profile
+            .expect("a profile");
+        let other = live
+            .open(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: Some(work),
+                url: Some("https://work.example/".into()),
+                frame: None,
+            })
+            .window
+            .expect("work's private window");
+        live.engine_asks("incognito", "https://example.com/mine");
+        let state = live.app.store().snapshot();
+        let mine: Vec<_> = private_windows(&state)
+            .into_iter()
+            .filter(|w| w.id != other)
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].profile_id.incognito_original(), personal);
+        assert_eq!(
+            page_urls(&state, &other),
+            ["https://work.example/".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_private_link_from_a_popup_keeps_its_profile_when_another_is_in_front() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let live = Live::new("engine-private-link-popup");
+        let work = live
+            .open(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .profile
+            .unwrap();
+        live.open(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(work.clone()),
+            url: Some("https://work.example/".into()),
+            frame: None,
+        });
+        let source = live.app.engine_profile(&work).unwrap();
+        live.open(Action::FocusWindow {
+            window: live.window.clone(),
+        });
+        assert_ne!(live.app.store().snapshot().last_active_profile(), work);
+        for (profile, url) in [
+            (
+                engine::EngineProfileId::from_raw(4_000_000).unwrap(),
+                "https://example.com/unknown",
+            ),
+            (source, "javascript:alert(1)"),
+            (source, "https://example.com/from-popup"),
+        ] {
+            live.engine.emit(engine::EngineEvent::PrivateLinkRequested {
+                profile,
+                url: url.into(),
+            });
+            live.pump();
+        }
+        let state = live.app.store().snapshot();
+        let private = private_windows(&state);
+        assert_eq!(private.len(), 1);
+        assert_eq!(private[0].profile_id.incognito_original(), work);
+        assert_eq!(
+            page_urls(&state, &private[0].id),
+            ["https://example.com/from-popup"]
+        );
+    }
+
+    #[test]
+    fn a_private_link_from_a_retired_tab_does_not_use_the_front_profile() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let live = Live::new("engine-private-link-retired");
+        let tab = live.app.engine_tab(&live.tab).unwrap();
+        live.engine.emit(engine::EngineEvent::Service(engine::ServiceEvent {
+            topic: ENGINE_LINK_TOPIC.into(),
+            profile: None,
+            off_the_record: false,
+            payload: json!({
+                "tab": tab.get(),
+                "data": { "url": "https://example.com/gone", "disposition": "incognito", "userGesture": true }
+            }),
+        }));
+        live.app.unbind_tab(&live.tab);
+        live.pump();
+        assert!(private_windows(&live.app.store().snapshot()).is_empty());
+    }
+
+    #[test]
+    fn a_private_link_skips_a_window_pending_close() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let live = Live::new("engine-private-link-closing");
+        live.engine_asks("incognito", "https://example.com/old");
+        let closing = private_windows(&live.app.store().snapshot())[0].id.clone();
+        live.app
+            .engine_window_closing(live.app.engine_window(&closing).unwrap());
+        live.engine_asks("incognito", "https://example.com/new");
+        let state = live.app.store().snapshot();
+        assert_eq!(private_windows(&state).len(), 2);
+        assert_eq!(page_urls(&state, &closing), ["https://example.com/old"]);
+        assert_eq!(
+            page_urls(&state, &state.focus_order[0]),
+            ["https://example.com/new"]
         );
     }
 

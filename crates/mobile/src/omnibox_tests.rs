@@ -70,8 +70,6 @@ fn opening(url: &str, is_private: bool) -> mobile_store::TabAction {
 
 fn google() -> SearchConfig {
     SearchConfig {
-        engine_id: "google".to_owned(),
-        custom_engines: Vec::new(),
         website_first: true,
         switch_to_open_tab: true,
     }
@@ -247,7 +245,6 @@ async fn switch_to_open_tab_setting_controls_default_tab_row() {
         .configure(SearchConfig {
             website_first: false,
             switch_to_open_tab: true,
-            ..google()
         })
         .unwrap();
     let promoted = omnibox
@@ -274,5 +271,26 @@ async fn switch_to_open_tab_setting_controls_default_tab_row() {
         closed.items.first(),
         Some(Suggestion::Search { .. })
     ));
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reload_holds_the_engines_before_it_reads_which_one_is_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let inner = &core.inner;
+    std::thread::scope(|scope| {
+        let choosing = inner.store.update_setting(SettingKey::SearchEngine, |_| {
+            scope.spawn(|| inner.reload_engines());
+            let give_up = Instant::now() + std::time::Duration::from_secs(10);
+            while inner.omnibox.config.try_read().is_some() {
+                assert!(Instant::now() < give_up, "the reload read the choice first");
+                std::thread::yield_now();
+            }
+            Ok((Some(SettingValue::Text("duckduckgo".into())), ()))
+        });
+        choosing.unwrap();
+    });
+    assert_eq!(core.omnibox().current_engine().id, "duckduckgo");
     core.close().await.unwrap();
 }

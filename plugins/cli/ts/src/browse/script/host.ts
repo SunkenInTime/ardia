@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import { SCRIPT_RUNNER_ARGUMENT } from "../../flush-argument.ts";
+import { isCompiledPath } from "../../install.ts";
 import { footprint, libcBeside, libcFile } from "../../libc.ts";
 import { untilCancelled, withSignal } from "../cdp/cancel.ts";
 import { BrowseError } from "../daemon-errors.ts";
@@ -22,14 +23,11 @@ export type Exit = { type: "exit"; code: number | null; signal: string | null };
 export type Fatal = { type: "fatal"; error: Error };
 export type RunnerEvent = RunnerOutbound | Exit | Fatal;
 
-function compiled(): boolean {
-  return import.meta.url.includes("$bunfs") || import.meta.url.startsWith("file:///$bunfs");
-}
-
 export function runnerCommand(): string[] {
   const libc = libcFile() ?? libcBeside();
-  if (compiled()) return [process.execPath, SCRIPT_RUNNER_ARGUMENT, libc];
-  const main = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "main.ts");
+  const modulePath = fileURLToPath(import.meta.url);
+  if (isCompiledPath(modulePath)) return [process.execPath, SCRIPT_RUNNER_ARGUMENT, libc];
+  const main = path.resolve(path.dirname(modulePath), "..", "..", "main.ts");
   return [process.execPath, main, SCRIPT_RUNNER_ARGUMENT, libc];
 }
 
@@ -89,9 +87,10 @@ export class Runner {
     });
     this.ready.catch(() => {});
     this.child = Bun.spawn(command, {
-      cwd: "/",
+      cwd: process.platform === "win32" ? path.dirname(command[0] as string) : "/",
       env: runnerEnv(),
       stdio: ["pipe", "ignore", "ignore"],
+      windowsHide: true,
       serialization: "json",
       ipc: (message: unknown) => this.receive(message),
       onExit: (_child, code, signal) => this.exited(code, signal === null || signal === undefined ? null : String(signal)),
@@ -322,11 +321,6 @@ export function dropRepl(owner: object): boolean {
   repls.delete(owner);
   slot.runner.kill();
   return true;
-}
-
-export function replAlive(owner: object): boolean {
-  const slot = repls.get(owner);
-  return slot !== undefined && slot.runner.alive;
 }
 
 export function notifyReplClosed(owner: object, targets: string[]): void {

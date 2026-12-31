@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut and ship an Ardia release end to end, stable or nightly — write the Dia-style release notes from git log, bump the version, build/sign/package with scripts/release/release.sh, smoke-test the build in a hidden instance, publish the GitHub release (a prerelease for a nightly) + Sparkle appcast, and deploy ardia.dev with the release-notes entry, the new download link and the landing page's claims and screenshots brought up to date. Use this whenever the user asks to ship, release, cut/push a new version, a nightly or an update, publish a build, "ship it as a nightly", "get this to me", bump the version, or write release notes for Ardia — even if they only say "ship it", "nightly" or "new release" after a batch of fixes.
+description: Cut and ship an Ardia release end to end, stable or nightly — write release notes from git log, bump the version, build/sign/package with scripts/release/release.sh, smoke-test the build in a hidden instance, publish the GitHub release (a prerelease for a nightly) + Sparkle appcast, and deploy ardia.dev with the release-notes entry, the new download link and the landing page's claims and screenshots brought up to date. Use this whenever the user asks to ship, release, cut/push a new version, a nightly or an update, publish a build, "ship it as a nightly", "get this to me", bump the version, or write release notes for Ardia — even if they only say "ship it", "nightly" or "new release" after a batch of fixes.
 ---
 
 # Releasing Ardia
@@ -180,16 +180,16 @@ update themselves from the network, as uBO's do everywhere):
 
 ```bash
 scripts/build/update-ubo.sh     # "uBO <x> is the latest release", or "uBO <old> -> <new> (sha256 …)"
-git add engine/scripts/ubo.sh && git commit -m "Content blocker: uBlock Origin <new>"   # only if it moved
+git add crates/app/resources/ubo.sh && git commit -m "Content blocker: uBlock Origin <new>"   # only if it moved
 scripts/build/update-ubol.sh    # WebKit pages: uBlock Origin Lite's Safari rulesets, converted to WebKit content rules
-git add engine/scripts/ubol.sh && git commit -m "WebKit content blocker: uBlock Origin Lite <new>"   # only if it moved
+git add crates/app/resources/ubol-webkit.sh && git commit -m "WebKit content blocker: uBlock Origin Lite <new>"   # only if it moved
 ```
 
 WebKit pages block with uBlock Origin Lite's rulesets (its Safari build), which, like uBOL everywhere, change only
 with a new uBOL release, so they are as fresh as the last Ardia release that moved `UBOL_VERSION`.
 
 It checks the zip against GitHub's SHA-256 digest and the manifest's version, rewrites the pin in
-`engine/scripts/ubo.sh` and installs it into `engine/vendor/ubo`. Verify after release.sh
+`crates/app/resources/ubo.sh` and installs it into `engine/vendor/ubo`. Verify after release.sh
 that the export carries it: `python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])'
 dist/<version>/export/Ardia.app/Contents/Resources/Extensions/ublock/manifest.json` prints the
 pinned `UBO_VERSION` followed by ubo.sh's patch level as a fourth part (`1.75.0.8`: uBO refreshes its cached
@@ -197,7 +197,7 @@ scriptlets when that version changes, so our patches reach existing profiles), a
 the release is odd (no digest, a version mismatch): keep the old pin and say so in the report.
 
 Profiles updating from `1.77.4b45` or later keep their compiled filter lists while `compiledMagic` is unchanged. When the
-pin moves, always raise `compiledMagic` in both `ubo.sh` copies, then run
+pin moves, always raise `compiledMagic` in `ubo.sh`, then run
 `node --test engine/tests/ubo-compiled-lists.test.mjs` and record the values it reports in that file.
 
 For a stable bump (`nightly.mjs` does it for a nightly), append a row to `plugins.<name>` in `spec/data/official-plugins-history.json`
@@ -337,7 +337,7 @@ by hand (about 3 minutes, `--help`). Publish only on `PASSED`; `PROVES NOTHING` 
 
 ### 4c. The site's benchmarks: Ardia again, rivals kept (stable only)
 
-Measure the same build against the stored Dia and Helium rows, so ardia.dev's Benchmarks section and `/benchmarks`
+Measure the same build against the stored benchmark rows, so ardia.dev's Benchmarks section and `/benchmarks`
 show this release. Only Ardia runs; the rivals' figures, versions and dates come from `apps/site/src/data/bench.json`
 (`scripts/perf/vs-browsers.md` › Running it). Nightlies skip it, as they skip the perf gate.
 
@@ -366,9 +366,9 @@ node scripts/perf/desktop/xbench.mjs clean --out $X/out --apps $X/apps --browser
   build's samples.
 - **Refused** (exit 65, bench.json untouched): this Mac's model or chip, or xbench's harness revision, differ from the
   stored file. Leave the site's numbers as they are and tell the owner a full rerun is needed; don't `--force` it.
-- **`full rerun due: …`** in the report's output: a stored rival is over 60 days old, or Dia or Helium in
-  `/Applications` is a new major or minor version (1.53 → 1.54, 0.19 → 0.20). Put the line in the release report so
-  the owner can schedule the full rerun (`scripts/perf/vs-browsers.md` › Every browser: it needs Dia's sign-in). It
+- **`full rerun due: …`** in the report's output: a stored rival is over 60 days old, or a benchmarked browser in
+  `/Applications` is a new major or minor version (0.19 → 0.20). Put the line in the release report so
+  the owner can schedule the full rerun (`scripts/perf/vs-browsers.md` › Every browser). It
   never blocks the release.
 - Check `git diff apps/site/src/data/bench.json`: Ardia's figures, `date`, `machine` and `best` change; no rival's
   figure, version or `measured` date does (the first merge also stamps `measured` on every entry). Read `$X/table.md` against the perf gate's numbers; a row that moved by more than the ranges deserves a look before
@@ -389,7 +389,7 @@ scripts/release/feed.sh <version>           # with a local dist/<version>/export
 ```
 
 The `publish` job pushes `v<version>` (on the dry run's commit when promoting) and runs `publish.sh`, which merges the appcast
-onto the published feed, creates the release as latest with the DMG, zip and appcast (the `ardia` command is released from ardia-browser/plugins, `spec/cli.md`), checks
+onto the published feed, creates the release as latest with the DMG, zip and appcast (the `ardia` command has its own `cli-v<version>` releases, `spec/cli.md`), checks
 `releases/latest/download/appcast.xml` and `https://ardia.dev/appcast.xml` list the version, and updates the tap when it has `HOMEBREW_TAP_TOKEN` (else run `update-tap.sh <version>`). Locally:
 `git tag v<version> && git push origin main v<version>`, then `scripts/release/publish.sh <version>`.
 The release also ships up to three Sparkle deltas (`Ardia<build>-<earlier build>.delta`) that `appcast.sh` builds

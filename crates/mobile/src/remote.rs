@@ -201,6 +201,8 @@ pub enum SettingKey {
     SearchSuggestions,
     SwitchToOpenTab,
     SearchEngine,
+    SearchEngineSettled,
+    CustomSearchEngines,
     CustomSiteSearches,
     CollapseBottomBar,
     AutoOpenKeyboard,

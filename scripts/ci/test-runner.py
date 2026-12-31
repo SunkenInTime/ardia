@@ -184,14 +184,14 @@ LIBTEST_MACOS_CHUNK_TESTS = 24
 MACOS_INTEGRATION_CHUNK_TESTS = 8
 MACOS_APP_SINGLETON_WEIGHTS = {
     "platform::adversarial_tests::macos::adversarial_sqlite_and_plist_importers_cover_all_five_browsers_without_leaks": 520,
-    "platform::power_up::platform::glow_timing::the_intro_shows_every_old_app_frame_in_sixtieths_and_pauses_through_a_stall": 460,
+    "platform::power_up::platform::glow_timing::the_intro_shows_every_frame_at_120_hz_and_pauses_through_a_stall": 460,
     "platform::update_prewarm::tests::an_incomplete_teardown_keeps_parked_installs_until_their_own_deadline": 310,
     "platform::app_icon_choice::platform::tests::concurrent_macos_bundle_icon_writes_serialize_without_crashing": 220,
     "platform::update_prewarm::tests::launch_services_unregistration_finishes_before_the_install_proceeds": 150,
-    "platform::power_up::platform::glow_pixels::the_page_glow_is_as_smooth_as_the_old_apps_in_a_deep_color_window": 145,
-    "platform::power_up::platform::rays::the_page_glow_carries_the_old_apps_rays": 140,
+    "platform::power_up::platform::glow_pixels::the_page_glow_stays_smooth_in_a_deep_color_window": 145,
+    "platform::power_up::platform::rays::the_page_blends_stops_in_oklab_and_follows_the_origin": 140,
     "platform::native_ui::file_icon_tests::a_file_icon_is_drawn_as_png_bytes": 108,
-    "platform::power_up::platform::rays::the_rays_play_on_the_old_apps_sixtieths": 105,
+    "platform::power_up::platform::rays::the_halo_tapers_before_every_border_in_both_modes": 105,
     "platform::update_prewarm::tests::a_leader_that_exits_first_still_takes_its_descendants_down_before_proceed": 97,
     "platform::config_settings_tests::config_settings_apply_at_start_win_when_the_file_changes_and_report_problems": 89,
     "platform::update_prewarm::tests::install_hold_timeout_proceeds_only_after_the_whole_group_is_gone": 59,
@@ -425,7 +425,7 @@ GPUI_WINDOWS_CHECKS = (
     ("foreign window shade", "foreign_window_shade::", ("--test-threads=1",), 11),
     ("window frame", "window_frame::", ("--test-threads=1",), 15),
     ("taskbar icon", "taskbar_icon::", ("--test-threads=1",), 7),
-    ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 14),
+    ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 16),
     ("real clipboard", "clipboard::native_tests::", ("--ignored", "--test-threads=1"), 5),
     ("shadow knockout", "fast::layers::tests::a_knocked_out_shadow", (), 1),
 )
@@ -2576,6 +2576,7 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
             ("popup_host::conformance", "native_host_matches_the_current_desktop"),
         })
     if platform == "windows" and package == "app":
+        src_prefixes.add("plugins::v3::command_line_stays_on_tests::")
         src_tests.update({
             ("hosted_desktop::tests", "nothing_starts_after_a_quit_that_ran_out_of_time_to_save"),
             ("hosted_desktop::tests", "what_starts_after_a_quit_starts_once_the_session_is_saved"),
@@ -3479,8 +3480,8 @@ def build_linux_tests(
         needed_executables = {pair: executables[pair] for pair in harnesses}
         if ("gpui_linux", "shadow_knockout") in executables and "gpui_linux" in allowed:
             needed_executables[("gpui_linux", "shadow_knockout")] = executables[("gpui_linux", "shadow_knockout")]
-        so_files = {path for path in runtime if path.suffix.lower() == ".so"}
-        files = runtime_files(so_files | {exe for exe, _ in needed_executables.values()} | {entry[3] for entry in standard})
+        launched = {path for path in runtime if path.suffix.lower() == ".so" or path.parent == target_base / "debug"}
+        files = runtime_files(launched | {exe for exe, _ in needed_executables.values()} | {entry[3] for entry in standard})
         archive = out_dir / LINUX_TESTS_ARCHIVE
         doctests = pack_with_doctests(pack, files, archive, target_base, pkg_flags, packages, root, cancel=cancel)
     if prune_stale:

@@ -1228,6 +1228,19 @@ impl Scene {
             .chain(self.attached_in_order.iter())
     }
 
+    pub(crate) fn paints_native_view_only_in(&self, id: NativeViewId, background: Hsla) -> bool {
+        let mut painted = self
+            .paint_operations
+            .iter()
+            .filter_map(|operation| match operation {
+                PaintOperation::Primitive(Primitive::NativeView(native_view)) => Some(native_view),
+                _ => None,
+            })
+            .filter(|native_view| native_view.id == id)
+            .peekable();
+        painted.peek().is_some() && painted.all(|native_view| native_view.background == background)
+    }
+
     /// Returns whether the primitive was kept, rather than clipped away.
     fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
         let clipped_bounds = primitive.clipped_bounds();

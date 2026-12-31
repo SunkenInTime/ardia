@@ -17,4 +17,4 @@ pub(super) fn prepare(
     }
 }
 
-pub(super) fn show_on_taskbar(_file: Option<PathBuf>) {}
+pub(super) fn show_on_taskbar(_file: Option<PathBuf>, _custom: bool) {}

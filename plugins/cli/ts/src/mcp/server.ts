@@ -1,4 +1,5 @@
 import { codeLine } from "../browse/commands/batch-line.ts";
+import { expandUser } from "../browse/commands/ctx.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -21,8 +22,12 @@ import {
   validId,
 } from "./protocol.ts";
 import { imageSize } from "../browse/media/marks.ts";
+import { untilCancelled } from "../browse/cdp/cancel.ts";
+import { listensOnly } from "../browse/commands/cdp-args.ts";
+import { readsWithoutClearing } from "../browse/commands/parse.ts";
 import { tempRoot } from "../browse/daemon/render.ts";
-import { uid } from "../paths.ts";
+import { uid, WINDOWS } from "../paths.ts";
+import { writableOnlyByUserWindows } from "../windows.ts";
 import {
   ACT_TOOL,
   actCall,
@@ -159,6 +164,31 @@ function retargeted(request: DaemonRequest, command: string, tabId: string | nul
 }
 
 const OLDER_DAEMON = "This browse daemon is from an older ardia, which can't choose a tab by profile. Start it again with this version, or leave out profile";
+const SWITCHED_TAB = /^ardia-switched-(tab|new-tab):([\w.-]{1,128})$/mu;
+
+function runsBesideAScript(command: string, args: readonly string[]): boolean {
+  const name = canonical(command);
+  if (name === "cdp") return listensOnly(args);
+  return name === "close" || ((name === "console" || name === "errors") && readsWithoutClearing(args));
+}
+
+function switchSource(profile: string | undefined, container: string | undefined): string {
+  const named = profile !== undefined ? JSON.stringify({ profile }) : "";
+  const wantC = container !== undefined ? JSON.stringify(container.toLowerCase()) : "null";
+  return `{ ${named === "" ? "" : `if (listTabs.length === 0) throw new Error(${JSON.stringify(OLDER_DAEMON)}); `}const _tabs = await listTabs(${named}); const _match = _tabs.find((t) => (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { const _id = String(_match.targetId ?? _match.tabId ?? _match.id); await browse("tab", _id); return "ardia-switched-tab:" + _id; } if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(container ?? "")}); } return "ardia-switched-new-tab:" + (await openTab(null, ${JSON.stringify({ profile, activate: true })})).targetId; }`;
+}
+
+function replPreamble(profile: string | undefined, container: string | undefined, opened: readonly string[], tab: string | undefined): string[] {
+  const lines: string[] = [];
+  if (profile !== undefined || container !== undefined) {
+    lines.push(`globalThis.__ardiaTabDefaults__?.(${JSON.stringify(profile ?? null)}, ${JSON.stringify(container ?? null)});`);
+  }
+  if (opened.length > 0) {
+    lines.push(`{ const _opened = ${JSON.stringify(opened)}; for (const _tab of await listTabs()) if (_opened.includes(_tab.targetId)) await attachTab(_tab.targetId); }`);
+  }
+  if (tab !== undefined) lines.push(`await browse("tab", ${JSON.stringify(tab)});`);
+  return lines;
+}
 
 export class McpServer {
   readonly daemon: Daemon;
@@ -175,6 +205,9 @@ export class McpServer {
   private activeProfile: string | undefined;
   private activeContainer: string | undefined;
   private lastReplAt: number | null = null;
+  private replQueue: Promise<void> = Promise.resolve();
+  private resetOwed = false;
+  private readonly unattached = new Set<string>();
   private readonly now: () => number;
   private readonly onCaller: (next: { agent?: string | undefined; title?: string | undefined }) => void;
   private readonly inFlight = new Map<string, AbortController>();
@@ -293,6 +326,13 @@ export class McpServer {
     if (typeof name !== "string" || !allowed.has(name)) {
       throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(name)}`);
     }
+    const ahead = this.replQueue;
+    const result = this.runTool(name, args, signal, ahead);
+    if (name === REPL_TOOL) this.replQueue = Promise.allSettled([ahead, result]).then(() => undefined);
+    return result;
+  }
+
+  private async runTool(name: string, args: Record<string, unknown>, signal: AbortSignal, ahead: Promise<void>): Promise<ToolResult> {
     const nonce = freshNonce();
     let answer: DaemonAnswer;
     let screenshot = false;
@@ -300,6 +340,7 @@ export class McpServer {
       if (name === REPL_TOOL) {
         this.forgetPick();
         try {
+          await untilCancelled(ahead, signal);
           answer = await this.runRepl(args, signal);
         } finally {
           this.forgetPick();
@@ -313,6 +354,7 @@ export class McpServer {
         const picks = mayPickTab(call.command, call.args, call.stdin);
         if (picks) this.forgetPick();
         try {
+          await untilCancelled(runsBesideAScript(call.command, call.args) ? Promise.resolve() : ahead, signal);
           const generation = this.pickGeneration;
           screenshot = SCREENSHOT_COMMANDS.has(call.command);
           const request: DaemonRequest = {
@@ -374,33 +416,46 @@ export class McpServer {
       call.profile !== undefined && (this.activeProfile !== undefined ? call.profile !== this.activeProfile : hadScope);
     const containerSwitched =
       call.container !== undefined && (this.activeContainer !== undefined ? call.container !== this.activeContainer : hadScope);
-    const effective = idleExpired || profileSwitched || containerSwitched ? { ...call, reset: true } : call;
-    const preambleLines: string[] = [];
-    const tabProfile = effective.profile ?? this.activeProfile;
-    const tabContainer = effective.container ?? this.activeContainer;
-    if (tabProfile !== undefined || tabContainer !== undefined) {
-      preambleLines.push(`globalThis.__ardiaTabDefaults__?.(${JSON.stringify(tabProfile ?? null)}, ${JSON.stringify(tabContainer ?? null)});`);
-    }
-    if (effective.profile !== undefined || effective.container !== undefined) {
-      const named = effective.profile !== undefined ? JSON.stringify({ profile: effective.profile }) : "";
-      const wantC = effective.container !== undefined ? JSON.stringify(effective.container.toLowerCase()) : "null";
-      preambleLines.push(
-        `{ ${named === "" ? "" : `if (listTabs.length === 0) throw new Error(${JSON.stringify(OLDER_DAEMON)}); `}const _tabs = await listTabs(${named}); const _match = _tabs.find((t) => (${wantC} === null || String(t.container ?? "").toLowerCase() === ${wantC})); if (_match) { await browse("tab", String(_match.targetId ?? _match.tabId ?? _match.id)); } else if (${wantC} !== null) { throw new Error("No open tab matches requested container " + ${JSON.stringify(effective.container ?? "")}); } ${named === "" ? "" : `else { await openTab(null, ${named}); } `}}`,
-      );
-    }
-    const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;
-    const send = (repl: boolean) =>
+    let effective = this.resetOwed || idleExpired || profileSwitched || containerSwitched ? { ...call, reset: true } : call;
+    const run = (argv: string[], stdin: string, maxOutput: number | null = effective.full ? 0 : null) =>
       this.daemon.run(
         {
-          argv: replArgv(effective, repl),
-          stdin: source,
+          argv,
+          stdin,
           json: false,
           full: effective.full,
-          maxOutput: effective.full ? 0 : null,
+          maxOutput,
           ...(caller !== undefined ? { caller } : {}),
         },
         signal,
       );
+    let switched: DaemonAnswer | null = null;
+    if (call.profile !== undefined || call.container !== undefined) {
+      switched = await run(replArgv(call, false), switchSource(call.profile, call.container), 0);
+      if (switched.exit !== 0) return switched;
+      this.activeProfile = call.profile ?? this.activeProfile;
+      this.activeContainer = call.container ?? this.activeContainer;
+      this.resetOwed = effective.reset;
+    }
+    const [, kind, tab] = SWITCHED_TAB.exec(switched?.out ?? "") ?? [];
+    if (kind === "new-tab") this.unattached.add(tab as string);
+    let opened = [...this.unattached];
+    const attached = () => {
+      for (const id of opened) this.unattached.delete(id);
+      opened = [];
+    };
+    if (this.resetOwed && this.replSupported) {
+      const prepared = await run(replArgv(effective, true), replPreamble(this.activeProfile, this.activeContainer, opened, tab).join("\n"), 0);
+      if (prepared.exit !== 0 && !replUnsupported(prepared)) return prepared;
+      this.resetOwed = false;
+      if (prepared.exit === 0) {
+        effective = { ...effective, reset: false };
+        attached();
+      }
+    }
+    const preambleLines = replPreamble(this.activeProfile, this.activeContainer, opened, tab);
+    const source = preambleLines.length > 0 ? `${preambleLines.join("\n")}\n${effective.code}` : effective.code;
+    const send = (repl: boolean) => run(replArgv(effective, repl), source);
     let answer: DaemonAnswer;
     if (!this.replSupported) {
       answer = await send(false);
@@ -417,8 +472,8 @@ export class McpServer {
       }
     }
     this.lastReplAt = this.now();
-    if (call.profile !== undefined) this.activeProfile = call.profile;
-    if (call.container !== undefined) this.activeContainer = call.container;
+    if (answer.exit === 0) attached();
+    if (switched !== null && switched.err !== "") answer = { ...answer, err: `${switched.err.replace(/\n?$/u, "\n")}${answer.err}` };
     if (idleExpired) {
       const note = "note: idle REPL session expired; started a fresh scope";
       answer = { ...answer, err: answer.err === "" ? `${note}\n` : `${note}\n${answer.err}` };
@@ -478,12 +533,6 @@ function validImageMagic(bytes: Buffer, mimeType: string): boolean {
   return false;
 }
 
-function expandUser(given: string): string {
-  if (given === "~") return os.homedir();
-  if (given.startsWith("~/")) return path.join(os.homedir(), given.slice(2));
-  return given;
-}
-
 async function inlineImage(out: string): Promise<ToolContent | null> {
   const found = imagePath(out);
   if (found === null) return null;
@@ -534,7 +583,7 @@ export function insideRoots(file: string, roots: readonly string[]): boolean {
 function privateFolder(folder: string): boolean {
   try {
     const info = lstatSync(folder);
-    return info.isDirectory() && info.uid === uid() && (info.mode & 0o022) === 0;
+    return info.isDirectory() && (WINDOWS ? writableOnlyByUserWindows(folder, true) : info.uid === uid() && (info.mode & 0o022) === 0);
   } catch {
     return false;
   }
@@ -572,7 +621,7 @@ export async function readDisplayImage(shot: DisplayRef, roots: readonly string[
   try {
     handle = await open(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const info = await handle.stat({ bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || Number(info.uid) !== uid()) return null;
+    if (!info.isFile() || info.nlink !== 1n || (WINDOWS ? !writableOnlyByUserWindows(resolved, false) : Number(info.uid) !== uid())) return null;
     if (String(info.dev) !== shot.dev || String(info.ino) !== shot.ino || info.size !== BigInt(shot.size)) return null;
     const buffer = Buffer.alloc(MAX_INLINE_IMAGE_BYTES + 1);
     let filled = 0;

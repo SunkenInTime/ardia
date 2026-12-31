@@ -12,11 +12,12 @@ public final class DemoSettingsServices: SettingsServices {
   public var notifications = NotificationsState()
   public var filterLists = DemoSettingsServices.lists
   public var myFilters = ""
+  public var myFiltersSkipped = 0
   public var trustedHosts: [String] = ["news.ycombinator.com", "nytimes.com"]
   public var siteEntries: [String: SiteEntry] = [:]
   public var sitePermissions = [SitePermissionRow(host: "meet.google.com", kinds: ["camera", "microphone"]), SitePermissionRow(host: "maps.apple.com", kinds: ["location"])]
   public var engines = DemoSettingsServices.builtInEngines
-  public var syncedEngine: String?
+  public var currentEngineID: String { text(.searchEngine) ?? "google" }
   public var appIcon = AppIcon.standard
   public var appVersion = "1.0 (100)"
   public var isBusy: Set<SettingsBusy> = []
@@ -134,7 +135,6 @@ public final class DemoSettingsServices: SettingsServices {
       services.sync = SyncSummary(isEnabled: true, statusText: String(localized: "Synced Just Now"), deviceName: "Luke’s iPhone", folderName: "Ardia Sync", devices: [mac, studio])
       services.passwords = PasswordsState(
         enabled: name != "connected", count: 214, neverSaved: 3, lockUnavailable: name == "passwordsLocked", needsPairing: name == "passwordsLost")
-      services.syncedEngine = nil
     case "folder":
       services.sync = SyncSummary(isEnabled: true, attention: .folder, deviceName: "iPhone", folderName: "Ardia Sync")
     case "phrase":

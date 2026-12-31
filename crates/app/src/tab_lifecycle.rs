@@ -1994,9 +1994,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::held_clock_tests::HeldClock;
     use crate::system_state::{WatchHub, current_for_hub};
+    use crate::telemetry::test_client::count_field as field;
     use state::model::TabPage;
     use state::{ProfileId, WindowId};
 
+    mod pip;
     mod unused_clock;
     mod woken_tabs;
 
@@ -2859,10 +2861,6 @@ pub(crate) mod tests {
 
     fn taken(consent: Option<&Consent>) -> serde_json::Map<String, Value> {
         telemetry::counts::take(consent)
-    }
-
-    fn field(counts: &serde_json::Map<String, Value>, field: &str) -> u64 {
-        counts.get(field).and_then(Value::as_u64).unwrap_or(0)
     }
 
     #[test]

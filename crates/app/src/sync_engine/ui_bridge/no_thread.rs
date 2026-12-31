@@ -293,6 +293,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deleting_sync_data_without_a_thread_never_saves_a_local_stop() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let launch = Launch::with_sync_on();
+        let mut reply = action(&launch.app, SyncAction::Stop { delete_data: true });
+        let answer = launch.pump_until("delete is never answered", || reply.try_recv().unwrap());
+        assert!(matches!(answer, SyncAnswer::Failed(_)));
+        assert_eq!(waits(&launch.app), (0, false));
+        launch.quit_keeps(false, &[]);
+    }
+
     fn after(steps: &[Step]) -> (Launch, bool) {
         let mut launch = Launch::with_sync_on();
         for step in steps {

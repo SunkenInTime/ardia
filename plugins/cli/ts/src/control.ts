@@ -1,17 +1,17 @@
 import { lstatSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
 import { type BrowserSeen, browserSeen, comparableDir, type DataTarget } from "./browser-process.ts";
 import { scopedSeen, type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
+import { connectLocal, controlPipePaths, isWindowsPipe, PipeSocket, type LocalSocket } from "./windows-pipe.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
-import { hungUp, onceThereIsRoom, saysFull, SOCKET_FULL } from "./full-socket.ts";
-import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid } from "./paths.ts";
+import { noRoom, onceThereIsRoom, saysFull, SOCKET_FULL } from "./full-socket.ts";
+import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, strerror, uid, WINDOWS } from "./paths.ts";
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
 import { cachedCaller } from "./caller.ts";
 import { openRemoteSession, RemoteCallError, type RemoteSessionHandle, resolveRemoteHost } from "./remote.ts";
-import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
+import { controlFilePath, firstAccepting, gpuiDataDir, isWindowsInstall, socketOrder, webuiDataDir, windowsDataDir } from "./socket-folder.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
 
@@ -83,6 +83,7 @@ function marked(error: unknown, sent: boolean): unknown {
 }
 
 export function installedDataDir(linux: boolean = LINUX): string {
+  if (WINDOWS) return windowsDataDir();
   if (!linux) return join(home(), "Library", "Application Support", "com.ardia.browser");
   return webuiDataDir();
 }
@@ -96,13 +97,37 @@ export function dataRoot(dataDir: string | undefined): string {
   return namedDataRoot(dataDir) ?? installedDataDir();
 }
 
-export function dataTarget(dataDir: string | undefined): DataTarget {
+export type ControlTarget = DataTarget & { readonly fromEnv: boolean };
+
+export function dataTarget(dataDir: string | undefined): ControlTarget {
   const named = namedDataRoot(dataDir);
-  return { root: named ?? installedDataDir(), isDefault: named === undefined };
+  return { root: named ?? installedDataDir(), isDefault: named === undefined, fromEnv: !dataDir && named !== undefined };
+}
+
+export function targetControlFile(target: ControlTarget): string {
+  return controlFilePath(target.root, LINUX, !target.isDefault, WINDOWS, target.fromEnv);
+}
+
+export async function targetPid(dataDir: string | undefined): Promise<number | null> {
+  if (!WINDOWS) return null;
+  const target = dataTarget(dataDir);
+  if (!isWindowsInstall(target.root)) return null;
+  const { readControlFile, ControlMissing } = await import("./browse/endpoint.ts");
+  try {
+    return Number(readControlFile(targetControlFile(target), undefined, false, target.root).pid);
+  } catch (error) {
+    if (error instanceof ControlMissing) throw new ControlFailure({ kind: "unreachable", message: error.message, sent: false, missing: true });
+    throw unreachable("cannot verify the selected Windows profile");
+  }
+}
+
+export function matchesTarget(socket: LocalSocket, pid: number | null): boolean {
+  return pid === null || (socket instanceof PipeSocket && socket.serverPid === pid);
 }
 
 export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
   const named = namedDataRoot(dataDir);
+  if (WINDOWS) return controlPipePaths(named ?? installedDataDir());
   if (named !== undefined) return [join(named, SOCKET_FILE)];
   const beside = join(installedDataDir(), SOCKET_FILE);
   return LINUX ? socketOrder([join(gpuiDataDir(), SOCKET_FILE), beside]) : [beside];
@@ -173,6 +198,7 @@ export function socketTarget(path: string): DataTarget {
 }
 
 export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = scopedSeen(socketTarget(path))): void {
+  if (isWindowsPipe(path)) return;
   const size = Buffer.byteLength(path);
   const limit = LINUX ? LINUX_SUN_PATH_MAX : SUN_PATH_MAX;
   if (size > limit) {
@@ -195,10 +221,10 @@ export function checkSocket(path: string, candidates: readonly string[] = [path]
   if (info.uid !== uid()) throw unreachable(`${name} belongs to another user`);
 }
 
-function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe): Promise<Socket> {
+function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe): Promise<LocalSocket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
-    const socket = createConnection({ path, allowHalfOpen: true });
+    const socket = connectLocal(path, true);
     const timer = setTimeout(() => {
       socket.destroy();
       reject(unreachable(`${name} didn't accept in ${seconds(timeout)} s`));
@@ -212,7 +238,8 @@ function connectSocket(path: string, timeout: number, candidates: readonly strin
       clearTimeout(timer);
       const errno = errnoOf(error);
       socket.destroy();
-      if (hungUp(error)) reject(fullSocket());
+      if (noRoom(error)) reject(fullSocket());
+      else if (isWindowsPipe(path)) reject(errno === ENOENT ? new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE, seen())} (${error.message})`, sent: false, missing: true }) : unreachable(error.message));
       else if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
       else reject(errno === ENOENT ? socketMissing(path, candidates, seen) : unreachable(socketRefusal(path, errno)));
     });
@@ -417,17 +444,24 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
 }
 
 async function localSession<T>(dataDir: string | undefined, wait: HelloWait, watch: StartupWatch, work: (session: Session) => Promise<T>): Promise<T> {
-  const candidates = socketFiles(dataDir);
   const { path, socket } = await whileStarting(
-    (seen) => {
+    async (seen) => {
       if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+      const pid = await targetPid(dataDir);
+      const candidates = socketFiles(dataDir);
       return firstAccepting(
         candidates,
         async (path) => {
           checkSocket(path, candidates, seen);
-          return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates, seen) };
+          const socket = await connectSocket(path, CONNECT_TIMEOUT, candidates, seen);
+          if (!matchesTarget(socket, pid)) {
+            socket.destroy();
+            throw unreachable("another Windows profile answered");
+          }
+          return { path, socket };
         },
         (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
+        foundFull,
       );
     },
     controlMissing,
@@ -441,8 +475,8 @@ async function localSession<T>(dataDir: string | undefined, wait: HelloWait, wat
     const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
     const peer = typeof fd === "number" ? peerOf(fd) : undefined;
     if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
-    if (peer === undefined || typeof fd !== "number") throw unreachable(`${name} couldn't check who serves it`);
-    if (peer !== uid()) throw unreachable(`${name} is served by another user`);
+    if (!(socket instanceof PipeSocket) && (peer === undefined || typeof fd !== "number")) throw unreachable(`${name} couldn't check who serves it`);
+    if (!(socket instanceof PipeSocket) && peer !== uid()) throw unreachable(`${name} is served by another user`);
     connection = new Connection(socket, fd, interrupted, subscription);
     await hello(connection, name, cachedCaller(), wait);
     connection.greeted();

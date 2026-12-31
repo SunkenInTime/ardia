@@ -1,4 +1,4 @@
-use super::parts::{Merged, Place, merge_all};
+use super::parts::{Merged, Missing, Place, merge_all};
 use super::*;
 
 pub(super) type Replaced = HashMap<String, Option<SyncRecord>>;
@@ -20,6 +20,13 @@ struct Before {
 }
 
 impl ScopeRuntime {
+    pub(super) fn count_record_write(&mut self, key: &str, keys_changed: bool) {
+        self.settled.count_write();
+        if keys_changed {
+            self.record_keys.forget_of(key);
+        }
+    }
+
     pub(super) fn keep_replaced(&mut self, key: &str, old: Option<SyncRecord>) {
         if let Some(replaced) = &mut self.replaced
             && !replaced.contains_key(key)
@@ -52,6 +59,8 @@ impl Before {
                 state.records.insert(key, old);
             }
         }
+        state.runtime.settled.count_write();
+        state.runtime.record_keys.forget_all();
         state.skipped_oversized = self.skipped_oversized;
         state.vv = self.vv;
         state.extra = self.extra;
@@ -67,7 +76,7 @@ pub(super) fn look(
     scope: &str,
     known: &dyn Fn(&FileMeta) -> bool,
 ) -> Result<Overview, TransportError> {
-    let at_once = state.runtime.interruptions >= MOST_INTERRUPTIONS;
+    let at_once = state.runtime.interruptions > MOST_INTERRUPTIONS;
     if state.runtime.retry_at.is_empty() && state.files.values().all(known) {
         return if at_once {
             transport
@@ -96,7 +105,14 @@ pub(super) fn merge_or_undo(
     options: &ScopeOptions,
 ) -> Result<Merged, TransportError> {
     if overview.too_much_at_once.is_empty() {
-        let merged = merge_all(state, clock, transport, scope, overview)?;
+        let merged = merge_all(
+            state,
+            clock,
+            transport,
+            scope,
+            overview,
+            Missing::EndsTheRound,
+        )?;
         state.runtime.interruptions = 0;
         return Ok(merged);
     }
@@ -104,20 +120,32 @@ pub(super) fn merge_or_undo(
     let backlog: Vec<(String, Place)> = backlog
         .filter_map(|file| Some((file.id().to_owned(), file.place()?.clone())))
         .collect();
+    let missing = if state.runtime.interruptions < MOST_INTERRUPTIONS {
+        Missing::EndsTheRound
+    } else {
+        Missing::IsPending
+    };
     let before = Before::of(state);
-    let merged = merge_all(state, clock, transport, scope, overview);
-    if merged.is_err() {
-        before.put_back(state);
-        state.runtime.interruptions += 1;
-        for (id, place) in backlog {
-            let since = (options.through_sleep)();
+    let merged = merge_all(state, clock, transport, scope, overview, missing);
+    let read: HashSet<&String> = merged.iter().flat_map(|merged| &merged.read).collect();
+    let found_any = backlog.iter().any(|(id, _)| read.contains(id));
+    let since = (options.through_sleep)();
+    for (id, place) in backlog {
+        if !read.contains(&id) {
             let lost = Lost { since, place };
             state.runtime.lost.entry(id).or_insert(lost);
         }
+    }
+    if merged.is_err() {
+        before.put_back(state);
     } else {
         state.runtime.replaced = None;
-        state.runtime.interruptions = 0;
     }
+    state.runtime.interruptions = if found_any {
+        0
+    } else {
+        state.runtime.interruptions + 1
+    };
     merged
 }
 

@@ -159,6 +159,11 @@ impl NewTabPages {
     pub(crate) fn set_list(&mut self, profile: ProfileId, list: Vec<NewTabCandidate>) {
         let _ = self.book.set_list(profile, list, std::time::Instant::now());
     }
+
+    #[cfg(test)]
+    pub(crate) fn listed(&self, profile: &ProfileId) -> Option<&Vec<NewTabCandidate>> {
+        self.book.lists().get(profile)
+    }
 }
 
 pub(crate) fn store_folder(profile_dir: &Path, id: &str, version: Option<&str>) -> Option<PathBuf> {
@@ -239,7 +244,7 @@ pub fn new_tab_candidates(reply: &Value, profile_dir: Option<&Path>) -> Vec<NewT
 
 pub async fn read_new_tab_candidates(
     reply: Option<Value>,
-    profile_dir: String,
+    profile_dir: Option<PathBuf>,
 ) -> Option<Vec<NewTabCandidate>> {
     let reply = reply?;
     let (found, read) = oneshot::channel();
@@ -248,8 +253,7 @@ pub async fn read_new_tab_candidates(
         .name("new-tab-extensions".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let dir = Some(PathBuf::from(profile_dir)).filter(|dir| !dir.as_os_str().is_empty());
-            let _ = found.send(new_tab_candidates(&reply, dir.as_deref()));
+            let _ = found.send(new_tab_candidates(&reply, profile_dir.as_deref()));
         });
     if let Err(problem) = spawned {
         log::warn!("the New Tab extensions weren't read: {problem}");

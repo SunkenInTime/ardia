@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
@@ -11,6 +12,7 @@ use state::{Action, NewTab};
 
 use crate::mock::MockUiHost;
 use crate::onboarding::flow::{QuestionId, SetupMode, Source, patch};
+use crate::onboarding::screens::{pinned_hosts, preselected_sites};
 use crate::onboarding::setup_code::{SetupChoices, encode};
 use crate::onboarding::setup_screen::SetupCode;
 use crate::onboarding::{OnboardingRecord, OnboardingWindowView};
@@ -363,6 +365,156 @@ fn history_update_before_repaint_does_not_reverse_first_click_or_drop_second(
     cx.run_until_parked();
     setup.click(cx, "onboarding-next");
     setup.finish(cx, &[OUTLOOK, SPOTIFY], &[OUTLOOK, SPOTIFY]);
+}
+
+#[gpui::test]
+fn suggested_apps_follow_new_visits_new_pins_and_a_cleared_history(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let window = host.open_window(WindowKind::Main, None).unwrap();
+    record_visits(&host, GMAIL, 3);
+    let setup = Setup::at_pins(cx, host, SetupMode::Quick);
+    let suggested = |cx: &TestAppContext| {
+        setup
+            .handle
+            .read_with(cx, |v, _| (v.chosen_pins(), v.chosen_pins()))
+            .unwrap()
+    };
+    let twice = |ids: &[&str]| {
+        let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+        (ids.clone(), ids)
+    };
+    assert_eq!(suggested(cx), twice(&["gmail"]));
+    record_visits(&setup.host, SPOTIFY, 4);
+    assert_eq!(suggested(cx), twice(&["spotify", "gmail"]));
+    setup
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window,
+            tab: NewTab {
+                url: Some(SPOTIFY.into()),
+                pin: Some(TabPin::TILE),
+                background: true,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(suggested(cx), twice(&["gmail"]));
+    let profile = setup.host.store().snapshot().last_active_profile();
+    setup
+        .host
+        .store()
+        .dispatch(Action::ReplaceHistory {
+            profile,
+            entries: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(suggested(cx), twice(&[]));
+}
+
+#[gpui::test]
+fn every_three_changes_suggest_the_same_apps_as_a_fresh_scan(cx: &mut TestAppContext) {
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        Visited(&'static str),
+        ClearHistory,
+        PinGmail(bool),
+        OtherProfile,
+    }
+    use Change::*;
+    const CHANGES: [Change; 6] = [
+        Visited(GMAIL),
+        Visited(SPOTIFY),
+        ClearHistory,
+        PinGmail(true),
+        PinGmail(false),
+        OtherProfile,
+    ];
+    let host = MockUiHost::fresh();
+    let window = host.open_window(WindowKind::Main, None).unwrap();
+    let profile = host.store().snapshot().windows[&window].profile_id.clone();
+    let other = host
+        .store()
+        .dispatch(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    let gmail = host
+        .store()
+        .dispatch(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some(GMAIL.into()),
+                background: true,
+                ..Default::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    let setup = Setup::at_pins(cx, host, SetupMode::Quick);
+    let mut suggested = HashSet::new();
+    for first in CHANGES {
+        for second in CHANGES {
+            for third in CHANGES {
+                for change in [first, second, third] {
+                    let store = setup.host.store();
+                    let shown = store.snapshot().windows[&window].profile_id.clone();
+                    let replace = |entries| Action::ReplaceHistory {
+                        profile: shown.clone(),
+                        entries,
+                    };
+                    let action = match change {
+                        Visited(url) => replace(vec![
+                            serde_json::from_value(json!({"url": url, "visits": 3})).unwrap(),
+                        ]),
+                        ClearHistory => replace(Vec::new()),
+                        PinGmail(pinned) => Action::SetPin {
+                            tab: gmail.clone(),
+                            pin: pinned.then_some(TabPin::TILE),
+                        },
+                        OtherProfile => Action::SwitchProfile {
+                            window: window.clone(),
+                            profile: if shown == profile { &other } else { &profile }.clone(),
+                        },
+                    };
+                    store.dispatch(action).unwrap();
+                    cx.run_until_parked();
+                    let (kept, fresh) = setup
+                        .handle
+                        .update(cx, |v, _, _| {
+                            v.refresh_state();
+                            let state = v.host.store().snapshot();
+                            let visits = state
+                                .history_of(&v.profile())
+                                .into_iter()
+                                .flat_map(|history| history.entries())
+                                .map(|entry| (entry.url.as_str(), entry.visits));
+                            let pinned = pinned_hosts(&v.state, v.target.as_ref().unwrap());
+                            let fresh = preselected_sites(visits, &pinned);
+                            ([v.chosen_pins(), v.chosen_pins()], fresh)
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        kept,
+                        [fresh.clone(), fresh.clone()],
+                        "{change:?} in {first:?}, {second:?}, {third:?}"
+                    );
+                    suggested.insert(fresh);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        suggested.len(),
+        3,
+        "nothing, Gmail and Spotify: {suggested:?}"
+    );
 }
 
 #[gpui::test]

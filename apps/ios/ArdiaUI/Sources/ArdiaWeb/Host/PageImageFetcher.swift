@@ -25,8 +25,9 @@ nonisolated public final class PageImageFetcher: Sendable {
     self.makeFetcher = makeFetcher
   }
 
-  public func icon(at url: URL) async -> Data? {
-    await bytes(at: url, limit: Self.largestIcon, timeout: Self.iconTimeout) { _ in true }
+  public func icon(at url: URL) async -> FetchedIcon? {
+    let answer = await answer(at: url, limit: Self.largestIcon, timeout: Self.iconTimeout) { _ in true }
+    return answer.map { FetchedIcon(data: $0.body, mayStore: $0.mayStore) }
   }
 
   public func picture(at url: URL, widest: Int) async -> CGImage? {
@@ -36,6 +37,10 @@ nonisolated public final class PageImageFetcher: Sendable {
   }
 
   func bytes(at url: URL, limit: Int, timeout: Duration, admits: @Sendable (String) -> Bool) async -> Data? {
+    await answer(at: url, limit: limit, timeout: timeout, admits: admits)?.body
+  }
+
+  private func answer(at url: URL, limit: Int, timeout: Duration, admits: @Sendable (String) -> Bool) async -> ResearchPageFetcher.Answer? {
     let fetcher = state.withLock { state in
       let fetcher = state.fetcher ?? makeFetcher()
       state.fetcher = fetcher
@@ -46,7 +51,7 @@ nonisolated public final class PageImageFetcher: Sendable {
     let headers = ["User-Agent": Self.userAgent, "Accept": "image/*"]
     let answer = try? await fetcher.exchange(url, headers: headers, limit: limit + 1, timeout: timeout, allowsHost: { _ in true }, admits: admits)
     guard let answer, answer.isWhole, !answer.body.isEmpty, answer.body.count <= limit else { return nil }
-    return answer.body
+    return answer
   }
 
   private func finished() {

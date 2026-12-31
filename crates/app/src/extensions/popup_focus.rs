@@ -50,10 +50,89 @@ fn focus_target(
 mod tests {
     use std::ffi::c_void;
 
+    use engine::mock::MockCall;
+    use engine::{EngineBackend, EngineEvent, Size};
+    use gpui::{AppContext as _, TestAppContext};
+    use serde_json::json;
+
     use super::*;
+    use crate::tab_lifecycle::tests::World;
 
     fn tab(raw: u64) -> EngineTabId {
         EngineTabId::from_raw(raw).expect("a nonzero id")
+    }
+
+    #[gpui::test]
+    fn an_extension_shortcut_focuses_its_popup_without_a_click(cx: &mut TestAppContext) {
+        let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::on(EngineBackend::Mac, 0, |_| {});
+        let owner = world.app.store().snapshot().window_order[0].clone();
+        let page = world.engine_tab(&world.front);
+        let handle = cx.update(|cx| {
+            ui::bind_global_keybindings(cx);
+            ui::open_browser_window(
+                world.app.clone(),
+                ui::OpenWindowTarget {
+                    window_id: owner.clone(),
+                    ..Default::default()
+                },
+                cx,
+            )
+            .expect("the browser window opens")
+        });
+        cx.update_window(handle, |_, window, _| window.activate_window())
+            .unwrap();
+        let settle = |cx: &mut TestAppContext| {
+            for _ in 0..4 {
+                world.pump();
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+            }
+            cx.run_until_parked();
+        };
+        let focused = || {
+            world
+                .engine
+                .take_calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    MockCall::Tab(tab, TabCommand::Focus) => Some(tab),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        settle(cx);
+        world.engine.take_calls();
+        world
+            .engine
+            .set_extension_popup("search", Some("chrome-extension://search/popup.html"));
+        world.engine.emit(EngineEvent::ExtensionActionShortcut {
+            tab: Some(page),
+            shortcut: json!({"extensionId": "search"}),
+        });
+        settle(cx);
+        let popup = world.app.bridge.lock().popups[&owner].engine_tab;
+        assert_ne!(popup, page);
+        assert!(
+            !focused().contains(&popup),
+            "the measuring popup is invisible"
+        );
+
+        world.engine.emit(EngineEvent::PreferredSizeChanged {
+            tab: popup,
+            size: Size {
+                width: 320.,
+                height: 200.,
+            },
+            content_scale: None,
+        });
+        settle(cx);
+        assert_eq!(focused(), [popup], "the popup gets the first typed keys");
+        world.app.close_popup(&owner);
+        settle(cx);
+        assert_eq!(focused(), [page], "closing the popup restores page focus");
     }
 
     #[test]

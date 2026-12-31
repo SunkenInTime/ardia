@@ -261,3 +261,33 @@ fn web_homes_and_the_new_tab_page_still_sync() {
         assert!(records.deferred_keys().is_empty());
     }
 }
+
+#[test]
+fn an_incoming_web_home_never_replaces_a_local_file_during_rebase() {
+    let file = "file:///private/Taxes.pdf";
+    for rebasing in [false, true] {
+        for old in [None, Some(MAIL)] {
+            let m = mac("local-file-home");
+            park(&m, grouped(&[("file", file)]));
+            let key = format!("{PIN_HOME}file");
+            let mut scope = ScopeState::default();
+            if let Some(old) = old {
+                scope.base.insert(key.clone(), json!(old).to_string());
+            }
+            scope.records.insert(key.clone(), record(EDITED));
+            let mut records = ApplyRecords::new(&scope, 2, 0, true, &|| false);
+            records.rebasing = rebasing;
+            let visible = [(key.clone(), json!(EDITED))].into_iter().collect();
+            let changed = [key].into_iter().collect();
+            assert!(homes(&m).apply(&visible, &changed, &records));
+            assert_eq!(parked_home(&m, "file").as_deref(), Some(file));
+            assert!(
+                homes(&m)
+                    .extract(&ExtractContext::new(&scope, 2))
+                    .unwrap()
+                    .values
+                    .is_empty()
+            );
+        }
+    }
+}

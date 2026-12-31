@@ -1,6 +1,6 @@
 import { dumps, Float, type JsonObject, type Value } from "../json.ts";
 import { strerror } from "../paths.ts";
-import { type GroupChild, SpawnFailed, spawnGroup } from "../proc/group.ts";
+import { type GroupChild, RunCancelled, RunTimedOut, SpawnFailed, spawnGroup } from "../proc/group.ts";
 import type { Hook } from "./model.ts";
 import type { LogSink } from "./log.ts";
 import { baseEnv, EVENT_VARIABLES, programArgv } from "./runner.ts";
@@ -94,16 +94,13 @@ export class Decider {
       this.log.write(`warning: hook ${hook.name}: too many decisions at once; Ardia uses its default for this one`);
       return;
     }
-    const controller = { cancelled: false, stop: (): void => {} };
+    const controller = new AbortController();
     const done = this.run(ident, hook, message, connection, controller).finally(() => {
       if (this.running.get(ident)?.done === done) this.running.delete(ident);
     });
     this.running.set(ident, {
       hook: hook.name,
-      cancel: () => {
-        controller.cancelled = true;
-        controller.stop();
-      },
+      cancel: () => controller.abort(),
       done,
     });
   }
@@ -115,9 +112,12 @@ export class Decider {
     entry.cancel();
   }
 
-  private async run(ident: string, hook: Hook, message: JsonObject, connection: Answerer, controller: { cancelled: boolean; stop: () => void }): Promise<void> {
+  private async run(ident: string, hook: Hook, message: JsonObject, connection: Answerer, { signal }: AbortController): Promise<void> {
+    const begun = performance.now();
     const deadline = message.get("deadline");
     const seconds = deadlineSeconds(deadline);
+    const left = () => Math.max(seconds - MARGIN - (performance.now() - begun) / 1000, 0.01);
+    const late = () => this.log.write(`hook ${hook.name}: no answer in ${roundedMs(seconds)} ms; Ardia used its default`);
     let data = message.get("data");
     if (!hook.fullUrls && data instanceof Map && typeof data.get("url") === "string") {
       data = new Map(data);
@@ -134,24 +134,25 @@ export class Decider {
     let child: GroupChild;
     let answered: Promise<Buffer>;
     try {
-      child = await spawnGroup(argv, { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: decideEnv(message) }, (started) => {
+      child = await spawnGroup(argv, { startWithin: left(), signal, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: decideEnv(message) }, (started) => {
         answered = this.output(started);
       });
     } catch (error) {
-      this.log.write(`hook ${hook.name}: can't run ${argv[0]}: ${error instanceof SpawnFailed ? strerror(error.errno) : String(error)}`);
+      if (error instanceof RunTimedOut) late();
+      else if (!(error instanceof RunCancelled)) this.log.write(`hook ${hook.name}: can't run ${argv[0]}: ${error instanceof SpawnFailed ? strerror(error.errno) : String(error)}`);
       return;
     }
-    if (controller.cancelled) {
+    if (signal.aborted) {
       await this.kill(child);
       return;
     }
     child.child.stdin?.end(bytes);
     const outcome = await new Promise<{ kind: "output"; output: Buffer } | { kind: "timeout" } | { kind: "cancelled" }>((resolve) => {
-      const timer = setTimeout(() => resolve({ kind: "timeout" }), Math.max(seconds - MARGIN, 0.01) * 1000);
-      controller.stop = () => {
+      const timer = setTimeout(() => resolve({ kind: "timeout" }), left() * 1000);
+      signal.addEventListener("abort", () => {
         clearTimeout(timer);
         resolve({ kind: "cancelled" });
-      };
+      }, { once: true });
       void answered.then((output) => {
         clearTimeout(timer);
         resolve({ kind: "output", output });
@@ -159,7 +160,7 @@ export class Decider {
     });
     if (outcome.kind !== "output") {
       await this.kill(child);
-      if (outcome.kind === "timeout") this.log.write(`hook ${hook.name}: no answer in ${roundedMs(seconds)} ms; Ardia used its default`);
+      if (outcome.kind === "timeout") late();
       return;
     }
     child.forget();

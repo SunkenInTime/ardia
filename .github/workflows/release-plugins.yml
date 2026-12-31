@@ -85,6 +85,49 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  build-windows:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-x64, runner: windows-2025 }
+          - { platform: windows-arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARDIA_CLI_PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24.22.2
+          package-manager-cache: false
+      - name: Build Windows CLI archives
+        run: ARDIA_PLUGIN_VERSION="$VERSION" plugins/cli/build.sh "$RUNNER_TEMP/out"
+      - name: Verify Windows CLI archives
+        run: scripts/release/cli-check-build.sh "$RUNNER_TEMP/out" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cli-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/out/ardia-cli-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/out/ardia-cli-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz.sha256
+            ${{ runner.temp }}/out/cli-plugin-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz
+            ${{ runner.temp }}/out/cli-plugin-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
   build-macos:
     needs: validate
     runs-on: macos-26
@@ -221,8 +264,8 @@ jobs:
           retention-days: 3
 
   publish:
-    needs: [validate, build, package-macos]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.package-macos.result == 'success' }}
+    needs: [validate, build, build-windows, package-macos]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build-windows.result == 'success' && needs.package-macos.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -239,6 +282,11 @@ jobs:
           path: assets
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          pattern: cli-windows-*
+          merge-multiple: true
+          path: assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
           name: cli-macos-arm64-signed
           path: assets
       - name: Verify checksums and prepare the installer
@@ -247,7 +295,7 @@ jobs:
           sh -n assets/install.sh
           cd assets
           sha256sum install.sh > install.sh.sha256
-          for platform in macos-arm64 linux-x64 linux-arm64; do
+          for platform in macos-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
             for name in cli-plugin ardia-cli; do
               sha256sum -c "$name-$VERSION-$platform.tar.gz.sha256"
             done

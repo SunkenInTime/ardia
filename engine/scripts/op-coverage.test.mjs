@@ -45,6 +45,7 @@ const DESKTOP_HOSTS_ONLY_OPS = new Map([
 const EXTENSION_VIEW_ONLY_OPS = new Set(["setPopupMaxHeight"]);
 const ALLOWED_DESKTOP_VERBS = new Set(["tab.op", "tab.call", "tab.close", "tab.show"]);
 const ALLOWED_MACOS_DISPATCHES = new Set(["TabOps", "tabAsync", "ffi", "alias"]);
+const WIN_METHODS_START = /constexpr NamedMethod kMethods\[\]\s*=\s*\{/;
 const OUT_OF_SCOPE_TAB_HANDLERS = {
   macTabOps: new Set(["closeAgreed", "info", "pageWindowDragDocumentCurrent", "popupFeatures"]),
   macTabAsync: new Set(["captureFrame", "pageWindowDragHit"]),
@@ -53,8 +54,6 @@ const OUT_OF_SCOPE_TAB_HANDLERS = {
     "clearSiteData",
     "clickForTest",
     "discardEligibilityForTest",
-    "externalAppAlive",
-    "externalAppForget",
     "insertText",
     "mediaSessionActionForTest",
     "pageCookies",
@@ -654,7 +653,7 @@ function extractWindowsHandledOps(routing, shared) {
         : []),
     ]);
   const hooks = hooksFrom(callTabMethodBody);
-  const kMethodsBlock = braceBlock(tabCalls, /constexpr NamedMethod kMethods\[\]\s*=\s*\{/, "Windows kMethods");
+  const kMethodsBlock = braceBlock(tabCalls, WIN_METHODS_START, "Windows kMethods");
   const tabCallReachable = hasVerbCall("tab.call", "CallTab(");
   const callTabMethodReachable = hasVerbCall("tab.call", "CallTabMethod(");
   const tabCallMethods = new Set();
@@ -1002,6 +1001,26 @@ test("every engine service the app calls is defined in the engine", () => {
     .flatMap(servicesNamedIn);
   assert.ok(new Set(named).size >= 90, `expected >=90 services named in Rust, found ${new Set(named).size}`);
   validateNamedServices(named, defined, SERVICES_NOT_WRITTEN_YET);
+});
+
+function desktopRouteServices(header) {
+  const code = stripComments(header);
+  const table = /std::array<Route,\s*(\d+)>\s+kRoutes\s*=\s*\{/;
+  const rows = braceBlock(code, table, "desktop kRoutes");
+  const services = [...rows.matchAll(/\{\s*"[\w.]+"\s*,\s*"(ac_\w+)"\s*,\s*"\w*"\s*\}/g)].map((match) => match[1]);
+  assert.equal(services.length, Number(table.exec(code)[1]), "every desktop route must be readable");
+  return services;
+}
+
+test("Windows builds every service in the desktop route table, including wrapped rows", () => {
+  const wrapped = `std::array<Route, 1> kRoutes = {{
+    {"permissions.removeExternalAppAllowance",
+     "ac_external_apps_remove", "null"},
+  }};`;
+  assert.deepEqual(desktopRouteServices(wrapped), ["ac_external_apps_remove"]);
+  const routes = desktopRouteServices(read("engine/desktop/src/ardia/desktop/generated/ac_desktop_routes.h"));
+  const built = new Set(windowsServices(join(ROOT, SERVICE_LAYER), join(ROOT, WINDOWS_OVERLAY)));
+  assert.deepEqual(routes.filter((name) => !built.has(`service.${name}`)), [], "desktop routes missing from the Windows call table");
 });
 
 test("Windows counts only the services its own build compiles", () => {
@@ -1800,7 +1819,7 @@ export function extractDesktopCppTabKeys(sources) {
     }
   }
   const winMethods = new Map();
-  const kMethodsBlock = braceBlock(winTabCalls, /constexpr NamedMethod kMethods\[\]\s*=\s*\{/, "Windows kMethods");
+  const kMethodsBlock = braceBlock(winTabCalls, WIN_METHODS_START, "Windows kMethods");
   for (const m of kMethodsBlock.matchAll(/\{"([A-Za-z0-9_]+)"\s*,\s*&([A-Za-z0-9_]+)\}/g)) {
     const fnName = m[2];
     const fnBody = winTabHelpers.get(fnName);
@@ -2682,8 +2701,8 @@ test("desktop-tab-ops schema checker catches C++, Linux, Windows, and macOS brid
   );
 
   const mutatedWinMethodOrphan = sources.winTabCalls.replace(
-    '{"resolveUnresponsive", &ResolveUnresponsive},',
-    '{"ghostWinMethod", &Print},\n    {"resolveUnresponsive", &ResolveUnresponsive},',
+    WIN_METHODS_START,
+    '$&\n    {"ghostWinMethod", &Print},',
   );
   assert.notEqual(mutatedWinMethodOrphan, sources.winTabCalls);
   assert.throws(

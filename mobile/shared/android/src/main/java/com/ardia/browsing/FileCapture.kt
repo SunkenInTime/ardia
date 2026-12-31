@@ -10,29 +10,60 @@ import com.ardia.browser.PageRequest
 import java.io.File
 import java.util.UUID
 
-data class FileChooserPlan(val documentTypes: Array<String>, val offersPhoto: Boolean, val offersVideo: Boolean, val capturesDirectly: Boolean) {
-    override fun equals(other: Any?): Boolean = other is FileChooserPlan && documentTypes.contentEquals(other.documentTypes) &&
-        offersPhoto == other.offersPhoto && offersVideo == other.offersVideo && capturesDirectly == other.capturesDirectly
+enum class UploadRoute { Files, Photo, Video, Menu }
 
-    override fun hashCode(): Int = listOf(documentTypes.toList(), offersPhoto, offersVideo, capturesDirectly).hashCode()
+data class FileChooserPlan(
+    val documentTypes: Array<String>,
+    val offersPhoto: Boolean,
+    val offersVideo: Boolean,
+    val capturesDirectly: Boolean,
+    private val cameraRoute: UploadRoute,
+) {
+    override fun equals(other: Any?): Boolean = other is FileChooserPlan && documentTypes.contentEquals(other.documentTypes) &&
+        offersPhoto == other.offersPhoto && offersVideo == other.offersVideo && capturesDirectly == other.capturesDirectly &&
+        cameraRoute == other.cameraRoute
+
+    override fun hashCode(): Int = listOf(documentTypes.toList(), offersPhoto, offersVideo, capturesDirectly, cameraRoute).hashCode()
+
+    fun route(cameraAllowed: Boolean): UploadRoute = if (cameraAllowed) cameraRoute else UploadRoute.Files
 
     companion object {
+        private const val ANYTHING = "*/*"
         private val extensionTypes = mapOf(
             "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "png" to "image/png", "gif" to "image/gif", "webp" to "image/webp",
             "heic" to "image/heic", "pdf" to "application/pdf", "txt" to "text/plain", "csv" to "text/csv", "mp4" to "video/mp4",
             "mov" to "video/quicktime", "mp3" to "audio/mpeg", "zip" to "application/zip", "json" to "application/json",
         )
 
-        fun of(acceptTypes: List<String>, prefersCapture: Boolean): FileChooserPlan {
-            val types = acceptTypes.flatMap { it.split(',') }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-                .mapNotNull { type -> if (type.startsWith(".")) extensionTypes[type.drop(1)] else type.takeIf { '/' in it } }
-                .distinct()
-            val anything = types.isEmpty() || "*/*" in types
-            val images = anything || types.any { it.startsWith("image/") }
-            val videos = anything || types.any { it.startsWith("video/") }
-            val documentTypes = if (anything) arrayOf("*/*") else types.toTypedArray()
-            return FileChooserPlan(documentTypes, images, videos, prefersCapture && (images || videos))
+        fun of(acceptTypes: List<String>, prefersCapture: Boolean, deviceType: (String) -> String? = { null }): FileChooserPlan {
+            val asked = acceptTypes.flatMap { it.split(',') }.map { it.trim().lowercase() }.filter { it.startsWith(".") || '/' in it }.distinct()
+            val resolved = asked.map { type ->
+                if (type.startsWith(".")) type.drop(1).let { listOfNotNull(extensionTypes[it], deviceType(it)) } else listOf(type)
+            }
+            val types = resolved.flatten().distinct()
+            val anything = asked.isEmpty() || ANYTHING in types
+            val namesImages = "image/*" in types || "image/jpeg" in types
+            val namesVideos = "video/*" in types || "video/mp4" in types
+            val images = anything || namesImages
+            val videos = anything || namesVideos
+            val opensEverything = anything || resolved.any { it.isEmpty() }
+            val cameraRoute = when {
+                !namesImages && !namesVideos -> UploadRoute.Files
+                prefersCapture && !opensEverything && types.all { it.startsWith("image/") } -> UploadRoute.Photo
+                prefersCapture && !opensEverything && types.all { it.startsWith("video/") } -> UploadRoute.Video
+                else -> UploadRoute.Menu
+            }
+            val documentTypes = if (opensEverything) arrayOf(ANYTHING) else types.toTypedArray()
+            return FileChooserPlan(documentTypes, images, videos, prefersCapture && (images || videos), cameraRoute)
         }
+    }
+}
+
+object UploadChoice {
+    fun <T> of(picked: List<T>, captures: List<T>, allowsMultiple: Boolean, isFilled: (T) -> Boolean): List<T> {
+        captures.firstOrNull(isFilled)?.let { return listOf(it) }
+        val files = picked.distinct() - captures.toSet()
+        return if (allowsMultiple) files else files.take(1)
     }
 }
 
@@ -79,6 +110,13 @@ object CaptureFiles {
         folder.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > STALE_MILLIS }?.forEach { it.delete() }
         val file = File(folder, "${UUID.randomUUID()}.$extension")
         return FileProvider.getUriForFile(context, authority(context), file)
+    }
+
+    fun isFilled(context: Context, uri: Uri): Boolean =
+        runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize > 0 } }.getOrNull() ?: false
+
+    fun discard(context: Context, uri: Uri) {
+        runCatching { context.contentResolver.delete(uri, null, null) }
     }
 
     private const val STALE_MILLIS = 24L * 60 * 60 * 1000

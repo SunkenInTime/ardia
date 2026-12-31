@@ -224,15 +224,18 @@ impl AppCoordinator {
     }
 
     pub(crate) fn resolve_unresponsive_in(&self, tab: &TabId, exit: bool) {
-        if self
-            .bridge
-            .lock()
-            .page_overlays
-            .clear(tab, |page| page.unresponsive = false)
-        {
-            self.signal.emit(HostTopics::PAGE);
-        }
-        let (Some(engine_tab), Some(engine)) = (self.engine_tab(tab), self.engine()) else {
+        let engine_tab = {
+            let mut bridge = self.bridge.lock();
+            if !bridge
+                .page_overlays
+                .clear(tab, |page| page.unresponsive = false)
+            {
+                return;
+            }
+            bridge.tabs.by_left(tab).copied()
+        };
+        self.signal.emit(HostTopics::PAGE);
+        let (Some(engine_tab), Some(engine)) = (engine_tab, self.engine()) else {
             return;
         };
         if let Err(problem) = engine.tab_command(
@@ -442,6 +445,168 @@ mod tests {
         app.pump();
         for (_, tab) in &pages {
             assert_eq!(app.page_overlay_of(tab).gone, None);
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum PageStep {
+        Close,
+        Replace,
+        Rebind,
+        Switch,
+        Unsplit,
+        Navigate,
+        Reload,
+    }
+
+    #[test]
+    fn renderer_overlays_follow_only_their_live_page() {
+        use PageStep::*;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let mut failures = Vec::new();
+        for step in [Close, Replace, Rebind, Switch, Unsplit, Navigate, Reload] {
+            for reason in ["crashed", "oom", "unresponsive"] {
+                for loss_first in [true, false] {
+                    check_renderer_step(step, reason, loss_first, &mut failures);
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    fn check_renderer_step(
+        step: PageStep,
+        reason: &str,
+        loss_first: bool,
+        failures: &mut Vec<String>,
+    ) {
+        use PageStep::*;
+        use engine::mock::MockCall;
+        use state::Action;
+        use ui::{HostCommand, UiHost};
+
+        let case = format!("{step:?}, {reason}, loss first = {loss_first}");
+        let (app, mock, window) = notice_app();
+        let tab = open_behind(&app, &window, "https://target.example/");
+        let other = open_behind(&app, &window, "https://other.example/");
+        let split = app
+            .dispatch_action(Action::SplitTabs {
+                tabs: vec![tab.clone(), other.clone()],
+                orientation: state::model::Orientation::Horizontal,
+            })
+            .unwrap()
+            .split
+            .unwrap();
+        app.dispatch_action(Action::ActivateTab { tab: tab.clone() })
+            .unwrap();
+        app.pump();
+        let old = app.engine_tab(&tab).unwrap();
+        let peer = app.engine_tab(&other).unwrap();
+        let hang = reason == "unresponsive";
+        let lose = || {
+            mock.emit(if hang {
+                EngineEvent::Unresponsive { tab: old }
+            } else {
+                EngineEvent::RendererGone {
+                    tab: old,
+                    status: reason.into(),
+                    code: 1,
+                }
+            });
+            app.pump();
+        };
+        if loss_first {
+            lose();
+        }
+        let mut current = Some(old);
+        match step {
+            Close => {
+                app.dispatch_action(Action::CloseTabs {
+                    tabs: vec![tab.clone()],
+                    last_closes_window: false,
+                })
+                .unwrap();
+                current = None;
+            }
+            Replace => {
+                let next = mock
+                    .simulate_link_tab(app.engine_window(&window).unwrap(), peer, "background_tab")
+                    .unwrap();
+                mock.remove_tab_losing_its_events(old);
+                app.bind_tab(&tab, next, &window);
+                current = Some(next);
+            }
+            Rebind => app.bind_tab(&tab, old, &window),
+            Switch => {
+                app.dispatch_action(Action::ActivateTab { tab: other.clone() })
+                    .unwrap();
+            }
+            Unsplit => {
+                app.dispatch_action(Action::Unsplit { split }).unwrap();
+            }
+            Navigate => {
+                app.dispatch_action(Action::Navigate {
+                    tab: tab.clone(),
+                    input: "https://next.example/".into(),
+                })
+                .unwrap();
+            }
+            Reload => app.send(HostCommand::Reload(tab.clone(), false)),
+        }
+        app.pump();
+        if !loss_first {
+            lose();
+        }
+        let failed = current == Some(old) && !(loss_first && matches!(step, Navigate | Reload));
+        let overlay = app.page_overlay_of(&tab);
+        assert_eq!(app.engine_tab(&tab), current, "{case}");
+        assert_eq!(
+            app.state_tab(old).as_ref(),
+            (current == Some(old)).then_some(&tab),
+            "{case}"
+        );
+        let expected = PageOverlay {
+            gone: (failed && !hang).then_some(PageGone::Crashed),
+            unresponsive: failed && hang,
+            ..Default::default()
+        };
+        assert_eq!(app.engine_tab(&other), Some(peer), "{case}");
+        assert_eq!(
+            app.page_overlay_of(&other),
+            PageOverlay::default(),
+            "{case}"
+        );
+        mock.take_calls();
+        if hang {
+            app.send(HostCommand::ResolveUnresponsive(tab.clone(), true));
+        } else {
+            app.send(HostCommand::RecoverCrashedPage(tab.clone()));
+        }
+        app.pump();
+        let actions: Vec<_> = mock
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                MockCall::Tab(
+                    id,
+                    TabCommand::Reload | TabCommand::ResolveUnresponsive { terminate: true },
+                ) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let expected_actions = failed.then_some(old);
+        if overlay != expected || actions != expected_actions.as_slice() {
+            failures.push(format!("{case}: {overlay:?}, actions {actions:?}, expected {expected:?}, actions {expected_actions:?}"));
+        }
+        assert_eq!(app.engine_tab(&tab), current, "{case}");
+        assert_eq!(
+            app.store().snapshot().tab(tab.as_str()).is_some(),
+            current.is_some(),
+            "{case}"
+        );
+        if failed {
+            assert_eq!(app.page_overlay_of(&tab), PageOverlay::default(), "{case}");
         }
     }
 

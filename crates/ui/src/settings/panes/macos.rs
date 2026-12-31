@@ -69,7 +69,7 @@ pub(super) fn build_menu_paths() -> MenuLayout {
                     *at += 1;
                 }
                 MenuItem::Submenu(menu) => standards(&menu.items, positions, at),
-                MenuItem::Separator => {}
+                MenuItem::Held(_) | MenuItem::Separator => {}
             }
         }
     }

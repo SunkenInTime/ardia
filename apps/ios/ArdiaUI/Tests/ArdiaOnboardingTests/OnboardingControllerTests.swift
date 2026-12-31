@@ -56,6 +56,18 @@ struct OnboardingControllerTests {
     #expect(controller.step == .appearance)
   }
 
+  @Test func `an engine copied from the Mac stays offered with its site after another is chosen`() {
+    let settings = InMemoryOnboardingSettings(offersDefaultBrowser: false, searchEngineID: "own-1")
+    settings.searchEngineSite = "docs.example"
+    let controller = controller(settings)
+    controller.keepCopiedEngine()
+    settings.setSearchEngine("kagi")
+    settings.searchEngineName = "Kagi"
+    settings.searchEngineSite = nil
+    controller.keepCopiedEngine()
+    #expect(controller.copiedEngine == OnboardingEngine(id: "own-1", name: "Google", site: "docs.example"))
+  }
+
   @Test func `back moves to the previous step`() {
     let controller = controller(InMemoryOnboardingSettings(offersDefaultBrowser: false))
     while controller.step != .allSet { controller.advance() }

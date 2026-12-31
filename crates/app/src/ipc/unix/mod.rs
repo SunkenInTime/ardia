@@ -22,7 +22,7 @@ pub use folder::{ancestor_problem, folder_problem, lock_path};
 use folder::{claim, identity, only_owner_can_connect};
 pub use platform::{extended_access, others_can_modify};
 
-pub const MAX_CONNECTIONS: usize = 8;
+pub const MAX_CONNECTIONS: usize = 32;
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 

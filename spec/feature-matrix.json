@@ -32,13 +32,10 @@
       "title": "Air Traffic Control link routing",
       "core": "browsing",
       "macos": "shared",
-      "windows": "tracked:#13148",
+      "windows": "shared",
       "linux": "tracked:#13148",
       "iphone": "shared",
-      "android": "shared",
-      "needs": [
-        "stub:app.link_sources#current_sender"
-      ]
+      "android": "shared"
     },
     "auto-archive-tabs": {
       "title": "Auto-archive inactive tabs",
@@ -191,7 +188,7 @@
       "title": "Automatic Picture in Picture on tab switch",
       "core": "platform-native",
       "macos": "implemented",
-      "windows": "tracked:#8567",
+      "windows": "implemented",
       "linux": "tracked:#8567",
       "iphone": "implemented",
       "android": "tracked:#13902"
@@ -374,7 +371,7 @@
     },
     "autoPictureInPicture": {
       "macos": "implemented",
-      "windows": "tracked:#8567",
+      "windows": "implemented",
       "linux": "tracked:#8567",
       "iphone": "implemented",
       "android": "tracked:#13902",
@@ -550,15 +547,16 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "tracked:#11986",
-      "android": "tracked:#11986"
+      "iphone": "shared",
+      "android": "tracked:#11986",
+      "mobileKey": "search.customSearchEngines"
     },
     "customSearchUrl": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#11986",
-      "android": "tracked:#11986"
+      "iphone": "desktop-only:desktop-older-single-search-address",
+      "android": "desktop-only:desktop-older-single-search-address"
     },
     "customSiteSearches": {
       "macos": "shared",
@@ -1082,13 +1080,10 @@
     },
     "popupsOpenAsTabs": {
       "macos": "implemented",
-      "windows": "tracked:#7167",
+      "windows": "implemented",
       "linux": "tracked:#7167",
       "iphone": "tracked:#11987",
-      "android": "tracked:#11987",
-      "needs": [
-        "op:tab.openPopupWindow"
-      ]
+      "android": "tracked:#11987"
     },
     "pressMotion": {
       "macos": "implemented",

@@ -217,9 +217,10 @@ else
   die "no release notes: write apps/site/src/content/release-notes/$version.md first"
 fi
 
-dirty="$(git -C "$root" status --porcelain -- version.env crates/app/assets spec/data packages engine packaging/macos/dmg || true)"
+release_inputs=(version.env crates third_party Cargo.toml Cargo.lock rust-toolchain.toml engine spec/data packaging/macos/dmg scripts/build scripts/lib scripts/release LICENSE LICENSE.Apache-2.0 NOTICE)
+dirty="$(git -C "$root" status --porcelain -- "${release_inputs[@]}" "$notes")" || die "git status failed, so the release inputs can't be shown to be committed"
 if [ -n "$dirty" ]; then
-  [ "$rc" = 1 ] || { echo "$dirty" >&2; die "uncommitted changes in version.env or under crates/app/assets, spec/data, packages, engine or packaging/macos/dmg (above)"; }
+  [ "$rc" = 1 ] || { echo "$dirty" >&2; die "uncommitted changes in the release inputs (above): ${release_inputs[*]} and the release notes"; }
   echo "warning: the candidate includes uncommitted changes:" >&2
   echo "$dirty" >&2
 fi

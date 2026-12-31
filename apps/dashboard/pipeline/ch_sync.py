@@ -20,7 +20,7 @@ Records state.ch_last_sync (full sync) / state.ch_last_sync.<table> in SQLite an
 Env: CLICKHOUSE_PASSWORD (required), CLICKHOUSE_URL (default https://netnyahoo.com/_ch/),
      CLICKHOUSE_USER / CLICKHOUSE_DB (default sandbox).
 """
-import base64, datetime, fcntl, json, os, sqlite3, sys, urllib.error, urllib.parse, urllib.request
+import base64, datetime, fcntl, json, os, sqlite3, sys, threading, urllib.error, urllib.parse, urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -339,7 +339,12 @@ def sync(tables=None, ensure=True):
         raise ValueError(f"unknown tables: {bad}")
     full = set(tables) == set(TABLES)
     with open(LOCK, "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                threading.Event().wait(0.2)
         if ensure:
             ensure_schema()
         conn = _leads.connect()

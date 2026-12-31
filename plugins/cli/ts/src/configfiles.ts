@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { win32 } from "node:path";
 import { installedDataDir } from "./control.ts";
-import { envSet, expandUser, home, join, LINUX, purePath } from "./paths.ts";
+import { envSet, expandUser, home, join, LINUX, purePath, WINDOWS } from "./paths.ts";
 import { utf8 } from "./util/codepoints.ts";
 
 export const MAX_FILE = 1024 * 1024;
@@ -20,11 +21,13 @@ export function configFolder(dataDir: string | undefined): string {
 }
 
 function baseOf(path: string): string {
+  if (WINDOWS) return win32.basename(path);
   const parts = path.split("/");
   return parts[parts.length - 1] ?? path;
 }
 
 function dirOf(path: string): string {
+  if (WINDOWS) return win32.dirname(path);
   const at = path.lastIndexOf("/");
   if (at < 0) return ".";
   return at === 0 ? "/" : path.slice(0, at);

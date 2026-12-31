@@ -251,10 +251,8 @@ async function placeThroughArdia(ctx: Ctx, page: Page, params: Record<string, un
         "timeout",
       );
     }
-    if (inspectionUnavailable(error)) {
-      dropLinkIfIdle(ctx);
-      return null;
-    }
+    dropLinkIfIdle(ctx);
+    if (inspectionUnavailable(error)) return null;
     if (error instanceof ControlRefused) throw refusedBy(LOGPOINT_METHOD, error, "not_own_tab");
     throw error;
   }

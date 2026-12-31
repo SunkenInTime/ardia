@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { app, read, root, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
+import { app, functionBody, read, root, webkit, withoutComments } from "../../../scripts/lib/gpui-source.mjs";
 
 const lab = `${app}/race_lab`;
 const crate = "crates/app";
@@ -10,6 +10,7 @@ const giveUp = String.raw`(?:super::)*GIVE_UP\b`;
 const sameOpen = String.raw`(?:(?!\.open\()[^;])*`;
 const writeOnly = String.raw`(?<!\.read\(true\)\s*)\.write\(true\)(?!\s*\.read\(true\))`;
 const fifoProcess = /\bCommand::new\(\s*"mkfifo"/g;
+const fifo = /\bmkfifo\b/g;
 const polledFifos = [
   new RegExp(String.raw`${writeOnly}${sameOpen}\bO_NONBLOCK\b|\bO_NONBLOCK\b${sameOpen}${writeOnly}`, "g"),
   fifoProcess,
@@ -29,7 +30,15 @@ const offenders = (source, patterns = shortWaits) => {
 test("a race lab wait only gives up when the test is stuck, never because the machine is busy (#10507)", () => {
   const found = readdirSync(join(root, lab)).filter((name) => name.endsWith(".rs"))
     .flatMap((name) => offenders(read(`${lab}/${name}`)).map((line) => `${lab}/${name}:${line}`));
-  assert.deepEqual(found, [], "wait with lab.settle_until, lab.settles or GIVE_UP, and hold a read with a FIFO whose write end is opened by a blocking open");
+  assert.deepEqual(found, [], "wait with lab.settle_until, lab.settles or GIVE_UP, and hold the sync key with HeldKey");
+});
+
+test("the race lab never holds a read with a FIFO, whose EOF macOS can lose (#20080)", () => {
+  const sources = readdirSync(join(root, lab)).filter((name) => name.endsWith(".rs"));
+  assert.ok(sources.includes("held_key.rs"), "the held sync key moved: point this check at it");
+  const found = sources.flatMap((name) => offenders(read(`${lab}/${name}`), [fifo]).map((line) => `${lab}/${name}:${line}`));
+  assert.deepEqual(found, [], "hold the sync key with HeldKey, which waits on a channel");
+  assert.deepEqual(offenders("\nunsafe { libc::mkfifo(name.as_ptr(), 0o600) }", [fifo]), [2]);
 });
 
 test("a held read in any app test lasts until its test lets go of it (#18550, #18676)", () => {
@@ -81,4 +90,22 @@ test("the race lab wait rule rejects short and polled waits and allows the share
     "wait_for(&lab, Duration::from_millis(300), |_| false);",
     "fn wait_for(lab: &Lab, within: Duration, done: impl Fn(&Lab) -> bool) -> bool {",
   ]) assert.deepEqual(offenders(good), [], good);
+});
+
+test("slow file tests never wait for a FIFO's EOF or join a blocked peer (#19821)", () => {
+  const picker = `${app}/path_picker/slow_file_tests.rs`;
+  const peers = [
+    picker,
+    `${lab}/cold_init.rs`,
+    `${lab}/held_key.rs`,
+    `${crate}/tests/integration/held_file.rs`,
+    `${crate}/tests/integration/sync_init.rs`,
+  ];
+  const unbounded = [/\.(?:join|recv)\(\s*\)/g, /\bthread::scope\(/g];
+  for (const path of peers) assert.deepEqual(offenders(read(path), unbounded), [], path);
+  const slow = read(picker);
+  assert.deepEqual(offenders(slow, [/\b(?:mkfifo|sleep)\(/g, /\bexecutor::block_on\b/g]), [], picker);
+  assert.match(functionBody(slow, "finish"), /\btimeout\(/);
+  const history = functionBody(read(`${webkit}/page_safety.rs`), "a_history_write_leaves_the_bookkeeping_lock_free_while_it_writes");
+  assert.deepEqual(offenders(history, [...unbounded, /\b(?:F_SETFL|read_to_end)\b/g]), [], "keep the history reader nonblocking");
 });

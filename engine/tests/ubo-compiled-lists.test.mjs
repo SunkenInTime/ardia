@@ -9,7 +9,7 @@ import { OfflineError, patchedUblock } from "../../scripts/lib/ublock-pinned.mjs
 const UBO_SCRIPT = new URL("../../crates/app/resources/ubo.sh", import.meta.url);
 const COMPILE_LISTS = fileURLToPath(new URL("./ubo-compile-lists.mjs", import.meta.url));
 const UBO_VERSION = /^UBO_VERSION="([^"]+)"$/m.exec(readFileSync(UBO_SCRIPT, "utf8"))?.[1];
-const RECORDED = { uboVersion: "1.77.4-5", compiledMagic: 176, digest: "6d43d93de72f9d7d8eb51743f0634f050d3679f73df8929971b24d0e7872c07a" };
+const RECORDED = { uboVersion: "1.77.4-5", compiledMagic: 177, digest: "337024bf8fef177688eb7ac9a1b423d213131319418fd2bb157f138c16b06890" };
 
 test("the uBlock Origin release and what its packaged lists compile to match the record for compiledMagic, so an update can keep compiled lists", async (t) => {
   let built;
@@ -26,7 +26,7 @@ test("the uBlock Origin release and what its packaged lists compile to match the
     for (const key of ["ublock-filters", "easylist", "easyprivacy", "urlhaus-1"]) assert.ok(lists.includes(key), `${key} is compiled`);
     const problem =
       compiled.compiledMagic === RECORDED.compiledMagic
-        ? `UBO_VERSION or what the packaged lists compile to changed, but compiledMagic is still ${RECORDED.compiledMagic}, so existing profiles would keep their old compiled lists. Raise compiledMagic in engine/scripts/ubo.sh and crates/app/resources/ubo.sh, run this test again, and record here the values it reports`
+        ? `UBO_VERSION or what the packaged lists compile to changed, but compiledMagic is still ${RECORDED.compiledMagic}, so existing profiles would keep their old compiled lists. Raise compiledMagic in crates/app/resources/ubo.sh, run this test again, and record here the values it reports`
         : `compiledMagic changed: record ${JSON.stringify(compiled)} here`;
     assert.deepEqual(compiled, RECORDED, problem);
   } finally {

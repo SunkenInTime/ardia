@@ -1,5 +1,5 @@
 use crate::common;
-use crate::common::{World, check_invariants, reloaded};
+use crate::common::{World, check_invariants, counted, reloaded};
 use serde_json::{Value, json};
 use state::actions::{Action, ActionError, GroupPatch, NewTab, Outcome, PageUpdate, Topics};
 use state::ids::{EntryId, ProfileId, SplitId};
@@ -16,11 +16,6 @@ use std::sync::Arc;
 
 fn ids(tabs: &[&TabId]) -> Vec<TabId> {
     tabs.iter().map(|t| (*t).clone()).collect()
-}
-
-fn counted(out: &Outcome, field: &str) -> u64 {
-    let f = |(n, c): &(&'static str, u64)| (*n == field).then_some(*c);
-    out.counts.iter().filter_map(f).sum()
 }
 
 struct Env {
@@ -401,7 +396,7 @@ fn closing_the_active_tab_follows_after_closing_tab_and_counts_wakes() {
     e.sleep(&[&f]);
     assert!(e.tab_of(&f).page.is_asleep());
     assert_eq!(
-        counted(&e.close(&[&d], false), "closes_woke_sleeping_tab"),
+        counted(&e.close(&[&d], false).counts, "closes_woke_sleeping_tab"),
         1
     );
     assert_eq!(e.active(), f);
@@ -409,7 +404,7 @@ fn closing_the_active_tab_follows_after_closing_tab_and_counts_wakes() {
     e.activate(&g);
     e.activate(&f);
     assert_eq!(
-        counted(&e.close(&[&f], false), "closes_woke_sleeping_tab"),
+        counted(&e.close(&[&f], false).counts, "closes_woke_sleeping_tab"),
         0
     );
     assert_eq!(e.active(), g);

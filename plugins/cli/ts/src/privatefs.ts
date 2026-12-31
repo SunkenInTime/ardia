@@ -1,10 +1,11 @@
+import { privateWindows } from "./windows.ts";
 import fs from "node:fs";
 import { constants } from "node:os";
-import { flock, listAt, mkdirAt, type Name, openAt, openFileAt, renameAt, sizeAt as statSizeAt, unlinkAt } from "./libc.ts";
-import { codeOf, errnoOf, uid } from "./paths.ts";
+import { closePath, openPath, O_DIRECTORY, flock, listAt, mkdirAt, type Name, openAt, openFileAt, renameAt, sizeAt as statSizeAt, unlinkAt } from "./libc.ts";
+import { codeOf, errnoOf, uid, WINDOWS } from "./paths.ts";
 import { sleepMs } from "./printable.ts";
 
-const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND, O_NOFOLLOW, O_DIRECTORY, O_NONBLOCK } = fs.constants;
+const { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 export { O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND, O_NOFOLLOW, O_NONBLOCK };
 const { ELOOP, ENOTDIR } = constants.errno;
 const CREATE_RETRIES = 4;
@@ -27,7 +28,7 @@ export function notFound(error: unknown): boolean {
 export function close(fd: number | undefined): void {
   if (fd === undefined) return;
   try {
-    fs.closeSync(fd);
+    closePath(fd);
   } catch {}
 }
 
@@ -48,8 +49,9 @@ function openDir(open: () => number, label: string): Dir {
 function checkPrivateDir(fd: number, label: string): void {
   const info = fs.fstatSync(fd);
   if (!info.isDirectory()) throw new PathError(`${label} isn't a folder`);
-  if (info.uid !== uid()) throw new PathError(`${label} belongs to another user`);
-  if ((info.mode & 0o077) !== 0) throw new PathError(`${label} must be private (mode 0700)`);
+  if (WINDOWS && !privateWindows(fd)) throw new PathError(`${label} must be a private folder of yours`);
+  if (!WINDOWS && info.uid !== uid()) throw new PathError(`${label} belongs to another user`);
+  if (!WINDOWS && (info.mode & 0o077) !== 0) throw new PathError(`${label} must be private (mode 0700)`);
 }
 
 function mkdirQuietly(dir: Dir, name: string): void {
@@ -68,13 +70,13 @@ function openChild(dir: Dir, name: string, create: boolean): Dir {
 export function openPrivate(root: string, parts: string[], create: boolean): Dir {
   let dir: Dir;
   try {
-    dir = openDir(() => fs.openSync(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW), root);
+    dir = openDir(() => openPath(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW), root);
   } catch (error) {
     if (notFound(error)) throw new PathError(`${root} doesn't exist`);
     throw error;
   }
   try {
-    if (fs.fstatSync(dir.fd).uid !== uid()) throw new PathError(`${root} belongs to another user`);
+    if (!WINDOWS && fs.fstatSync(dir.fd).uid !== uid()) throw new PathError(`${root} belongs to another user`);
     for (const part of parts) {
       const child = openChild(dir, part, create);
       closeDir(dir);
@@ -91,7 +93,7 @@ export function openPrivate(root: string, parts: string[], create: boolean): Dir
 export function openChildDir(dir: Dir, name: string, checkMode: boolean): Dir {
   const child = openChild(dir, name, true);
   const info = fs.fstatSync(child.fd);
-  if (!info.isDirectory() || info.uid !== uid() || (checkMode && (info.mode & 0o022) !== 0)) {
+  if (!info.isDirectory() || (WINDOWS ? !privateWindows(child.fd) : info.uid !== uid() || (checkMode && (info.mode & 0o022) !== 0))) {
     closeDir(child);
     throw new PathError(`${name} isn't a private folder of yours`);
   }
@@ -116,8 +118,8 @@ export function openPrivateFile(name: string, dir: Dir, flags: number): number {
   const fd = openRetrying(dir, name, flags);
   try {
     const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.uid !== uid()) throw new PathError(`${name} isn't a regular file of yours`);
-    if ((info.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
+    if (!info.isFile() || (!WINDOWS && info.uid !== uid())) throw new PathError(`${name} isn't a regular file of yours`);
+    if (!WINDOWS && (info.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
     return fd;
   } catch (error) {
     close(fd);

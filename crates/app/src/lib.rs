@@ -18,6 +18,7 @@ pub mod bookmark_actions;
 pub mod bookmark_engine;
 pub mod bookmark_merge;
 pub mod boot;
+mod bridge_busy;
 pub mod bundle_icon;
 pub mod busy_tabs;
 pub mod calendar;
@@ -169,8 +170,11 @@ pub mod page_icons;
 pub mod page_inert;
 #[cfg(windows)]
 pub mod page_keys;
+#[cfg(windows)]
+pub mod page_mirror;
 pub mod page_notifications;
 pub mod page_overlays;
+mod page_popups;
 pub mod page_script;
 pub mod page_scroll_direction;
 pub mod page_surfaces;

@@ -84,7 +84,10 @@ Desktop persistence lives in `crates/state` (with schema-versioned JSON document
   branching on shape.
 - **Session safety and backups**: a damaged, empty, unreadable or partly dropped `session.json` or `downloads.json` is
   never overwritten until its raw bytes have been copied aside (`<name>-unreadable-<ms>-<n>.json`) and synced to disk.
-  Writes wait until that copy lands; recovery, also from a missing `session.json` (#15861), falls back to immutable numbered backups (`session-backup-<n>.json` daily,
+  Writes wait until that copy lands. A document saved through `documents.rs` keeps the new copy and up to 2 older ones.
+  Downloads and the bookmarks cache share a 64 MiB limit for loading, checking the previous version and saving.
+  A larger save leaves the previous file in place and returns the same skipped-write result as a newer version.
+  Recovery, also from a missing `session.json` (#15861), falls back to immutable numbered backups (`session-backup-<n>.json` daily,
   `session-premigration-<n>.json` before migrations from source versions below `WRITTEN_SESSION_VERSION` (11), per
   `crates/state/src/persistence/session.rs`), keeping the 7 newest daily backups and 3 newest pre-migration
   snapshots without pruning during recovery.

@@ -144,6 +144,71 @@ impl LayerRows {
         }
     }
 
+    pub(crate) fn clear_splice_frame(&mut self, splice_token: u64) {
+        if self
+            .frame
+            .as_ref()
+            .is_some_and(|frame| frame.splice_token >= splice_token)
+        {
+            self.frame = None;
+        }
+    }
+
+    pub(crate) fn item_count(&self) -> Option<usize> {
+        self.item_count
+    }
+
+    pub(crate) fn set_item_count(&mut self, item_count: usize, items_changed: bool) {
+        self.item_count = Some(item_count);
+        self.items_changed = items_changed;
+    }
+
+    pub(crate) fn item_count_state(&self) -> (Option<usize>, bool) {
+        (self.item_count, self.items_changed)
+    }
+
+    pub(crate) fn visible_state(&self) -> Option<(u64, usize, usize)> {
+        self.visible
+            .as_ref()
+            .map(|(frame, range)| (*frame, range.start, range.end))
+    }
+
+    pub(crate) fn set_visible(&mut self, frame: u64, visible: Range<usize>) {
+        self.visible = Some((frame, visible));
+    }
+
+    pub(crate) fn restore_scalars(
+        &mut self,
+        rerendered: bool,
+        item_count: Option<usize>,
+        items_changed: bool,
+        visible: Option<(u64, Range<usize>)>,
+    ) {
+        self.rerendered = rerendered;
+        self.item_count = item_count;
+        self.items_changed = items_changed;
+        self.visible = visible;
+    }
+
+    pub(crate) fn restore_carried_prepaints(
+        &mut self,
+        sources: &[(usize, Range<PrepaintStateIndex>)],
+    ) {
+        for (ix, source) in sources {
+            if let Some(row) = self.rows.get_mut(ix) {
+                row.prepaint = source.clone();
+            }
+        }
+    }
+
+    pub(crate) fn restore_visible(&mut self, previous: Option<(u64, Range<usize>)>) {
+        self.visible = previous;
+    }
+
+    pub(crate) fn restore_measured(&mut self, previous: Option<Measured>) {
+        self.measured = previous;
+    }
+
     fn clear(&mut self) {
         self.rows.clear();
         self.added_since_repaint = 0;
@@ -312,10 +377,10 @@ impl Row {
 
 /// A uniform list's measured item, and what it was measured with besides
 /// the item itself.
-struct Measured {
+pub(crate) struct Measured {
     size: Size<Pixels>,
     rem_size: Pixels,
-    text_style: TextStyle,
+    text_style: Rc<TextStyle>,
 }
 
 /// The rows a list renders into its layer this frame.
@@ -335,6 +400,7 @@ enum Mode {
 /// What the frame being drawn does with a list's rows.
 struct RowsFrame {
     mode: Mode,
+    splice_token: u64,
     /// For a `list`, its state, to tell its hooks from a nested list's.
     list: Option<usize>,
     /// Whether the list leaves out the rows the layer holds when it lays
@@ -767,6 +833,7 @@ struct ForetoldHitTest {
 
 impl ForetoldHitTest {
     /// Takes in `hitbox`, the next one down.
+    #[inline(always)]
     fn visit(&mut self, hitbox: &Hitbox, position: Point<Pixels>) {
         if self.blocked {
             return;
@@ -809,6 +876,17 @@ fn foretold_hit_test(
     let scale_factor = window.scale_factor();
     let hitboxes = &window.rendered_frame.hitboxes;
     let rows_at = rows_at.start.min(hitboxes.len())..rows_at.end.min(hitboxes.len());
+    let list_in_popup = crate::fast::beyond_window::bands::prepaint_band(window) != 0;
+    if list_in_popup || !window.rendered_frame.scene.fast_popups.hitboxes.is_empty() {
+        return foretold_hit_test_with_popups(
+            window,
+            rows,
+            rows_at,
+            translation,
+            viewport,
+            list_in_popup,
+        );
+    }
     let mut hit = ForetoldHitTest::default();
     for hitbox in hitboxes[rows_at.end..].iter().rev() {
         hit.visit(hitbox, position);
@@ -825,6 +903,47 @@ fn foretold_hit_test(
     }
     for hitbox in hitboxes[..rows_at.start].iter().rev() {
         hit.visit(hitbox, position);
+    }
+    hit
+}
+
+#[inline(never)]
+fn foretold_hit_test_with_popups(
+    window: &Window,
+    rows: &BTreeMap<usize, Row>,
+    rows_at: Range<usize>,
+    translation: Point<ScaledPixels>,
+    viewport: Bounds<Pixels>,
+    list_in_popup: bool,
+) -> ForetoldHitTest {
+    let scale_factor = window.scale_factor();
+    let rows = rows
+        .values()
+        .flat_map(|row| {
+            let delta = row.delta(translation, scale_factor);
+            input::LayerInput::hitboxes_at(&row.hitboxes, delta, viewport)
+        })
+        .collect::<SmallVec<[Hitbox; 16]>>();
+    let hitboxes = &window.rendered_frame.hitboxes;
+    let bands = &window.rendered_frame.scene.fast_popups.hitboxes;
+    let mut hit = ForetoldHitTest::default();
+    let mut visit = |hitboxes: &[Hitbox]| {
+        for hitbox in hitboxes.iter().rev() {
+            hit.visit(hitbox, window.mouse_position);
+        }
+    };
+    for in_popup in [true, false] {
+        for range in bands.ranges_drawn(hitboxes.len(), in_popup).rev() {
+            let above = range.start.max(rows_at.end)..range.end;
+            visit(hitboxes.get(above).unwrap_or(&[]));
+        }
+        if in_popup == list_in_popup {
+            visit(&rows);
+        }
+        for range in bands.ranges_drawn(hitboxes.len(), in_popup).rev() {
+            let below = range.start..range.end.min(rows_at.start);
+            visit(hitboxes.get(below).unwrap_or(&[]));
+        }
     }
     hit
 }
@@ -852,13 +971,29 @@ pub(crate) fn measure_item(
     }
     let size = measure(window, cx);
     let rem_size = window.current_rem_size();
-    let text_style = window.text_style();
     if let Some(layer) = window.fast_layers.layers.get_mut(id) {
-        layer.rows.measured = Some(Measured {
-            size,
-            rem_size,
-            text_style,
+        let text_style = window.text_style_stack.resolve();
+        let unchanged = layer.rows.measured.as_ref().is_some_and(|existing| {
+            existing.size == size
+                && existing.rem_size == rem_size
+                && (Rc::ptr_eq(&existing.text_style, &text_style)
+                    || *existing.text_style == *text_style)
         });
+        if !unchanged {
+            let key = layer.key;
+            let previous = layer.rows.measured.replace(Measured {
+                size,
+                rem_size,
+                text_style,
+            });
+            if window.retained_state.retryable_splice {
+                reuse::record_measured_undo(
+                    &mut window.retained_state.splice_layer_undo,
+                    key,
+                    previous,
+                );
+            }
+        }
     }
     size
 }
@@ -872,9 +1007,10 @@ fn kept_item_size(window: &Window, cx: &App, id: &GlobalElementId) -> Option<Siz
     let layer = window.fast_layers.layers.get(id)?;
     let record = layer.record.as_ref()?;
     let measured = layer.rows.measured.as_ref()?;
+    let text_style = crate::fast::text_style::text_style(window);
     if !layer.rows.list
         || measured.rem_size != window.current_rem_size()
-        || measured.text_style != window.text_style()
+        || (!Rc::ptr_eq(&measured.text_style, &text_style) && *measured.text_style != *text_style)
     {
         return None;
     }
@@ -924,14 +1060,16 @@ pub(crate) fn begin_uniform_list(
     }
     let viewport = window.content_mask().bounds;
     let content_size = size(padded_bounds.size.width, item_height * item_count);
-    let decision = policy::decide(window, cx, id, padded_bounds, content_size, scroll_offset);
-    let decision = input::decide(window, id, decision);
+    let decision = policy::decide(
+        window,
+        cx,
+        id,
+        padded_bounds,
+        content_size,
+        scroll_offset,
+        policy::ContainerKind::UniformList { visible },
+    );
     if decision == Decision::Bypass {
-        if !window.fast_layers.layers.is_empty()
-            && let Some(layer) = window.fast_layers.layers.get_mut(id)
-        {
-            layer.rows.visible = Some((window.fast_layers.frame, visible.clone()));
-        }
         return Rows(None);
     }
     let overscan = (viewport.size.height * paint::OVERSCAN_VIEWPORTS / item_height)
@@ -1020,6 +1158,7 @@ pub(crate) fn begin_uniform_list(
     let order = slots.keys().copied().collect();
     let frame = RowsFrame {
         mode,
+        splice_token: window.retained_state.active_splice_token,
         list: None,
         skip_held: false,
         needed,
@@ -1229,6 +1368,7 @@ fn carry_prepaint_rows(window: &mut Window, id: &GlobalElementId, carried: &[usi
     let Some(layer) = window.fast_layers.layers.get_mut(id) else {
         return;
     };
+    let layer_key = layer.key;
     let Some(frame) = layer.rows.frame.as_mut() else {
         return;
     };
@@ -1237,24 +1377,23 @@ fn carry_prepaint_rows(window: &mut Window, id: &GlobalElementId, carried: &[usi
     // A tooltip shows where its element was when it was requested; a scroll
     // hides tooltips (spec §7, rule 5).
     let tooltips = layer.rows.last_translation == Some(translation);
-    if window.retained_state.retryable_splice && !carried.is_empty() {
-        let sources: Vec<_> = carried
-            .iter()
-            .filter_map(|ix| Some((*ix, layer.rows.rows.get(ix)?.prepaint.clone())))
-            .collect();
-        window.retained_state.splice_layer_undo.push((
-            id.clone(),
-            Box::new(move |layer| {
-                for (ix, source) in sources {
-                    if let Some(row) = layer.rows.rows.get_mut(&ix) {
-                        row.prepaint = source;
-                    }
-                }
-                layer.rows.frame = None;
-            }),
-        ));
-    }
     let mut rows = mem::take(&mut layer.rows.rows);
+    if window.retained_state.retryable_splice && !carried.is_empty() {
+        let start = window.retained_state.splice_row_prepaints.len();
+        window.retained_state.splice_row_prepaints.extend(
+            carried
+                .iter()
+                .filter_map(|ix| Some((*ix, rows.get(ix)?.prepaint.clone()))),
+        );
+        let end = window.retained_state.splice_row_prepaints.len();
+        if start < end {
+            reuse::record_carried_rows_undo(
+                &mut window.retained_state.splice_layer_undo,
+                layer_key,
+                start..end,
+            );
+        }
+    }
     for ix in carried {
         let Some(row) = rows.get_mut(ix) else {
             continue;
@@ -2091,30 +2230,38 @@ pub(crate) fn begin_list(
     invalidate::note_list_at_end(window, &version, scrolled_to_end(state));
     // A view rendering again and splicing its list moves its rows to other
     // indices: they are not only rendered again, but painted afresh.
-    let item_count = state.items.summary().count;
-    if let Some(layer) = window.fast_layers.layers.get_mut(&id) {
-        layer.rows.items_changed = layer.rows.item_count.replace(item_count) != Some(item_count);
-    }
     // A list lays out its rows itself, and is not taken for changed when a
     // row is measured for the first time: its rows are checked where they
     // are placed.
-    let decision = policy::decide(window, cx, &id, bounds, bounds.size, scroll_offset);
-    let decision = input::decide(window, &id, decision);
+    let decision = policy::decide(
+        window,
+        cx,
+        &id,
+        bounds,
+        bounds.size,
+        scroll_offset,
+        policy::ContainerKind::List {
+            item_count: state.items.summary().count,
+        },
+    );
     // Remembered as painted, for its scrolls to be told apart.
     invalidate::painted_list(window, &id, &version);
     if decision == Decision::Bypass {
         return;
     }
+    let splice_token = window.retained_state.active_splice_token;
     let layer = paint::layer_mut(window, &id);
     let mode = if decision == Decision::Composite && layer.rows.list && layer.record.is_some() {
         Mode::Extend
     } else {
         Mode::Repaint
     };
+    let skip_held = mode == Mode::Extend && !state.scroll_pending() && !layer.rows.rerendered;
     let frame = RowsFrame {
         mode,
+        splice_token,
         list: Some(version.id()),
-        skip_held: mode == Mode::Extend && !state.scroll_pending() && !layer.rows.rerendered,
+        skip_held,
         needed: 0..0,
         retain: 0..0,
         stale: BTreeSet::new(),
@@ -2774,7 +2921,15 @@ fn note_shown_without_layer(
         end += 1;
         cursor.next();
     }
-    layer.rows.visible = Some((frame, top.item_ix..end));
+    let previous = layer.rows.visible.replace((frame, top.item_ix..end));
+    if layer.policy.last_seen_frame() != frame && window.retained_state.retryable_splice {
+        let key = layer.key;
+        reuse::record_rows_visible_undo(
+            &mut window.retained_state.splice_layer_undo,
+            key,
+            previous,
+        );
+    }
 }
 
 /// Starts painting the rows of the `list` of `state`.

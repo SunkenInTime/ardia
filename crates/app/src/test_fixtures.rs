@@ -27,6 +27,15 @@ pub(crate) fn fresh_store(ids: IdGen) -> BrowserStore {
     )
 }
 
+pub(crate) fn settle(app: &crate::AppCoordinator) {
+    for _ in 0..12 {
+        app.poll_parked();
+        if app.pump().rounds == 0 && app.poll_parked() == 0 {
+            break;
+        }
+    }
+}
+
 pub(crate) fn link_brings_ardia_forward(
     app: &crate::AppCoordinator,
     engine: &engine::MockBrowserEngine,

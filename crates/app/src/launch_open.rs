@@ -443,6 +443,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn take_launch(&self, switches: &[String], urls: Vec<String>) {
+        self.take_launch_from(switches, urls, None);
+    }
+
+    pub(crate) fn take_launch_from(
+        &self,
+        switches: &[String],
+        urls: Vec<String>,
+        sender: Option<engine::UrlSender>,
+    ) {
         match launch_window_switch(switches) {
             Some(LaunchWindow::Private) => {
                 self.after_first_windows(move |app| {
@@ -454,7 +463,7 @@ impl AppCoordinator {
                     app.open_switch_window(false, urls, &[SWITCH_WINDOWS_OPENED])
                 });
             }
-            _ => self.queue_urls(urls),
+            _ => self.queue_urls_from(urls, crate::link_sources::from_sender(sender)),
         }
     }
 
@@ -566,10 +575,15 @@ pub(crate) mod tests {
     use state::windows::WindowKind;
 
     use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+    use crate::test_fixtures::settle;
 
     fn app(patch: SettingsPatch) -> Arc<AppCoordinator> {
+        app_with_settings("launch-open", patch)
+    }
+
+    pub(crate) fn app_with_settings(launch: &str, patch: SettingsPatch) -> Arc<AppCoordinator> {
         let store = Arc::new(crate::test_fixtures::fresh_store(
-            state::ids::IdGen::with_launch("launch-open"),
+            state::ids::IdGen::with_launch(launch),
         ));
         let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
         let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
@@ -585,16 +599,7 @@ pub(crate) mod tests {
         app
     }
 
-    fn settle(app: &AppCoordinator) {
-        for _ in 0..12 {
-            app.poll_parked();
-            if app.pump().rounds == 0 && app.poll_parked() == 0 {
-                break;
-            }
-        }
-    }
-
-    fn main_urls(app: &AppCoordinator) -> Vec<String> {
+    pub(crate) fn main_urls(app: &AppCoordinator) -> Vec<String> {
         let state = app.store().snapshot();
         state
             .window_order
@@ -625,6 +630,42 @@ pub(crate) mod tests {
         SettingsPatch::new()
             .set("openLinksInLittleArdia", false)
             .set("appLinksFirst", true)
+    }
+
+    #[test]
+    fn launch_sender_stays_with_its_batch_and_out_of_explicit_windows() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let config = state::air_traffic::AirTrafficConfig::from_value(&json!({
+            "version": 2,
+            "rules": [{
+                "id": "notes",
+                "enabled": true,
+                "from": {"bundleId": "notes.exe", "name": "Notes"},
+                "when": {"kind": "site", "host": "first.test"},
+                "open": "littleArdia",
+                "profileId": null
+            }]
+        }));
+        assert_eq!(config.rules.len(), 1);
+        app.dispatch_action(state::actions::Action::SetAirTraffic { config })
+            .unwrap();
+        let sender = engine::UrlSender {
+            bundle_id: Some("notes.exe".to_owned()),
+            app_name: Some("Notes".to_owned()),
+        };
+        let mut urls = vec!["https://first.test/batch".to_owned()];
+        urls.extend((0..64).map(|i| format!("https://other.test/{i}")));
+        app.take_launch_from(&[], urls, Some(sender.clone()));
+        settle(&app);
+        let little = || windows(&app, WindowKind::LittleArdia);
+        assert_eq!(little(), [(1, vec!["https://first.test/batch".to_owned()])]);
+        let explicit = vec!["https://first.test/window".to_owned()];
+        app.take_launch_from(&["--new-window".to_owned()], explicit.clone(), Some(sender));
+        settle(&app);
+        app.take_launch(&[], explicit);
+        settle(&app);
+        assert_eq!(little(), [(1, vec!["https://first.test/batch".to_owned()])]);
     }
 
     #[test]

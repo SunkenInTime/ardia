@@ -348,7 +348,8 @@ pub fn popover_layer(
         }
         Popover::BlockedPopups => {
             let data = site_page_of(c, tab);
-            blocked_popups_prompt(c, at(BLOCKED_POPUPS_WIDTH), &tab.id, &data.popups)?
+            let width = place.fit(BLOCKED_POPUPS_WIDTH);
+            blocked_popups_prompt(c, at(width), width, &tab.id, &data.popups)?
         }
         Popover::Custom(name) if name == HIDDEN_ELEMENTS_POPOVER => {
             if open && ui.note_panel_open(&tab.id) {

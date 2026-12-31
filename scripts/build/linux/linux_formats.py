@@ -198,7 +198,7 @@ ZYPAK = {'type': 'git', 'url': 'https://github.com/refi64/zypak', 'tag': 'v2025.
 ZYPAK_PATCH = PACKAGING / 'flathub/zypak-bus-wait.patch'
 FLATPAK_SUMMARY = 'Browse with tabs in a sidebar'
 FLATPAK_DESCRIPTION = (
-    "Ardia is a web browser with sidebar tabs, built on Chromium with Helium's privacy patches and uBlock "
+    "Ardia is a Chromium browser with Helium's privacy patches and built-in uBlock "
     'Origin. It needs no account.',
     'Tabs live in a sidebar with spaces, pinned tabs and folders. Split View puts pages side by side, Little Ardia opens '
     'links from other apps in a small window, and the command bar finds tabs, history and bookmarks.',
@@ -516,7 +516,7 @@ def build_deb(root, destination, version, fast=False, cpu='x64'):
             'Priority: optional',
             'Homepage: https://ardia.dev',
             'Description: The Ardia web browser',
-            ' Sidebar tabs and split view on Chromium with Helium\'s patches.',
+            ' A Chromium browser with a collapsible sidebar, split views and built-in ad blocking.',
             '',
         ]))
         (control / 'md5sums').write_text(deb_md5sums(tree))
@@ -590,7 +590,7 @@ AutoReqProv: yes
 Provides: webclient
 
 %description
-Sidebar tabs and split view on Chromium with Helium's patches.
+A Chromium browser with a collapsible sidebar, split views and built-in ad blocking.
 
 %install
 cp -a '{tree}/.' %{{buildroot}}/
@@ -856,7 +856,12 @@ def write_flatpak_manifest(folder, version, source, screenshots_ref=None, bundle
 @contextlib.contextmanager
 def flatpak_state_lock(state_dir):
     with open(state_dir / '.manifest.lock', 'w') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                threading.Event().wait(interruptible.CHECK_SECONDS)
         try:
             yield
         finally:

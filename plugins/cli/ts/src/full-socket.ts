@@ -9,6 +9,10 @@ export function hungUp(error: unknown): boolean {
   return HUNG_UP.has(codeOf(error) ?? "");
 }
 
+export function noRoom(error: unknown): boolean {
+  return hungUp(error) || codeOf(error) === "EBUSY";
+}
+
 export function saysFull(text: string): boolean {
   return /^Too many programs/u.test(text);
 }

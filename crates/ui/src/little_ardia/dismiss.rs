@@ -28,7 +28,10 @@ impl LittleArdiaWindowView {
             cx.notify();
         } else if self.panel.is_open() {
             self.dismiss_open_panel(window, cx);
-        } else if self.menu.take().is_some() || self.close_extension_popup() {
+        } else if self.menu.take().is_some()
+            || self.close_extension_popup()
+            || self.close_blocked_popups()
+        {
             cx.notify();
         } else if self
             .state

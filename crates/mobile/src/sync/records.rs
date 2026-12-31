@@ -7,15 +7,7 @@ use mobile_sync::{
 };
 
 use crate::error::{CoreError, SyncCode};
-use crate::omnibox::CustomEngine;
 use crate::sync::SyncSession;
-
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct SyncSearch {
-    pub engine_id: String,
-    pub custom_url: Option<String>,
-    pub custom_engines: Vec<CustomEngine>,
-}
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SyncView {
@@ -23,7 +15,6 @@ pub struct SyncView {
     pub profiles: Vec<mobile_sync::companion::view::ViewProfile>,
     pub logins: Vec<mobile_sync::companion::logins::ViewLoginOwner>,
     pub logins_truncated: bool,
-    pub search: Option<SyncSearch>,
     pub look: Option<mobile_sync::companion::view::ViewLook>,
 }
 
@@ -34,20 +25,6 @@ impl From<View> for SyncView {
             profiles: view.profiles,
             logins: view.logins,
             logins_truncated: view.logins_truncated,
-            search: view.search.map(|search| SyncSearch {
-                engine_id: search.engine_id,
-                custom_url: search.custom_url,
-                custom_engines: search
-                    .custom_engines
-                    .into_iter()
-                    .map(|engine| CustomEngine {
-                        id: engine.id,
-                        name: engine.name,
-                        keyword: engine.keyword,
-                        url: engine.url,
-                    })
-                    .collect(),
-            }),
             look: view.look,
         }
     }
@@ -69,7 +46,6 @@ impl From<Snapshot> for SyncSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-#[expect(clippy::large_enum_variant)]
 pub enum CachedSyncView {
     Missing,
     Read { snapshot: SyncSnapshot },
@@ -135,6 +111,8 @@ pub struct SyncStart {
     pub secret: Vec<u8>,
     pub folder_identity: String,
     pub chain_seen: bool,
+    #[uniffi(default = false)]
+    pub takes_mac_engine: bool,
 }
 
 impl std::fmt::Debug for SyncStart {
@@ -144,6 +122,7 @@ impl std::fmt::Debug for SyncStart {
             .field("secret", &"<redacted>")
             .field("folder_identity", &self.folder_identity)
             .field("chain_seen", &self.chain_seen)
+            .field("takes_mac_engine", &self.takes_mac_engine)
             .finish()
     }
 }

@@ -12,23 +12,10 @@ struct SearchEngineStep: View {
   @Environment(\.onboardingAccent) private var accent
   @Environment(\.glassClarity) private var clarity
 
-  private struct EngineChoice: Identifiable {
-    let id: String
-    let name: String
-  }
-
-  private static let engines: [EngineChoice] = [
-    EngineChoice(id: "google", name: "Google"),
-    EngineChoice(id: "duckduckgo", name: "DuckDuckGo"),
-    EngineChoice(id: "kagi", name: "Kagi"),
-    EngineChoice(id: "brave", name: "Brave"),
-    EngineChoice(id: "perplexity", name: "Perplexity"),
-    EngineChoice(id: "startpage", name: "Startpage"),
-  ]
-
   var body: some View {
     let selectedID = controller.settings.searchEngineID
-    let selectedName = Self.engines.first { $0.id == selectedID }?.name ?? "Google"
+    let engines = OnboardingEngine.offered + [controller.copiedEngine].compactMap(\.self)
+    let selectedName = OnboardingEngine.offered.first { $0.id == selectedID }?.name ?? controller.settings.searchEngineName
 
     OnboardingPage(
       title: Text("Search your \(Text("way").foregroundStyle(RGBA(accent.ink).color))."),
@@ -58,7 +45,7 @@ struct SearchEngineStep: View {
         .frame(maxHeight: .infinity)
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: Spacing.small), GridItem(.flexible(), spacing: Spacing.small)], spacing: Spacing.small) {
-          ForEach(Self.engines) { engine in
+          ForEach(engines) { engine in
             let selected = engine.id == selectedID
             let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
             Button {
@@ -66,11 +53,18 @@ struct SearchEngineStep: View {
             } label: {
               HStack(spacing: Spacing.tight) {
                 engineLogo(id: engine.id, size: 26)
-                Text(engine.name)
-                  .textRole(.body)
-                  .fontWeight(selected ? .semibold : .regular)
-                  .foregroundStyle(SemanticColor.text.scheme.style)
-                  .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                  Text(engine.name)
+                    .textRole(.body)
+                    .fontWeight(selected ? .semibold : .regular)
+                    .foregroundStyle(SemanticColor.text.scheme.style)
+                  if let site = engine.site {
+                    Text(site)
+                      .textRole(.tiny)
+                      .foregroundStyle(SemanticColor.supporting.scheme.style)
+                  }
+                }
+                .lineLimit(1)
                 Spacer(minLength: 0)
                 if selected {
                   Image(systemName: "checkmark.circle.fill")
@@ -97,6 +91,9 @@ struct SearchEngineStep: View {
       }
     } actions: {
       OnboardingPrimaryButton(title: "Continue", action: controller.advance)
+    }
+    .onChange(of: selectedID, initial: true) {
+      controller.keepCopiedEngine()
     }
   }
 

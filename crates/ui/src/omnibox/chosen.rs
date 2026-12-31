@@ -4,13 +4,10 @@ use state::windows::Toast;
 
 pub const SUGGESTION_CHOSEN_EVENT: &str = "suggestion_chosen";
 
-pub(crate) struct CopyFailed;
-
 impl super::CommandPanel {
-    pub(crate) fn copy_highlighted_url(
+    pub(crate) fn highlighted_url_to_copy(
         &self,
-        cx: &mut gpui::App,
-    ) -> Option<Result<Toast, CopyFailed>> {
+    ) -> Option<(String, impl FnOnce() -> Toast + use<>)> {
         if !self.is_open() || self.typed.trim().is_empty() {
             return None;
         }
@@ -23,20 +20,18 @@ impl super::CommandPanel {
         }
         let text = state::omnibox::url::clean_url(url);
         let cleaned = text != *url;
-        if !cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)) {
-            return Some(Err(CopyFailed));
-        }
         let message = if cleaned {
-            telemetry::counts::count("url_copies_cleaned");
             crate::popovers::menu_items::copied_link_message(url)
         } else {
             crate::i18n::t("Copied URL")
         };
-        telemetry::counts::count("url_copies");
-        Some(Ok(crate::popovers::toast::copied(
-            message,
-            crate::sidebar::motion_clock::now_ms(),
-        )))
+        Some((text, move || {
+            if cleaned {
+                telemetry::counts::count("url_copies_cleaned");
+            }
+            telemetry::counts::count("url_copies");
+            crate::popovers::toast::copied(message, crate::sidebar::motion_clock::now_ms())
+        }))
     }
 }
 

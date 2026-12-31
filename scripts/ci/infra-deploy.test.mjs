@@ -82,7 +82,7 @@ for (const service of ["docs", "dashboard"]) {
     const runtime = stages.at(-1);
     assert.match(runtime, /^ADD app\.tar \.\/$/m);
     assert.doesNotMatch(runtime, /^(?:RUN|COPY)\b/m);
-    assert.equal(runtime.split("\n")[0], stages[0].split("\n")[0].replace(" AS build", ""));
+    assert.equal(runtime.split("\n")[0], stages[0].split("\n")[0].replace(/ AS \w+$/, ""));
   });
 }
 
@@ -93,6 +93,12 @@ unixTest("a failed image build leaves no earlier app.tar to deploy", (t) => {
   const { status } = spawnSync("bash", ["-c", `set -euo pipefail; . "${join(dir, "lib.sh")}"; build_app_tar "${dir}" "${dir}"`], { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
   assert.equal(status, 9);
   assert.equal(existsSync(join(dir, "app.tar")), false);
+});
+
+test("the site installs the copied Node binary's Alpine libraries before running it", () => {
+  const runtime = repoFile("infra/site/Dockerfile").split(/^FROM /m).at(-1);
+  const packages = runtime.match(/^RUN apk add (.+) && node --version$/m)?.[1].split(/\s+/);
+  for (const library of ["libstdc++", "libatomic"]) assert.ok(packages?.includes(library), `missing ${library}`);
 });
 
 test("the site ships the server separately from the nginx document root", () => {

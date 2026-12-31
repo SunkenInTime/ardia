@@ -178,7 +178,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("shell/effects.rs apply executor", "token-captured"),
     ("shell/effects.rs ask_confirm executor", "token-captured"),
     (
-        "shell/downloads.rs ask_about_downloads executor",
+        "shell/downloads.rs ask_about_downloads_until executor",
         "token-captured",
     ),
     ("shell/images.rs install executor", "no-telemetry"),
@@ -241,7 +241,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "no-telemetry",
     ),
     (
-        "webkit/content_rules/mac.rs remove_stale block",
+        "webkit/content_rules/mac.rs remove_lists block",
         "no-telemetry",
     ),
     (
@@ -356,7 +356,6 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("favicons.rs order", "data"),
     ("link_clicks.rs notes", "no-telemetry"),
     ("link_clicks.rs tabs", "no-telemetry"),
-    ("link_sources.rs SENDERS", "data"),
     ("little_handoff/recent.rs newest_first", "data"),
     ("logging.rs pending", "no-telemetry"),
     ("logging.rs records", "no-telemetry"),

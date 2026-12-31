@@ -235,16 +235,6 @@ fn pin_row(w: &mut World, tab: &TabId) {
     w.set_pin(tab, Some(TabPin::Row));
 }
 
-fn visit(w: &mut World, tab: &TabId, url: &str) {
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
-}
-
 fn reopen_at_pinned_url(w: &mut World, on: bool) {
     w.set_setting("pinnedTabsReopenAtPinnedUrl", on);
 }
@@ -323,7 +313,7 @@ fn a_loaded_top_app_away_from_home_splits_a_copy_at_its_current_page() {
     let mut w = World::new();
     let win = w.open();
     let mail = top_app(&mut w, &win, "https://mail.test/inbox");
-    visit(&mut w, &mail, "https://mail.test/thread/7");
+    w.report_url(&mail, "https://mail.test/thread/7");
     let page = w.open_tab(&win, "https://reading.test/");
     w.act(Action::DropIntoSplit {
         tab: mail.clone(),
@@ -349,7 +339,7 @@ fn an_unloaded_top_app_splits_a_copy_where_waking_it_would_land() {
         let win = w.open();
         reopen_at_pinned_url(&mut w, reopen);
         let mail = top_app(&mut w, &win, "https://mail.test/inbox");
-        visit(&mut w, &mail, "https://mail.test/thread/7");
+        w.report_url(&mail, "https://mail.test/thread/7");
         let page = w.open_tab(&win, "https://reading.test/");
         w.act(Action::UnloadTopApp { tab: mail.clone() });
         assert!(!w.state.tabs[&mail].page.has_page());

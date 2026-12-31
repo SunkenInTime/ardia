@@ -343,6 +343,17 @@ mod tests {
         fs.remove(&at.join("c")).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_file_left_without_write_access_is_still_flushed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.tmp");
+        RealFs.write_tmp(&path, b"saved").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        RealFs.fsync(&path).unwrap();
+    }
+
     #[test]
     fn a_second_lock_on_the_same_store_is_refused_until_the_first_drops() {
         let dir = tempfile::tempdir().unwrap();

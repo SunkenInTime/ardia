@@ -50,6 +50,7 @@ import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -130,7 +131,7 @@ class Browser(
     private val externalFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val externalLinks = externalFlow.asSharedFlow()
 
-    val reading: Reading = Reading.live(context, engine, scope) { url, isPrivate -> openTab(url, TabOrigin.LINK, isPrivate) }
+    val reading: Reading = Reading.live(context, engine, store, scope) { url, isPrivate -> openTab(url, TabOrigin.LINK, isPrivate) }
 
     init {
         blocking.attach(engine)
@@ -161,6 +162,7 @@ class Browser(
         .stateIn(scope, SharingStarted.Eagerly, store.snapshot.value.selected())
 
     private val watches = HashMap<String, Job>()
+    private val regularPages = HashSet<String>()
     private val navigations = HashMap<String, Long>()
     private val committed = HashMap<String, String>()
     private val retries = DownloadRetries(downloads::ask) { id ->
@@ -278,12 +280,30 @@ class Browser(
                 if (!LinkPeek.keepsOpen(peek.sourceTabId, snapshot.selectedId, ids, surface == Surface.Browsing)) endPeek(lingers = false)
             }
         }
+        scope.launch(Dispatchers.Main) {
+            store.snapshot.collect { snapshot ->
+                val open = snapshot.open.mapTo(HashSet()) { it.id }
+                (regularPages - open).forEach(::leaveClosedPage)
+            }
+        }
         val selected = store.snapshot.value.selected()
         if (selected != null) {
             showTab(selected.id)
         } else {
             surfaceState.value = Surface.Start
         }
+    }
+
+    private fun leaveClosedPage(id: String) {
+        val wasShown = shownPageState.value?.id == id
+        forgetPage(id)
+        if (wasShown) showWhatIsLeft()
+    }
+
+    private fun showWhatIsLeft() {
+        if (surfaceState.value != Surface.Browsing) return
+        val next = store.snapshot.value.selected()
+        if (next != null) showTab(next.id) else showDeck()
     }
 
     fun runAutoArchive() {
@@ -313,7 +333,7 @@ class Browser(
 
     fun pageOf(id: String): Page? = engine.existing(id)
 
-    private suspend fun livePage(tab: Tab): Page {
+    private suspend fun livePage(tab: Tab): Page? {
         engine.existing(tab.id)?.let { page ->
             watch(page)
             return page
@@ -323,6 +343,7 @@ class Browser(
             watch(page)
             return page
         }
+        if (tab(tab.id) == null) return null
         val page = engine.open(tab.id, PageSetup(url = tab.url, title = tab.title, isPrivate = tab.isPrivate, savedState = saved, firstVisit = VisitKind.Restored))
         watch(page)
         return page
@@ -353,6 +374,10 @@ class Browser(
         shownPageState.value = null
         scope.launch {
             val page = livePage(tab)
+            if (page == null) {
+                if (shownPageState.value == null) showWhatIsLeft()
+                return@launch
+            }
             if (store.snapshot.value.selectedId == id && surfaceState.value == Surface.Browsing) present(page)
         }
     }
@@ -898,6 +923,7 @@ class Browser(
         engine.existing(id)?.let { NativePictureInPicture.endFullscreen(it.fullscreen.value, "its page closed") }
         NativePictureInPicture.forget(id)
         watches.remove(id)?.cancel()
+        regularPages.remove(id)
         navigations.remove(id)
         committed.remove(id)
         retries.forget(id)
@@ -907,6 +933,7 @@ class Browser(
     }
 
     private fun watch(page: Page) {
+        if (!page.isPrivate) regularPages.add(page.id)
         if (watches[page.id]?.isActive == true) return
         val id = page.id
         watches[id] = scope.launch {

@@ -1,0 +1,244 @@
+---
+title: "Scripting"
+description: "Use the ardia command in shell scripts: JSON output, exit codes, global options, environment variables, error handling and complete recipes."
+date: "2026-12-01"
+---
+
+Everything the `ardia` command prints can feed another program, so it fits into shell scripts, cron jobs, keyboard tools and editors.
+
+For complex browser tasks, start with [`ardia browse script --close`](./browse.md#multi-step-tasks). Collect and filter results in one script, then pass the returned JSON to your shell.
+
+## JSON output
+
+Most commands take `--json`:
+
+```bash
+ardia tabs --flat --json           # one object per tab
+ardia history --days 7 --json
+ardia pinned --json
+ardia call windows --json
+ardia browse snapshot -i --json
+```
+
+Pipe it to [`jq`](https://jqlang.org) to pick what you need:
+
+```bash
+ardia history --days 7 --domains --limit 10 --json | jq -r '.[] | "\(.visits)\t\(.domain)"'
+```
+
+Some commands print JSON without `--json`:
+
+- `ardia browse query` prints one JSON object per line (one per match).
+- `ardia browse cdp` prints the DevTools result as JSON.
+- `ardia browse script` prints its return value as JSON.
+
+To save data rather than print it, use `--out <file>` on `ardia browse read`, `eval`, `script` and `batch`. A `.json` file gets JSON; for `script`, `read` and `eval` a `.csv` file gets a table.
+
+:::note{notitle}
+By default `ardia browse` wraps text that came from a web page between markers with a random nonce, so a program reading it can tell page content from the command's own output. Pass `--no-content-boundaries` (or set `AGENT_BROWSER_CONTENT_BOUNDARIES=0`) when you pipe page text into another tool and don't want them.
+:::
+
+### Output limits
+
+Text output from `ardia browse` stops at about 12,000 characters (20,000 for `script`), with a last line saying how to narrow it. `--json`, output redirected to a file, and `--out` are never cut. `--max-output <chars>` changes the cap (`0` for none), and `--full` removes it.
+
+## Exit codes
+
+Every command uses the same scheme:
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `0` | Done | |
+| `1` | Ardia refused or failed the request, a check failed, or the input was wrong | Read the message on stderr |
+| `2` | Ardia can't be reached (not running, or control is off), the options weren't valid, or the connection dropped after the request went out | Start Ardia or turn control on; after a dropped connection, check whether it ran before retrying |
+| `130` | Interrupted (Ctrl-C) | |
+
+A few commands add their own:
+
+- `ardia scripts install` and `uninstall`: `3` means Ardia didn't answer within 10 seconds, so the outcome is unknown.
+- `ardia hooks list`, `ardia config check` and `ardia theme check`: `1` means the file has a problem.
+- `ardia config get` and `ardia theme get`: `1` means the file doesn't set that key.
+- `ardia tabs --pid N`: `1` when no tab runs in that process.
+
+The command never retries a request whose outcome is unknown, because it may have run. Your script should check before running it again, especially anything that sends, buys or deletes.
+
+## Error handling
+
+```bash
+#!/bin/sh
+set -u
+
+if ! ardia windows >/dev/null 2>&1; then
+  echo "Ardia isn't running, or the Command Line plugin is off in Settings › Plugins." >&2
+  exit 1
+fi
+
+ardia tabs open https://example.com --group Work
+case $? in
+  0) ;;
+  1) echo "Ardia refused it (is there a group named Work?)" >&2; exit 1 ;;
+  2) echo "Lost the connection; the tab may or may not have opened." >&2; exit 1 ;;
+esac
+```
+
+`ardia browse --json` puts an error on stdout as one JSON line with a `code` (such as `no_session_tab`, `stale_ref` or `policy_refused`), so a script can tell failures apart.
+
+## Global options
+
+These go before or after the command name, for the commands that take them:
+
+| Option | Environment variable | What it does |
+| --- | --- | --- |
+| `--data-dir DIR` | `ARDIA_DATA_DIR` | Use another Ardia data folder instead of the installed app's. It also moves the config folder to `DIR/config` |
+| `--json` | | Print JSON |
+| `--timeout S` | | How long to wait for an answer, in seconds |
+| `--port N` | `ARDIA_PORT` | Talk to a plain DevTools server on `127.0.0.1:N` (for testing) |
+| `--ws URL` | `ARDIA_WS` | Talk to a browser WebSocket URL (for testing) |
+
+A flag wins over its environment variable.
+
+## Environment variables
+
+| Variable | Used by | What it does |
+| --- | --- | --- |
+| `ARDIA_DATA_DIR` | every command | Another Ardia data folder |
+| `ARDIA_PORT`, `ARDIA_WS` | commands that drive pages | A test browser to talk to |
+| `ARDIA_CDP_URL` | `ardia scripts test` | A DevTools endpoint to test against |
+| `VISUAL`, `EDITOR` | `ardia config edit` | The editor to open (else `vi`) |
+| `DO_NOT_TRACK=1`, `ARDIA_TELEMETRY=0` | every command | Send no usage data from the command |
+| `ARDIA_CRUX_API_KEY` | `ardia browse perf insight --crux` | The Chrome UX Report API key |
+| `ARDIA_BROWSE_AUTO_SESSION=0` | `ardia browse` | Use the shared default session instead of one per folder |
+| `AGENT_BROWSER_SESSION` | `ardia browse` | Same as `--session` |
+| `AGENT_BROWSER_NAMESPACE` | `ardia browse` | Same as `--namespace` |
+| `AGENT_BROWSER_JSON` | `ardia browse` | Same as `--json` |
+| `AGENT_BROWSER_HUMANIZE=1`, `AGENT_BROWSER_NO_HUMANIZE=1` | `ardia browse` | Human-like or instant input for every command |
+| `AGENT_BROWSER_MAX_OUTPUT` | `ardia browse` | Same as `--max-output` |
+| `AGENT_BROWSER_CONTENT_BOUNDARIES=0` | `ardia browse` | Same as `--no-content-boundaries` |
+| `AGENT_BROWSER_NO_AUTO_DIALOG` | `ardia browse` | Same as `--no-auto-dialog` |
+| `AGENT_BROWSER_SCREENSHOT_*` | `ardia browse screenshot` | Defaults for `--screenshot-dir`, `--screenshot-format` and `--screenshot-quality` |
+
+The `AGENT_BROWSER_*` names are fixed by the command; use them as written.
+
+## Recipes
+
+Every recipe uses only real commands. Try each step by hand first, then put them in a script.
+
+### 1. Open your morning tabs in a group
+
+```bash
+#!/bin/sh
+ardia groups create \
+  --url https://mail.example.com \
+  --url https://calendar.example.com \
+  --url https://news.ycombinator.com \
+  --name Morning --icon ☀️ --color yellow
+```
+
+Run it from a keyboard tool or a login item. To run it at a time every day, use a [scheduled hook](./events.md#scheduled-hooks) instead.
+
+### 2. Put the hungriest tabs to sleep
+
+```bash
+#!/bin/sh
+ardia tabs --usage --flat --json \
+  | jq -r '.[] | select(.cpu != null and .cpu > 50 and .active != true) | .id' \
+  | xargs -r ardia tabs sleep
+```
+
+`sleep` never touches a tab a window is showing, so the page in front of you stays put. An unpinned tab that is in use, such as one you typed in or one playing sound, stays awake and the script still succeeds: `ardia tabs sleep` prints `refused` for it. A pinned tab unloads even if you typed in it, unless its page asks first.
+
+### 3. Find duplicate tabs
+
+```bash
+#!/bin/sh
+ardia tabs --flat --json \
+  | jq -r 'group_by(.url)[] | select(length > 1) | .[1:][] | "\(.id)\t\(.url)"'
+```
+
+This prints the extra copies. Add `| cut -f1 | xargs ardia tabs close` once you're happy with the list.
+
+### 4. A weekly "where did my time go" report
+
+```bash
+#!/bin/sh
+{
+  echo "# Top sites, week of $(date +%F)"
+  ardia history --days 7 --domains --limit 15 --json \
+    | jq -r '.[] | "- \(.domain): \(.visits) visits, \(.pages) pages"'
+} > "$HOME/weekly-sites.md"
+```
+
+### 5. Export your pinned tabs as Markdown links
+
+```bash
+#!/bin/sh
+ardia pinned --json | jq -r '.[] | "- [\(.title)](\(.url)) (\(.profile))"' > pinned.md
+```
+
+### 6. Scrape a product list into a CSV file
+
+```bash
+#!/bin/sh
+ardia browse open https://shop.example.com/c/lamps
+ardia browse script --out lamps.csv <<'EOF'
+const rows = [];
+for (const url of await page.links('/p/')) {
+  await page.goto(url);
+  rows.push({ name: await page.text('h1'), price: await page.text('.price'), url });
+}
+return rows;
+EOF
+ardia browse close
+```
+
+The pages load in a background tab with your logins, so this works on sites you're signed in to.
+
+### 7. Screenshot a list of pages
+
+```bash
+#!/bin/sh
+mkdir -p shots
+while read -r url; do
+  name=$(printf '%s' "$url" | tr -c 'A-Za-z0-9' '_')
+  ardia browse open "$url" --no-changes && ardia browse screenshot --full "shots/$name.png"
+done < urls.txt
+ardia browse close
+```
+
+### 8. Watch a page and tell me when it changes
+
+```bash
+#!/bin/sh
+url=https://status.example.com
+ardia browse open "$url" --no-changes
+old=""
+while :; do
+  ardia browse reload >/dev/null
+  new=$(ardia browse get text main --no-content-boundaries)
+  if [ -n "$old" ] && [ "$new" != "$old" ]; then
+    osascript -e 'display notification "The status page changed" with title "Ardia"'
+  fi
+  old=$new
+  sleep 300
+done
+```
+
+The page stays open in a background tab of the script's own session. `osascript` is macOS only; use `notify-send` on Linux.
+
+### 9. Log every page you visit to a file
+
+```bash
+ardia on tab.navigated --full-urls -- /bin/sh -c 'printf "%s\t%s\n" "$(date +%FT%T)" "$ARDIA_URL" >> "$HOME/visits.tsv"'
+```
+
+To keep it running across restarts, move it into `hooks.json` and run `ardia hooks install`. See [Events and hooks](./events.md).
+
+### 10. Switch a setting from a keyboard shortcut
+
+```bash
+#!/bin/sh
+ardia run toggleSidebar
+ardia config set tabLayout top
+```
+
+`ardia run` runs any command from `ardia commands`. `ardia config set` writes `config.json`, which Ardia applies at once; see [Config and themes](../config.md).

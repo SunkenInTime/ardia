@@ -33,7 +33,7 @@ struct SearchEngineLabel: View {
       }
       .accessibilityElement(children: .combine)
     } else {
-      TileLabel(title: engine.name, systemImage: "magnifyingglass", tint: SettingsTint.blue)
+      TileLabel(title: engine.name, systemImage: "magnifyingglass", tint: SettingsTint.blue, detail: engine.detail)
     }
   }
 }

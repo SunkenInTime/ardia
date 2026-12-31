@@ -84,6 +84,7 @@ private final class FailingTrustSettingsServices: SettingsServices {
   var notifications: NotificationsState { inner.notifications }
   var filterLists: [FilterListRow] { inner.filterLists }
   var myFilters: String { inner.myFilters }
+  var myFiltersSkipped: Int { inner.myFiltersSkipped }
   var trustedHosts: [String] {
     get { inner.trustedHosts }
     set { inner.trustedHosts = newValue }
@@ -97,7 +98,7 @@ private final class FailingTrustSettingsServices: SettingsServices {
     set { inner.sitePermissions = newValue }
   }
   var engines: [SearchEngineRow] { inner.engines }
-  var syncedEngine: String? { inner.syncedEngine }
+  var currentEngineID: String { inner.currentEngineID }
   var appIcon: AppIcon { inner.appIcon }
   var appVersion: String { inner.appVersion }
   var isBusy: Set<SettingsBusy> { inner.isBusy }

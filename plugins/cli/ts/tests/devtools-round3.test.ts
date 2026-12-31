@@ -141,6 +141,24 @@ test("a logpoint Ardia matched by script address isn't reported as source-mapped
   }
 });
 
+test("a logpoint Ardia refuses leaves no control connection behind", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "r3-"));
+  mkdirSync(path.join(root, "Profile"), { recursive: true });
+  const file = socketFor(root);
+  const { server, closed } = await serve(file, (request, socket) => {
+    if (request["method"] === "hello") reply(socket, request["id"], { result: { app: "Ardia" } });
+    else reply(socket, request["id"], { error: { code: "refused", message: "Logpoints go only on a tab the ardia command opened." } });
+  });
+  try {
+    const { ctx } = fakeWorld(root);
+    await assert.rejects(cmdLogpoint(ctx, ["add", "https://site/a.js:3", "x"]), (error: Error) => error instanceof BrowseError && error.code === "not_own_tab");
+    await until(() => closed() === 1);
+  } finally {
+    server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a tab that closes while a logpoint is being set leaves no logpoint and no lease", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "r3-"));
   mkdirSync(path.join(root, "Profile"), { recursive: true });

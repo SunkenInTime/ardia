@@ -15,7 +15,8 @@ class ContractTests(unittest.TestCase):
         self.assertIn('using ardia::desktop_routes::kRoutes;', contract)
         self.assertNotIn('kRoutes[]', contract)
         services = set(re.findall(r'^AC_(?:ENGINE|PROFILE|ARGS)_CALL\((ac_\w+)\b',  '\n'.join(path.read_text() for path in (root / 'engine/chromium/src/chrome/browser/ardia').glob('*.cc')), re.MULTILINE))
-        routes = re.findall(r'\{"([\w.]+)", "(ac_\w+)", "(\w*)"\}', source)
+        routes = re.findall(r'\{\s*"([\w.]+)"\s*,\s*"(ac_\w+)"\s*,\s*"(\w*)"\s*\}', source)
+        self.assertEqual(len(routes), int(re.search(r'std::array<Route,\s*(\d+)>\s+kRoutes', source).group(1)))
         self.assertGreater(len(routes), 30)
         self.assertEqual(len(routes), len({name for name, _, _ in routes}))
         for name, service, _ in routes:

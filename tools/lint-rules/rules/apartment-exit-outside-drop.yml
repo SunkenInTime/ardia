@@ -5,8 +5,7 @@ message: "RoUninitialize, CoUninitialize and OleUninitialize may only be named i
 note: "COM objects still alive when the apartment ends are released after it is gone; when that thread held the last reference, the release jumps into an unloaded DLL and the process dies with STATUS_ACCESS_VIOLATION (#6254). Enter the apartment through a guard whose Drop uninitializes, keep the guard free of COM fields so nothing is released after its drop runs, and bind it first so it drops last. This is a name check: it doesn't follow calls made through macros from other crates, and it can't tell whether a Drop impl's own fields hold COM objects."
 files:
   - crates/**/*.rs
-ignores:
-  - third_party/**
+  - third_party/gpui/gpui_windows/src/**/*.rs
 rule:
   all:
     - kind: identifier

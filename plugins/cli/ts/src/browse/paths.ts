@@ -1,13 +1,14 @@
+import { privateWindows } from "../windows.ts";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { constants } from "node:os";
 import { dumps, parseText, type Value } from "../json.ts";
-import { flock, listAt, mkdirAt, openAt, openFileAt, renameAt, statAt, unlinkAt } from "../libc.ts";
-import { codeOf, errnoOf, uid } from "../paths.ts";
+import { closePath, openPath, O_DIRECTORY, flock, listAt, mkdirAt, openAt, openFileAt, renameAt, statAt, unlinkAt } from "../libc.ts";
+import { codeOf, errnoOf, uid, WINDOWS } from "../paths.ts";
 import { BrowseError } from "./daemon-errors.ts";
 import { plain } from "../util/codepoints.ts";
 
-const { O_RDONLY, O_RDWR, O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW, O_DIRECTORY, S_IFMT, S_IFSOCK } = fs.constants;
+const { O_RDONLY, O_RDWR, O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW, S_IFMT, S_IFSOCK } = fs.constants;
 const { ELOOP, ENOTDIR } = constants.errno;
 export { O_RDONLY, O_RDWR, O_WRONLY, O_CREAT, O_TRUNC };
 
@@ -38,15 +39,16 @@ export function sessionKey(namespace: string, endpointKey: string, session: stri
 export function closeFd(fd: number | null | undefined): void {
   if (fd === null || fd === undefined) return;
   try {
-    fs.closeSync(fd);
+    closePath(fd);
   } catch {}
 }
 
 function checkDir(fd: number, label: string): void {
   const info = fs.fstatSync(fd);
   if (!info.isDirectory()) throw new PathError(`${label} isn't a folder`);
-  if (info.uid !== uid()) throw new PathError(`${label} belongs to another user`);
-  if ((info.mode & 0o077) !== 0) throw new PathError(`${label} must be private (mode 0700)`);
+  if (WINDOWS && !privateWindows(fd)) throw new PathError(`${label} must be a private folder of yours`);
+  if (!WINDOWS && info.uid !== uid()) throw new PathError(`${label} belongs to another user`);
+  if (!WINDOWS && (info.mode & 0o077) !== 0) throw new PathError(`${label} must be private (mode 0700)`);
 }
 
 function openDir(path: string, open: () => number): number {
@@ -70,13 +72,13 @@ function mkdirQuietly(dir: number, name: string): void {
 export function openPrivate(root: string, parts: readonly string[], create = true): number {
   let fd: number;
   try {
-    fd = openDir(root, () => fs.openSync(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW));
+    fd = openDir(root, () => openPath(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW));
   } catch (error) {
     if (codeOf(error) === "ENOENT") throw new PathError(`${root} doesn't exist`);
     throw error;
   }
   try {
-    if (fs.fstatSync(fd).uid !== uid()) throw new PathError(`${root} belongs to another user`);
+    if (!WINDOWS && fs.fstatSync(fd).uid !== uid()) throw new PathError(`${root} belongs to another user`);
     for (const part of parts) {
       if (create) mkdirQuietly(fd, part);
       const parent = fd;
@@ -126,10 +128,10 @@ export function openPrivateFile(name: string, dir: number, flags = O_RDWR | O_CR
   const fd = openRetrying(name, dir, flags, mode);
   try {
     const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.uid !== uid() || (requireSingleLink && info.nlink !== 1)) {
+    if (!info.isFile() || (!WINDOWS && info.uid !== uid()) || (requireSingleLink && info.nlink !== 1)) {
       throw new PathError(`${name} isn't a regular file of yours`);
     }
-    if ((info.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
+    if (!WINDOWS && (info.mode & 0o077) !== 0) fs.fchmodSync(fd, 0o600);
     return fd;
   } catch (error) {
     closeFd(fd);
@@ -175,8 +177,8 @@ export function socketIsOurs(name: string, dir: number): SocketId | null {
     throw error;
   }
   if ((info.mode & S_IFMT) !== S_IFSOCK) throw new PathError(`${name} isn't a socket`);
-  if (info.uid !== uid()) throw new PathError(`${name} belongs to another user`);
-  if ((info.mode & 0o077) !== 0) throw new PathError(`${name} must be mode 0600`);
+  if (!WINDOWS && info.uid !== uid()) throw new PathError(`${name} belongs to another user`);
+  if (!WINDOWS && (info.mode & 0o077) !== 0) throw new PathError(`${name} must be mode 0600`);
   return { dev: info.dev, ino: info.ino };
 }
 

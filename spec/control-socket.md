@@ -708,6 +708,10 @@ Option, or double-clicking the title bar) and maximizing elsewhere. Where the de
 zoom a window (Wayland, tiling window managers), the call is `refused` and says so. `setFrame` and `setMaximized` are
 `refused` while the window is full screen.
 
+On Windows, `display` is the device name of the monitor with the largest overlap with the window (for example,
+`\\.\DISPLAY1`). For a minimized window, Windows uses its position before minimization. If the host can't identify
+a monitor, `display` is `null` and the other geometry fields are still available.
+
 `windows.setFullScreen` answers once the window got there, not when the change starts: it runs the menu's own command
 (`std:toggleFullScreen:`) if the window isn't already there, then watches the window's real state. It is `refused` for a
 hidden or minimized window, while a page is full screen in the window, and while an earlier `windows.setFullScreen` for
@@ -791,7 +795,11 @@ generation it was given and asks again when a connection is refused.
   passing, or the control connection closing revokes that token (`ac_cli_token_revoke {grant}`): the engine refuses it
   from then on, checks liveness synchronously on every CDP command and event, and closes every DevTools connection
   opened with it. A granted connection never falls back to `ArdiaControl.json`. The file still holds the server token
-  until #3928 moves it off disk, so a program that reads the file isn't held by this.
+  until #3928 moves it off disk, so a program that reads the file isn't held by this. The control connection takes one
+  of the socket's connection slots (32 on macOS and Linux) for as long as the token is wanted, so a client that is done
+  with its DevTools connection can close this one too and ask again for a fresh token when it reconnects. The
+  `ardia browse` daemon does so when it idles out its DevTools link (Command Line releases after 0.12.1);
+  earlier daemons keep the connection until they exit.
 - **Control off** answers `failed` "Control is off.", when the request arrives and again when the read comes back.
   Turning it off hangs up every program's connection and revokes the tokens those connections were given
   (`retire_control_programs` in `control_doorbell/coordinator.rs`). If the client leaves first, it's `failed` too and

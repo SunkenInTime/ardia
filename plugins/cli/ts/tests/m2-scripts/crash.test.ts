@@ -70,3 +70,30 @@ test("a crash before the record is committed leaves the previous install as it w
   assert.deepEqual(after.ids, ["one"]);
   assert.equal(after.consistent, true);
 });
+
+test("repair publishes a final uninstall once if any profile still holds a copy", () => {
+  for (const first of ["ok", "disabled", "removed", "error"]) {
+    for (const second of ["ok", "disabled", "removed", "error"]) {
+      for (const generation of [6, 7, 8]) {
+        const root = path.join(scratch, `${first}-${second}-${generation}`);
+        fs.mkdirSync(root);
+        const store = new Store(root);
+        try {
+          store.open(true);
+          fs.writeFileSync(path.join(store.path, "generation"), "7\n");
+          const result = (key: string) => ({ [key]: key === "error" ? "unavailable" : true });
+          const profiles = { Personal: result(first), Work: result(second) };
+          fs.writeFileSync(path.join(store.path, "status.json"), JSON.stringify({ version: 1, generation, profiles }));
+          const present = [first, second].some((key) => key === "ok" || key === "disabled");
+          const expected = generation >= 7 && present ? generation + 1 : 7;
+          assert.equal(repair(store) !== null, expected !== 7, root);
+          assert.equal(store.generation(), BigInt(expected));
+          assert.equal(repair(store), null);
+          assert.equal(store.extensionPresent(), false);
+        } finally {
+          store.close();
+        }
+      }
+    }
+  }
+});

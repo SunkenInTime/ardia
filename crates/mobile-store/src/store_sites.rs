@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use browsing::adaptive_dark::{self, SiteChoice, SiteToggle, ToggleSiteError};
+use omnibox::engines::CustomSearchEngine;
 use omnibox::site_search::CustomSiteSearch;
 
 use crate::hidden_elements::{self, HiddenElement};
 use crate::reading_list::{self, MOST_READING_ITEMS, ReadingItem};
-use crate::settings::{self, adaptive_dark_sites_from, custom_site_searches_of};
+use crate::settings::{self, StoredSiteSearches, adaptive_dark_sites_from};
 use crate::{SettingKey, SettingValue, Store, StoreError, StoreResult};
 
 const NIGHT_SHADE_OFF: &str = "disabled";
@@ -31,6 +32,29 @@ fn sites_value(sites: &BTreeMap<String, bool>) -> StoreResult<SettingValue> {
     serde_json::to_string(sites)
         .map(SettingValue::Text)
         .map_err(|_| StoreError::Invalid("adaptive dark sites"))
+}
+
+const SETTLED: (SettingKey, SettingValue) =
+    (SettingKey::SearchEngineSettled, SettingValue::Bool(true));
+
+pub enum TakenEngine {
+    Known(String),
+    Added(CustomSearchEngine),
+}
+
+fn engines_changed<T>(
+    settings: &settings::Settings,
+    change: impl FnOnce(&mut Vec<CustomSearchEngine>) -> T,
+) -> StoreResult<(SettingValue, T)> {
+    let raw = settings.get(SettingKey::CustomSearchEngines);
+    let (mut engines, mut entries) = settings::stored_search_engines(text_of(&raw));
+    let out = change(&mut engines);
+    for engine in engines {
+        let entry = serde_json::to_value(engine);
+        entries.push(entry.map_err(|_| StoreError::Invalid("search engines"))?);
+    }
+    let raw = serde_json::Value::Array(entries).to_string();
+    Ok((SettingValue::Text(raw), out))
 }
 
 impl Store {
@@ -91,8 +115,8 @@ impl Store {
 
     #[must_use]
     pub fn custom_site_searches(&self) -> Vec<CustomSiteSearch> {
-        custom_site_searches_of(text_of(&self.setting(SettingKey::CustomSiteSearches)))
-            .unwrap_or_default()
+        StoredSiteSearches::read(text_of(&self.setting(SettingKey::CustomSiteSearches)))
+            .map_or_default(|stored| stored.sites())
     }
 
     pub fn update_custom_site_searches<T>(
@@ -100,13 +124,78 @@ impl Store {
         change: impl FnOnce(&mut Vec<CustomSiteSearch>) -> T,
     ) -> StoreResult<T> {
         self.update_setting(SettingKey::CustomSiteSearches, |settings| {
-            let mut sites =
-                custom_site_searches_of(text_of(&settings.get(SettingKey::CustomSiteSearches)))
-                    .unwrap_or_default();
+            let stored =
+                StoredSiteSearches::read(text_of(&settings.get(SettingKey::CustomSiteSearches)))?;
+            let before = stored.sites();
+            let mut sites = before.clone();
             let out = change(&mut sites);
-            let raw =
-                serde_json::to_string(&sites).map_err(|_| StoreError::Invalid("site searches"))?;
-            Ok((Some(SettingValue::Text(raw)), out))
+            if sites == before {
+                return Ok((None, out));
+            }
+            Ok((Some(SettingValue::Text(stored.saving(&sites)?)), out))
+        })
+    }
+
+    #[must_use]
+    pub fn custom_search_engines(&self) -> Vec<CustomSearchEngine> {
+        settings::stored_search_engines(text_of(&self.setting(SettingKey::CustomSearchEngines))).0
+    }
+
+    pub fn update_custom_search_engines<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<CustomSearchEngine>) -> T,
+    ) -> StoreResult<T> {
+        self.update_setting(SettingKey::CustomSearchEngines, |settings| {
+            let (value, out) = engines_changed(settings, change)?;
+            Ok((Some(value), out))
+        })
+    }
+
+    pub fn choose_search_engine(&self, value: &SettingValue) -> StoreResult<()> {
+        self.update_settings(|_| {
+            let chosen = (SettingKey::SearchEngine, value.clone());
+            Ok((vec![chosen, SETTLED], ()))
+        })
+    }
+
+    pub fn keep_chosen_search_engine(&self) -> StoreResult<()> {
+        self.update_settings(|settings| {
+            let chosen = settings.is_explicit(SettingKey::SearchEngine);
+            Ok((chosen.then_some(SETTLED).into_iter().collect(), ()))
+        })
+    }
+
+    pub fn take_search_engine(
+        &self,
+        find: impl FnOnce(&[CustomSearchEngine], &[CustomSiteSearch]) -> Option<TakenEngine>,
+    ) -> StoreResult<bool> {
+        self.update_settings(|settings| {
+            if settings.get(SettingKey::SearchEngineSettled) == SETTLED.1 {
+                return Ok((Vec::new(), false));
+            }
+            let raw = settings.get(SettingKey::CustomSearchEngines);
+            let (engines, _) = settings::stored_search_engines(text_of(&raw));
+            let sites =
+                StoredSiteSearches::read(text_of(&settings.get(SettingKey::CustomSiteSearches)))
+                    .map_or_default(|stored| stored.sites());
+            let (id, added) = match find(&engines, &sites) {
+                Some(TakenEngine::Known(id)) => (id, None),
+                Some(TakenEngine::Added(engine)) => (engine.id.clone(), Some(engine)),
+                None => return Ok((Vec::new(), false)),
+            };
+            let mut next = vec![(SettingKey::SearchEngine, SettingValue::Text(id)), SETTLED];
+            if let Some(engine) = added {
+                let (value, ()) = engines_changed(settings, |engines| engines.push(engine))?;
+                next.push((SettingKey::CustomSearchEngines, value));
+            }
+            Ok((next, true))
+        })
+    }
+
+    pub fn unchoose_search_engine(&self, id: &str) -> StoreResult<()> {
+        self.update_setting(SettingKey::SearchEngine, |settings| {
+            let chosen = text_of(&settings.get(SettingKey::SearchEngine)) == id;
+            Ok((chosen.then_some(SettingValue::Unset), ()))
         })
     }
 

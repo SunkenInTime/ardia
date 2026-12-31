@@ -2065,6 +2065,8 @@
     "usage_counts.linux_wayland_fallback_x11": "Launches on Linux that started again on X11 (XWayland) because the native Wayland start failed",
     "usage_counts.linux_wayland_native_started": "Launches on Linux where the app and its pages started natively on Wayland, sharing one connection to the compositor",
     "usage_counts.little_ardia_address_bar_opens": "Times you clicked the address in Little Ardia's header (or pressed its shortcut) and the address bar dropped down from it",
+    "usage_counts.little_ardia_blocked_popup_answers": "Times Always Deny, Only Once or Always Allow was chosen in the blocked pop-ups list a Little Ardia window shows",
+    "usage_counts.little_ardia_escape_bridge_busy_skipped": "Times the page's Escape in a Little Ardia window found the shared bridge busy, was taken at once, and then did nothing because an ask was waiting or the window was gone or full screen",
     "usage_counts.little_ardia_page_focus_kept_on_chrome_press": "Presses on Little Ardia's bar or other chrome that left keyboard focus with the page, as the old app's chrome never took it",
     "usage_counts.little_ardia_url_copies": "Copy URL runs from a Little Ardia window, each of which now shows the copied-link toast",
     "usage_counts.live_google_sign_in_port_busy": "Google Drive sign-ins that couldn't start because the sign-in port wasn't free",

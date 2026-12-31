@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::sync::Arc;
 
 use gpui::{AnyWindowHandle, App, Window};
@@ -12,6 +13,14 @@ impl ShellBackend for Shell {
     const SHOW_ONBOARDING_INTRO: bool = false;
     const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
     const QUIT_QUESTIONS_ARE_APP_WIDE: bool = false;
+
+    fn new_windows_take_the_keyboard() -> bool {
+        let read = |name: &str| std::env::var_os(name);
+        is_wayland_session(
+            read("WAYLAND_DISPLAY").as_deref(),
+            read("XDG_SESSION_TYPE").as_deref(),
+        )
+    }
 
     fn install_controls(cx: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {
         ui::alert::install_prompt_builder(cx);
@@ -39,7 +48,16 @@ impl ShellBackend for Shell {
     fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
     fn restore_minimized(_: &mut Window) {}
     fn activate_app(_: &mut App) {}
-    fn dismiss_quit_question(_: u64) {}
+    fn dismiss_quit_question(&mut self, attempt: u64) {
+        self.quit_question = std::rc::Weak::new();
+        let ended = crate::close_warnings::quit_question_tag(attempt);
+        crate::platform::close_warnings::withdraw(|_, tag| tag == Some(ended.as_str()));
+    }
+}
+
+fn is_wayland_session(wayland_display: Option<&OsStr>, session_type: Option<&OsStr>) -> bool {
+    wayland_display.is_some_and(|display| !display.is_empty())
+        || session_type.is_some_and(|kind| kind == "wayland")
 }
 
 pub use crate::linux_update_kind::UpdateNotice;
@@ -65,5 +83,22 @@ impl Shell {
                 .ok_or_else(|| "Ardia is quitting".to_owned())?
                 .open_in_tab_of(None, url)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wayland_session_is_one_even_when_ardia_runs_under_xwayland() {
+        let session = |display: &str, kind: &str| {
+            is_wayland_session(Some(OsStr::new(display)), Some(OsStr::new(kind)))
+        };
+        assert!(session("wayland-1", "wayland"));
+        assert!(session("wayland-0", "tty"));
+        assert!(session("", "wayland"));
+        assert!(!session("", "x11"));
+        assert!(!is_wayland_session(None, None));
     }
 }

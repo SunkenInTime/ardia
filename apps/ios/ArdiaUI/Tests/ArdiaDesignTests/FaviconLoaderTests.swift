@@ -10,13 +10,17 @@ import UniformTypeIdentifiers
   nonisolated final class Web: Sendable {
     let asked = Mutex<[String]>([])
     let answers: [String: Data]
+    let mayStore: Bool
 
-    init(_ answers: [String: Data] = [:]) { self.answers = answers }
+    init(_ answers: [String: Data] = [:], mayStore: Bool = true) {
+      self.answers = answers
+      self.mayStore = mayStore
+    }
 
     var fetch: FaviconLoader.Fetch {
       { address in
         self.asked.withLock { $0.append(address.absoluteString) }
-        return self.answers[address.absoluteString]
+        return self.answers[address.absoluteString].map { FetchedIcon(data: $0, mayStore: self.mayStore) }
       }
     }
   }
@@ -86,6 +90,19 @@ import UniformTypeIdentifiers
     #expect(await loader.forget())
   }
 
+  @Test func anIconThatMayNotBeStoredStaysInMemoryOnly() async throws {
+    let folder = Self.scratch()
+    let web = Web(["https://news.example/favicon.ico": try Self.picture(side: 32)], mayStore: false)
+    let loader = FaviconLoader(files: FaviconFiles(folder: folder), fetch: web.fetch)
+    for _ in 0..<2 { #expect(await loader.load(for: "https://news.example/", isPrivate: false)?.width == 32) }
+    #expect(web.asked.withLock { $0.count } == 2)
+    #expect(!Self.exists(folder))
+    let relaunched = FaviconLoader(files: FaviconFiles(folder: folder), fetch: web.fetch)
+    #expect(await relaunched.load(for: "https://news.example/", isPrivate: false)?.width == 32)
+    #expect(web.asked.withLock { $0.count } == 4)
+    #expect(!Self.exists(folder))
+  }
+
   @Test func anIconThatArrivesAfterClearingIsNotKept() async throws {
     let folder = Self.scratch()
     let picture = try Self.picture(side: 32)
@@ -94,7 +111,7 @@ import UniformTypeIdentifiers
     let loader = FaviconLoader(files: FaviconFiles(folder: folder)) { _ in
       askedNow.yield()
       await Task.detached { for await _ in release { break } }.value
-      return picture
+      return FetchedIcon(data: picture, mayStore: true)
     }
     let late = Task { await loader.load(for: "https://news.example/", isPrivate: false) }
     for await _ in asked { break }

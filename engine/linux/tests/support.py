@@ -504,7 +504,7 @@ class ImportFixture(unittest.TestCase):
             compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
             '-fno-omit-frame-pointer', f'-I{include}', '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
             *[str(LINUX / name) for name in IMPORT_SOURCES],
-            str(FIXTURES / 'import_scenarios.cc'), '-lsqlite3', '-lcrypto', '-ldl', '-o', str(binary),
+            '-Wl,--wrap=opendir,--wrap=readdir', str(FIXTURES / 'import_scenarios.cc'), '-lsqlite3', '-lcrypto', '-ldl', '-o', str(binary),
         ], capture_output=True, text=True, timeout=300)
         if compiled.returncode != 0:
             raise AssertionError(compiled.stderr)

@@ -184,6 +184,7 @@ Never judge motion from a low-FPS or downscaled full-screen recording.
 1. **Scan**: `scripts/dev/agent/scan-recording.sh <recording.mov> <out dir>` writes `probe.txt` (native size, `r_frame_rate`, `avg_frame_rate`, duration), `d.txt` (per-frame `lavfi.signalstats.YAVG` difference at native FPS, every frame kept with `-fps_mode passthrough`), `spikes.txt` (the most-changed frames: frame number, `pts_time`, score), and `sheet.png` (a contact sheet for finding the crop box of the UI under test).
 2. **Crop the hot window at native resolution and FPS** around the spikes:
    ```sh
+   mkdir -p h
    ffmpeg -v error -i rec.mov -fps_mode passthrough \
      -vf "select='between(n,START,END)',crop=iw*0.50:ih*0.35:iw*0.02:ih*0.05" h/%04d.png
    ```

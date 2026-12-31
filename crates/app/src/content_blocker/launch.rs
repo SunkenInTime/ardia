@@ -31,6 +31,39 @@ impl Drop for LaunchReading {
 }
 
 impl AppCoordinator {
+    pub(crate) fn start_blocker_before_windows(&self) {
+        if self.config().launch_window == Some(crate::launch_open::LaunchWindow::Private)
+            || !self.engine().is_some_and(|engine| engine.is_started())
+            || self.blocker_extension().is_none()
+        {
+            return;
+        }
+        let state = self.shown_state();
+        let profile = if let Some(window) = crate::reconcile::primary_browser_window(&state)
+            .and_then(|id| state.window(id.as_str()))
+        {
+            window.profile_id.clone()
+        } else if let Some(closed) = state
+            .closed
+            .windows
+            .last()
+            .filter(|entry| entry.last_window)
+        {
+            closed
+                .window
+                .profile_id
+                .as_ref()
+                .filter(|id| state.profiles.contains_key(*id))
+                .cloned()
+                .unwrap_or_else(|| state::ProfileId::new(&state.settings.default_profile_id))
+        } else {
+            state.new_window_profile()
+        };
+        if !profile.is_incognito() {
+            self.resolve_profile(&profile);
+        }
+    }
+
     pub(super) fn read_content_blocker_at_launch(&self) {
         let me = self.weak();
         let clock = self.clock();

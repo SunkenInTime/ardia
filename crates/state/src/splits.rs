@@ -152,8 +152,8 @@ fn deserialize_slots<'de, D: Deserializer<'de>>(
         .ok_or_else(|| D::Error::custom("split slots are panes or two-pane stacks"))
 }
 
-fn serialize_slots<S: Serializer>(slots: &[SplitSlot], serializer: S) -> Result<S::Ok, S::Error> {
-    Value::Array(slots.iter().map(SplitSlot::to_value).collect()).serialize(serializer)
+pub(crate) fn serialize_slots<S: Serializer>(slots: &[SplitSlot], s: S) -> Result<S::Ok, S::Error> {
+    Value::Array(slots.iter().map(SplitSlot::to_value).collect()).serialize(s)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

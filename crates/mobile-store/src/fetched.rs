@@ -109,30 +109,41 @@ mod tests {
     fn a_tab_closed_again_after_the_read_comes_back_as_it_was_last() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path(), true, Arc::new(|_| {})).unwrap();
-        let request = OpenRequest::new("https://older.example/", TabOrigin::Typed);
-        let opened = store.apply(TabAction::Open { request }, 1).unwrap();
-        let id = opened.opened.unwrap().id;
-        store.apply(TabAction::Close { id: id.clone() }, 2).unwrap();
-        let read = store.read_archived(&id).unwrap();
-        assert!(store.fetch_archived(&id).unwrap());
+        for clear_space in [false, true] {
+            let request = OpenRequest {
+                space_id: Some("work".to_owned()),
+                ..OpenRequest::new("https://older.example/", TabOrigin::Typed)
+            };
+            let opened = store.apply(TabAction::Open { request }, 1).unwrap();
+            let id = opened.opened.unwrap().id;
+            store.apply(TabAction::Close { id: id.clone() }, 2).unwrap();
+            let read = store.read_archived(&id).unwrap();
+            assert!(store.fetch_archived(&id).unwrap());
 
-        store.apply(TabAction::ReopenLastClosed, 3).unwrap();
-        let patch = TabPatch {
-            url: Some("https://newer.example/".to_owned()),
-            ..TabPatch::default()
-        };
-        let update = TabAction::Update {
-            id: id.clone(),
-            patch,
-        };
-        store.apply(update, 4).unwrap();
-        store.apply(TabAction::Close { id: id.clone() }, 5).unwrap();
+            store.apply(TabAction::ReopenLastClosed, 3).unwrap();
+            let patch = TabPatch {
+                url: Some("https://newer.example/".to_owned()),
+                ..TabPatch::default()
+            };
+            let update = TabAction::Update {
+                id: id.clone(),
+                patch,
+            };
+            store.apply(update, 4).unwrap();
+            if clear_space {
+                store
+                    .clear_deleted_space("work", None, "first", Some("home"), 5)
+                    .unwrap();
+            } else {
+                store.apply(TabAction::Close { id: id.clone() }, 5).unwrap();
+            }
 
-        assert!(store.take_fetched(&id).is_none());
-        assert_eq!(store.keep_unless_changed(read), None);
-        assert!(store.fetch_archived(&id).unwrap());
-        let newest = store.take_fetched(&id).unwrap();
-        assert_eq!(newest.url, "https://newer.example/");
+            assert!(store.take_fetched(&id).is_none());
+            assert_eq!(store.keep_unless_changed(read), None);
+            assert!(store.fetch_archived(&id).unwrap());
+            let newest = store.take_fetched(&id).unwrap();
+            assert_eq!(newest.url, "https://newer.example/");
+        }
         store.close().unwrap();
     }
 

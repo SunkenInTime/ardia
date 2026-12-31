@@ -279,16 +279,6 @@ fn the_list_holds_one_whole_big_close_and_drops_it_whole() {
 const PIN_HOME: &str = "https://home.example/";
 const PIN_PAGE: &str = "https://page.example/";
 
-fn go_to(w: &mut World, tab: &TabId, url: &str) {
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
-}
-
 fn sleep(w: &mut World, tab: &TabId) {
     w.act(Action::SleepTabs {
         tabs: vec![tab.clone()],
@@ -299,7 +289,7 @@ fn sleep(w: &mut World, tab: &TabId) {
 fn pin_away_from_home(w: &mut World, window: &WindowId) -> TabId {
     let pin = w.open_tab(window, PIN_HOME);
     w.set_pin(&pin, Some(TabPin::Row));
-    go_to(w, &pin, PIN_PAGE);
+    w.report_url(&pin, PIN_PAGE);
     w.open_tab(window, "https://front.example/");
     pin
 }
@@ -382,7 +372,7 @@ fn relaunched_pin_in_two_windows(asleep: bool) -> (World, TabId, TabId) {
     let first = w.open();
     let pin = w.open_tab(&first, PIN_HOME);
     w.set_pin(&pin, Some(TabPin::TILE));
-    go_to(&mut w, &pin, PIN_PAGE);
+    w.report_url(&pin, PIN_PAGE);
     let second = w.open();
     let shown = copy_in(&w, &second, &pin);
     w.act(Action::ActivateTab { tab: shown });
@@ -393,7 +383,7 @@ fn relaunched_pin_in_two_windows(asleep: bool) -> (World, TabId, TabId) {
     let pin = copy_in(&w, &first, &pin);
     if !asleep {
         w.act(Action::ActivateTab { tab: pin.clone() });
-        go_to(&mut w, &pin, PIN_PAGE);
+        w.report_url(&pin, PIN_PAGE);
     }
     (w, pin, copy)
 }
@@ -423,7 +413,7 @@ fn closing_a_pin_on_the_same_page_twice_keeps_the_older_entry_and_its_history() 
             w.act(close(&[&copy]));
         } else {
             w.act(Action::ActivateTab { tab: pin.clone() });
-            go_to(&mut w, &pin, PIN_PAGE);
+            w.report_url(&pin, PIN_PAGE);
             w.act(close(&[&pin]));
         }
         assert_eq!(pages_listed(&w), [PIN_PAGE, PIN_PAGE], "{case}");
@@ -437,6 +427,55 @@ fn closing_a_pin_on_the_same_page_twice_keeps_the_older_entry_and_its_history() 
         let history = older.restore_from.as_deref().unwrap_or(pin.as_str());
         assert_eq!(back.page.pending_restore(), Some(history), "{case}");
         check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn restoring_a_pinned_visit_keeps_its_own_zoom_and_mute_together() {
+    for kind in [TabPin::Row, TabPin::TILE] {
+        for later_url in ["https://page.example/#later", "https://other.example/"] {
+            for (first, later) in [(1.5, 0.75), (1.0, 1.5), (0.75, 1.0)] {
+                for close_again in [false, true] {
+                    let mut w = World::new();
+                    let window = w.open();
+                    let pin = w.open_tab(&window, PIN_HOME);
+                    w.set_pin(&pin, Some(kind.clone()));
+                    w.open_tab(&window, "https://front.example/");
+                    for (url, zoom, muted, close) in [
+                        (PIN_PAGE, first, true, true),
+                        (later_url, later, false, close_again),
+                    ] {
+                        w.act(Action::ActivateTab { tab: pin.clone() });
+                        w.report_url(&pin, url);
+                        w.act(Action::SetZoom {
+                            tab: pin.clone(),
+                            zoom,
+                        });
+                        w.act(Action::SetMuted {
+                            tab: pin.clone(),
+                            muted,
+                        });
+                        if close {
+                            w.close(&[&pin]);
+                        }
+                    }
+                    let older = &w.state.closed.tabs[0];
+                    assert_eq!(older.tab.zoom, first);
+                    w.act(Action::RestoreClosed {
+                        id: older.id.clone(),
+                        window: None,
+                    });
+                    let back = &w.state.tabs[&pin];
+                    let expected = if close_again {
+                        (PIN_PAGE, first, true)
+                    } else {
+                        (later_url, later, false)
+                    };
+                    assert_eq!((back.url.as_str(), back.zoom, back.muted), expected);
+                    check_invariants(&w.state);
+                }
+            }
+        }
     }
 }
 
@@ -460,7 +499,7 @@ fn closing_a_pinned_split_in_two_windows_at_once_lists_the_page_of_each() {
         for pane in [&pin, &copy] {
             assert!(w.state.split_of(pane.as_str()).is_some());
             w.act(Action::ActivateTab { tab: pane.clone() });
-            go_to(&mut w, pane, PIN_PAGE);
+            w.report_url(pane, PIN_PAGE);
         }
         let mut panes = [&pin, &copy];
         assert!(panes.iter().all(|id| w.state.tabs[*id].page.has_page()));

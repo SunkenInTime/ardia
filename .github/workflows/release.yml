@@ -198,6 +198,8 @@ jobs:
       - linux
       - windows
     if: ${{ inputs.from_run == '' && !inputs.skip_perf }}
+    permissions:
+      contents: read
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -214,6 +216,8 @@ jobs:
           path: candidate
       - name: Compare against the previous release
         id: perf
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |-
           gate=stable
           if [[ "$VERSION" == *-nightly.* ]]; then gate=quick; fi

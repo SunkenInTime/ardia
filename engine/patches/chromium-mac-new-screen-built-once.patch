@@ -1,0 +1,51 @@
+Mac only. When displays change, macOS replaces its `NSScreen` objects before it tells the app. Until then
+`ScreenMac::GetCachedDisplayForScreen` found no match and built the display again on every question. Each build
+reads the screen's color profile and HDR headroom again, and where `chromium-mac-known-screens-off-main.patch` has
+nothing to answer from (other macOS versions, or a worker answer that's late) also asks for its free area, refresh
+rate, rotation and name.
+A new screen object is now built once and kept until the next `UpdateDisplays`, which a change notice, a late
+worker answer or the end of the wait for one starts. The match is by object, as before, never by display ID: macOS
+can give a new monitor the ID of one that was unplugged. Nothing is kept for no screen, which would match the
+entry of a screen object macOS has since released.
+
+--- a/ui/display/mac/screen_mac.mm
++++ b/ui/display/mac/screen_mac.mm
+@@ -689,6 +689,7 @@
+   // Updates the display data structures.
+   void UpdateDisplays() {
+     displays_mac_ = BuildDisplaysFromQuartz(known_screens_);
++    displays_before_notification_.clear();
+ 
+     std::vector<Display> displays = DisplaysFromDisplaysMac(displays_mac_);
+     if (displays != displays_) {
+@@ -713,11 +714,20 @@
+       if (display_mac.ns_screen == screen)
+         return display_mac.display;
+     }
++    for (const DisplayMac& display_mac : displays_before_notification_) {
++      if (screen && display_mac.ns_screen == screen) {
++        return display_mac.display;
++      }
++    }
+     // In theory, this should not be reached, but in practice, on Catalina, it
+     // has been observed that -[NSScreen screens] changes before any
+     // notifications are received. See crbug.com/1021340 and crbug.com/1352564
+     DISPLAY_LOG(DEBUG) << "-[NSScreen screens] changed before notification.";
+-    return BuildDisplayForScreen(screen, known_screens_).display;
++    const DisplayMac built = BuildDisplayForScreen(screen, known_screens_);
++    if (screen) {
++      displays_before_notification_.push_back(built);
++    }
++    return built.display;
+   }
+ 
+   void AskAboutKnownScreens() {
+@@ -855,6 +865,8 @@
+   // OnNSScreensMayHaveChanged.
+   std::vector<DisplayMac> displays_mac_;
+ 
++  mutable std::vector<DisplayMac> displays_before_notification_;
++
+   mutable KnownScreens known_screens_{MayAskAboutScreensOffMain()};
+   scoped_refptr<base::SequencedTaskRunner> screen_questions_;
+   base::OneShotTimer screen_answer_timer_;

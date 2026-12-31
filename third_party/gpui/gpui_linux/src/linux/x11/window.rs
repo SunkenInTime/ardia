@@ -58,6 +58,8 @@ x11rb::atom_manager! {
         TEXT_PLAIN_UTF8: b"text/plain;charset=utf-8",
         TEXT_PLAIN: b"text/plain",
         WM_PROTOCOLS,
+        WM_TAKE_FOCUS,
+        _NET_SUPPORTING_WM_CHECK,
         WM_DELETE_WINDOW,
         WM_CHANGE_STATE,
         WM_TRANSIENT_FOR,
@@ -276,6 +278,7 @@ pub struct X11WindowState {
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
     pub(crate) x_root_window: xproto::Window,
+    pub(crate) takes_focus: bool,
     x_screen_index: usize,
     visual_id: u32,
     pub(crate) counter_id: sync::Counter,
@@ -747,6 +750,18 @@ impl X11WindowState {
                 )?;
             }
 
+            let takes_focus = params.kind == WindowKind::Normal
+                && crate::fast::x11_focus::openbox(xcb, visual_set.root, atoms);
+            let mut protocols = vec![atoms.WM_DELETE_WINDOW, atoms._NET_WM_SYNC_REQUEST];
+            if takes_focus {
+                let mut hints = WmHints::new();
+                hints.input = Some(false);
+                check_reply(
+                    || "X11 setting the input hint failed.",
+                    hints.set(xcb, x_window),
+                )?;
+                protocols.push(atoms.WM_TAKE_FOCUS);
+            }
             check_reply(
                 || "X11 ChangeProperty32 setting protocols failed.",
                 xcb.change_property32(
@@ -754,7 +769,7 @@ impl X11WindowState {
                     x_window,
                     atoms.WM_PROTOCOLS,
                     xproto::AtomEnum::ATOM,
-                    &[atoms.WM_DELETE_WINDOW, atoms._NET_WM_SYNC_REQUEST],
+                    &protocols,
                 ),
             )?;
 
@@ -899,6 +914,7 @@ impl X11WindowState {
                 executor,
                 display,
                 x_root_window: visual_set.root,
+                takes_focus,
                 x_screen_index,
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
@@ -1178,6 +1194,15 @@ impl X11Window {
 }
 
 impl X11WindowStatePtr {
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            let visibility = state.visibility;
+            if let Some(renderer) = state.renderer.as_mut() {
+                renderer.trim_memory(visibility);
+            }
+        }
+    }
+
     pub(crate) fn begin_window_move(&self) {
         if crate::fast::x11_window_move::started(self) {
             return;
@@ -1269,6 +1294,8 @@ impl X11WindowStatePtr {
             if fullscreen_changed {
                 self.notify_resize();
             }
+        } else if event.atom == state.atoms._ARDIA_FOCUS_MOVED {
+            self.native_views.focus_moved_at(event.time);
         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
             self.set_edge_constraints(state)?;
         }
@@ -2611,7 +2638,7 @@ impl PlatformWindow for X11Window {
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
         let mut state = self.0.state.borrow_mut();
         if let Some(adapter) = state.accesskit_adapter.as_mut() {
-            adapter.update_if_active(|| tree_update);
+            adapter.update_if_active(|| crate::fast::a11y::for_at_spi(tree_update));
         }
     }
 
@@ -2652,7 +2679,7 @@ struct TrivialActivationHandler {
 
 impl accesskit::ActivationHandler for TrivialActivationHandler {
     fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
-        (self.callback)()
+        (self.callback)().map(crate::fast::a11y::for_at_spi)
     }
 }
 

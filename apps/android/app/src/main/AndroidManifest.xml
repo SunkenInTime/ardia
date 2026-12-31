@@ -210,6 +210,15 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
         </provider>
+        <provider
+            android:name="com.ardia.browsing.CaptureFileProvider"
+            android:authorities="${applicationId}.browsing.captures"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/browsing_capture_paths" />
+        </provider>
         <activity-alias android:name="com.ardia.browser.android.icon.Midnight" android:enabled="false" android:exported="true" android:icon="@mipmap/ic_launcher_midnight" android:roundIcon="@mipmap/ic_launcher_midnight" android:targetActivity=".MainActivity">
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/phone_shortcuts" />

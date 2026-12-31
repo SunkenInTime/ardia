@@ -15,15 +15,20 @@ mod apply_records;
 mod drops;
 mod extraction;
 mod interrupted;
+mod key_lists;
 mod parts;
+mod settled;
 mod superseded;
 mod turns;
 mod waits;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
+pub use settled::Inputs;
 pub use turns::put_back;
-pub use waits::{holds_back, note_file_health, note_saved_waits, pull_settled, restore_saved};
+pub use waits::{
+    has_refused_files, holds_back, note_file_health, note_saved_waits, pull_settled, restore_saved,
+};
 
 pub type Origin = (String, u64);
 
@@ -133,6 +138,7 @@ pub struct ScopeRuntime {
     base_index: Option<OnceLock<BaseIndex>>,
     extracted: HashMap<String, (u64, u64, bool)>,
     base_writes: HashMap<String, u64>,
+    single_apply: Option<(String, String)>,
     touched: Option<(HashSet<String>, HashSet<String>)>,
     settling: parking_lot::Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     pub(crate) recovering: HashSet<String>,
@@ -150,6 +156,9 @@ pub struct ScopeRuntime {
     interruptions: u32,
     snapshot_wait: Option<turns::Wait>,
     clock: waits::ClockWatch,
+    record_keys: key_lists::KeyLists,
+    base_keys: key_lists::KeyLists,
+    settled: settled::Settled,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -280,6 +289,7 @@ impl ScopeState {
             self.skipped_oversized.shift_remove(key);
         }
         let old = self.records.insert(key.to_owned(), record);
+        self.runtime.count_record_write(key, old.is_none());
         self.runtime.keep_replaced(key, old);
         if let Some((records, _)) = &mut self.runtime.touched {
             records.insert(key.to_owned());
@@ -290,6 +300,7 @@ impl ScopeState {
         self.skipped_oversized.shift_remove(key);
         let old = self.records.shift_remove(key);
         if old.is_some() {
+            self.runtime.count_record_write(key, true);
             self.runtime.keep_replaced(key, old);
             if let Some((records, _)) = &mut self.runtime.touched {
                 records.insert(key.to_owned());
@@ -297,7 +308,11 @@ impl ScopeState {
         }
     }
 
-    fn count_base_write(&mut self, key: &str) {
+    fn count_base_write(&mut self, key: &str, keys_changed: bool) {
+        self.runtime.settled.count_write();
+        if keys_changed {
+            self.runtime.base_keys.forget_of(key);
+        }
         if let Some((_, base)) = &mut self.runtime.touched {
             base.insert(key.to_owned());
         }
@@ -305,6 +320,11 @@ impl ScopeState {
             if key.starts_with(prefix.as_str()) {
                 *count += 1;
             }
+        }
+        if let Some((prefix, _)) = &self.runtime.single_apply
+            && key.starts_with(prefix.as_str())
+        {
+            self.runtime.single_apply = None;
         }
     }
 
@@ -318,7 +338,7 @@ impl ScopeState {
         {
             buckets.add(key, index);
         }
-        self.count_base_write(key);
+        self.count_base_write(key, previous.is_none());
     }
 
     pub fn drop_base(&mut self, key: &str) {
@@ -326,7 +346,7 @@ impl ScopeState {
             if let Some(index) = &mut self.runtime.base_index {
                 index.take();
             }
-            self.count_base_write(key);
+            self.count_base_write(key, true);
         }
     }
 
@@ -347,18 +367,30 @@ impl ScopeState {
     }
 
     pub fn visible(&self, prefix: &str) -> IndexMap<String, Value> {
-        self.records
-            .iter()
-            .filter(|(key, record)| key.starts_with(prefix) && !record.v.is_null())
+        self.records_with(prefix)
+            .into_iter()
+            .filter(|(_, record)| !record.v.is_null())
             .map(|(key, record)| (key.clone(), record.v.clone()))
             .collect()
     }
 
     pub fn records_with(&self, prefix: &str) -> Vec<(&String, &SyncRecord)> {
-        self.records
-            .iter()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .collect()
+        let kept = &self.runtime.record_keys;
+        let scan = || {
+            self.records
+                .iter()
+                .filter(|(key, _)| key.starts_with(prefix))
+        };
+        if let Some(keys) = kept.under(prefix) {
+            debug_assert!(keys.iter().eq(scan().map(|(key, _)| key)));
+            return keys
+                .iter()
+                .filter_map(|key| self.records.get_key_value(key))
+                .collect();
+        }
+        let found: Vec<_> = scan().collect();
+        kept.keep(prefix, found.iter().map(|(key, _)| *key));
+        found
     }
 
     pub fn base_keys_with(&self, prefix: &str) -> Vec<String> {
@@ -366,10 +398,25 @@ impl ScopeState {
     }
 
     fn matching_base_keys(&self, prefix: &str, include: impl Fn(&str) -> bool) -> Vec<String> {
-        let matches = |key: &&String| key.starts_with(prefix) && include(key);
+        let kept = &self.runtime.base_keys;
+        if let Some(keys) = kept.under(prefix) {
+            let scan = || self.base.keys().filter(|key| key.starts_with(prefix));
+            debug_assert!(keys.iter().eq(scan()));
+            return keys.iter().filter(|key| include(key)).cloned().collect();
+        }
+        let keys = self.scan_base_keys(prefix);
+        kept.keep(prefix, keys.iter().copied());
+        keys.into_iter()
+            .filter(|key| include(key))
+            .cloned()
+            .collect()
+    }
+
+    fn scan_base_keys(&self, prefix: &str) -> Vec<&String> {
+        let matches = |key: &&String| key.starts_with(prefix);
         let (Some(index), Some((bucket, _))) = (&self.runtime.base_index, prefix.split_once(':'))
         else {
-            return self.base.keys().filter(matches).cloned().collect();
+            return self.base.keys().filter(matches).collect();
         };
         let buckets = index.get_or_init(|| {
             let mut buckets = BaseIndex::default();
@@ -385,7 +432,6 @@ impl ScopeState {
             .flatten()
             .filter_map(|&i| self.base.get_index(i).map(|(key, _)| key))
             .filter(matches)
-            .cloned()
             .collect()
     }
 
@@ -721,6 +767,7 @@ pub struct Extraction {
 pub struct ExtractContext<'a> {
     state: &'a ScopeState,
     overrides: Option<&'a super::apply_batches::Overrides>,
+    pub single_apply: Option<&'a str>,
     queued: std::cell::OnceCell<HashSet<String>>,
     pub now: Millis,
 }
@@ -730,6 +777,7 @@ impl<'a> ExtractContext<'a> {
         ExtractContext {
             state,
             overrides: None,
+            single_apply: None,
             queued: std::cell::OnceCell::new(),
             now,
         }
@@ -814,6 +862,9 @@ pub trait Adapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool;
+    fn accepts_single_upsert(&self) -> bool {
+        false
+    }
     fn apply_waits(&self) -> bool {
         false
     }
@@ -822,6 +873,9 @@ pub trait Adapter {
         None
     }
     fn extracts_only_from(&self) -> Option<u64> {
+        None
+    }
+    fn settles_from(&self, _cx: &ExtractContext) -> Option<String> {
         None
     }
     fn adopt_remote_on_join(&self) -> bool {
@@ -1041,7 +1095,7 @@ fn record_order(a: &SyncRecord, b: &SyncRecord) -> std::cmp::Ordering {
         .then_with(|| a.o.1.cmp(&b.o.1))
 }
 
-fn keeps_record(current: Option<&SyncRecord>, incoming: &SyncRecord) -> bool {
+pub fn keeps_record(current: Option<&SyncRecord>, incoming: &SyncRecord) -> bool {
     current.is_some_and(|known| record_order(known, incoming).is_ge())
 }
 
@@ -1194,8 +1248,26 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
             });
         }
     }
+    let inputs = state.inputs_of(adapter, now);
+    if state.is_settled(&prefix, &inputs) {
+        return Some(Found {
+            changes: Vec::new(),
+            settle: None,
+            source: None,
+        });
+    }
     let first = {
-        let cx = ExtractContext::new(state, now);
+        let mut cx = ExtractContext::new(state, now);
+        if let Some((applied, key)) = &state.runtime.single_apply
+            && *applied == prefix
+            && state
+                .applying
+                .iter()
+                .flatten()
+                .all(|b| b.p != prefix || (b.l == launch.id && b.ok.is_some()))
+        {
+            cx.single_apply = Some(key);
+        }
         adapter.extract(&cx)?
     };
     let extraction = if state.applying.is_some() {
@@ -1260,10 +1332,10 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
             continue;
         }
         changes.push(Change {
+            replaced: replaced.as_ref().is_some_and(|r| r(&key)),
             key,
             value,
             json: text,
-            replaced: false,
         });
     }
     for key in deletable {
@@ -1281,6 +1353,9 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
             json: "null".into(),
         });
     }
+    if changes.is_empty() && state.inputs_of(adapter, now) == inputs {
+        state.note_settled(&prefix, inputs);
+    }
     Some(Found {
         changes,
         settle: published,
@@ -1297,14 +1372,18 @@ fn stamp_of(
     change: &Change,
     now: Millis,
 ) -> Hlc {
-    let oldest = now - REPLACED_STAMP_AGE;
     let known = state.records.get(&change.key);
+    let oldest = if change.value.is_null() {
+        now.saturating_sub(REPLACED_STAMP_AGE)
+    } else {
+        0
+    };
     if change.replaced
         && let Some(after) = known.and_then(|record| clock.right_after(&record.h, oldest))
     {
         return after;
     }
-    let edited = if !state.records.contains_key(&change.key) && !change.value.is_null() {
+    let edited = if known.is_none() && !change.value.is_null() {
         adapter.edited_at(&change.value)
     } else {
         None
@@ -1751,7 +1830,16 @@ fn apply_adapter(
     if mine.is_empty() {
         return true;
     }
-    let view = state.visible(&prefix);
+    let single = mine.len() == 1 && adapter.accepts_single_upsert();
+    let view = if single
+        && let Some(key) = mine.first()
+        && let Some(record) = state.records.get(key)
+        && !record.v.is_null()
+    {
+        IndexMap::from([(key.clone(), record.v.clone())])
+    } else {
+        state.visible(&prefix)
+    };
     let joined_now = state.joined;
     let apply_as = state.apply_as.get_or_insert_with(IndexMap::new);
     let mode = apply_as
@@ -1823,7 +1911,7 @@ fn apply_adapter(
         return false;
     }
     if let Some(apply_as) = state.apply_as.as_mut() {
-        apply_as.insert(prefix, "joined".into());
+        apply_as.insert(prefix.clone(), "joined".into());
     }
     let mut unbased = Vec::new();
     for key in &mine {
@@ -1835,7 +1923,12 @@ fn apply_adapter(
             None => view.get(key),
         };
         match settled {
-            Some(value) => state.put_base(key, canonical(value)),
+            Some(value) => {
+                state.put_base(key, canonical(value));
+                if single && changing.contains(key) {
+                    state.runtime.single_apply = Some((prefix.clone(), key.clone()));
+                }
+            }
             None => unbased.push(key),
         }
     }
@@ -2276,6 +2369,7 @@ mod rest_value_tests {
         state.runtime.base_index = None;
         state.base.shift_remove("pin:g:1");
         state.base.insert("h:3".into(), "3".into());
+        state.runtime.base_keys.forget_all();
         assert_eq!(state.base_keys_with("pin:"), ["pin:t:2"]);
         assert_eq!(state.base_keys_with("h:"), ["h:3"]);
     }

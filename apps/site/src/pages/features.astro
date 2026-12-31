@@ -1,0 +1,172 @@
+---
+import Base from "../layouts/Base.astro";
+import Header from "../components/Header.astro";
+import Closing from "../components/Closing.astro";
+import Footer from "../components/Footer.astro";
+import Button from "../components/Button.astro";
+import { FEATURES, FEATURE_CATEGORIES, FEATURE_STATS, type PlatformId } from "../data/features";
+import { aboutArdiaPage, breadcrumbs } from "../data/jsonLd";
+import { base, homeUrl } from "../data/site";
+import "../styles/features.css";
+
+const home = homeUrl(Astro.site);
+const url = new URL("features/", home).href;
+const title = "Features · Ardia";
+const description = "Explore Ardia’s features, watch short demos and find shortcuts and step-by-step guides for desktop and phone.";
+const jsonLd = [aboutArdiaPage({ home, url, title, description }), breadcrumbs(home, ["Features", url])];
+const platforms: Record<PlatformId, string> = { mac: "macOS", windows: "Windows", linux: "Linux", iphone: "iPhone", android: "Android" };
+const pcLabel = (list: readonly PlatformId[]) => {
+  const win = list.includes("windows");
+  const lin = list.includes("linux");
+  return win && lin ? "Windows/Linux" : win ? "Windows" : "Linux";
+};
+const categories = new Map(FEATURE_CATEGORIES.map(({ id, label }) => [id, label]));
+const eagerPosters = new Set(FEATURES.filter(item => item.clip && item.poster).slice(0, 6).map(item => item.slug));
+const shortLabels: Record<string, string> = {
+  "spaces-sidebar": "Spaces",
+  "tabs-folders": "Tabs",
+  "command-bar": "Command",
+  "split-peek-little": "Split",
+  "media-video": "Media",
+  "look-feel": "Look",
+  "privacy-speed": "Privacy",
+  "automation-cli": "CLI",
+  "sync-phone": "Sync",
+};
+const filters = [
+  { id: "", label: "All", fullLabel: "Everything", count: FEATURE_STATS.total },
+  ...FEATURE_CATEGORIES.map(({ id, label }) => ({ id, label: shortLabels[id] ?? label, fullLabel: label, count: FEATURE_STATS.byCategory[id] })),
+];
+---
+
+<Base title={title} description={description} jsonLd={jsonLd}>
+  <script slot="head" is:inline>document.documentElement.removeAttribute("data-look");</script>
+  <Header home={`${base}/`} current="features" />
+  <main id="main">
+    <section class="feature-wall" aria-labelledby="wall-title">
+      <header class="wall-intro page-heading">
+        <h1 id="wall-title" class="poster page-title">Everything <span>Ardia</span> can do</h1>
+        <div class="wall-stats">
+          <span><b>{FEATURE_STATS.total}</b> features</span>
+          <span><b>{FEATURE_STATS.clips}</b> {FEATURE_STATS.clips === 1 ? "clip" : "clips"}</span>
+          <span><b>{FEATURE_STATS.hiddenGems}</b> hidden gems</span>
+        </div>
+      </header>
+
+      <section class="wall-browse" aria-label="Browse features">
+        <div class="wall-filters">
+          <div class="wall-bar">
+            <label class="wall-search">
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                <circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" stroke-linecap="round" />
+              </svg>
+              <input type="search" aria-label="Search features" placeholder="Search features…" />
+              <kbd class="search-hint" aria-hidden="true">/</kbd>
+            </label>
+            <span class="bar-rule" aria-hidden="true"></span>
+            <button class="wall-gems" type="button" aria-pressed="false">
+              <span class="gem-mark" aria-hidden="true">✦</span>
+              <span>Hidden gems</span>
+              <span class="gem-count">{FEATURE_STATS.hiddenGems}</span>
+            </button>
+          </div>
+          <div class="wall-categories" role="group" aria-label="Category">
+            {filters.map(({ id, label, fullLabel, count }) => (
+              <button type="button" value={id} aria-pressed={id === ""} title={`${fullLabel} (${count})`}>{label}</button>
+            ))}
+          </div>
+        </div>
+
+        <div class="wall-grid">
+          {FEATURES.map((item) => (
+            <article data-category={item.category} data-gem={item.hiddenGem ? "" : undefined}>
+              <a class="wall-tile surface-card" href={`#${item.slug}`} aria-haspopup="dialog">
+                {item.clip && (
+                  <div class="wall-clip">
+                    <video src={item.clip} poster={eagerPosters.has(item.slug) ? item.poster : undefined} data-poster={eagerPosters.has(item.slug) ? undefined : item.poster} aria-label={item.clipAlt ?? item.title} preload="none" muted loop playsinline />
+                    <span aria-hidden="true">▶ Clip</span>
+                  </div>
+                )}
+                <div class="wall-tags">
+                  <span>{categories.get(item.category)}</span>
+                  {item.hiddenGem && <span class="wall-gem">✦ Hidden gem</span>}
+                </div>
+                <h3>{item.title}</h3>
+                <p>{item.summary}</p>
+                <div class="tile-foot">
+                  {item.shortcuts?.slice(0, 1).map(({ mac, pc }) => (
+                    <span class="wall-keys">
+                      {mac.map(key => <kbd class:list={[pc && "not-pc"]}>{key}</kbd>)}
+                      {pc?.map(key => <kbd class="pc-only">{key}</kbd>)}
+                    </span>
+                  ))}
+                  {item.platforms.length < 5 && <span>{item.platforms.map(id => platforms[id]).join(" · ")}</span>}
+                  <span aria-hidden="true">→</span>
+                </div>
+              </a>
+              <template>
+                {item.clip && <video src={item.clip} poster={item.poster} aria-label={item.clipAlt ?? item.title} controls playsinline loop muted preload="none" />}
+                <div class="wall-tags">
+                  <span>{categories.get(item.category)}</span>
+                  {item.hiddenGem && <span class="wall-gem">✦ Hidden gem</span>}
+                  {item.platforms.map(id => <span>{platforms[id]}</span>)}
+                  {item.since && <span>Since Ardia {item.since}</span>}
+                </div>
+                <h2 class="poster" id="guide-title">{item.title}</h2>
+                <p>{item.description}</p>
+                {item.howTo.length > 0 && (
+                  <>
+                    <h3>How to use</h3>
+                    <ol>{item.howTo.map(step => <li>{step}</li>)}</ol>
+                  </>
+                )}
+                {item.settingsPath && (
+                  <>
+                    <h3>Where to find it</h3>
+                    <p class="guide-path">{item.settingsPath}</p>
+                  </>
+                )}
+                {item.shortcuts && item.shortcuts.length > 0 && (
+                  <>
+                    <h3>Shortcuts</h3>
+                    {item.shortcuts.map(({ label, mac, pc }) => (
+                      <div class="guide-shortcut">
+                        {label && <strong>{label}</strong>}
+                        {mac.length > 0 && <span class="wall-keys">Mac {mac.map(key => <kbd>{key}</kbd>)}</span>}
+                        {pc && <span class="wall-keys">{pcLabel(item.platforms)} {pc.map(key => <kbd>{key}</kbd>)}</span>}
+                      </div>
+                    ))}
+                  </>
+                )}
+                {item.docsHref && <a class="btn" href={item.docsHref}>Read in Docs →</a>}
+              </template>
+            </article>
+          ))}
+        </div>
+        <div class="wall-empty" hidden>
+          <h3 class="poster">No matching features</h3>
+          <p>Try a shorter search or choose another category.</p>
+          <Button variant="ghost" data-clear>Clear filters</Button>
+        </div>
+      </section>
+      <dialog class="wall-guide paper-panel" aria-labelledby="guide-title">
+        <form method="dialog">
+          <span class="label">Feature guide</span>
+          <Button variant="ghost" aria-label="Close guide" type="submit" autofocus>✕</Button>
+        </form>
+        <div class="guide-content"></div>
+        <nav aria-label="Browse matching features">
+          <Button variant="ghost" data-prev>← <span></span></Button>
+          <span aria-live="polite"></span>
+          <Button variant="ghost" data-next><span></span> →</Button>
+        </nav>
+      </dialog>
+    </section>
+    <Closing />
+  </main>
+  <Footer />
+</Base>
+
+<script>
+  import "../scripts/features";
+</script>

@@ -5,7 +5,8 @@ import { type Args, type Io } from "./cli-command.ts";
 import * as files from "./config-files.ts";
 import { ConfigError, Exists, type Places } from "./config-files.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
-import { env, join, LINUX } from "./paths.ts";
+import { env, join, LINUX, WINDOWS } from "./paths.ts";
+import { type Launch, windowsLaunch } from "./proc/program.ts";
 import { describe, didYouMean, pathKey, Problem, validate } from "./schema-check.ts";
 import { shortcutProblem } from "./shortcuts.ts";
 import { checkThemeFile, report } from "./theme-check.ts";
@@ -392,7 +393,10 @@ function configEdit(args: Args, where: Places, io: Io): number {
   }
   const [command, waits] = editorCommand();
   const program = command[0] as string;
-  const ran = spawnSync(program, [...command.slice(1), where.config], { stdio: "inherit", shell: false });
+  const words = [...command.slice(1), where.config];
+  const editor: Launch | null = WINDOWS ? windowsLaunch(program, words) : { file: program, args: words, verbatim: false };
+  if (editor === null) throw new ConfigError(`couldn't start ${program}: it isn't on PATH`);
+  const ran = spawnSync(editor.file, editor.args, { stdio: "inherit", shell: false, windowsVerbatimArguments: editor.verbatim });
   if (ran.error !== undefined) {
     const wrapped = osError(ran.error);
     throw new ConfigError(`couldn't start ${program}: ${wrapped instanceof OsError ? wrapped.strerror : String(ran.error)}`);

@@ -118,28 +118,28 @@ std::optional<Bytes> ReadOpenFile(int fd, const struct stat& info, size_t limit)
   return data;
 }
 
-std::vector<std::string> NamesAt(const Fd& directory) {
+std::optional<std::vector<std::string>> NamesAt(const Fd& directory) {
   std::vector<std::string> names;
-  if (!directory.valid()) return names;
-  const int copy = fcntl(directory.get(), F_DUPFD_CLOEXEC, 0);
-  if (copy < 0) return names;
+  const int copy = openat(directory.get(), ".", kDirectoryFlags);
+  if (copy < 0) return std::nullopt;
   DIR* dir = fdopendir(copy);
   if (!dir) {
     close(copy);
-    return names;
+    return std::nullopt;
   }
-  rewinddir(dir);
-  while (const dirent* entry = readdir(dir)) {
+  for (;;) {
+    errno = 0;
+    const dirent* entry = readdir(dir);
+    if (!entry) {
+      const int error = errno;
+      if (closedir(dir) != 0 || error != 0) return std::nullopt;
+      break;
+    }
     const std::string_view name(entry->d_name);
     if (name != "." && name != "..") names.emplace_back(name);
   }
-  closedir(dir);
   std::sort(names.begin(), names.end());
   return names;
-}
-
-std::vector<std::string> Names(const std::string& directory) {
-  return NamesAt(OpenFolder(directory));
 }
 
 bool EndsWith(std::string_view text, std::string_view suffix) {
@@ -151,7 +151,9 @@ bool StartsWith(std::string_view text, std::string_view prefix) {
 }
 
 void RemoveStaleStaging(const Fd& directory, int64_t now) {
-  for (const auto& name : NamesAt(directory)) {
+  const auto names = NamesAt(directory);
+  if (!names) return;
+  for (const auto& name : *names) {
     if (!StartsWith(name, kStagingPrefix)) continue;
     struct stat info;
     if (fstatat(directory.get(), name.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(info.st_mode) &&
@@ -175,12 +177,14 @@ int RenameNoReplaceAt(const Fd& directory, const std::string& from, const std::s
 }
 
 bool RemoveContents(const Fd& directory, const std::string& path) {
+  const auto names = NamesAt(directory);
+  if (!names) return false;
   bool ok = true;
-  for (const auto& name : NamesAt(directory)) {
+  for (const auto& name : *names) {
     const std::string child_path = Join(path, name);
     Fd child(openat(directory.get(), name.c_str(), kDirectoryFlags));
     if (child.valid()) {
-      ok = RemoveContents(child, child_path) && ok;
+      if (!RemoveContents(child, child_path)) return false;
       ok = (unlinkat(directory.get(), name.c_str(), AT_REMOVEDIR) == 0 || errno == ENOENT) && ok;
     } else {
       ok = (unlinkat(directory.get(), name.c_str(), 0) == 0 || errno == ENOENT) && ok;
@@ -205,16 +209,19 @@ bool DirectoryExists(const std::string& path) {
   return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
-bool HasSyncData(const std::string& folder) {
-  const auto names = Names(folder);
-  return std::any_of(names.begin(), names.end(), [](const std::string& name) { return IsTag(name); });
-}
-
-FolderFacts InspectFolder(const std::string& path) {
+std::optional<FolderFacts> InspectFolder(const std::string& path) {
   FolderFacts facts;
-  facts.exists = ValidFolderPath(path) && DirectoryExists(path);
-  facts.writable = facts.exists && access(path.c_str(), W_OK | X_OK) == 0;
-  facts.has_sync_data = facts.exists && HasSyncData(path);
+  if (!ValidFolderPath(path)) return facts;
+  const Fd directory = OpenFolder(path);
+  if (!directory.valid()) {
+    if (errno == ENOENT || errno == ENOTDIR) return facts;
+    return std::nullopt;
+  }
+  const auto names = NamesAt(directory);
+  if (!names) return std::nullopt;
+  facts.exists = true;
+  facts.writable = access(path.c_str(), W_OK | X_OK) == 0;
+  facts.has_sync_data = std::any_of(names->begin(), names->end(), [](const auto& name) { return IsTag(name); });
   return facts;
 }
 
@@ -284,16 +291,21 @@ VaultError Vault::WriteAs(std::string_view scope, const Bytes& payload, const st
   return {};
 }
 
-Listing Vault::Read(std::string_view scope, const std::vector<std::string>& known_ids, int64_t now_seconds) const {
+std::optional<Listing> Vault::Read(std::string_view scope, const std::vector<std::string>& known_ids,
+                                   int64_t now_seconds) const {
   Listing listing;
   const std::string scope_tag = keys_.ScopeTag(scope);
   if (scope_tag.empty()) return listing;
-  const Fd directory = OpenChild(OpenChild(OpenFolder(folder_), keys_.chain_tag(), false), scope_tag, false);
-  if (!directory.valid()) return listing;
-  const std::set<std::string, std::less<>> known(known_ids.begin(), known_ids.end());
+  const Fd folder = OpenFolder(folder_);
+  const Fd chain = OpenChild(folder, keys_.chain_tag(), false);
+  const Fd directory = OpenChild(chain, scope_tag, false);
+  if (!directory.valid() && errno == ENOENT) return listing;
+  if (!directory.valid()) return std::nullopt;
   const auto names = NamesAt(directory);
+  if (!names) return std::nullopt;
+  const std::set<std::string, std::less<>> known(known_ids.begin(), known_ids.end());
   std::set<std::string, std::less<>> whole;
-  for (const auto& name : names) {
+  for (const auto& name : *names) {
     if (EndsWith(name, kFileExtension)) whole.insert(name.substr(0, name.size() - (sizeof(kFileExtension) - 1)));
   }
   std::set<std::string, std::less<>> present;
@@ -301,7 +313,7 @@ Listing Vault::Read(std::string_view scope, const std::vector<std::string>& know
     if (present.insert(id).second) listing.present.push_back(id);
   };
   const std::string syncthing_tail = std::string(kFileExtension) + kSyncthingSuffix;
-  for (const auto& name : names) {
+  for (const auto& name : *names) {
     if (StartsWith(name, kSyncthingPrefix) && EndsWith(name, syncthing_tail)) {
       const std::string id = name.substr(sizeof(kSyncthingPrefix) - 1,
                                          name.size() - (sizeof(kSyncthingPrefix) - 1) - syncthing_tail.size());
@@ -353,8 +365,8 @@ VaultError Vault::DeleteChain() const {
   const Fd chain(openat(folder.get(), name.c_str(), kDirectoryFlags));
   bool ok = true;
   if (chain.valid()) {
-    ok = RemoveContents(chain, ChainPath());
-    ok = unlinkat(folder.get(), name.c_str(), AT_REMOVEDIR) == 0 && ok;
+    if (!RemoveContents(chain, ChainPath())) return {"Couldn't delete the contents of the sync data folder"};
+    ok = unlinkat(folder.get(), name.c_str(), AT_REMOVEDIR) == 0;
   } else {
     ok = unlinkat(folder.get(), name.c_str(), 0) == 0;
   }

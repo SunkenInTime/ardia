@@ -465,10 +465,15 @@ fn replaced(
 }
 
 impl BookmarksAdapter {
-    fn read_from_chrome(&self, state: &state::BrowserState) -> bool {
-        self.cx
-            .host
-            .bookmarks_read(&state.engine_profile(&self.profile))
+    fn ready_tree(&self) -> Option<Arc<BookmarkTree>> {
+        let state = self.cx.view.profile_view(&self.profile)?;
+        let engine = state.engine_profile(&self.profile);
+        if !self.cx.host.bookmarks_read(&engine) {
+            return None;
+        }
+        let tree = state.bookmarks.get(&engine)?;
+        let current = self.cx.host.state();
+        Arc::ptr_eq(tree, current.bookmarks_of(&self.profile)?).then(|| tree.clone())
     }
 }
 
@@ -494,19 +499,12 @@ impl Adapter for BookmarksAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        let state = self.cx.view.profile_view(&self.profile)?;
-        if !self.read_from_chrome(&state) {
-            return None;
-        }
-        let tree = state.bookmarks_of(&self.profile)?.clone();
+        let tree = self.ready_tree()?;
         Some(Extraction::of(extract_values(&tree, &|key| cx.base(key))))
     }
 
     fn apply_waits(&self) -> bool {
-        let state = self.cx.host.state();
-        !data_engine::profile_open(&self.cx, &self.profile)
-            || !self.read_from_chrome(&state)
-            || state.bookmarks_of(&self.profile).is_none()
+        !data_engine::profile_open(&self.cx, &self.profile) || self.ready_tree().is_none()
     }
 
     fn apply(
@@ -515,26 +513,21 @@ impl Adapter for BookmarksAdapter {
         _changed: &IndexSet<String>,
         _records: &ApplyRecords,
     ) -> bool {
-        let state = self.cx.host.state();
-        if !self.read_from_chrome(&state) {
-            return false;
-        }
-        let Some(tree) = state.bookmarks_of(&self.profile) else {
+        let Some(tree) = self.ready_tree() else {
             return false;
         };
         let now = state::store::now_ms();
-        let Some(next_tree) = applied_tree(tree, visible, now) else {
+        let Some(next_tree) = applied_tree(&tree, visible, now) else {
             return false;
         };
-        if next_tree == **tree {
+        if next_tree == *tree {
             return true;
         }
-        let seen = Arc::clone(tree);
         let built = Arc::new(next_tree);
         let profile = self.profile.clone();
         let visible = visible.clone();
         data_engine::edit_state(&self.cx, move |state| {
-            replaced(state, &profile, &visible, Some((&seen, &built)))
+            replaced(state, &profile, &visible, Some((&tree, &built)))
         })
     }
 }

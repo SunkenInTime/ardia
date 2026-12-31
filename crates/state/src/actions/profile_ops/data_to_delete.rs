@@ -73,6 +73,15 @@ impl Tx<'_> {
 }
 
 impl BrowserStore {
+    pub fn tell_sync_deleted(&self, profile: &ProfileId) -> Result<(), ActionError> {
+        self.dispatch_batch_with(|tx| {
+            let deleted = !tx.s.profiles.contains_key(profile);
+            tx.set_sync_deleted(profile, deleted);
+            Ok(())
+        })
+        .map(drop)
+    }
+
     pub fn profile_data_deleted(&self, finished: &ProfileDataToDelete) -> Result<(), ActionError> {
         self.dispatch_batch_with(|tx| {
             tx.data_deleted(finished);
@@ -162,6 +171,32 @@ mod tests {
         store.profile_data_deleted(&notes[0]).unwrap();
         store.profile_data_deleted(&notes[0]).unwrap();
         assert_eq!(reloaded(&store).persisted.data_to_delete, notes[1..]);
+    }
+
+    #[test]
+    fn a_profile_that_came_back_is_told_as_deleted_only_after_its_data_goes_again() {
+        let store = BrowserStore::in_memory(BrowserState::default(), IdGen::new(1));
+        let work = ProfileId::new("work");
+        for id in [&ProfileId::default_profile(), &work] {
+            let _ = store.dispatch(Action::CreateProfileAs {
+                id: id.clone(),
+                name: id.to_string(),
+                color: None,
+                icon: None,
+            });
+        }
+        let delete = || {
+            let profile = work.clone();
+            store.dispatch(Action::DeleteProfile { profile }).unwrap();
+        };
+        let mut back = (*store.snapshot()).clone();
+        delete();
+        store.tell_sync_deleted(&work).unwrap();
+        back.persisted = store.snapshot().persisted.clone();
+        store.replace(back);
+        assert_eq!(store.snapshot().sync_deleted(), ["work"]);
+        delete();
+        assert_eq!(store.snapshot().sync_deleted(), Vec::<String>::new());
     }
 
     #[test]

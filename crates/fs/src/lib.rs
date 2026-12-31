@@ -25,12 +25,19 @@ pub mod sparse_files;
 #[cfg(any(windows, test))]
 mod swaps;
 #[cfg(windows)]
+pub use swaps::retry_windows_rename;
+#[cfg(windows)]
 pub mod windows_cloud;
 #[cfg(windows)]
 pub mod windows_identity;
 
 #[cfg(windows)]
 pub use windows_cloud::{hydrate_cloud_placeholder, is_cloud_placeholder};
+
+#[cfg(windows)]
+pub use platform::rename_with_retry;
+#[cfg(not(windows))]
+pub use std::fs::rename as rename_with_retry;
 
 pub fn is_cloud_placeholder_attributes(attrs: u32) -> bool {
     const DIRECTORY: u32 = 0x10;

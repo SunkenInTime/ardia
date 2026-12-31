@@ -1,6 +1,6 @@
 use state::commands::Command;
 use state::windows::WindowKind;
-use state::{TabId, WindowId};
+use state::{ProfileId, TabId, WindowId};
 use ui::UtilityWindowKind;
 use ui::window::command_home::{CommandHome, home};
 
@@ -142,10 +142,17 @@ impl AppCoordinator {
             telemetry::counts::count(field);
         }
         let full_id = joined(command, arg);
-        let parsed = Command::parse_id(&full_id).map(|(cmd, _)| cmd);
-        match self.window_for_menu(&full_id) {
+        let parsed = Command::parse_id(&full_id);
+        if let Some((Command::NewLittleArdia, profile)) = parsed
+            && self.should_summon_little_ardia()
+        {
+            return self
+                .open_little_ardia_here(profile.map(ProfileId::new), None, true)
+                .map(|_| CommandOutcome::Ran);
+        }
+        match parsed.and_then(|(cmd, _)| self.window_for_menu(cmd)) {
             Some(window) => {
-                if let Some(cmd) = parsed
+                if let Some((cmd, _)) = parsed
                     && leaves_webkit_full_screen(cmd)
                 {
                     let exited_tabs = self.leave_webkit_full_screen_in(&window);
@@ -295,8 +302,7 @@ impl AppCoordinator {
         );
     }
 
-    fn window_for_menu(&self, id: &str) -> Option<WindowId> {
-        let (command, _) = Command::parse_id(id)?;
+    fn window_for_menu(&self, command: Command) -> Option<WindowId> {
         if home(command) != CommandHome::Window {
             return None;
         }

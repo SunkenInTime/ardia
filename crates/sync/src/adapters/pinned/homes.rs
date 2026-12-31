@@ -12,6 +12,13 @@ pub(super) fn is_syncable(home: &str) -> bool {
     web || home == state::tabs::NEW_TAB_ADDRESS
 }
 
+pub(super) fn is_local_file(address: &str) -> bool {
+    address
+        .trim_start()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+}
+
 pub(super) enum LocalHome {
     OwnRow,
     Blank,
@@ -27,6 +34,7 @@ pub(super) fn local_homes(
     let mut note = |key: &str, member: bool, home: Option<&str>| {
         homes.entry(key.to_owned()).or_insert_with(|| {
             match home.filter(|h| !is_blank_address(h)) {
+                Some(home) if is_local_file(home) => LocalHome::Blank,
                 _ if !member => LocalHome::OwnRow,
                 None => LocalHome::Blank,
                 Some(home) => LocalHome::Address(home.to_owned()),
@@ -39,7 +47,12 @@ pub(super) fn local_homes(
         for id in &w.tab_ids {
             let Some(t) = s.tabs.get(id) else { continue };
             if t.profile_id == *profile && (t.pin.is_some() || members.contains(id)) {
-                note(t.pin_key(), t.pin.is_none(), t.pinned_url.as_deref());
+                let home = if is_local_file(t.pin_home()) {
+                    Some(t.pin_home())
+                } else {
+                    t.pinned_url.as_deref()
+                };
+                note(t.pin_key(), t.pin.is_none(), home);
             }
         }
     }

@@ -12,13 +12,14 @@ public protocol SettingsServices: SettingsStorage {
   var notifications: NotificationsState { get }
   var filterLists: [FilterListRow] { get }
   var myFilters: String { get }
+  var myFiltersSkipped: Int { get }
   var trustedHosts: [String] { get }
   var sitePermissions: [SitePermissionRow] { get }
   var siteEntries: [String: SiteEntry] { get }
   func updateSite(_ host: String, _ change: (inout SiteEntry) -> Void)
   func setTrustedHosts(_ hosts: [String]) -> Bool
   var engines: [SearchEngineRow] { get }
-  var syncedEngine: String? { get }
+  var currentEngineID: String { get }
   var appIcon: AppIcon { get }
   var appVersion: String { get }
   var themes: (any ThemeMaker)? { get }

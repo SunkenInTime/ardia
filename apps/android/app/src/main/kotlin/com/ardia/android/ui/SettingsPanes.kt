@@ -48,6 +48,7 @@ import com.ardia.android.theme.materialYouOn
 import com.ardia.blocking.BlockingCategory
 import com.ardia.design.ArdiaLogoMark
 import com.ardia.design.ArdiaSymbols
+import com.ardia.mobile.SavedSearchKind
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
 import com.ardia.mobile.TabOrigin
@@ -298,7 +299,7 @@ internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
     val switchToOpenTab = settingFlag(browser, SettingKey.SWITCH_TO_OPEN_TAB, true)
     val opensOnLaunch = settingFlag(browser, SettingKey.AUTO_OPEN_KEYBOARD, false)
     val engineName = remember(engineId) { browser.store.omnibox.currentEngine().name }
-    val siteCount = remember { runCatching { browser.store.omnibox.siteSearches().size }.getOrDefault(0) }
+    val siteCount = remember { runCatching { browser.store.omnibox.siteSearches(SavedSearchKind.SITE).size }.getOrDefault(0) }
     SettingsGroup(header = "Search engine") {
         item {
             SettingsNavRow(

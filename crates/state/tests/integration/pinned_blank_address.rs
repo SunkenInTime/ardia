@@ -1,7 +1,7 @@
 use crate::common::{World, check_invariants, reloaded};
 use serde_json::json;
 use state::BrowserState;
-use state::actions::{Action, PageUpdate, ProfilePatch};
+use state::actions::{Action, ProfilePatch};
 use state::closed::ParkedPins;
 use state::ids::{ProfileId, TabId};
 use state::model::TabPin;
@@ -12,16 +12,6 @@ use state::tabs::is_blank_address;
 use std::sync::Arc;
 
 const HOME: &str = "https://chat.example/channels/@me";
-
-fn report(w: &mut World, tab: &TabId, url: &str) {
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
-}
 
 fn pinned(pin: TabPin) -> (World, TabId) {
     let mut w = World::new();
@@ -41,7 +31,7 @@ fn set_url(state: &mut BrowserState, tab: &TabId, url: &str) {
 fn a_pinned_tab_shows_the_blank_page_it_reports_and_reopens_at_its_home() {
     let (mut w, tab) = pinned(TabPin::TILE);
     for blank in ["", "about:blank"] {
-        report(&mut w, &tab, blank);
+        w.report_url(&tab, blank);
         assert_eq!(
             w.state.tabs[&tab].url, blank,
             "the address bar shows what the page shows"
@@ -52,7 +42,7 @@ fn a_pinned_tab_shows_the_blank_page_it_reports_and_reopens_at_its_home() {
             "{blank:?} reopened as an empty tab"
         );
     }
-    report(&mut w, &tab, "https://chat.example/channels/42");
+    w.report_url(&tab, "https://chat.example/channels/42");
     assert_eq!(w.state.tabs[&tab].url, "https://chat.example/channels/42");
     check_invariants(&w.state);
 }
@@ -112,7 +102,7 @@ fn a_regular_tab_still_follows_the_engine_to_a_blank_page() {
     let mut w = World::new();
     let win = w.open();
     let tab = w.open_tab(&win, HOME);
-    report(&mut w, &tab, "about:blank");
+    w.report_url(&tab, "about:blank");
     assert_eq!(w.state.tabs[&tab].url, "about:blank");
 }
 
@@ -121,7 +111,7 @@ fn a_blank_address_never_becomes_a_pinned_tabs_home() {
     let mut w = World::new();
     let win = w.open();
     let tab = w.open_tab(&win, HOME);
-    report(&mut w, &tab, "about:blank");
+    w.report_url(&tab, "about:blank");
     w.set_pin(&tab, Some(TabPin::TILE));
     assert_eq!(w.state.tabs[&tab].pinned_url, None);
 }
@@ -157,7 +147,7 @@ impl Step {
 
 fn take(w: &mut World, tab: &TabId, step: Step) {
     match step.reported() {
-        Some(url) => report(w, tab, url),
+        Some(url) => w.report_url(tab, url),
         None => w.state = reloaded(&w.state, w.now),
     }
 }

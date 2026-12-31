@@ -26,6 +26,8 @@ mod delete_calls_tests;
 mod extract;
 mod merge;
 #[cfg(test)]
+mod remote_visit_tests;
+#[cfg(test)]
 mod same_page_tests;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +100,8 @@ pub struct HistoryAdapter {
     cx: CycleContext,
     profile: ProfileId,
     #[cfg(test)]
+    reference: bool,
+    #[cfg(test)]
     clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
 }
 
@@ -106,6 +110,8 @@ impl HistoryAdapter {
         Self {
             cx,
             profile,
+            #[cfg(test)]
+            reference: false,
             #[cfg(test)]
             clock: None,
         }
@@ -123,6 +129,16 @@ impl HistoryAdapter {
             return clock();
         }
         state::store::now_ms()
+    }
+
+    fn ready_history(&self) -> Option<Arc<History>> {
+        if !data_engine::history_ready(&self.cx, &self.profile) {
+            return None;
+        }
+        let state = self.cx.view.profile_view(&self.profile)?;
+        let history = state.history_of(&self.profile)?;
+        let current = self.cx.host.state();
+        Arc::ptr_eq(history, current.history_of(&self.profile)?).then(|| history.clone())
     }
 
     fn install(&self, plan: &ApplyPlan) -> bool {
@@ -190,6 +206,17 @@ impl Adapter for HistoryAdapter {
         HISTORY
     }
 
+    fn accepts_single_upsert(&self) -> bool {
+        #[cfg(test)]
+        {
+            !self.reference
+        }
+        #[cfg(not(test))]
+        {
+            true
+        }
+    }
+
     fn extract_uses_base(&self) -> bool {
         true
     }
@@ -207,24 +234,18 @@ impl Adapter for HistoryAdapter {
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        if !data_engine::history_ready(&self.cx, &self.profile) {
-            return None;
-        }
-        let state = self.cx.view.profile_view(&self.profile)?;
-        let history = state.history_of(&self.profile)?.clone();
+        let history = self.ready_history()?;
         let now = self.now();
-        Some(extract::extract_for_adapter(
-            &self.cx.memory,
-            &self.profile,
-            history,
-            now,
-            cx,
-        ))
+        let extraction =
+            extract::extract_for_adapter(&self.cx.memory, &self.profile, history, now, cx);
+        #[cfg(test)]
+        remote_visit_tests::note_extraction(cx, &extraction);
+        Some(extraction)
     }
 
     fn apply_waits(&self) -> bool {
         data_engine::writes_wait(&self.cx, &self.profile, "history")
-            || !data_engine::history_ready(&self.cx, &self.profile)
+            || self.ready_history().is_none()
     }
 
     fn apply(
@@ -233,12 +254,27 @@ impl Adapter for HistoryAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
-        if !data_engine::history_ready(&self.cx, &self.profile) {
+        let Some(history) = self.ready_history() else {
             return false;
-        }
-        let state = self.cx.host.state();
-        let Some(history) = state.history_of(&self.profile).cloned() else {
-            return false;
+        };
+        #[cfg(test)]
+        remote_visit_tests::WORK.update(|n| n + visible.len());
+        let mut with_alias;
+        let visible = if changed.len() == 1
+            && let Some(key) = changed.first()
+            && visible.contains_key(key)
+            && let Some(old) = history.get(record_id(HISTORY, key))
+            && old.url != record_id(HISTORY, key)
+            && let alias = format!("{HISTORY}{}", old.url)
+            && !visible.contains_key(&alias)
+            && let Some(record) = records.record(&alias)
+            && !record.v.is_null()
+        {
+            with_alias = visible.clone();
+            with_alias.insert(alias, super::from_legacy(&record.v));
+            &with_alias
+        } else {
+            visible
         };
         let Some(mut plan) = plan_apply(&history, visible, changed, self.now()) else {
             return false;
@@ -264,6 +300,12 @@ impl Adapter for HistoryAdapter {
                 return false;
             }
         }
+        let incoming = plan
+            .updates
+            .values()
+            .flatten()
+            .map(|entry| entry.url.as_str());
+        plan.remove = state::history::engine_deletions(Some(&history), &plan.remove, incoming);
         let removed = whole_pages(&plan.remove).into_iter().all(|urls| {
             let args = json!({ "urls": urls });
             data_engine::call(&self.cx, &self.profile, "ac_history_delete_urls", args).is_some()
@@ -272,7 +314,12 @@ impl Adapter for HistoryAdapter {
             log::warn!("[sync] the engine didn't remove synced history pages");
             plan.updates.clear();
         }
-        self.install(&plan) && removed
+        let installed = self.install(&plan);
+        if installed {
+            let entries = plan.updates.values().flatten();
+            extract::note_accepted(&self.cx.memory, &self.profile, records, entries);
+        }
+        installed && removed
     }
 }
 
@@ -526,10 +573,10 @@ pub fn merged_state(
 mod tests {
     use super::*;
     use crate::adapters::data_engine::fake;
-    use crate::adapters::tests_support::{MemoryTransport, run_cycle};
+    use crate::adapters::tests_support::{MemoryTransport, joined, run_cycle};
     use state::sync_engine::scope::ScopeState;
 
-    fn entry(url: &str, title: &str, times: &[i64]) -> HistoryEntry {
+    pub(super) fn entry(url: &str, title: &str, times: &[i64]) -> HistoryEntry {
         HistoryEntry {
             url: url.into(),
             title: title.into(),
@@ -546,13 +593,6 @@ mod tests {
         let engine = state.engine_profile(&ProfileId::default_profile());
         Arc::make_mut(&mut state.history).insert(engine, Arc::new(History::from_entries(entries)));
         state
-    }
-
-    fn joined() -> ScopeState {
-        ScopeState {
-            joined: true,
-            ..ScopeState::default()
-        }
     }
 
     fn cycle(transport: &MemoryTransport, cx: &CycleContext, scope: &mut ScopeState, device: &str) {

@@ -8,43 +8,34 @@ import { fileURLToPath } from "node:url";
 
 import { OfflineError, patchedUblock, verifiedZip } from "../../scripts/lib/ublock-pinned.mjs";
 
-const SCRIPTS = {
-  ardiacore: fileURLToPath(new URL("../scripts/ubo.sh", import.meta.url)),
-  gpui: fileURLToPath(new URL("../../crates/app/resources/ubo.sh", import.meta.url)),
-};
+const UBO_SCRIPT = fileURLToPath(new URL("../../crates/app/resources/ubo.sh", import.meta.url));
 const UPDATE_UBO = fileURLToPath(new URL("../../scripts/build/update-ubo.sh", import.meta.url));
 const PIN_NAMES = ["UBO_REPO", "UBO_VERSION", "UBO_ASSET_ID", "UBO_SHA256", "UBO_KEY", "UBO_PATCH"];
 const DNS_RESOLVE_WITH_REQUEST_ID = "browser.dns.resolve(hn, [ 'canonical_name' ], details.url, details.requestId)";
 
-const sources = Object.fromEntries(Object.entries(SCRIPTS).map(([name, path]) => [name, readFileSync(path, "utf8")]));
-const pinOf = (source, name) => new RegExp(`^${name}="([^"]*)"$`, "m").exec(source)?.[1];
+const source = readFileSync(UBO_SCRIPT, "utf8");
+const pinOf = (name) => new RegExp(`^${name}="([^"]*)"$`, "m").exec(source)?.[1];
 const versionKey = (version) => version.split(/[.-]/).map(Number);
 
-test("both ubo.sh copies pin the same uBlock Origin build and patch it the same way", () => {
-  for (const name of PIN_NAMES) {
-    const ardiacore = pinOf(sources.ardiacore, name);
-    assert.ok(ardiacore, `ardiacore ubo.sh sets ${name}`);
-    assert.equal(pinOf(sources.gpui, name), ardiacore, `${name} matches across both ubo.sh copies`);
-  }
-  assert.match(pinOf(sources.ardiacore, "UBO_ASSET_ID"), /^[0-9]+$/);
-  assert.match(pinOf(sources.ardiacore, "UBO_SHA256"), /^[0-9a-f]{64}$/);
-  const withoutVendorLine = (source) => source.replace(/^vendor=.*$/m, "");
-  assert.equal(withoutVendorLine(sources.gpui), withoutVendorLine(sources.ardiacore), "the copies differ only in where they vendor uBlock Origin");
+test("ubo.sh pins one uBlock Origin build", () => {
+  for (const name of PIN_NAMES) assert.ok(pinOf(name), `ubo.sh sets ${name}`);
+  assert.match(pinOf("UBO_ASSET_ID"), /^[0-9]+$/);
+  assert.match(pinOf("UBO_SHA256"), /^[0-9a-f]{64}$/);
 });
 
 test("the pinned uBlock Origin is at least 1.77.4-5, the first build that hands dns.resolve the request id", () => {
-  const pinned = versionKey(pinOf(sources.ardiacore, "UBO_VERSION"));
+  const pinned = versionKey(pinOf("UBO_VERSION"));
   const floor = versionKey("1.77.4-5");
   const cmp = pinned.map((part, i) => part - (floor[i] ?? 0)).find((delta) => delta !== 0) ?? pinned.length - floor.length;
-  assert.ok(cmp >= 0, `UBO_VERSION ${pinOf(sources.ardiacore, "UBO_VERSION")} predates 1.77.4-5`);
+  assert.ok(cmp >= 0, `UBO_VERSION ${pinOf("UBO_VERSION")} predates 1.77.4-5`);
 });
 
 test("a refused release download falls back to the pinned asset and rejects corrupt bytes", (t) => {
   const vendor = mkdtempSync(join(tmpdir(), "ubo-download-"));
   t.after(() => rmSync(vendor, { recursive: true, force: true }));
-  const repo = pinOf(sources.gpui, "UBO_REPO");
-  const id = pinOf(sources.gpui, "UBO_ASSET_ID");
-  const zip = join(vendor, "ubo", `uBlock0_${pinOf(sources.gpui, "UBO_VERSION")}.chromium.zip`);
+  const repo = pinOf("UBO_REPO");
+  const id = pinOf("UBO_ASSET_ID");
+  const zip = join(vendor, "ubo", `uBlock0_${pinOf("UBO_VERSION")}.chromium.zip`);
   writeFileSync(join(vendor, "curl"), `#!/bin/sh
 case "$*" in
   *github.com/${repo}/releases/download/*) printf 403; exit 22 ;;
@@ -55,7 +46,7 @@ case "$*" in
   *) exit 2 ;;
 esac
 `, { mode: 0o755 });
-  const run = spawnSync("bash", [SCRIPTS.gpui], {
+  const run = spawnSync("bash", [UBO_SCRIPT], {
     env: { ...process.env, PATH: `${vendor}:${process.env.PATH}`, UBO_VENDOR_DIR: vendor, UBO_LOCKED: "1" },
     encoding: "utf8",
   });
@@ -68,8 +59,8 @@ esac
 test("the test downloader removes corrupt fallback bytes from its cache", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ubo-corrupt-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = pinOf(sources.ardiacore, "UBO_REPO");
-  const id = pinOf(sources.ardiacore, "UBO_ASSET_ID");
+  const repo = pinOf("UBO_REPO");
+  const id = pinOf("UBO_ASSET_ID");
   t.mock.method(globalThis, "fetch", async (url, options) => {
     if (url.startsWith("https://github.com/")) return new Response(null, { status: 403 });
     assert.equal(url, `https://api.github.com/repos/${repo}/releases/assets/${id}`);
@@ -111,7 +102,7 @@ for (const ci of [false, true]) {
 test("the patched uBlock Origin passes details.requestId to browser.dns.resolve", async (t) => {
   let built;
   try {
-    built = await patchedUblock(SCRIPTS.gpui);
+    built = await patchedUblock(UBO_SCRIPT);
   } catch (error) {
     if (error instanceof OfflineError) return t.skip(error.message);
     throw error;

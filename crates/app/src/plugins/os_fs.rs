@@ -93,11 +93,18 @@ pub enum Published {
 }
 
 pub mod pointer {
-    pub use super::platform::pointer::{read, remove, swap};
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    pub use super::platform::pointer::{read, remove};
     #[cfg(unix)]
     pub use super::unix::pointer::replace_at;
 
     pub const LIMIT: usize = 4096;
+
+    pub fn swap(folder: &Path, name: &str, target: impl AsRef<OsStr>) -> bool {
+        super::platform::pointer::swap(folder, name, target.as_ref())
+    }
 }
 
 pub fn unique_tag() -> String {

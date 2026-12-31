@@ -17,6 +17,12 @@ Run `pnpm -C apps/videos studio` to edit the Remotion compositions. Install FFmp
 
 The delivery script renders a separate PCM mix and limits the AAC encode to the picture duration to avoid extra padding. It checks both files before replacing the previous exports. A failed export leaves its intermediates in the printed work directory. For a silent copy use `ffmpeg -i out/<id>.mp4 -c:v copy -an -movflags +faststart out/<id>-silent.mp4`.
 
+## Feature clips
+
+From the repo root on a Mac with Screen Recording access, run `node apps/videos/scripts/features/capture.mjs spaces split-view peek` (or `--all --skip-existing --continue-on-error`). Pass `--app <build.app>` to use another build. The script stages a hidden scratch copy and serves the demo sites locally. It needs Swift, FFmpeg with libx264rgb and libx264, ffprobe and Python with Pillow.
+
+Use the window-only feature recorder for these clips. A display filter can show other windows through the glass tiles. Each take streams into a lossless H.264 MOV and is removed after encoding. Finished `.mp4` and `.webp` clips are hosted on the `feature-clips-v1` GitHub release (proxied and cached by `infra/site/nginx.conf`), never committed to Git.
+
 ## Painted nightly
 
 Run `pnpm -C apps/videos render:comparison` for the .5 and .6 comparison film. Use `pnpm -C apps/videos render:nightly` for the .6 highlights on a Metal Mac with Swift and FFmpeg after preparing assets. The output is `out/nightly-0251n6-comparison.mp4` or `out/nightly-0251n6.mp4`, its 1080p copy and a PNG still. The continuous take uses the [Summit photograph](https://images.unsplash.com/photo-1483728642387-6c3bdd6c93e5) in a sample journal and a brush-painted treatment of the same landscape around the window. Music comes from Daybreak.

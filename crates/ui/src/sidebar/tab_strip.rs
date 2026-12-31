@@ -3214,28 +3214,6 @@ fn incoming_gap(width: f32) -> AnyElement {
         .into_any_element()
 }
 
-fn bounds_probe(window: WindowId, order: std::sync::Arc<Vec<WindowId>>) -> AnyElement {
-    canvas(
-        move |_, w, _cx| {
-            let b = w.bounds();
-            crate::sidebar::strip_drag::note_window_order(order.clone());
-            crate::sidebar::strip_drag::note_bounds(
-                &window,
-                crate::sidebar::strip_drag::ScreenRect {
-                    x: crate::scale::points(b.origin.x),
-                    y: crate::scale::points(b.origin.y),
-                    w: crate::scale::points(b.size.width),
-                    h: crate::scale::points(b.size.height),
-                },
-            );
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_0()
-    .into_any_element()
-}
-
 pub struct StripFrame {
     pub origin: f32,
     pub width: f32,
@@ -4120,10 +4098,6 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             swipe,
         ))
         .child(measure_probe(&c.window.id, probes))
-        .child(bounds_probe(
-            c.window.id.clone(),
-            c.state.focus_order.clone(),
-        ))
         .child(crate::sidebar::strip_motion::frame_driver(
             running
                 || scroll_gliding
@@ -4288,6 +4262,19 @@ pub fn strip_tabs_left(
     })
 }
 
+pub(crate) fn strip_controls_room(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: state::shortcuts::Platform,
+    strip: Rect,
+) -> f32 {
+    let captions = crate::window::caption_buttons::strip_corner_room(layout, platform);
+    captions
+        + layout.resize_corner_room(
+            strip.right() - CONTROLS_INSET - captions,
+            strip.y + (STRIP_HEIGHT - crate::sidebar::header::DOWNLOADS_SIZE) / 2.0,
+        )
+}
+
 pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
     let platform = crate::window::caption_buttons::platform();
     let left = strip_tabs_left(
@@ -4315,7 +4302,7 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
         } else {
             0.0
         };
-    let corner_room = crate::window::caption_buttons::strip_corner_room(c.layout, platform);
+    let corner_room = strip_controls_room(c.layout, platform, rect);
     let right = strip_right(controls) + corner_room;
     div()
         .id("tab-strip-frame")

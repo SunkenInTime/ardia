@@ -14,6 +14,14 @@ pub fn window_corner_in(measured: Option<WindowCorner>) -> WindowCorner {
 }
 
 impl ChromeLayout {
+    pub(crate) fn resize_corner_room(&self, right: f32, top: f32) -> f32 {
+        let [reach, depth] = self.resize_corner;
+        if top >= depth {
+            return 0.0;
+        }
+        (reach - (self.width - right)).max(0.0)
+    }
+
     pub(crate) fn page_corner_radius(&self) -> f32 {
         const CONTINUOUS_INSET_CORRECTION: f32 = 0.04;
         let radius = self.frame.radius;

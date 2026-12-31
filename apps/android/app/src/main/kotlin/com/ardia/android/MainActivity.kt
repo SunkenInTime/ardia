@@ -20,6 +20,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.ardia.android.browse.Browser
+import com.ardia.android.browse.FileUploads
 import com.ardia.android.browse.PrivateScreen
 import com.ardia.android.browse.SearchOrigin
 import com.ardia.android.share.PhoneSpaces
@@ -33,7 +34,6 @@ import com.ardia.android.ui.ElementZapLayer
 import com.ardia.android.ui.KeyboardKeepsItsField
 import com.ardia.android.update.AppUpdates
 import com.ardia.browser.PageMediaFloat
-import com.ardia.browser.PageRequest
 import com.ardia.mobile.TabOrigin
 import com.ardia.mobile.validateExternalUrl
 import com.ardia.phone.HostTrips
@@ -47,7 +47,6 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val app get() = application as ArdiaRustApp
     private var browser: Browser? = null
-    private var choosing: PageRequest? = null
     private val drawn = MutableStateFlow(false)
 
     @Volatile
@@ -60,11 +59,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val chooseFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        val request = choosing ?: return@registerForActivityResult
-        choosing = null
-        request.answer(if (uris.isNullOrEmpty()) PageRequest.Answer.Dismissed else PageRequest.Answer.Files(uris))
-    }
+    private val uploads = FileUploads(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -76,7 +71,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             KeyboardKeepsItsField {
                 Box(Modifier.fillMaxSize()) {
-                    AppRoot(app, ::chooseFor, onDrawn = { drawn.value = true })
+                    AppRoot(app, uploads::choose, onDrawn = { drawn.value = true })
                     ElementZapLayer(app)
                 }
             }
@@ -116,19 +111,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-    }
-
-    private fun chooseFor(request: PageRequest) {
-        val kind = request.kind as? PageRequest.Kind.FileChooser ?: return
-        choosing?.dismiss()
-        choosing = request
-        val types = kind.acceptTypes.filter { it.contains('/') }.ifEmpty { listOf("*/*") }
-        try {
-            chooseFiles.launch(types.toTypedArray())
-        } catch (error: ActivityNotFoundException) {
-            choosing = null
-            request.dismiss()
         }
     }
 

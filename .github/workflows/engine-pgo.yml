@@ -116,6 +116,7 @@ jobs:
           sparse-checkout: |
             engine/scripts/pgo
             scripts/perf/desktop
+            scripts/lib
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24

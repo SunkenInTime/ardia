@@ -15,6 +15,10 @@ impl Limits {
         max_bytes: 16 * 1024 * 1024,
         max_depth: 64,
     };
+    pub const LIBRARY: Limits = Limits {
+        max_bytes: 64 * 1024 * 1024,
+        max_depth: 64,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

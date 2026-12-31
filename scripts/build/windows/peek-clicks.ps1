@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "control-pipe.ps1")
 
 $exe = Join-Path (Resolve-Path -LiteralPath $App).Path "Ardia.exe"
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "'$App' has no Ardia.exe" }
@@ -170,23 +171,9 @@ function Find-ControlPipe([string]$dir, [string]$sid) {
   return $match.Substring("\\.\pipe\".Length)
 }
 
-function Invoke-Control([string]$method, [hashtable]$params) {
+function Invoke-Control([string]$method, [hashtable]$params, [datetime]$ReplyDeadline = (Get-Date).AddSeconds(20)) {
   $script:requestId += 1
-  $req = [ordered]@{ id = $script:requestId; method = $method; params = $params } | ConvertTo-Json -Depth 10 -Compress
-  $script:writer.WriteLine($req)
-  $script:writer.Flush()
-  $readTask = $script:reader.ReadLineAsync()
-  $deadline = (Get-Date).AddSeconds(20)
-  while (-not $readTask.IsCompleted) {
-    Pump-Http
-    if ((Get-Date) -gt $deadline) { throw "control pipe timed out waiting for reply to $method" }
-    $null = $readTask.Wait(50)
-  }
-  $line = $readTask.GetAwaiter().GetResult()
-  if (-not $line) { throw "control pipe closed while waiting for reply to $method" }
-  $reply = $line | ConvertFrom-Json
-  if ($reply.error) { throw "control method $method failed: $($reply.error.code) - $($reply.error.message)" }
-  return $reply.result
+  Invoke-PipeRequest $script:writer $script:reader $script:requestId $method $params $ReplyDeadline
 }
 
 function All-Tabs { return @(Invoke-Control "list_tabs" @{}) }
@@ -404,7 +391,8 @@ try {
     if ($status.started -and $status.windows -ge 1) { break }
     Wait-Pumping 100
   }
-  if (-not $status.started) { throw "status did not report a started window" }
+  if (-not $status.started -or $status.windows -lt 1) { throw "status did not report a started window" }
+  $results.Add((Wait-FirstFrame $script:proc { param($until) Invoke-Control "debug.windows" @{} $until }))
 
   Run-Case "shift" @() "navigate"
   Run-Case "shift" @("shift") "peek"

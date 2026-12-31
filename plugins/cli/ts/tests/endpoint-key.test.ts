@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 import { daemonEnvironment } from "../src/browse/daemon/spawn.ts";
 import { Found, Usage } from "../src/browse/args.ts";
-import { checkEnvEndpoint, type Endpoint, endpointChoice, endpointKey, wsKey } from "../src/browse/request.ts";
+import { checkEnvEndpoint, type Endpoint, endpointChoice, endpointKey, rootOf, wsKey } from "../src/browse/request.ts";
 import type { JsonObject, Value } from "../src/json.ts";
 
-const ROOT = "/tmp/ardia-root";
+const ROOT = process.platform === "win32" ? path.resolve("ardia-root").toLowerCase() : "/tmp/ardia-root";
 const WS = "ws://127.0.0.1:9333/devtools/browser/abc?token=T0KENT0KENT0KEN";
 const CDP = "ws://127.0.0.1:1/devtools/browser/q?token=T0KENT0KENT0KEN";
 const NO_FLAGS: Endpoint = { ws: undefined, port: undefined, dataDir: undefined };
@@ -86,4 +87,23 @@ describe("an empty --ws reads as no --ws", () => {
       if (saved.cdp !== undefined) process.env["AGENT_BROWSER_CDP"] = saved.cdp;
     }
   });
+});
+
+test("a relative data folder is resolved in the caller on Windows and left alone elsewhere", () => {
+  const windows = process.platform === "win32";
+  const saved = process.env["ARDIA_DATA_DIR"];
+  try {
+    process.env["ARDIA_DATA_DIR"] = "link/../rel-env";
+    const fromEnv = endpointChoice(new Found());
+    expect(fromEnv.dataDir).toBeUndefined();
+    expect(rootOf(fromEnv)).toBe(windows ? path.resolve("rel-env") : "link/../rel-env");
+    const passed = daemonEnvironment(new Map(), { ARDIA_DATA_DIR: "link/../rel-env" }).env["ARDIA_DATA_DIR"];
+    expect(passed).toBe(windows ? path.resolve("rel-env") : "link/../rel-env");
+    const flagged = new Found();
+    flagged.values.set("data_dir", "link/../rel-flag");
+    expect(endpointChoice(flagged).dataDir).toBe(windows ? path.resolve("rel-flag") : "link/../rel-flag");
+  } finally {
+    if (saved === undefined) delete process.env["ARDIA_DATA_DIR"];
+    else process.env["ARDIA_DATA_DIR"] = saved;
+  }
 });

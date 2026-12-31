@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.ardia.android.browse.Browser
 import com.ardia.android.theme.MaterialType
 import com.ardia.mobile.CoreException
+import com.ardia.mobile.SavedSearchKind
 import com.ardia.mobile.SiteSearchInfo
 import com.ardia.mobile.SiteSearchSave
 
@@ -69,7 +70,7 @@ fun siteSearchOutcome(save: () -> SiteSearchSave): SiteSearchOutcome = try {
 @Composable
 internal fun CustomSiteSearchesPane(browser: Browser) {
     var revision by remember { mutableStateOf(0) }
-    val sites = remember(revision) { runCatching { browser.store.omnibox.siteSearches() }.getOrDefault(emptyList()) }
+    val sites = remember(revision) { runCatching { browser.store.omnibox.siteSearches(SavedSearchKind.SITE) }.getOrDefault(emptyList()) }
     var draft by remember { mutableStateOf<SiteSearchDraft?>(null) }
     if (sites.isEmpty()) {
         SettingsGroup(header = SiteSearchWords.header, footer = "${SiteSearchWords.empty} ${SiteSearchWords.footer}") {
@@ -127,7 +128,7 @@ private fun SiteSearchEditor(browser: Browser, draft: SiteSearchDraft, onDone: (
         },
         confirmButton = {
             TextButton(onClick = {
-                val outcome = siteSearchOutcome { browser.store.omnibox.saveSiteSearch(draft.id, name, keyword, url, color) }
+                val outcome = siteSearchOutcome { browser.store.omnibox.saveSiteSearch(SavedSearchKind.SITE, draft.id, name, keyword, url, color) }
                 when (outcome) {
                     is SiteSearchOutcome.Saved -> onDone()
                     is SiteSearchOutcome.Refused -> problem = outcome.message
@@ -138,7 +139,7 @@ private fun SiteSearchEditor(browser: Browser, draft: SiteSearchDraft, onDone: (
             Row {
                 draft.id?.let { id ->
                     TextButton(onClick = {
-                        runCatching { browser.store.omnibox.removeSiteSearch(id) }
+                        runCatching { browser.store.omnibox.removeSiteSearch(SavedSearchKind.SITE, id) }
                         onDone()
                     }) { Text(SiteSearchWords.delete, color = scheme.error) }
                 }

@@ -260,7 +260,7 @@ pub fn discard(path: &Path) {
     }
     unseal(path);
     let trash = path.with_file_name(format!(".trash-{}", random_suffix()));
-    let doomed = if std::fs::rename(path, &trash).is_ok() {
+    let doomed = if ::fs::rename_with_retry(path, &trash).is_ok() {
         trash
     } else {
         path.to_path_buf()

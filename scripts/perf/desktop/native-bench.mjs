@@ -193,9 +193,11 @@ import { createServer } from "node:http";
 import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { endSoon } from "../../lib/end-soon.mjs";
 import { INJECTION_ENTITLEMENTS, prepareApp } from "../../lib/app-copy.mjs";
-import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../lib/instance.mjs";
+import { appEnv, isAlive, launchVariables, mergeLaunchEnv } from "../../lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
 import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
@@ -264,10 +266,16 @@ const { values: opt } = parseArgs({
     help: { type: "boolean", short: "h" },
   },
 });
-if (opt.help) {
-  const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
-  console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
-  process.exit(0);
+const stopping = new AbortController();
+const sleep = (ms) => delay(ms, undefined, { signal: stopping.signal });
+const helpers = new Set();
+
+function startHelper(...args) {
+  stopping.signal.throwIfAborted();
+  const child = spawn(...args);
+  helpers.add(child);
+  child.once("close", () => helpers.delete(child));
+  return child;
 }
 
 const log = (...a) => console.error(`[bench ${new Date().toISOString().slice(11, 19)}]`, ...a);
@@ -434,6 +442,11 @@ function startServer() {
   });
 }
 
+function checkConnection(connection) {
+  if (stopping.signal.aborted) connection.close();
+  stopping.signal.throwIfAborted();
+}
+
 class Cdp {
   constructor(port) {
     this.port = port;
@@ -449,6 +462,7 @@ class Cdp {
     }
   }
   async socket(target) {
+    stopping.signal.throwIfAborted();
     let s = this.sockets.get(target.id);
     if (s && s.readyState === 1) return s;
     s = new WebSocket(target.webSocketDebuggerUrl);
@@ -458,7 +472,16 @@ class Cdp {
       s.pending.get(msg.id)?.(msg);
       s.pending.delete(msg.id);
     };
-    await new Promise((ok, fail) => ((s.onopen = ok), (s.onerror = fail), setTimeout(fail, 3000)));
+    s.onclose = () => {
+      for (const reply of s.pending.values()) reply({});
+      s.pending.clear();
+    };
+    await new Promise((ok, fail) => {
+      const timer = setTimeout(() => (s.close(), fail()), 3000);
+      s.onopen = () => (clearTimeout(timer), ok());
+      s.onerror = (error) => (clearTimeout(timer), fail(error));
+    });
+    checkConnection(s);
     this.sockets.set(target.id, s);
     return s;
   }
@@ -544,13 +567,33 @@ class Instance {
     if (!this.pid || !this.confirmed) return;
     for (const p of launchedTree(this.pid, realpathSync(this.app))) this.tracked.set(p.pid, p);
   }
-  async confirmOwnBrowser(timeoutMs = 30_000) {
-    let owner = null;
-    for (const end = Date.now() + timeoutMs; !owner && Date.now() < end; ) (owner = listenerPid(this.port)) || (await sleep(100));
+  async discoverPid(main) {
+    for (let i = 0; i < 400 && !this.pid; i++) {
+      const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
+      if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
+      else await delay(5);
+    }
+  }
+  async browserOwner(wait) {
+    const end = Date.now() + 30_000;
+    let owner = listenerPid(this.port);
+    while (!owner && this.alive() && Date.now() < end) {
+      await wait(100);
+      owner = listenerPid(this.port);
+    }
+    return owner;
+  }
+  async confirmOwnBrowser() {
+    const owner = await this.browserOwner(sleep);
     if (owner !== this.pid) throw new Error(`pid ${this.pid} isn't this instance's browser: port ${this.port} is held by ${owner ?? "nobody"}`);
     this.confirmed = true;
     this.track();
     if (!this.tracked.has(this.pid)) throw new Error(`pid ${this.pid} isn't running ${realpathSync(this.app)}`);
+  }
+  async openControl() {
+    const ctl = await GpuiControl.open(this.dataDir, { alive: () => !stopping.signal.aborted && this.alive() });
+    checkConnection(ctl);
+    this.ctl = ctl;
   }
   async launch(onPid) {
     const exe = join(realpathSync(this.app), "Contents/MacOS", execFileSync("defaults", ["read", join(this.app, "Contents/Info.plist"), "CFBundleExecutable"], { encoding: "utf8" }).trim());
@@ -566,20 +609,19 @@ class Instance {
       ...(this.gpui ? { AC_MARK_METAL: "1", ARDIA_TEST_INPUT: "1" } : {}),
       ...(this.turns ? { AC_BENCH_TURNS: "1" } : {}),
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
+    stopping.signal.throwIfAborted();
     execFileSync("open", ["-g", "-n", "--stdout", this.appLog, "--stderr", this.appLog, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...this.traceArgs, ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
-    for (let i = 0; i < 400 && !this.pid; i++) {
-      const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
-      if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
-      else await sleep(5);
-    }
-    if (!this.pid) throw new Error("the app didn't start");
+    this.discovery = this.discoverPid(main);
     live.add(this);
+    await this.discovery;
+    if (!this.pid) throw new Error("the app didn't start");
+    stopping.signal.throwIfAborted();
     onPid?.(this.pid);
     const w = acperf("waitwindow", String(this.pid), "60");
     this.windowAt = w.code === 0 ? +w.out : NaN;
     if (this.gpui) {
-      this.ctl = await GpuiControl.open(this.dataDir, { alive: () => this.alive() });
+      await this.openControl();
       this.jsStart = NaN;
       this.uiAt = this.ctl.answeredAt;
     } else {
@@ -658,19 +700,25 @@ class Instance {
     }
     await this.quit();
   }
-  async quit() {
+  quit() {
+    return this.quitting ??= this.stop().finally(() => live.delete(this));
+  }
+  async stop() {
     this.cdp.close();
     this.ctl?.close();
-    live.delete(this);
+    await this.discovery;
     if (!this.pid) return;
     const app = realpathSync(this.app);
-    if (!this.confirmed && listenerPid(this.port) === this.pid) this.confirmed = true;
+    if (!this.confirmed) {
+      const owner = stopping.signal.aborted ? await this.browserOwner(delay) : listenerPid(this.port);
+      this.confirmed = owner === this.pid;
+    }
     if (!this.confirmed) log(`not stopping pid ${this.pid}: it never proved to be this instance's browser (port ${this.port})`);
     this.track();
     const browser = this.tracked.get(this.pid);
     if (browser && survivors([browser], app).length) {
       acperf("quit", String(this.pid));
-      for (let i = 0; i < 100 && survivors([browser], app).length; i++) await sleep(100);
+      for (let i = 0; i < 100 && survivors([browser], app).length; i++) await delay(100);
       signalIfSame(browser, "SIGKILL");
     }
     await stopTree(quitTargets({ tracked: [...this.tracked.values()], confirmed: !!this.confirmed }, app), app);
@@ -699,7 +747,7 @@ const ops = {
     app.ctl.close();
   },
   resume: async (app) => {
-    if (app.gpui && !app.ctl?.s) app.ctl = await GpuiControl.open(app.dataDir, { alive: () => app.alive() });
+    if (app.gpui && !app.ctl?.s) await app.openControl();
   },
   afterIdle: async (app) => {
     if (!app.gpui) {
@@ -708,7 +756,7 @@ const ops = {
       return { commandMs: Date.now() - asked, timerLateMs: late };
     }
     const asked = Date.now();
-    app.ctl = await GpuiControl.open(app.dataDir, { alive: () => app.alive() });
+    await app.openControl();
     await app.ctl.must("status");
     return { commandMs: Date.now() - asked, timerLateMs: NaN };
   },
@@ -787,8 +835,8 @@ async function makeTemplate(side) {
         ac.store.getState().activate(keep); return keep;`);
     }
     await sleep(4000);
-    waited.ubo = await waitForUboEngine({ port: +opt.port, dataDir: dir, log });
-    waited.components = await waitForStartupComponents({ dataDir: dir, launchedAt: app.t0, log });
+    waited.ubo = await waitForUboEngine({ port: +opt.port, dataDir: dir, wait: sleep, log });
+    waited.components = await waitForStartupComponents({ dataDir: dir, launchedAt: app.t0, wait: sleep, log });
   } finally {
     await app.quit();
   }
@@ -824,7 +872,7 @@ function useTemplateRecord(side, record, how) {
   log(`${side.label}'s template (${how}): uBO ${record.uboVersion ?? "version unknown"}, store ${uboStoreMB.toFixed(1)} MB, blobs ${uboBlobsMB.toFixed(1)} MB; components ${Object.entries(record.components).map(([k, c]) => `${k} ${c.version}`).join(", ")}`);
 }
 
-async function makeTemplates() {
+async function makeTemplates(sides) {
   for (const side of sides) side.cache = templateCache(side);
   const found = sides.map((side) => side.cache && lookupTemplate(side.cache.dir, side.cache.key, cachedChecks()));
   const pairs = new Set(found.map((f) => f?.entry?.pair ?? null));
@@ -889,7 +937,7 @@ async function launchRun(side, i) {
     await app.launch((pid) => {
       if (!opt["sample-startup"]) return;
       sampled = new Promise((resolve) => {
-        const child = spawn("sample", [String(pid), "2", "1", "-mayDie", "-file", sampleFile], { stdio: "ignore" });
+        const child = startHelper("sample", [String(pid), "2", "1", "-mayDie", "-file", sampleFile], { stdio: "ignore" });
         child.once("error", () => resolve(false));
         child.once("close", (code) => resolve(code === 0));
       });
@@ -931,7 +979,7 @@ async function launchRun(side, i) {
 
 async function idleWindow(app, secs) {
   await ops.pause(app, secs * 1000 + 1500);
-  const probe = spawn(join(toolDir, "acperf"), ["input", String(app.pid), String(secs)], { stdio: ["ignore", "pipe", "ignore"] });
+  const probe = startHelper(join(toolDir, "acperf"), ["input", String(app.pid), String(secs)], { stdio: ["ignore", "pipe", "ignore"] });
   let said = "";
   probe.stdout.on("data", (d) => (said += d));
   const probed = new Promise((done) => (probe.on("close", done), probe.on("error", done)));
@@ -972,11 +1020,14 @@ async function openTabs(app, from, to, kind = "static") {
 const tabIds = (app) => ops.tabIds(app);
 
 async function newWindow(app, id) {
-  const watcher = spawn(join(toolDir, "acperf"), ["newwindow", String(app.pid), "20"], { stdio: ["ignore", "pipe", "ignore"] });
+  const watcher = startHelper(join(toolDir, "acperf"), ["newwindow", String(app.pid), "20"], { stdio: ["ignore", "pipe", "ignore"] });
   let said = "";
   watcher.stdout.on("data", (d) => (said += d));
-  const exited = new Promise((done) => watcher.on("exit", done));
-  for (const end = Date.now() + 10_000; !said.includes("ready") && Date.now() < end; ) await Promise.race([exited, sleep(5)]);
+  const exited = new Promise((done) => watcher.once("close", done));
+  for (const end = Date.now() + 10_000; !said.includes("ready") && Date.now() < end; ) {
+    if (await Promise.race([exited.then(() => true), sleep(5)])) break;
+  }
+  stopping.signal.throwIfAborted();
   const at = await ops.openWindow(app, `${base()}/static?id=${id}`);
   await exited;
   const shown = JSON.parse(said.split("\n").find((l) => l.startsWith("{")) ?? "null");
@@ -1675,7 +1726,8 @@ async function sampleRun(side) {
     execFileSync("sample", [String(app.pid), "10", "-mayDie", "-file", join(dir, "idle.txt")], { stdio: "ignore" });
     await ops.resume(app);
     const tabs = await tabIds(app);
-    const sampler = spawn("sample", [String(app.pid), "12", "-mayDie", "-file", join(dir, "switch-scroll.txt")], { stdio: "ignore" });
+    const sampler = startHelper("sample", [String(app.pid), "12", "-mayDie", "-file", join(dir, "switch-scroll.txt")], { stdio: "ignore" });
+    const sampled = new Promise((ok) => sampler.once("close", ok));
     const end = Date.now() + 11_000;
     for (let k = 0; Date.now() < end; k++) {
       const [id, url] = tabs[(k * 7 + 3) % tabs.length];
@@ -1684,7 +1736,7 @@ async function sampleRun(side) {
       if (target) for (let n = 0; n < 6; n++) await app.cdp.send(target, "Input.dispatchMouseEvent", { type: "mouseWheel", x: 400, y: 300, deltaX: 0, deltaY: 120 });
       await sleep(150);
     }
-    await new Promise((ok) => sampler.on("exit", ok));
+    await sampled;
     side.results.sample.push({ idle: summarizeSample(join(dir, "idle.txt")), active: summarizeSample(join(dir, "switch-scroll.txt")) });
     log(`${side.tag}samples in`, dir);
   } finally {
@@ -1719,16 +1771,15 @@ function printTable(rows, other, names = ["Before", "After"]) {
   console.log(lines.join("\n"));
 }
 
-if (opt.report) {
-  const other = opt.compare ? summary(JSON.parse(readFileSync(opt.compare, "utf8"))) : null;
-  printTable(summary(JSON.parse(readFileSync(opt.report, "utf8"))), other);
-  process.exit(0);
+class UsageError extends Error {}
+
+async function cleanup() {
+  server?.close();
+  server?.closeAllConnections();
+  for (const child of helpers) child.kill();
+  for (const app of [...live]) await app.quit().catch(() => {});
 }
-const fail = (message) => {
-  console.error(message);
-  process.exit(64);
-};
-if (!opt.app) fail("usage: native-bench.mjs --app <Ardia.app> [--control <app>] [--out dir] [--only phases] … (--help)");
+
 const JOURNEY_PHASES = ["newtabkey", "navigate"];
 const FRAME_PHASES = ["frames", "framecounts"];
 const PHASES = ["energy", "quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", COLD_PROFILES_PHASE, "windows", "throttle", "churn", "loading", "sample", "prepare"];
@@ -1738,30 +1789,6 @@ if (opt.quick) {
   if (!process.argv.some((a) => a === "--runs" || a.startsWith("--runs="))) opt.runs = "1";
 }
 const only = new Set(opt.only.split(",").map((p) => p.trim()).filter(Boolean));
-for (const p of only) if (!PHASES.includes(p)) fail(`--only: no phase "${p}"; phases: ${PHASES.join(", ")}`);
-if (only.has("frames") || only.has("framecounts")) opt.seed ??= "big";
-if (opt.seed && opt.seed !== "big") fail(`--seed: only "big" exists, got "${opt.seed}"`);
-if (opt["idle-one-tab"] && (!only.has("idle") || ![...only].every((p) => p === "idle" || p === "launch"))) fail("--idle-one-tab requires --only idle or --only launch,idle");
-if (opt["seed-plugin-journal"] && opt.seed !== "big") fail("--seed-plugin-journal requires --seed big");
-if (opt["fresh-copy"] && ![...only].every((p) => p === "launch" || p === "prepare")) fail("--fresh-copy works with --only launch");
-if (opt["trace-startup"] && ![...only].every((p) => p === "launch")) fail("--trace-startup works with --only launch");
-if (opt["sample-startup"] && ![...only].every((p) => p === "launch")) fail("--sample-startup works with --only launch");
-if (opt.seed && ![...only].every((p) => p === "launch" || p === "prepare" || JOURNEY_PHASES.includes(p) || FRAME_PHASES.includes(p))) fail("--seed big works with --only launch, newtabkey, navigate, frames and framecounts (the other phases measure a one-tab session)");
-for (const e of opt.env) if (!/^[A-Za-z_]\w*=/.test(e)) fail(`--env wants K=V, got "${e}"`);
-if (!(+opt.hold >= 0)) fail(`--hold wants seconds, got "${opt.hold}"`);
-if (only.has("profiles")) {
-  if (only.size !== 1 || opt.seed) fail("--only profiles runs alone, with its own seed");
-  if (!Number.isSafeInteger(+opt["profile-count"]) || +opt["profile-count"] < 2) fail(`--profile-count wants a whole number of at least 2, got "${opt["profile-count"]}"`);
-  if (opt["profile-visits"] !== undefined && !(Number.isSafeInteger(+opt["profile-visits"]) && +opt["profile-visits"] >= 0)) fail(`--profile-visits wants a whole number, got "${opt["profile-visits"]}"`);
-} else if ((opt.setting.length || opt["control-setting"].length) && !opt.seed && !only.has(COLD_PROFILES_PHASE)) fail("--setting and --control-setting work with --only profiles, --only coldprofiles and with --seed big");
-if (only.has(COLD_PROFILES_PHASE)) opt["profile-count"] = coldProfileCount(process.argv, opt["profile-count"]);
-for (const problem of coldProfilesProblems({ only, seed: opt.seed, profileCount: opt["profile-count"], profileTabs: opt["profile-tabs"] })) fail(problem);
-try {
-  parseSettings([...opt.setting, ...opt["control-setting"]]);
-} catch (error) {
-  fail(error.message);
-}
-if (opt.control && opt.compare) log("--compare is ignored with --control: the control is the before column");
 
 const labelOf = (app) => basename(dirname(dirname(resolve(app))));
 function makeSide(app, label, role) {
@@ -1770,49 +1797,88 @@ function makeSide(app, label, role) {
   return { role, label, tag: "", src: resolve(app), gpui: isGpuiApp(resolve(app)), dir, template: join(dir, "template"), app: null, bundle: null,
     results: { meta: {}, profiles: [], coldprofiles: [], launch: [], session: [], quick: [], energy: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
 }
-const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
-let control = null;
-if (opt.control) {
-  let label = opt["control-label"] ?? labelOf(opt.control);
-  if (label === candidate.label) label += "-control";
-  control = makeSide(opt.control, label, "control");
-  candidate.tag = `${candidate.label} `;
-  control.tag = `${control.label} `;
-}
-const sides = control ? [candidate, control] : [candidate];
-for (const side of sides.filter((s) => s.gpui)) for (const problem of gpuiPhaseProblems(only)) fail(`${side.label}: ${problem}`);
-for (const side of sides.filter((s) => s.gpui && !opt.seed)) {
-  const problem = socketPathProblem(side.template);
-  if (problem) fail(`${side.label}: ${problem}`);
-}
-for (const side of sides.filter((s) => !s.gpui)) for (const phase of ["quick", COLD_PROFILES_PHASE]) if (only.has(phase)) fail(`${side.label}: the ${phase} phase drives the GPUI app's control socket; ${side.label} isn't the GPUI app`);
 
-const saveResults = () => {
-  for (const side of sides) if (side.results.meta.app) writeFileSync(join(side.dir, "results.json"), JSON.stringify(side.results, null, 1));
-};
-
-async function interleaved(n, fn) {
-  try {
-    for (let i = 0; i < n; i++) for (const side of !control ? sides : i % 2 ? [candidate, control] : [control, candidate]) await fn(side, i);
-  } finally {
-    saveResults();
+async function main() {
+  if (opt.help) {
+    const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
+    console.log(lines.slice(0, lines.findIndex((l) => !l.startsWith("//"))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+    return;
   }
-}
 
-const cleanup = async () => {
-  for (const app of [...live]) await app.quit().catch(() => {});
-  server?.close();
-};
-for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]])
-  process.on(sig, async () => {
-    log(`${sig === "SIGINT" ? "interrupted" : "terminated"}: quitting the instance`);
-    await cleanup();
-    process.exit(code);
-  });
+  if (opt.report) {
+    const other = opt.compare ? summary(JSON.parse(readFileSync(opt.compare, "utf8"))) : null;
+    printTable(summary(JSON.parse(readFileSync(opt.report, "utf8"))), other);
+    return;
+  }
+  const fail = (message) => {
+    throw new UsageError(message);
+  };
+  if (!opt.app) fail("usage: native-bench.mjs --app <Ardia.app> [--control <app>] [--out dir] [--only phases] … (--help)");
+  for (const p of only) if (!PHASES.includes(p)) fail(`--only: no phase "${p}"; phases: ${PHASES.join(", ")}`);
+  if (only.has("frames") || only.has("framecounts")) opt.seed ??= "big";
+  if (opt.seed && opt.seed !== "big") fail(`--seed: only "big" exists, got "${opt.seed}"`);
+  if (opt["idle-one-tab"] && (!only.has("idle") || ![...only].every((p) => p === "idle" || p === "launch"))) fail("--idle-one-tab requires --only idle or --only launch,idle");
+  if (opt["seed-plugin-journal"] && opt.seed !== "big") fail("--seed-plugin-journal requires --seed big");
+  if (opt["fresh-copy"] && ![...only].every((p) => p === "launch" || p === "prepare")) fail("--fresh-copy works with --only launch");
+  if (opt["trace-startup"] && ![...only].every((p) => p === "launch")) fail("--trace-startup works with --only launch");
+  if (opt["sample-startup"] && ![...only].every((p) => p === "launch")) fail("--sample-startup works with --only launch");
+  if (opt.seed && ![...only].every((p) => p === "launch" || p === "prepare" || JOURNEY_PHASES.includes(p) || FRAME_PHASES.includes(p))) fail("--seed big works with --only launch, newtabkey, navigate, frames and framecounts (the other phases measure a one-tab session)");
+  for (const e of opt.env) if (!/^[A-Za-z_]\w*=/.test(e)) fail(`--env wants K=V, got "${e}"`);
+  if (!(+opt.hold >= 0)) fail(`--hold wants seconds, got "${opt.hold}"`);
+  if (only.has("profiles")) {
+    if (only.size !== 1 || opt.seed) fail("--only profiles runs alone, with its own seed");
+    if (!Number.isSafeInteger(+opt["profile-count"]) || +opt["profile-count"] < 2) fail(`--profile-count wants a whole number of at least 2, got "${opt["profile-count"]}"`);
+    if (opt["profile-visits"] !== undefined && !(Number.isSafeInteger(+opt["profile-visits"]) && +opt["profile-visits"] >= 0)) fail(`--profile-visits wants a whole number, got "${opt["profile-visits"]}"`);
+  } else if ((opt.setting.length || opt["control-setting"].length) && !opt.seed && !only.has(COLD_PROFILES_PHASE)) fail("--setting and --control-setting work with --only profiles, --only coldprofiles and with --seed big");
+  if (only.has(COLD_PROFILES_PHASE)) opt["profile-count"] = coldProfileCount(process.argv, opt["profile-count"]);
+  for (const problem of coldProfilesProblems({ only, seed: opt.seed, profileCount: opt["profile-count"], profileTabs: opt["profile-tabs"] })) fail(problem);
+  try {
+    parseSettings([...opt.setting, ...opt["control-setting"]]);
+  } catch (error) {
+    fail(error.message);
+  }
+  if (opt.control && opt.compare) log("--compare is ignored with --control: the control is the before column");
+  const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
+  let control = null;
+  if (opt.control) {
+    let label = opt["control-label"] ?? labelOf(opt.control);
+    if (label === candidate.label) label += "-control";
+    control = makeSide(opt.control, label, "control");
+    candidate.tag = `${candidate.label} `;
+    control.tag = `${control.label} `;
+  }
+  const sides = control ? [candidate, control] : [candidate];
+  for (const side of sides.filter((s) => s.gpui)) for (const problem of gpuiPhaseProblems(only)) fail(`${side.label}: ${problem}`);
+  for (const side of sides.filter((s) => s.gpui && !opt.seed)) {
+    const problem = socketPathProblem(side.template);
+    if (problem) fail(`${side.label}: ${problem}`);
+  }
+  for (const side of sides.filter((s) => !s.gpui)) for (const phase of ["quick", COLD_PROFILES_PHASE]) if (only.has(phase)) fail(`${side.label}: the ${phase} phase drives the GPUI app's control socket; ${side.label} isn't the GPUI app`);
 
-try {
+  const saveResults = () => {
+    for (const side of sides) if (side.results.meta.app) writeFileSync(join(side.dir, "results.json"), JSON.stringify(side.results, null, 1));
+  };
+
+  async function interleaved(n, fn) {
+    try {
+      for (let i = 0; i < n; i++) for (const side of !control ? sides : i % 2 ? [candidate, control] : [control, candidate]) await fn(side, i);
+    } finally {
+      saveResults();
+    }
+  }
+
+  for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]])
+    process.on(sig, async () => {
+      if (stopping.signal.aborted) return;
+      log(`${sig === "SIGINT" ? "interrupted" : "terminated"}: quitting the instance`);
+      stopping.abort();
+      await cleanup();
+      endSoon(code);
+    });
+
   if (only.has("energy") && +opt["energy-video"] > 0) opt["video-file"] ??= ownVideo();
   server = await startServer();
+  stopping.signal.throwIfAborted();
   for (const side of sides) {
     if (opt.prepared) {
       const from = checkPrepared(side.src);
@@ -1835,10 +1901,10 @@ try {
     Object.assign(side.results.meta, { app: side.src, bundle: side.bundle, label: side.label, date: new Date().toISOString(),
       runs: +opt.runs, launchRuns: +opt["launch-runs"], quick: !!opt.quick, idleSecs: +opt.idle, launchSettleSecs: +opt["launch-settle"], closeSettleSecs: +opt["close-settle"], only: [...only], env: opt.env, seed: opt.seed ?? null, freshCopy: !!opt["fresh-copy"], ...(other ? { role: side.role, interleavedWith: other.label } : {}) });
   }
-  await makeTemplates();
+  await makeTemplates(sides);
   if (only.has("prepare")) {
     for (const side of sides) console.log(`prepared ${side.app} (rerun with --app ${side.app} --prepared)`);
-    process.exit(0);
+    return;
   }
   if (only.has("profiles")) await interleaved(+opt.runs, profilesRun);
   if (only.has(COLD_PROFILES_PHASE)) await interleaved(+opt.runs, coldProfilesRun);
@@ -1868,6 +1934,16 @@ try {
   }
   if (sides.some((x) => x.results.frames.length)) console.log(`\n${frameTable(Object.fromEntries(sides.map((x) => [x.label, x.results])))}`);
   if (control) console.log(`\nresults: ${join(candidate.dir, "results.json")}, ${join(control.dir, "results.json")}`);
+}
+
+try {
+  await main();
+} catch (error) {
+  if (!stopping.signal.aborted) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(error.message);
+    process.exitCode = 64;
+  }
 } finally {
   await cleanup();
 }

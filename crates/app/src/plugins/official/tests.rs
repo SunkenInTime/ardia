@@ -461,30 +461,37 @@ fn transfer_errors_are_sorted_by_kind_not_by_their_words() {
 
 #[test]
 fn a_reqwest_timeout_is_a_timeout_and_a_refused_connection_is_network() {
+    use std::io::ErrorKind;
+
+    struct FailingResolver(ErrorKind);
+
+    impl reqwest::dns::Resolve for FailingResolver {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(std::future::ready(Err(std::io::Error::from(self.0).into())))
+        }
+    }
+
     let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_time()
         .build()
         .expect("runtime");
-    let _inside = runtime.enter();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
-    let silent = listener.local_addr().expect("address");
-    let closed = {
-        let spare = std::net::TcpListener::bind("127.0.0.1:0").expect("spare");
-        spare.local_addr().expect("address")
-    };
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(200))
-        .build()
-        .expect("client");
-    let timed_out = runtime
-        .block_on(client.get(format!("http://{silent}/")).send())
-        .expect_err("nothing answers");
-    assert_eq!(FetchCause::of_transfer(&timed_out), FetchCause::Timeout);
-    let refused = runtime
-        .block_on(client.get(format!("http://{closed}/")).send())
-        .expect_err("nothing listens");
-    assert_eq!(FetchCause::of_transfer(&refused), FetchCause::Network);
-    drop(listener);
+    for (kind, expected) in [
+        (ErrorKind::TimedOut, FetchCause::Timeout),
+        (ErrorKind::ConnectionRefused, FetchCause::Network),
+    ] {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .tls_built_in_root_certs(false)
+            .dns_resolver(Arc::new(FailingResolver(kind)))
+            .build()
+            .expect("client");
+        let error = runtime
+            .block_on(client.get("http://example.invalid/").send())
+            .expect_err("resolver always fails");
+        assert!(error.is_connect());
+        assert_eq!(error.is_timeout(), kind == ErrorKind::TimedOut);
+        assert_eq!(FetchCause::of_transfer(&error), expected);
+    }
 }
 
 #[test]

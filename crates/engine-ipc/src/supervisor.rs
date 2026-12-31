@@ -144,6 +144,39 @@ impl Supervisor {
         &self.config
     }
 
+    pub(crate) fn next_deadline_ms(&self) -> Option<u64> {
+        let config = &self.config;
+        match self.state {
+            SupervisorState::Idle | SupervisorState::Stopped | SupervisorState::Failed => None,
+            SupervisorState::Starting { since_ms, .. } => {
+                Some(since_ms.saturating_add(config.startup_timeout_ms))
+            }
+            SupervisorState::Running {
+                last_alive_ms,
+                last_heartbeat_ms,
+                ..
+            } => Some(
+                last_alive_ms
+                    .saturating_add(config.hang_timeout_ms)
+                    .min(last_heartbeat_ms.saturating_add(config.heartbeat_interval_ms)),
+            ),
+            SupervisorState::Restarting { until_ms } => Some(until_ms),
+            SupervisorState::Stopping { deadline_ms, .. } => Some(deadline_ms),
+        }
+    }
+
+    pub(crate) fn rest_ms(&self, now_ms: u64) -> u64 {
+        let heartbeat_ms = self.config.heartbeat_interval_ms;
+        self.next_deadline_ms()
+            .map_or(heartbeat_ms, |due_ms| due_ms.saturating_sub(now_ms))
+            .min(heartbeat_ms)
+            .max(1)
+    }
+
+    pub(crate) fn alive_at_ms(&self, now_ms: u64, last_frame_ms: u64) -> u64 {
+        last_frame_ms.max(now_ms.saturating_sub(self.config.heartbeat_interval_ms))
+    }
+
     pub fn step(&mut self, now_ms: u64, input: SupervisorInput) -> SupervisorAction {
         let config = self.config;
         match (self.state, input) {
@@ -419,6 +452,110 @@ mod tests {
         assert_eq!(
             supervisor.step(now + 10_000, SupervisorInput::Tick),
             SupervisorAction::None
+        );
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Timeline {
+        frames: u32,
+        exit_ms: u64,
+        shutdown_ms: u64,
+    }
+
+    const TIMELINE_MS: u64 = 12;
+
+    fn tight_config() -> SupervisorConfig {
+        SupervisorConfig {
+            heartbeat_interval_ms: 2,
+            hang_timeout_ms: 5,
+            startup_timeout_ms: 4,
+            shutdown_grace_ms: 2,
+            backoff_base_ms: 1,
+            backoff_max_ms: 3,
+            stable_after_ms: 6,
+            max_consecutive_restarts: 2,
+        }
+    }
+
+    fn actions(timeline: Timeline, polling: bool) -> Vec<(u64, SupervisorAction)> {
+        let mut supervisor = Supervisor::new(tight_config());
+        let mut taken = vec![(0, supervisor.step(0, SupervisorInput::Start))];
+        let (mut frame_ms, mut seen_ms) = (0, 0);
+        let mut wake_ms = supervisor.rest_ms(0);
+        for now in 1..=TIMELINE_MS {
+            let framed = (timeline.frames >> (now - 1)) & 1 == 1;
+            let first_frame = framed && frame_ms == 0;
+            if framed {
+                frame_ms = now;
+            }
+            let (exits, stops) = (timeline.exit_ms == now, timeline.shutdown_ms == now);
+            if !(polling || first_frame || exits || stops || now >= wake_ms) {
+                continue;
+            }
+            let epoch = supervisor.epoch();
+            let mut inputs = Vec::new();
+            if stops {
+                inputs.push((now, SupervisorInput::Shutdown));
+            }
+            if frame_ms > seen_ms {
+                seen_ms = frame_ms;
+                let alive_at_ms = supervisor.alive_at_ms(now, frame_ms);
+                inputs.push((alive_at_ms, SupervisorInput::Alive { epoch }));
+            }
+            if exits {
+                inputs.push((now, SupervisorInput::Exited { epoch }));
+            }
+            inputs.push((now, SupervisorInput::Tick));
+            for (at_ms, input) in inputs {
+                let action = supervisor.step(at_ms, input);
+                if matches!(action, SupervisorAction::Spawn { .. }) {
+                    (frame_ms, seen_ms) = (0, 0);
+                }
+                if action != SupervisorAction::None {
+                    taken.push((now, action));
+                }
+            }
+            wake_ms = now + supervisor.rest_ms(now);
+        }
+        taken
+    }
+
+    #[test]
+    fn resting_until_the_next_deadline_acts_exactly_when_polling_every_millisecond_does() {
+        for frames in 0..1u32 << TIMELINE_MS {
+            for exit_ms in 0..=TIMELINE_MS {
+                for shutdown_ms in 0..=TIMELINE_MS {
+                    let timeline = Timeline {
+                        frames,
+                        exit_ms,
+                        shutdown_ms,
+                    };
+                    assert_eq!(
+                        actions(timeline, false),
+                        actions(timeline, true),
+                        "{timeline:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_supervisor_that_overslept_lets_a_live_engine_answer_before_calling_it_hung() {
+        let mut supervisor = Supervisor::new(config());
+        supervisor.step(0, SupervisorInput::Start);
+        let epoch = supervisor.epoch();
+        supervisor.step(1, SupervisorInput::Alive { epoch });
+        let woke_ms = 5_000;
+        let alive_at_ms = supervisor.alive_at_ms(woke_ms, 12);
+        supervisor.step(alive_at_ms, SupervisorInput::Alive { epoch });
+        assert_eq!(
+            supervisor.step(woke_ms, SupervisorInput::Tick),
+            SupervisorAction::SendHeartbeat { epoch }
+        );
+        assert_eq!(
+            supervisor.step(woke_ms + 89, SupervisorInput::Tick),
+            SupervisorAction::SendHeartbeat { epoch }
         );
     }
 

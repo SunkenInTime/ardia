@@ -1,3 +1,4 @@
+import { isAbsolute } from "../../paths.ts";
 import { Float, parseText, type Value } from "../../json.ts";
 
 export type DaemonConfig = {
@@ -79,7 +80,7 @@ export function parseConfig(text: string): DaemonConfig {
   const owner = parsed.get("owner") ?? key;
   if (typeof owner !== "string" || !KEY.test(owner)) throw new BadConfig("owner must be 24 lowercase hex digits");
   const dataRoot = parsed.get("data_root");
-  if (typeof dataRoot !== "string" || !dataRoot.startsWith("/") || dataRoot.includes("\0")) throw new BadConfig("data_root must be an absolute path");
+  if (typeof dataRoot !== "string" || !isAbsolute(dataRoot) || dataRoot.includes("\0")) throw new BadConfig("data_root must be an absolute path");
   const port = wholeNumber(parsed, "port", 1n, 65535n);
   const idle = parsed.get("idle_timeout_ms");
   let idleTimeoutMs: number | null = null;

@@ -25,7 +25,7 @@ pub struct OriginGroup {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "group_color"
+        deserialize_with = "crate::groups::group_color"
     )]
     pub color: Option<GroupColor>,
     #[serde(
@@ -86,7 +86,7 @@ pub struct PaneOrigin {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_pin"
+        deserialize_with = "crate::model::pin_from_disk"
     )]
     pub pin: Option<TabPin>,
     #[serde(
@@ -170,16 +170,6 @@ pub(crate) fn swap_places_in_splits(splits: &mut Arc<SplitMap>, a: &TabId, b: &T
         splits.insert(split.id.clone(), Arc::new(split));
     }
     true
-}
-
-fn deserialize_pin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<TabPin>, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    Ok(TabPin::from_value(&value))
-}
-
-fn group_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<GroupColor>, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-    Ok(value.as_str().and_then(GroupColor::from_key))
 }
 
 fn deserialize_origin_groups<'de, D: Deserializer<'de>>(

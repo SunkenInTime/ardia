@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -7,6 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "build/linux"))
 
 
 def fingerprint(args):
@@ -21,6 +22,8 @@ def fingerprint(args):
 
 
 def prepare(folder):
+    import interruptible
+
     folder.mkdir()
     (folder / "xcrun").symlink_to(Path(__file__).resolve())
     app = Path(os.environ["GPUI_TREE"]).resolve() / "crates/app"
@@ -41,8 +44,8 @@ def prepare(folder):
         subprocess.run(["xcrun", *args[:len(args) - len(sources)], *copies], check=True)
         output.rename(folder / key)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(compile_shim, ("translate", "popovers")))
+    with interruptible.Pool(2, children=True) as pool:
+        list(pool.ordered(compile_shim, ("translate", "popovers")))
 
 
 def dispatch(folder, args):
@@ -67,4 +70,5 @@ if __name__ == "__main__":
     if Path(sys.argv[0]).name == "xcrun":
         dispatch(Path(sys.argv[0]).parent, sys.argv[1:])
     else:
-        prepare(Path(sys.argv[1]))
+        import interruptible
+        interruptible.run(lambda: prepare(Path(sys.argv[1])))

@@ -14,6 +14,11 @@ pub(crate) fn os_label() -> Option<String> {
     Some("Linux".to_owned())
 }
 
+pub(crate) fn machine_id() -> Option<String> {
+    let id = std::fs::read_to_string("/etc/machine-id").ok()?;
+    Some(id.trim().to_owned()).filter(|id| !id.is_empty())
+}
+
 pub(crate) fn computer_name() -> Option<String> {
     let mut buffer = [0u8; 256];
     if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0

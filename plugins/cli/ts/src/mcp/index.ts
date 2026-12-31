@@ -1,5 +1,6 @@
 import { closeSync, constants as fsConstants, lstatSync, openSync, writeSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { isWindowsPipe } from "../windows-pipe.ts";
 import { connectAt, peerUid } from "../libc.ts";
 import { dumps, type JsonObject, object, type Value } from "../json.ts";
 import { closeDir } from "../privatefs.ts";
@@ -12,7 +13,7 @@ import { Found } from "../browse/args.ts";
 import { answerDeadline } from "../browse/deadline.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "../browse/daemon/spawn.ts";
 import { BrowseError, cancelledAfterSend, gone, mutatingCommand, PythonCrash, stalled, unreachable } from "../browse/errors.ts";
-import { Absent, CONNECT_WAIT_MS, connect, exchange, Link, linkOnFd, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
+import { Absent, CONNECT_WAIT_MS, connect, exchange, Interrupted, Link, linkOnFd, linkOnPipe, MAX_RESPONSE, type OutgoingFrame } from "../browse/exchange.ts";
 import { pluginMode } from "../browse/route.ts";
 import { agentEnv, type Endpoint, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, Refused, rootOf, sessionKey, sessionName, sessionOwner, splitUrl } from "../browse/request.ts";
 import { autoSessionsOn, claimAutoSession } from "../browse/serve.ts";
@@ -229,7 +230,7 @@ type PendingMcp = {
 
 class ReusedBeforeWriteError extends Error {}
 
-class PersistentDaemonConn {
+export class PersistentDaemonConn {
   private buffer: Buffer = Buffer.alloc(0);
   private closed = false;
   private retired = false;
@@ -359,7 +360,7 @@ class PersistentDaemonConn {
           this.bumpRef();
           return;
         }
-        if (frame.state === "partial") {
+        if (frame.state === "partial" || frame.state === "flushing") {
           this.failAll();
           return;
         }
@@ -391,7 +392,16 @@ class PersistentDaemonConn {
   }
 }
 
-export async function socketLink(path: string, peerUidOf: (fd: number) => number = peerUid): Promise<Link> {
+export async function socketLink(path: string, peerUidOf: (fd: number) => number = peerUid, signal?: AbortSignal): Promise<Link> {
+  if (isWindowsPipe(path)) {
+    try {
+      return await linkOnPipe(path, performance.now() + CONNECT_WAIT_MS, signal);
+    } catch (error) {
+      if (error instanceof Interrupted || signal?.aborted) throw error;
+      const detail = error instanceof Absent ? "no daemon pipe is listening" : error instanceof Error ? error.message : String(error);
+      throw new BrowseError("Can't reach the daemon at " + path + ": " + detail, 1, "daemon_unreachable");
+    }
+  }
   let info;
   try {
     info = lstatSync(path);
@@ -432,7 +442,7 @@ export class SessionDaemon implements Daemon {
   private claiming: { promise: Promise<string | null>; controller: AbortController; waiters: number; aborted: boolean } | null = null;
   private cleanup: Promise<void> | null = null;
   private persistent: PersistentDaemonConn | null = null;
-  private opening: Promise<PersistentDaemonConn> | null = null;
+  private opening: { promise: Promise<PersistentDaemonConn>; controller: AbortController; waiters: number } | null = null;
   private probing: Promise<void> | null = null;
   private keepAlive: "unknown" | "yes" | "no" = "unknown";
   private closed = false;
@@ -472,11 +482,11 @@ export class SessionDaemon implements Daemon {
     ]);
   }
 
-  private async openIfLive(): Promise<Link | null> {
+  private async openIfLive(signal?: AbortSignal): Promise<Link | null> {
     const dir = openBrowseDir(this.root);
     try {
       checkSocket(dir, `${this.key}.sock`);
-      return await connect(dir, `${this.key}.sock`, performance.now() + CONNECT_WAIT_MS);
+      return await connect(dir, `${this.key}.sock`, performance.now() + CONNECT_WAIT_MS, signal);
     } catch (error) {
       if (error instanceof NoDaemon || error instanceof Absent) return null;
       throw error;
@@ -487,8 +497,8 @@ export class SessionDaemon implements Daemon {
 
   private async link(signal?: AbortSignal): Promise<Link> {
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
-    if (this.socket !== undefined) return socketLink(this.socket);
-    const live = await this.openIfLive();
+    if (this.socket !== undefined) return socketLink(this.socket, peerUid, signal);
+    const live = await this.openIfLive(signal);
     if (live !== null) return live;
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
     const dir = openBrowseDir(this.root);
@@ -571,6 +581,7 @@ export class SessionDaemon implements Daemon {
 
   close(): void {
     this.closed = true;
+    this.opening?.controller.abort();
     const conn = this.persistent;
     this.persistent = null;
     conn?.destroy();
@@ -615,12 +626,19 @@ export class SessionDaemon implements Daemon {
     if (this.closed) throw new BrowseError("daemon client closed", 1, "daemon_unreachable");
     if (this.persistent !== null && this.persistent.alive) return { conn: this.persistent, reused: true };
     let pending = this.opening;
-    if (pending === null) {
-      pending = (async () => {
-        const link = await this.link();
-        if (this.closed) {
+    if (pending === null || pending.controller.signal.aborted) {
+      const controller = new AbortController();
+      const entry: { promise: Promise<PersistentDaemonConn>; controller: AbortController; waiters: number } = {
+        controller,
+        waiters: 0,
+        promise: Promise.resolve(null as unknown as PersistentDaemonConn),
+      };
+      entry.promise = (async () => {
+        const link = await this.link(controller.signal);
+        if (this.closed || controller.signal.aborted) {
           link.destroy();
-          throw new BrowseError("daemon client closed", 1, "daemon_unreachable");
+          if (this.closed) throw new BrowseError("daemon client closed", 1, "daemon_unreachable");
+          throw new BrowseError("cancelled", 130, "interrupted");
         }
         const conn = new PersistentDaemonConn(
           link,
@@ -637,24 +655,47 @@ export class SessionDaemon implements Daemon {
         this.persistent = conn;
         return conn;
       })();
-      this.opening = pending;
+      this.opening = entry;
       const clearOpening = () => {
-        if (this.opening === pending) this.opening = null;
+        if (this.opening === entry) this.opening = null;
       };
-      pending.then(clearOpening, clearOpening);
+      entry.promise.then(clearOpening, clearOpening);
+      pending = entry;
     }
-    if (signal === undefined) return { conn: await pending, reused: false };
+    pending.waiters += 1;
+    let released = false;
+    const release = (aborted: boolean) => {
+      if (released) return;
+      released = true;
+      pending.waiters -= 1;
+      if (aborted && pending.waiters === 0 && !pending.controller.signal.aborted) {
+        if (this.opening === pending) this.opening = null;
+        pending.controller.abort();
+      }
+    };
+    if (signal === undefined) {
+      try {
+        return { conn: await pending.promise, reused: false };
+      } finally {
+        release(false);
+      }
+    }
     const conn = await new Promise<PersistentDaemonConn>((resolve, reject) => {
-      const onAbort = () => reject(new BrowseError("cancelled", 130, "interrupted"));
+      const onAbort = () => {
+        release(true);
+        reject(new BrowseError("cancelled", 130, "interrupted"));
+      };
       signal.addEventListener("abort", onAbort, { once: true });
-      pending.then(
+      pending.promise.then(
         (opened) => {
           signal.removeEventListener("abort", onAbort);
+          release(false);
           if (signal.aborted) reject(new BrowseError("cancelled", 130, "interrupted"));
           else resolve(opened);
         },
         (error) => {
           signal.removeEventListener("abort", onAbort);
+          release(false);
           reject(error);
         },
       );

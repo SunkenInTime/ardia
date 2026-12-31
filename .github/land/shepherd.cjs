@@ -140,7 +140,7 @@ function stalledReasons(pr, verdict, defaultBranch, jsonAttempt, { team = null, 
   if (pr.threads) reasons.push(`${pr.threads} unresolved review thread${pr.threads === 1 ? "" : "s"}`);
   if (verdict.state === "failure") reasons.push(...verdict.reasons);
   if (verdict.state === "pending") reasons.push(...verdict.reasons.map((reason) => `Still waiting: ${reason}`));
-  if (verdict.state === "success" && autoMergeAllowed && !pr.autoMerge && !reasons.length) reasons.push(`Green, but auto-merge is off: run \`scripts/dev/land ${pr.number}\``);
+  if (verdict.state === "success" && autoMergeAllowed && !pr.autoMerge && !reasons.length) reasons.push(`Green, but auto-merge is off: run \`scripts/dev/agent/land ${pr.number}\``);
   return reasons;
 }
 
@@ -156,7 +156,7 @@ function stalledBody(pr, reasons, key, now) {
     "",
     ...reasons.map((reason) => `- ${reason}`),
     "",
-    `This note updates itself and goes away once nothing holds the PR. \`scripts/dev/land --watch ${pr.number}\` waits on it.`,
+    `This note updates itself and goes away once nothing holds the PR. \`scripts/dev/agent/land --watch ${pr.number}\` waits on it.`,
   ].join("\n");
 }
 

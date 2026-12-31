@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, mkdirSync, openSync, utimesSync, writeSync } from "node:fs";
+import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
 export class TarError extends Error {}
@@ -146,8 +147,8 @@ function dataMode(member: Member): number | undefined {
 export function extractMembers(dest: string, members: Member[]): void {
   const dirs: Member[] = [];
   for (const member of members) {
-    const target = `${dest}/${member.name}`;
-    const parent = target.slice(0, target.lastIndexOf("/"));
+    const target = path.join(dest, member.name);
+    const parent = path.dirname(target);
     mkdirSync(parent, { recursive: true });
     if (isDir(member)) {
       try {
@@ -170,5 +171,5 @@ export function extractMembers(dest: string, members: Member[]): void {
     utimesSync(target, member.mtime, member.mtime);
   }
   dirs.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
-  for (const member of dirs) utimesSync(`${dest}/${member.name}`, member.mtime, member.mtime);
+  for (const member of dirs) utimesSync(path.join(dest, member.name), member.mtime, member.mtime);
 }

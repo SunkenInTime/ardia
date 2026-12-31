@@ -1,11 +1,12 @@
-import fs from "node:fs";
+import { constants } from "node:fs";
+import { followed, O_DIRECTORY, openPath } from "../libc.ts";
 import { dumps, type JsonObject, parse, type Value } from "../json.ts";
-import { errnoOf, realpath, strerror } from "../paths.ts";
+import { codeOf, errnoOf, realpath, strerror } from "../paths.ts";
 import type { Build } from "./build.ts";
 import { Interrupted } from "./output.ts";
 import { entriesFor, entryValue, isGeneration, MAX_MANIFEST, manifestValue, metaValue, now, readIntText, recordId, validateManifest } from "./records.ts";
 import {
-  closeFd, exists, isDir, isLink, listNames, lstatAt, makeDir, openDir, openLock, readFile, removeTree, renameIn, StoreError, stagingDir, swap, tokenHex, tryLock, writeAtomic, writeFile,
+  asides, closeFd, exists, isDir, isLink, listNames, lstatAt, makeDir, openDir, openLock, readFile, recoverAsides, removeTree, renameIn, replaceDir, StoreError, stagingDir, tokenHex, tryLock, writeAtomic, writeFile,
 } from "./store-fs.ts";
 import { fileName } from "./userscript.ts";
 import { compareText, utf8 } from "../util/codepoints.ts";
@@ -21,7 +22,6 @@ export const EXTENSION = "extension";
 export const GENERATION = "generation";
 const STATUS = "status.json";
 const SOURCE_SUFFIXES = [".ts", ".mts", ".js", ".mjs"];
-const ENOENT = 2;
 
 export type Outcome = "superseded" | "reported" | "quit" | "timeout";
 
@@ -72,10 +72,10 @@ export class Store {
   open(create: boolean): boolean {
     let base: number;
     try {
-      base = fs.openSync(this.dataRoot, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      base = openPath(followed(this.dataRoot), constants.O_RDONLY | O_DIRECTORY);
     } catch (error) {
       const errno = errnoOf(error);
-      if (errno === ENOENT) {
+      if (codeOf(error) === "ENOENT") {
         if (!create) return false;
         throw new StoreError(`${this.dataRoot} doesn't exist`);
       }
@@ -92,8 +92,9 @@ export class Store {
     return true;
   }
 
-  async lock(stopped: () => boolean): Promise<void> {
-    const fd = openLock(this.rootFd as number);
+  async lock(stopped: () => boolean, recover = true): Promise<void> {
+    const root = this.rootFd as number;
+    const fd = openLock(root);
     const deadline = performance.now() + LOCK_TIMEOUT_MS;
     for (;;) {
       if (tryLock(fd)) break;
@@ -108,6 +109,15 @@ export class Store {
       }
     }
     this.lockFd = fd;
+    if (this.recordsFd === null && exists(root, "scripts")) this.recordsFd = openDir(root, "scripts", false);
+    if (process.platform === "win32" && recover) {
+      recoverAsides(root);
+      if (this.recordsFd !== null) recoverAsides(this.recordsFd);
+    }
+  }
+
+  stoppedPartway(): boolean {
+    return [this.rootFd, this.recordsFd].some((fd) => fd !== null && asides(fd).some(([, target]) => !exists(fd, target)));
   }
 
   unlock(): void {
@@ -267,18 +277,17 @@ export class Store {
       renameIn(root, EXTENSION, old);
       return old;
     }
-    if (present) {
-      swap(root, staged, EXTENSION);
-      return staged;
-    }
+    if (present) return replaceDir(root, staged, EXTENSION);
     renameIn(root, staged, EXTENSION);
     return null;
   }
 
   restoreExtension(staged: string | null, old: string | null): void {
     const root = this.rootFd as number;
-    if (old !== null && staged !== null && old === staged) swap(root, staged, EXTENSION);
-    else if (old !== null) renameIn(root, old, EXTENSION);
+    if (old !== null && staged !== null) {
+      const displaced = replaceDir(root, old, EXTENSION);
+      if (displaced !== staged) renameIn(root, displaced, staged);
+    } else if (old !== null) renameIn(root, old, EXTENSION);
     else if (staged !== null && exists(root, EXTENSION)) removeTree(root, EXTENSION);
   }
 
@@ -334,8 +343,7 @@ export class Store {
     }
     if (exists(records, id)) {
       if (!isDir(lstatAt(records, id).mode)) throw new StoreError(`${this.path}/scripts/${id} isn't a folder the ardia command made`);
-      swap(records, staged as string, id);
-      return { id, aside: staged as string, kind: "replaced" };
+      return { id, aside: replaceDir(records, staged as string, id), kind: "replaced" };
     }
     renameIn(records, staged as string, id);
     return { id, aside: null, kind: "added" };
@@ -345,8 +353,8 @@ export class Store {
     const records = this.recordsFd as number;
     if (committed.kind === "removed") renameIn(records, committed.aside as string, committed.id);
     else if (committed.kind === "replaced") {
-      swap(records, committed.aside as string, committed.id);
-      removeTree(records, committed.aside as string);
+      const displaced = replaceDir(records, committed.aside as string, committed.id);
+      removeTree(records, displaced);
     } else removeTree(records, committed.id);
   }
 

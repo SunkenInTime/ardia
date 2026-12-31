@@ -256,7 +256,7 @@ impl AppCoordinator {
 
     fn redraw_tab(&self, tab: &TabId) {
         if let Some(window) = self.window_of(tab) {
-            self.touch(window);
+            self.touch_page(window);
         }
         self.wake();
     }
@@ -671,7 +671,13 @@ mod tests {
             };
             app.settle_reader(&tab, STORY, report, available, 0);
             assert_eq!(wakes.load(Ordering::Relaxed), usize::from(changed));
-            assert_eq!(app.pump().refresh.contains(&window), changed);
+            let report = app.pump();
+            assert_eq!(report.refresh.contains(&window), changed);
+            assert_eq!(report.page.contains(&window), changed);
+            assert!(
+                report.repaint.is_empty(),
+                "the Reader button changes no tab row"
+            );
         };
         settle(false, Some(false), false);
         assert_eq!(app.bridge.lock().readers.seen[&tab], STORY);

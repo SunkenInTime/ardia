@@ -19,6 +19,13 @@ pub(crate) fn os_label() -> Option<String> {
     Some(format_windows_os_version(build, display.as_deref()))
 }
 
+pub(crate) fn machine_id() -> Option<String> {
+    let key = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Cryptography")
+        .ok()?;
+    key.get_string("MachineGuid").ok()
+}
+
 pub(crate) fn ordinary_default_folder() -> Option<std::path::PathBuf> {
     crate::cloud_folders::platform::default_windows_sync_folder()
 }

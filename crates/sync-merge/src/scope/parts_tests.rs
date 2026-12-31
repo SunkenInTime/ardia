@@ -117,7 +117,8 @@ pub(in crate::scope) struct Shelf {
     pub(in crate::scope) gone: RefCell<HashSet<String>>,
     pub(in crate::scope) removed: RefCell<HashSet<String>>,
     pub(in crate::scope) leaves: Cell<Option<String>>,
-    pub(in crate::scope) never_twice: Cell<bool>,
+    pub(in crate::scope) never_twice: RefCell<HashSet<String>>,
+    pub(in crate::scope) read_at_once: Cell<usize>,
     pub(in crate::scope) fails: Cell<bool>,
     reads: RefCell<Vec<Vec<String>>>,
 }
@@ -132,7 +133,8 @@ impl Shelf {
             gone: RefCell::default(),
             removed: RefCell::default(),
             leaves: Cell::new(None),
-            never_twice: Cell::new(false),
+            never_twice: RefCell::default(),
+            read_at_once: Cell::new(0),
             fails: Cell::new(false),
             reads: RefCell::default(),
         }
@@ -144,19 +146,8 @@ impl Shelf {
             ..Shelf::whole(files)
         }
     }
-}
 
-impl Transport for Shelf {
-    fn write(&self, _: &str, _: &str) -> Result<String, TransportError> {
-        unreachable!()
-    }
-
-    fn remove(&self, _: &str, ids: &[String]) -> Result<(), TransportError> {
-        self.removed.borrow_mut().extend(ids.iter().cloned());
-        Ok(())
-    }
-
-    fn read(&self, _: &str, known: &[String]) -> Result<Listing, TransportError> {
+    fn list(&self, known: &[String]) -> Result<Listing, TransportError> {
         if self.fails.get() {
             return Err(TransportError::Failed("away".into()));
         }
@@ -173,13 +164,29 @@ impl Transport for Shelf {
             ..Listing::default()
         })
     }
+}
+
+impl Transport for Shelf {
+    fn write(&self, _: &str, _: &str) -> Result<String, TransportError> {
+        unreachable!()
+    }
+
+    fn remove(&self, _: &str, ids: &[String]) -> Result<(), TransportError> {
+        self.removed.borrow_mut().extend(ids.iter().cloned());
+        Ok(())
+    }
+
+    fn read(&self, _: &str, known: &[String]) -> Result<Listing, TransportError> {
+        self.read_at_once.set(self.read_at_once.get() + 1);
+        self.list(known)
+    }
 
     fn part_bytes(&self) -> u64 {
         ROOM
     }
 
-    fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
-        let mut listing = self.read(scope, known)?;
+    fn overview(&self, _: &str, known: &[String]) -> Result<Overview, TransportError> {
+        let mut listing = self.list(known)?;
         let Some(sizes) = &self.sizes else {
             return Ok(Overview::whole(listing));
         };
@@ -205,9 +212,6 @@ impl Transport for Shelf {
 
     fn read_files(&self, _: &str, ids: &[String]) -> Result<Vec<(String, String)>, TransportError> {
         self.away.borrow_mut().extend(self.leaves.take());
-        if self.never_twice.get() {
-            return Ok(Vec::new());
-        }
         let nth = self.reads.borrow().len();
         self.reads.borrow_mut().push(ids.to_vec());
         let trouble = self.trouble.get().filter(|(at, _)| *at == nth);
@@ -217,10 +221,10 @@ impl Transport for Shelf {
             Some((_, Trouble::OneMissing)) => ids.get(ids.len() / 2),
             None => None,
         };
-        let away = self.away.borrow();
+        let (away, never_twice) = (self.away.borrow(), self.never_twice.borrow());
         let wanted = ids
             .iter()
-            .filter(|id| Some(*id) != missing && !away.contains(*id));
+            .filter(|id| Some(*id) != missing && !away.contains(*id) && !never_twice.contains(*id));
         let find = |id: &String| self.files.iter().find(|(name, _)| name == id).cloned();
         Ok(wanted.filter_map(find).collect())
     }

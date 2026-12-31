@@ -4,6 +4,9 @@ inputs:
   setup-only:
     description: Install the pinned CLI toolchain without building
     default: 'false'
+  suite:
+    description: The checks to run. all runs every check, and unit, live and parity split them into parts that can run at the same time
+    default: all
 runs:
   using: composite
   steps:
@@ -16,11 +19,17 @@ runs:
         bun-version: 1.4.5
     - shell: bash
       working-directory: plugins/cli/ts
+      env:
+        SUITE: ${{ inputs.suite }}
       run: |
+        case "$SUITE" in
+          all|unit|live|parity) ;;
+          *) echo "::error::suite is all, unit, live or parity, got $SUITE"; exit 64 ;;
+        esac
         test "$(bun --version)" = 1.4.5
         bun install --frozen-lockfile --ignore-scripts
     - name: Native launcher, addon and standalone archives
-      if: inputs.setup-only != 'true'
+      if: inputs.setup-only != 'true' && (inputs.suite == 'all' || inputs.suite == 'unit')
       shell: bash
       run: |
         plugins/cli/build.sh "$RUNNER_TEMP/archives"
@@ -31,7 +40,7 @@ runs:
         test -s cli/bin/ardia-libc.so
         shasum -a 256 -c ./*.sha256
     - name: Validate packaged plugin manifest
-      if: inputs.setup-only != 'true'
+      if: inputs.setup-only != 'true' && (inputs.suite == 'all' || inputs.suite == 'unit')
       shell: bash
       run: |
         diff -u crates/app/src/plugins/folders/shared_table.json plugins/cli/ts/assets/config-folders.json
@@ -42,24 +51,45 @@ runs:
         assert.equal(manifest.id, "cli");
         assert.equal(manifest.version, require("./plugins/cli/plugin.json").version);
         NODE
-    - name: Type checks, Node-API declarations and unit tests
-      if: inputs.setup-only != 'true'
+    - name: Type checks
+      if: inputs.setup-only != 'true' && (inputs.suite == 'all' || inputs.suite == 'unit')
       shell: bash
       working-directory: plugins/cli/ts
       run: |
         bun run typecheck
         bun run typecheck:harness
-        sh scripts/build.sh --node-headers "$(node -p 'process.execPath.replace(/bin\/node$/, "include/node")')"
-        bun run test
-    - name: Isolated macOS replay and CLI parity
-      if: inputs.setup-only != 'true' && runner.os == 'macOS'
+    - name: Node-API declarations and the command under test
+      if: inputs.setup-only != 'true'
+      shell: bash
+      working-directory: plugins/cli/ts
+      run: sh scripts/build.sh --node-headers "$(node -p 'process.execPath.replace(/bin\/node$/, "include/node")')"
+    - name: Unit tests
+      if: inputs.setup-only != 'true' && inputs.suite == 'all'
+      shell: bash
+      working-directory: plugins/cli/ts
+      run: bun run test
+    - name: Unit tests outside the daemon and shipping folders
+      if: inputs.setup-only != 'true' && inputs.suite == 'unit'
+      shell: bash
+      working-directory: plugins/cli/ts
+      run: bun run test --exclude="tests/m3/**" --exclude="tests/shipping/**"
+    - name: Unit tests in the daemon and shipping folders
+      if: inputs.setup-only != 'true' && inputs.suite == 'live'
+      shell: bash
+      working-directory: plugins/cli/ts
+      run: bun scripts/test-runner.ts --root=./tests/m3 --root=./tests/shipping --exclude=tests/m3/replay-corpus.test.ts
+    - name: Isolated macOS replay
+      if: inputs.setup-only != 'true' && runner.os == 'macOS' && (inputs.suite == 'all' || inputs.suite == 'live')
       working-directory: plugins/cli/ts
       shell: bash
-      run: |
-        bun run test:replay
-        bun run test:parity
+      run: bun run test:replay
+    - name: Isolated macOS CLI parity
+      if: inputs.setup-only != 'true' && runner.os == 'macOS' && (inputs.suite == 'all' || inputs.suite == 'parity')
+      working-directory: plugins/cli/ts
+      shell: bash
+      run: bun run test:parity
     - name: Backward compatibility with existing callers
-      if: inputs.setup-only != 'true' && runner.os == 'Linux' && runner.arch == 'X64'
+      if: inputs.setup-only != 'true' && runner.os == 'Linux' && runner.arch == 'X64' && (inputs.suite == 'all' || inputs.suite == 'live')
       working-directory: plugins/cli/ts
       shell: bash
       run: |

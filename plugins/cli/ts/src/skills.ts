@@ -1,7 +1,9 @@
+import { windowsFold, withWindowsMutex } from "./windows.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, win32 } from "node:path";
 import { dumps, type JsonObject, object, parseText, type Value } from "./json.ts";
-import { errnoOf, home, join, strerror } from "./paths.ts";
+import { errnoOf, home, join, strerror, WINDOWS } from "./paths.ts";
 import { stepBoundary } from "./after-update.ts";
 import { CUA_VERSION, Refused, skillPack } from "./cua-skill.ts";
 import { chainIsSafe, commitPack, recoverAside, replaceFile, safeParent, SkillError } from "./skill-commit.ts";
@@ -85,11 +87,6 @@ function isFile(path: string): boolean {
 
 function present(path: string): boolean {
   return isLink(path) || exists(path);
-}
-
-function parent(path: string): string {
-  const cut = path.lastIndexOf("/");
-  return cut <= 0 ? "/" : path.slice(0, cut);
 }
 
 export function destination(target: string, project: boolean): string {
@@ -217,14 +214,17 @@ export function plainBytes(path: string, limit: number): Buffer | undefined {
   }
 }
 
-function readMarker(folder: string, skill = SKILL_NAME, recover = true): JsonObject | undefined {
-  if (recover) recoverFolder(folder);
+function inspectMarker(folder: string, skill = SKILL_NAME): JsonObject | "unreadable" | undefined {
   const marker = join(folder, MARKER);
-  if (isLink(marker) || !isFile(marker)) return undefined;
   let data: Value | undefined;
   try {
-    const raw = plainBytes(marker, MARKER_MAX_BYTES);
-    if (raw === undefined) return undefined;
+    if (lstatSync(marker, { throwIfNoEntry: false })?.isFile() !== true) return undefined;
+  } catch {
+    return "unreadable";
+  }
+  const raw = plainBytes(marker, MARKER_MAX_BYTES);
+  if (raw === undefined) return "unreadable";
+  try {
     data = parseText(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw).replace(/\r\n?/g, "\n"));
   } catch {
     return undefined;
@@ -232,6 +232,12 @@ function readMarker(folder: string, skill = SKILL_NAME, recover = true): JsonObj
   if (!(data instanceof Map) || data.get("vendor") !== "ardia" || !Array.isArray(data.get("files"))) return undefined;
   const named = data.has("skill") ? data.get("skill") : SKILL_NAME;
   return named === skill ? data : undefined;
+}
+
+function readMarker(folder: string, skill = SKILL_NAME, recover = true): JsonObject | undefined {
+  if (recover) recoverFolder(folder);
+  const marker = inspectMarker(folder, skill);
+  return marker === "unreadable" ? undefined : marker;
 }
 
 function markedFiles(folder: string, skill = SKILL_NAME): string[] | undefined {
@@ -273,7 +279,7 @@ const SKILL_DIRS = Object.values(TARGETS).flat();
 
 function recoverFolder(folder: string): void {
   try {
-    if (chainIsSafe(folder, SKILL_DIRS)) recoverAside(parent(folder), folder.slice(folder.lastIndexOf("/") + 1));
+    if (chainIsSafe(folder, SKILL_DIRS)) recoverAside(dirname(folder), basename(folder));
   } catch {}
 }
 
@@ -306,38 +312,51 @@ function writePack(folder: string, previous: string[], pack: Map<string, Buffer>
   const files = [...pack.keys()].sort();
   const written: JsonObject = new Map(marker);
   written.set("files", files);
-  commitPack(folder, SKILL_DIRS, previous, files.map((name) => [name, pack.get(name) as Buffer]), MARKER, markerText(written));
+  const claim: JsonObject = new Map(marker);
+  claim.delete("hash");
+  claim.set("unfinished", true);
+  claim.set("files", [...new Set([...previous, ...files])].sort());
+  commitPack(folder, SKILL_DIRS, previous, files.map((name) => [name, pack.get(name) as Buffer]), MARKER, markerText(written), markerText(claim));
+}
+
+function withSkillLock(folder: string, write: () => void): void {
+  if (WINDOWS) withWindowsMutex(folder, write);
+  else write();
 }
 
 function installInto(folder: string, companions: Value | undefined, adopt = false, replace = false): void {
-  safeParent(folder, SKILL_DIRS, true);
-  let previous: string[] = [];
-  let chosen = companions;
-  const owned = present(folder) ? ownedFiles(folder, adopt) : undefined;
-  if (owned !== undefined) {
-    previous = owned;
-    if (chosen === undefined) chosen = readMarker(folder)?.get("companions");
-  } else if (present(folder) && !replace) {
-    throw new SkillError(`${folder} exists and isn't a copy ardia installed; move it away, or replace that folder with --replace`);
-  }
-  const marker: JsonObject = object([
-    ["vendor", "ardia"],
-    ["version", cliVersion()],
-    ["hash", packHash()],
-  ]);
-  if (Array.isArray(chosen)) marker.set("companions", chosen.filter((name) => typeof name === "string" && COMPANIONS.includes(name)));
-  writePack(folder, previous, shipped(), marker);
+  withSkillLock(folder, () => {
+    safeParent(folder, SKILL_DIRS, true);
+    let previous: string[] = [];
+    let chosen = companions;
+    const owned = present(folder) ? ownedFiles(folder, adopt) : undefined;
+    if (owned !== undefined) {
+      previous = owned;
+      if (chosen === undefined) chosen = readMarker(folder)?.get("companions");
+    } else if (present(folder) && !replace) {
+      throw new SkillError(`${folder} exists and isn't a copy ardia installed; move it away, or replace that folder with --replace`);
+    }
+    const marker: JsonObject = object([
+      ["vendor", "ardia"],
+      ["version", cliVersion()],
+      ["hash", packHash()],
+    ]);
+    if (Array.isArray(chosen)) marker.set("companions", chosen.filter((name) => typeof name === "string" && COMPANIONS.includes(name)));
+    writePack(folder, previous, shipped(), marker);
+  });
 }
 
 function noteCompanions(folder: string, names: string[]): void {
-  const data = readMarker(folder);
-  if (data === undefined) return;
-  data.set("companions", names);
-  replaceFile(folder, SKILL_DIRS, MARKER, markerText(data));
+  withSkillLock(folder, () => {
+    const data = readMarker(folder);
+    if (data === undefined) return;
+    data.set("companions", names);
+    replaceFile(folder, SKILL_DIRS, MARKER, markerText(data));
+  });
 }
 
 function companionFolder(folder: string): string {
-  return join(parent(folder), CUA_SKILL);
+  return join(dirname(folder), CUA_SKILL);
 }
 
 async function installCompanion(folder: string): Promise<string> {
@@ -372,10 +391,6 @@ function recordPath(): string {
   return join(cliHome(), "skills.json");
 }
 
-function isAbsolute(path: string): boolean {
-  return path.startsWith("/");
-}
-
 function recordedFolders(): string[] {
   let folders: Value | undefined;
   try {
@@ -396,16 +411,27 @@ function recordedFolders(): string[] {
 }
 
 function normalized(path: string): string {
+  if (process.platform === "win32") {
+    const { root } = win32.parse(path);
+    const parts = path.slice(root.length).split(/[\\/]/u).filter((part) => part !== "" && part !== ".");
+    return root.replaceAll("/", "\\") + parts.join("\\");
+  }
   const parts = path.split("/").filter((part) => part !== "" && part !== ".");
   return `/${parts.join("/")}`;
 }
 
+function folderKey(folder: string): string {
+  return WINDOWS ? windowsFold(folder) : folder;
+}
+
 function saveRecord(folders: string[]): void {
   const path = recordPath();
+  const text = markerText(object([["folders", [...new Set(folders)]]]));
+  if (text.length > MARKER_MAX_BYTES) return;
   try {
-    mkdirSync(parent(path), { recursive: true });
-    const staging = join(parent(path), `.skills.${process.pid}.json`);
-    writeFileSync(staging, markerText(object([["folders", [...new Set(folders)]]])));
+    mkdirSync(dirname(path), { recursive: true });
+    const staging = join(dirname(path), `.skills.${process.pid}.json`);
+    writeFileSync(staging, text);
     renameSync(staging, path);
   } catch {}
 }
@@ -439,14 +465,14 @@ export async function install(targets: string[], project: boolean, computerUse: 
     installed.push(absolute(folder));
     out.push(`${label}: ${folder}`);
     const companions = computerUse === "unless-opted-out" ? readMarker(folder)?.get("companions") ?? undefined : undefined;
-    if (computerUse === true || (computerUse === "unless-opted-out" && wantsCompanion(folder, companions))) {
+    if (!WINDOWS && (computerUse === true || (computerUse === "unless-opted-out" && wantsCompanion(folder, companions)))) {
       await stepBoundary();
       const [line, failed] = await companionLine(companionFolder(folder));
       out.push(`${label}: ${line}`);
       await stepBoundary();
       if (failed) status = 1;
       else noteCompanions(folder, [...COMPANIONS]);
-    } else if (computerUse === "unless-opted-out" && companions === undefined) {
+    } else if (!WINDOWS && computerUse === "unless-opted-out" && companions === undefined) {
       await stepBoundary();
       noteCompanions(folder, [...COMPANIONS]);
     }
@@ -462,14 +488,14 @@ function detectedTargets(): string[] {
 }
 
 export async function installDetected(computerUse = true): Promise<Lines> {
-  const recorded = new Set(recordedFolders());
+  const recorded = new Set(recordedFolders().map(folderKey));
   const targets: string[] = [];
   const out: string[] = [];
   const detected = detectedTargets();
   for (const target of detected) {
     const folder = absolute(destination(target, false));
     const there = present(folder);
-    if (!there && recorded.has(folder)) {
+    if (!there && recorded.has(folderKey(folder))) {
       out.push(`${target}: skipped ${folder}: removed after an earlier install`);
       continue;
     }
@@ -496,6 +522,7 @@ function mentions(companions: Value, name: string): boolean {
 }
 
 function wantsCompanion(folder: string, companions: Value | undefined): boolean {
+  if (WINDOWS) return false;
   const cua = companionFolder(folder);
   const ours = !isLink(cua) && markedFiles(cua, CUA_SKILL) !== undefined;
   return (companions === undefined && !present(cua)) || (ours && (companions === undefined || mentions(companions, CUA_SKILL)));
@@ -505,17 +532,28 @@ export async function refresh(): Promise<Lines> {
   const userFolders = Object.keys(TARGETS).map((target) => destination(target, false));
   let status = 0;
   const recorded = recordedFolders();
-  const userLevel = new Set(userFolders.map(absolute));
-  const remembered = recorded.filter((folder) => userLevel.has(folder));
+  const userLevel = new Set(userFolders.map((folder) => folderKey(absolute(folder))));
+  const remembered = recorded.filter((folder) => userLevel.has(folderKey(folder)));
   const out: string[] = [];
-  for (const folder of new Set([...recorded, ...userFolders])) {
+  const listed = new Set([...recorded, ...userFolders]);
+  const projectFolders = Object.keys(TARGETS).map((target) => absolute(destination(target, true)));
+  for (const folder of new Set([...listed, ...projectFolders])) {
     if (!present(folder)) continue;
-    if (ownedFiles(folder) === undefined) {
+    await stepBoundary();
+    if (listed.has(folder)) recoverFolder(folder);
+    const marker = chainIsSafe(folder, SKILL_DIRS) && !isLink(folder) && isDir(folder) ? inspectMarker(folder) : undefined;
+    if (marker === "unreadable") {
+      if (recorded.includes(folder)) remembered.push(folder);
+      out.push(`error ${folder}: can't read ${MARKER}; run \`ardia skills refresh\` again`);
+      status = 1;
+      continue;
+    }
+    if (!listed.has(folder) && marker?.get("unfinished") !== true) continue;
+    if (marker === undefined) {
       out.push(`skipped ${folder}: not installed by ardia skills install (no ${MARKER} marker)`);
       continue;
     }
     remembered.push(folder);
-    await stepBoundary();
     try {
       installInto(folder, undefined);
     } catch (error) {
@@ -537,7 +575,7 @@ export async function refresh(): Promise<Lines> {
       }
     }
     await stepBoundary();
-    if (companions === undefined) noteCompanions(folder, [...COMPANIONS]);
+    if (!WINDOWS && companions === undefined) noteCompanions(folder, [...COMPANIONS]);
   }
   await stepBoundary();
   saveRecord(remembered);

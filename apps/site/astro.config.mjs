@@ -91,6 +91,45 @@ function demoWasmProxy() {
   };
 }
 
+function featureClipsProxy() {
+  const releaseBase = "https://github.com/ardia-browser/ardia/releases/download/feature-clips-v1/";
+  const clipsDir = fileURLToPath(new URL("./public/feature-clips/", import.meta.url));
+  return {
+    name: "ardia:feature-clips-proxy",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url ?? "";
+        const path = rawUrl.split("?")[0];
+        const match = path.match(/^\/feature-clips\/([a-z0-9-]+\.(mp4|webp))$/);
+        if (!match) return next();
+        const [, file, ext] = match;
+        if (existsSync(join(clipsDir, file))) return next();
+        try {
+          const headers = req.headers.range ? { range: String(req.headers.range) } : undefined;
+          const upstream = await fetch(`${releaseBase}${file}`, { headers });
+          const contentRange = upstream.headers.get("content-range");
+          if (contentRange) res.setHeader("content-range", contentRange);
+          if (!upstream.ok && upstream.status !== 206) {
+            res.statusCode = upstream.status;
+            res.end();
+            return;
+          }
+          res.statusCode = upstream.status;
+          res.setHeader("Content-Type", ext === "mp4" ? "video/mp4" : "image/webp");
+          res.setHeader("Accept-Ranges", "bytes");
+          const contentLength = upstream.headers.get("content-length");
+          if (contentLength) res.setHeader("content-length", contentLength);
+          res.setHeader("Cache-Control", "public, max-age=86400");
+          res.end(Buffer.from(await upstream.arrayBuffer()));
+        } catch (err) {
+          res.statusCode = 502;
+          res.end(String(err));
+        }
+      });
+    },
+  };
+}
+
 function dist() {
   const compressible = /\.(html|css|js|mjs|json|svg|xml|txt)$/;
   const walk = (dir) =>
@@ -123,6 +162,6 @@ export default defineConfig({
   build: { inlineStylesheets: "auto", assets: "_assets" },
   image: { responsiveStyles: false, domains: ["avatars.githubusercontent.com"] },
   devToolbar: { enabled: false },
-  vite: { plugins: [demoWasmProxy()] },
+  vite: { plugins: [demoWasmProxy(), featureClipsProxy()] },
   integrations: [dist()],
 });

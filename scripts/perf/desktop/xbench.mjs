@@ -89,7 +89,7 @@ import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
 import { isGpuiApp } from "./driver.mjs";
 import { chromiumSwitches, gpuiSwitchArgs } from "./scroll-frames-arm.mjs";
-import { onCancel, stopApps } from "./rival-stop.mjs";
+import { clearLeftoverHold, onCancel, openApp, runLocked, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -484,14 +484,12 @@ class Instance {
     return [`--user-data-dir=${join(this.home, "udd")}`, `--remote-debugging-port=${port}`, "--remote-allow-origins=*", ...shared,
       "--use-mock-keychain", `--window-size=${WIN.w},${WIN.h}`, `--window-position=${WIN.x},${WIN.y}`, ...(this.b.restoreSwitch ? ["--restore-last-session"] : [])];
   }
-  ownPids() {
-    const rows = processRows();
+  ownPids(rows = processRows({ timeout: 10_000 })) {
     const prefix = dirname(dirname(this.info.exe));
     const pids = new Set();
     const walk = (pid) => {
       for (const r of rows) if (r.ppid === pid && !pids.has(r.pid)) pids.add(r.pid), walk(r.pid);
     };
-    if (this.pid && rows.some((r) => r.pid === this.pid)) pids.add(this.pid), walk(this.pid);
     for (const r of rows) if (r.command.startsWith(prefix + "/") || r.command.startsWith(prefix.replace(/^\/private/, "") + "/")) pids.add(r.pid), walk(r.pid);
     return rows.filter((r) => pids.has(r.pid)).map((r) => {
       const inTree = r.pid === this.pid || this.isDescendant(rows, r.pid);
@@ -537,22 +535,30 @@ class Instance {
     const argv = ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", this.app, ...(url ? [url] : []), "--args", ...this.args(env)];
     this.front = probe("state").front;
     this.t0 = Date.now();
-    execFileSync("open", argv);
     const main = `^${this.info.exe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`;
-    for (let i = 0; i < 1000 && !this.pid; i++) {
-      const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
-      if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
-      else await sleep(5);
-    }
-    if (!this.pid) throw new Error(`${this.name} didn't start`);
     live.add(this);
-    this.window = new Promise((done) => {
-      const p = spawn(acperfBin(), ["waitwindow", String(this.pid), "60"], { stdio: ["ignore", "pipe", "ignore"] });
-      let said = "";
-      p.stdout.on("data", (d) => (said += d));
-      p.on("close", (code) => done(code === 0 ? +said.trim() : NaN));
-    });
-    return this;
+    this.launching = true;
+    try {
+      await openApp(argv);
+      for (let i = 0; i < 1000 && !this.pid; i++) {
+        const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
+        if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
+        else await sleep(5);
+      }
+      this.launching = false;
+      if (!this.pid) throw new Error(`${this.name} didn't start`);
+      this.window = new Promise((done) => {
+        const p = spawn(acperfBin(), ["waitwindow", String(this.pid), "60"], { stdio: ["ignore", "pipe", "ignore"] });
+        let said = "";
+        p.stdout.on("data", (d) => (said += d));
+        p.on("close", (code) => done(code === 0 ? +said.trim() : NaN));
+      });
+      return this;
+    } catch (error) {
+      this.launching = false;
+      await this.quit();
+      throw error;
+    }
   }
   async ready(timeout = 60_000) {
     for (const end = Date.now() + timeout; Date.now() < end; await sleep(50)) {
@@ -577,7 +583,16 @@ class Instance {
     return now !== this.front && this.ownPids().some((p) => p.pid === now) ? now : 0;
   }
   async quit() {
-    const pids = () => this.ownPids().map((p) => p.pid);
+    const pids = () => {
+      try {
+        return this.ownPids().map((p) => p.pid);
+      } catch (error) {
+        stopApps([this]);
+        this.prefs?.restore();
+        this.prefs = null;
+        throw error;
+      }
+    };
     let left = pids();
     if (left.length) {
       await this.cdp.call("Browser.close").catch(() => null);
@@ -593,6 +608,7 @@ class Instance {
     this.cdp.close();
     for (const end = Date.now() + 10_000; Date.now() < end && (await this.cdp.get("/json/version")); ) await sleep(200);
     this.prefs?.restore();
+    this.prefs = null;
     live.delete(this);
     if (info(this.app).version !== this.info.version) throw new Fatal(`${this.name}'s copy changed version (${this.info.version} → ${info(this.app).version}): it updated itself`);
   }
@@ -948,14 +964,15 @@ const ESTIMATE_MS = { link: 25_000, restore: 25_000, session: opt.fast ? 120_000
 
 const lockOwner = `xbench-${process.pid}`;
 function takeLock() {
-  const r = spawnSync(join(repoRoot, "scripts/dev/agent/locked"), ["perflab", "--take", lockOwner, "--ttl", "30", "--wait", "120"], { encoding: "utf8" });
-  lockHeld = r.status === 0;
-  return lockHeld;
+  const { status } = runLocked(["perflab", "--take", lockOwner, "--ttl", "30", "--wait", lockHeld ? "5" : "0"]);
+  if (status !== 75) lockHeld = true;
+  else if (lockHeld) releaseLock();
+  return status === 0;
 }
-const releaseLock = () => {
-  lockHeld = false;
-  return spawnSync(join(repoRoot, "scripts/dev/agent/locked"), ["perflab", "--release", lockOwner], { encoding: "utf8" });
-};
+function releaseLock() {
+  const { status } = runLocked(["perflab", "--release", lockOwner, "--wait", "5"]);
+  if (status === 0 || status === 1) lockHeld = false;
+}
 
 async function run(names) {
   const deadline = Date.now() + +opt.deadline * 60_000;
@@ -979,7 +996,6 @@ async function run(names) {
   log(`${items.length} items to run (${done.size} done)`);
   gate.start();
   await sleep(500);
-  let locked = false;
   try {
     for (const item of items) {
       if (Date.now() + ESTIMATE_MS[item.kind] > deadline) {
@@ -987,11 +1003,12 @@ async function run(names) {
         break;
       }
       let waited = true;
+      let said = 0;
       for (;;) {
         if (!(waited = await gate.wait(deadline - ESTIMATE_MS[item.kind]))) break;
-        if (!(locked = takeLock())) {
-          log("perflab is busy; waiting");
-          await sleep(30_000);
+        if (!takeLock()) {
+          if (Date.now() - said > 150_000) said = Date.now(), log("perflab is busy; waiting"), clearLeftoverHold();
+          await sleep(3000);
           continue;
         }
         if (!existsSync(join(templateDir(item.browser), "template.json"))) {
@@ -1018,18 +1035,18 @@ async function run(names) {
           record({ ...item, ok: false, at: new Date(started).toISOString(), [e instanceof Aborted ? "aborted" : "failed"]: e.message });
           log(`${item.key} ${e instanceof Aborted ? "thrown away" : "failed (retried on the next run)"}: ${e.message}`);
           if (!(e instanceof Aborted)) break;
-          if (locked) releaseLock(), (locked = false);
+          if (lockHeld) releaseLock();
         }
       }
       if (!waited) {
         log("deadline while waiting for the owner to be away; run again to resume");
         break;
       }
-      if (gate.on && !gate.away() && locked) releaseLock(), (locked = false);
+      if (gate.on && !gate.away() && lockHeld) releaseLock();
     }
   } finally {
     gate.stop();
-    if (locked) releaseLock();
+    if (lockHeld) releaseLock();
   }
   const left = plan(names).filter((i) => !new Set(readSamples().filter((s) => s.ok).map((s) => s.key)).has(i.key)).length;
   log(left ? `${left} items left` : "all items done");

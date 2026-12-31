@@ -150,7 +150,7 @@ phones a build that isn't a release says Dev.
   through `android-release.yml`, as a draft prerelease `android-v<version>` that only the owner publishes
   (see `apps/android/README.md`). Publishing it deploys the site with the new APK link (`android-site.yml`).
   No Play listing.
-- **CLI.** It has its own version and releases in ardia-browser/plugins (`cli-v<version>`). Each Ardia release, nightly
+- **CLI.** It has its own version and releases in this repo (`cli-v<version>`, `release-plugins.yml`). Each Ardia release, nightly
   or stable, bundles the version pinned in `spec/data/official-plugins.json` and signs it with the app
   (`spec/cli.md`); a new command reaches users when the pin moves and the next Ardia release ships.
 - **Windows.** A release dispatched with `windows=true` (off by default while the GPUI Windows app is new) builds it in
@@ -222,8 +222,9 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
    stable in it (`publish.sh` would refuse it), or the build number isn't above every other build in it, stable or
    nightly. The feed is one request with a 4-second limit and an 8 MB cap (counted in bytes as it streams, and on a feed file), parsed
    with Python's ElementTree (no DTD, one plain `<channel>` with its items directly in it, as `appcast.py` reads it). Every later step takes the version, build number and
-   minimum macOS from the values it checked. Then it stops if the tree under `version.env`, `crates/app/assets`, `spec/data`, `packages`, `engine` or `packaging/macos/dmg` has uncommitted
-   changes, if the fetched framework's Chromium version doesn't match `env.sh` or is older than the newest shipped
+   minimum macOS from the values it checked. Then it stops if git can't read the tree or a release input (`version.env`, `crates`, `third_party`, `Cargo.toml`,
+   `Cargo.lock`, `rust-toolchain.toml`, `engine`, `spec/data`, `packaging/macos/dmg`, `scripts/build`, `scripts/lib`,
+   `scripts/release`, `LICENSE`, `LICENSE.Apache-2.0` or `NOTICE`) or the version's release notes have uncommitted changes, if the fetched framework's Chromium version doesn't match `env.sh` or is older than the newest shipped
    release, or if `macos-arm64.tsv` (or `macos-x64.tsv` for Intel) lists no published engine for
    HEAD's macOS engine key. Then it runs the stages in `scripts/release/` (`archive.sh`,
    `export-sign.sh`, `verify.sh`, `launch-check.sh`, `notarize.sh`, `package.sh`, `notes.sh`, `appcast.sh`; each

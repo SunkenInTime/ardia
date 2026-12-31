@@ -796,10 +796,13 @@ pub(crate) fn finish_input(window: &mut Window) {
         }
     }
     let preview_hitboxes = &window.next_frame.drag_preview_hitboxes;
-    for (index, hitbox) in window.next_frame.hitboxes.iter().enumerate() {
+    let hitboxes = &window.next_frame.hitboxes;
+    let bands = &window.next_frame.scene.fast_popups.hitboxes;
+    for index in bands.stacked_indices(hitboxes.len()) {
         if preview_hitboxes.contains(&index) {
             continue;
         }
+        let hitbox = &hitboxes[index];
         let surface = input
             .owners
             .get(&hitbox.id)
@@ -2451,7 +2454,7 @@ pub(crate) mod tests {
         });
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window.into(), |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let state = window.fast_composition.0.borrow();
                 (
                     surface_of_each_operation(window),
@@ -2561,7 +2564,7 @@ pub(crate) mod tests {
         });
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window.into(), |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let mut state = window.fast_composition.0.borrow_mut();
                 restack_native_surfaces(&mut state).unwrap();
                 let names = names.borrow();
@@ -2607,7 +2610,7 @@ pub(crate) mod tests {
         });
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window.into(), |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let splits = window.fast_composition.0.borrow().splits();
                 (surface_of_each_operation(window), splits)
             })
@@ -2704,7 +2707,7 @@ pub(crate) mod tests {
         let present = |cx: &mut TestAppContext| {
             cx.update_window(window.into(), |_, window, cx| {
                 window.refresh();
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 assert!(
                     window.fast_composition.0.borrow().splits(),
                     "the frame is split"
@@ -2857,7 +2860,7 @@ pub(crate) mod tests {
         let button = button.unwrap();
         let draw = |cx: &mut TestAppContext| {
             cx.update_window(window.into(), |_, window, cx| {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 let overlay = window.fast_composition.0.borrow().overlay_surface;
                 let hit = super::hit_test(&window.rendered_frame, crate::point(px(10.), px(10.)))
                     .unwrap();
@@ -2886,5 +2889,60 @@ pub(crate) mod tests {
             "the view around it is drawn from last frame"
         );
         assert_eq!(again, first, "the button keeps its surface");
+    }
+
+    struct MenuUnderToast {
+        native: Rc<dyn PlatformSurfaceAttachment>,
+    }
+
+    impl Render for MenuUnderToast {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::InteractiveElement as _;
+            let layer = |width: f32| {
+                let corner = div().absolute().top_0().left_0();
+                corner.w(px(width)).h(px(60.)).occlude()
+            };
+            div()
+                .size_full()
+                .child(native_host(self.native.clone()))
+                .child(deferred(layer(100.)).with_priority(1).beyond_window())
+                .child(deferred(layer(200.)).with_priority(2))
+        }
+    }
+
+    #[crate::test]
+    fn a_popup_is_hit_first_in_a_window_with_native_surfaces(cx: &mut TestAppContext) {
+        for (beyond, width) in [(true, 100.), (false, 200.)] {
+            let window = cx.add_window(|window, _| {
+                window.simulate_popup_room(beyond.then(|| {
+                    let origin = crate::point(px(-500.), px(-500.));
+                    Bounds::new(origin, crate::size(px(4000.), px(4000.)))
+                }));
+                let mut state = window.fast_composition.0.borrow_mut();
+                state.enabled = true;
+                let overlay = state.overlay_surface;
+                let id = state
+                    .tree
+                    .insert(CompositionSurfaceKind::Native, None)
+                    .unwrap();
+                state.tree.place_below(id, overlay).unwrap();
+                let native = Rc::new(ManagedPlatformSurface::new(test_platform_surface(), &state));
+                state.platform_surfaces.insert(id, native.clone());
+                state.input_order = state.tree.flattened();
+                MenuUnderToast { native }
+            });
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx);
+                let frame = &window.rendered_frame;
+                let hit = super::hit_test(frame, crate::point(px(10.), px(10.))).unwrap();
+                let top = frame
+                    .hitboxes
+                    .iter()
+                    .find(|hitbox| hitbox.id == hit.ids[0])
+                    .unwrap();
+                assert_eq!(top.bounds.size.width, px(width), "beyond {beyond}");
+            })
+            .unwrap();
+        }
     }
 }

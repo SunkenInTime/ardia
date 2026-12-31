@@ -1,5 +1,5 @@
 use crate::common::{World, check_invariants};
-use state::actions::{Action, PageUpdate};
+use state::actions::Action;
 use state::ids::SplitId;
 use state::model::{Orientation, TabPin};
 use state::{TabId, WindowId};
@@ -10,13 +10,7 @@ const OTHER: &str = "https://other.test/";
 
 fn goes_to(w: &mut World, tab: &TabId, url: &str) {
     w.act(Action::ActivateTab { tab: tab.clone() });
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
+    w.report_url(tab, url);
 }
 
 fn rows_of(w: &World, window: &WindowId, key: &str) -> Vec<TabId> {

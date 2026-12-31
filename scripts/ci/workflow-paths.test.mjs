@@ -1,10 +1,12 @@
 import "../lib/scratch-git.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
+import { chooseShards } from "./select-root-tests.mjs";
 import { jobs, readYaml, workflows } from "./workflows.mjs";
 
 const platforms = ["macos", "linux", "windows"];
@@ -18,7 +20,7 @@ test("all workflow dependencies, local calls and pinned external actions resolve
     if (name === "agent-check") {
       assert.doesNotMatch(text, /^\s*#|\b(?:packages|apps\/(?:browser|iphone|cli)|\.agents\/skills)\//im, name);
     } else {
-      assert.doesNotMatch(text.replaceAll("--exclude 'gpui*'", ""), /^\s*#|\b(?:packages|apps\/(?:browser|iphone|cli)|\.agents\/skills|crates\/ardia-[\w-]+)\/|\bgpui\b/im, name);
+      assert.doesNotMatch(text.replaceAll("--exclude 'gpui*'", "").replaceAll("--gpui-windows-checks", ""), /^\s*#|\b(?:packages|apps\/(?:browser|iphone|cli)|\.agents\/skills|crates\/ardia-[\w-]+)\/|\bgpui\b/im, name);
     }
     for (const [id, job] of Object.entries(jobs)) {
       for (const need of normalize(job.needs)) assert.ok(jobs[need] && need !== id, name + "/" + id);
@@ -55,12 +57,73 @@ test("only Rust lanes format, and every lane uses the scoped lint runners", () =
   assert.doesNotMatch(JSON.stringify(steps), /ast-grep scan|cargo fmt --all/);
 });
 
+test("Windows engine checks run the shared launch and tab activation tests even when Linux is skipped", () => {
+  const checks = readYaml("../actions/checks/action.yml").runs.steps.find((step) => step.name === "Repository checks");
+  assert.equal(checks.if, undefined);
+  assert.equal(checks.env.WINDOWS_INPUTS, "${{ inputs.windows }}");
+  const windows = checks.run.match(/^if \[ "\$WINDOWS_INPUTS" = true \]; then\n([\s\S]*?)^fi$/m)[1];
+  const modules = windows.match(/^ {2}launch \S+ bash -c 'cd engine\/linux\/tests && python3 -m unittest ([^']+)'$/m)[1].split(/\s+/);
+  for (const name of ["test_launch_switches", "test_extension_tab_activation"]) assert.ok(modules.includes(name), name);
+});
+
 test("shared checks have the history needed to verify Windows engine pins", () => {
-  for (const job of [ci.jobs.checks, release.jobs["generalized-tests"]]) {
+  for (const job of [ci.jobs.checks, ci.jobs["root-tests"], release.jobs["generalized-tests"]]) {
     const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
     assert.equal(checkout["fetch-depth"], 0);
     assert.equal(checkout.filter, undefined, "the filtered root suite checkout could stall (#19220)");
     assert.equal(checkout["sparse-checkout"], undefined);
+  }
+});
+
+test("CI splits the root and Linux Rust tests over runners without leaving any out", () => {
+  const { checks, "root-tests": root, "rust-build": build, "rust-tests": shards, "rust-verify": verify, "rust-lint": lint } = ci.jobs;
+  const action = readYaml("../actions/checks/action.yml");
+  const step = (job, text) => job.steps.find(({ run }) => run?.includes(text));
+  const inputs = checks.steps.find(({ uses }) => uses === "./.github/actions/checks").with;
+  assert.deepEqual([inputs.root, inputs.rust], ["false", "false"]);
+  assert.deepEqual([action.inputs.root.default, action.inputs.rust.default], ["true", "true"], "a release still runs both");
+  assert.equal(action.runs.steps.find(({ run }) => run === "pnpm run test:root").if, "inputs.root == 'true'");
+
+  assert.equal(root.if, "needs.gate.outputs.run == 'true'");
+  assert.deepEqual(root.strategy.matrix.shard, chooseShards({ full: true }));
+  assert.deepEqual(step(root, "select-root-tests.mjs --run").env, { FULL_CI: "true", SHARD: "${{ matrix.shard }}", SHARDS: "${{ strategy.job-total }}" });
+  const install = action.runs.steps.find(({ name }) => name === "Install dependencies").run;
+  assert.equal(step(root, "pnpm install").run.trim(), install.trim());
+
+  const count = shards.strategy.matrix.shard.length;
+  assert.deepEqual(shards.strategy.matrix.shard, Array.from({ length: count }, (_, index) => index + 1));
+  assert.equal(build.outputs.crates, "${{ steps.crates.outputs.names }}");
+  assert.match(step(build, "cargo metadata").run, /\[\.packages\[\]\.name\]/);
+  for (const [job, command, crates] of [[build, "test-runner.py linux-build ", build.outputs.crates], [shards, "test-runner.py linux ", "${{ needs.rust-build.outputs.crates }}"]]) {
+    const { env, run } = step(job, command);
+    assert.equal(env.CRATES, crates);
+    assert.match(run, /--crates "\$CRATES" --harnesses --visual/);
+  }
+  const { env, run } = step(shards, "test-runner.py linux ");
+  assert.equal(env.SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
+  assert.match(run, /^xvfb-run -n 200 /m, "the harnesses start their own displays from :99");
+  assert.ok(step(verify, "test-runner.py verify-linux "));
+  assert.deepEqual(verify.needs, ["gate", "rust-build", "rust-tests"]);
+  for (const job of [root, shards]) assert.equal(job.strategy["fail-fast"], false);
+  for (const job of [checks, root, build, shards, verify, lint]) {
+    for (const { "continue-on-error": ignored } of [job, ...job.steps]) assert.equal(ignored, undefined);
+  }
+
+  const linting = step(lint, "cargo clippy");
+  assert.equal(linting.if, undefined);
+  assert.equal(lint.if, build.if, "pull requests and pushes both lint beside the build");
+  assert.equal(lint.needs, "gate");
+  for (const command of ["GPUI_CHECKS_HERE=1 scripts/check.sh fmt", "cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings", "scripts/ci/core-smoke.sh"]) {
+    assert.ok(linting.run.split("\n").includes(command), command);
+    assert.equal(step(build, command), undefined, "the test shards wait for the build job, so it never lints");
+  }
+  const cache = (job) => job.steps.find(({ uses }) => uses === "./.github/actions/rust-env").with;
+  assert.equal(cache(lint).cache_prefix, cache(build).cache_prefix + "-lint", "each job saves its own cache");
+  assert.equal(cache(lint).fallback_cache_prefix, cache(build).cache_prefix);
+  for (const job of [build, lint]) {
+    const save = job.steps.at(-1);
+    assert.equal(save.uses, "./.github/actions/rust-cache-save");
+    assert.equal(save.if, "github.event_name == 'push'");
   }
 });
 
@@ -133,7 +196,11 @@ for (const os of platforms) {
     }
     assert.match(jobs.sign.if, /inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs\/heads\/main'/);
     assert.deepEqual(jobs.test.needs, ["build", "sign"]);
-    assert.ok(jobs.test.if.includes("inputs.mode == 'ci' || needs.sign.result == 'success'"));
+    if (os === "macos") {
+      assert.ok(jobs.test.if.includes("(inputs.mode == 'release' && needs.sign.result == 'success') || (inputs.mode == 'ci' && (inputs.mac_keyboard || inputs.mac_scripts))"));
+    } else {
+      assert.ok(jobs.test.if.includes("inputs.mode == 'ci' || needs.sign.result == 'success'"));
+    }
     assert.doesNotMatch(JSON.stringify(jobs.build), /secrets\./);
     for (const cpu of ["x64", "arm64"]) assert.ok(jobs.build.strategy.matrix.cpu.includes(cpu));
   });
@@ -157,6 +224,63 @@ test("release gates only permit an explicit performance skip after all platform 
   assert.deepEqual(assets.sort(), ["linux-arm64", "linux-x64", "macos-arm64", "macos-x64", "windows"]);
 });
 
+const PERF_GATE_CALL = /scripts\/perf\/desktop\/(?:"?\$gate"?|quick|stable)-gate(?:\.sh|-previous\.mjs)\b/;
+const GH_WRAPPER = /(?:(?:limit|timeout)\s+(?:(?:-[ks]|--kill-after|--signal)\s+\S+\s+|-\S+\s+)*\d+[smhd]?\s+|env\s+(?:(?:-u\s+\S+|-\S+|[A-Za-z_]\w*=\S*)\s+)*|(?:command|exec)\s+|[A-Za-z_]\w*=\S*\s+)*/;
+const GH_API_CALL = new RegExp(`(?:^|[\\n;&|({]\\s*|&&\\s*|\\|\\|\\s*|=\\s*)${GH_WRAPPER.source}gh\\s+(?:api|release|run|pr|workflow|auth)\\b`);
+
+function unauthenticatedApiSteps(entries) {
+  const missing = [];
+  for (const [name, workflow] of entries) {
+    for (const [jobId, job] of Object.entries(workflow.jobs ?? {})) {
+      const permissions = job.permissions ?? workflow.permissions ?? {};
+      for (const step of job.steps ?? []) {
+        const run = step.run ?? "";
+        const perfGate = PERF_GATE_CALL.test(run);
+        if (!perfGate && !GH_API_CALL.test(run)) continue;
+        const env = { ...workflow.env, ...job.env, ...step.env };
+        const token = env.GH_TOKEN ?? env.GITHUB_TOKEN ?? "";
+        if (!token) missing.push(`${name}/${jobId}/${step.id ?? step.name ?? "step"}: missing GH_TOKEN`);
+        if (perfGate && permissions.contents !== "read" && permissions.contents !== "write") {
+          missing.push(`${name}/${jobId}/${step.id ?? step.name ?? "step"}: missing contents permission`);
+        }
+      }
+    }
+  }
+  return missing;
+}
+
+test("perf-gate and every workflow step querying GitHub passes a token and keeps release read permission", () => {
+  const sample = (stepEnv, permissions, run = 'scripts/perf/desktop/"$gate"-gate.sh candidate.zip --out out') => unauthenticatedApiSteps([[
+    "sample",
+    {
+      permissions,
+      jobs: {
+        gate: {
+          steps: [{ id: "perf", env: stepEnv, run }],
+        },
+      },
+    },
+  ]]);
+  assert.deepEqual(sample({}, { contents: "read" }), ["sample/gate/perf: missing GH_TOKEN"]);
+  assert.deepEqual(sample({ GH_TOKEN: "${{ github.token }}" }, {}), ["sample/gate/perf: missing contents permission"]);
+  assert.deepEqual(sample({ GH_TOKEN: "${{ github.token }}" }, { contents: "read" }), []);
+  for (const wrapped of [
+    'fetch() { limit 600 gh run download 1 -R "$GITHUB_REPOSITORY" -n a; }',
+    "timeout -k 10 300 gh api repos/o/r/releases",
+    "env FOO=1 gh release view v1",
+  ]) {
+    assert.deepEqual(sample({}, {}, wrapped), ["sample/gate/perf: missing GH_TOKEN"], wrapped);
+    assert.deepEqual(sample({ GH_TOKEN: "${{ github.token }}" }, {}, wrapped), [], wrapped);
+  }
+
+  const perf = release.jobs["perf-gate"];
+  assert.equal(perf.permissions?.contents, "read");
+  const step = perf.steps.find((entry) => entry.id === "perf");
+  assert.ok(step?.run?.includes('scripts/perf/desktop/"$gate"-gate.sh'));
+  assert.equal(step.env?.GH_TOKEN, "${{ github.token }}");
+  assert.deepEqual(unauthenticatedApiSteps(Object.entries(workflows)), []);
+});
+
 test("a single workspace lock determines the Cargo cache on each runner", () => {
   const setup = jobs.flatMap(({ job }) => job.steps ?? []).filter((step) => step.uses === "./.github/actions/rust-env");
   assert.ok(setup.length >= 7);
@@ -171,28 +295,84 @@ test("a single workspace lock determines the Cargo cache on each runner", () => 
   assert.equal(rust.env.ARDIA_REQUIRE_IMPORT_CROSSCHECK, "rust");
 });
 
-test("desktop CI lints first-party crates without vendored GPUI and runs the full workspace test suite", () => {
+test("each Windows build saves its own Cargo cache without compressing it twice", () => {
+  const { build: { steps }, check } = workflows["_os-windows"].jobs;
+  const restore = steps.find((step) => step.uses === "./.github/actions/rust-env");
+  assert.ok(restore.with.cache_prefix.endsWith("-${{ matrix.cpu }}"), "x64 and arm64 share a runner type, so one key would keep only the first save");
+  const saves = steps.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
+  const wrapper = steps[saves - 1];
+  assert.equal(wrapper.if, steps[saves].if + " && steps.rust.outputs.save == 'true'");
+  assert.ok(wrapper.run.includes('echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"'));
+  assert.ok(existsSync(path(".github/actions/rust-cache-save/windows/zstd")));
+  const tests = check.steps.find((step) => step.name === "Native tests");
+  assert.equal(tests.env.CARGO_INCREMENTAL, "1");
+  assert.ok(tests.run.indexOf("mv target/windows-incremental target/debug/incremental") < tests.run.indexOf("test-runner.py windows"));
+  assert.ok(tests.run.includes("mv target/windows-incremental target/debug/incremental"));
+});
+
+test("macOS CI warms a separate Cargo cache on main after both AppKit checks pass", () => {
+  const { build, test: { steps } } = workflows["_os-macos"].jobs;
+  const rustEnv = (step) => step.uses === "./.github/actions/rust-env";
+  const restore = steps.find(rustEnv);
+  const keyboard = steps.find((step) => step.env?.ARDIA_REQUIRE_KEYBOARD === "1");
+  const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
+  assert.ok(save, "the AppKit job restores a cache it never saves");
+  assert.ok(steps.indexOf(restore) < steps.indexOf(keyboard) && steps.indexOf(keyboard) < steps.indexOf(save));
+  assert.equal(restore.if, "inputs.mode == 'ci' && inputs.mac_keyboard");
+  assert.equal(keyboard.if, restore.if);
+  assert.match(keyboard.run, /scripts\/ci\/desktop\.sh keyboard\s+cargo test --locked -p engine --test appkit_main_thread/);
+  assert.notEqual(restore.with.cache_prefix, build.steps.find(rustEnv).with.cache_prefix);
+  assert.equal(save.if, "inputs.mode == 'ci' && inputs.mac_keyboard && github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.ok(restore.id);
+  for (const key of ["key_prefix", "lock", "save", "main_scope"]) {
+    assert.equal(save.with[key], "${{ steps." + restore.id + ".outputs." + key + " }}");
+  }
+  const daily = workflows.maintenance.jobs["warm-appkit-cache"];
+  assert.ok(daily, "daily AppKit cache warm job keeps the cache fresh when main doesn't touch keyboard files");
+  assert.equal(daily["runs-on"], "macos-26");
+  const dailyRestore = daily.steps.find(rustEnv);
+  const dailySave = daily.steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
+  assert.equal(dailyRestore.with.cache_prefix, restore.with.cache_prefix);
+  assert.equal(dailySave.if, "github.ref == 'refs/heads/main' && !inputs.dry_run");
+});
+
+test("desktop CI lints first-party crates without vendored GPUI, Linux runs the portable tests, and macOS and Windows run their native ones", () => {
   const clippyScope = "--locked --workspace --exclude 'gpui*'";
   for (const [name, steps] of [
     ["linux", readYaml("../actions/checks/action.yml").runs.steps],
+    ["linux CI", ci.jobs["rust-lint"].steps],
     ["macos", workflows["_os-macos"].jobs.build.steps],
-    ["windows", workflows["_os-windows"].jobs.build.steps],
+    ["windows", workflows["_os-windows"].jobs.check.steps],
   ]) {
     const commands = steps.flatMap((step) => step.run?.split("\n") ?? []);
     assert.ok(commands.includes(`cargo clippy ${clippyScope} --no-deps --all-targets -- -D warnings`), name);
     if (name === "macos") {
       assert.ok(commands.includes("cargo test --locked -p gpui_platform --no-run"), name);
-      assert.ok(commands.some((command) => command.endsWith("cargo test --locked --workspace --exclude gpui_platform")), name);
+      assert.ok(commands.some((command) => command.startsWith("python3 -I scripts/ci/test-runner.py macos ")), name);
+      assert.ok(!commands.some((command) => /\bcargo test\b.*--workspace/.test(command)), "macOS runs the portable tests Linux already runs");
       const macTest = workflows["_os-macos"].jobs.test;
-      assert.equal(macTest["runs-on"], "macos-26");
+      assert.equal(macTest["runs-on"], "${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}");
+      assert.match(macTest.strategy.matrix.cpu, /\["arm64", "x64"\].*\|\| '\["arm64"\]'/);
       const keyboard = macTest.steps.find((step) => step.name === "AppKit keyboard and activation regressions");
       assert.equal(keyboard.env.ARDIA_REQUIRE_KEYBOARD, "1");
     } else if (name === "linux") {
       assert.ok(commands.some((command) => command.endsWith("cargo test --locked --workspace --exclude ui")), name);
       assert.ok(commands.some((command) => command.endsWith("cargo test --locked -p ui --lib --test integration --test scale")), name);
       assert.ok(commands.some((command) => command.includes("FONTCONFIG_FILE=") && command.endsWith("cargo test --locked -p ui --test shots")), name);
-    } else {
-      assert.ok(commands.some((command) => command.endsWith("cargo test --locked --workspace")), name);
+    } else if (name === "windows") {
+      assert.ok(!commands.some((command) => command.includes("cargo test")), "Linux already runs the portable tests (#20068)");
+      const [scope, tests] = ["Select Windows test crates", "Native tests"].map((name) => steps.find((step) => step.name === name));
+      for (const step of [scope, tests]) assert.equal(step.if, undefined);
+      assert.equal(scope.run, "python -I scripts/ci/plan.py --full");
+      assert.equal(tests.env.CRATES, "${{ steps." + scope.id + ".outputs.windows_test_crates_csv }}");
+      assert.equal(tests.env.UNIFY_CRATES, "${{ steps." + scope.id + ".outputs.windows_unify_crates_csv }}");
+      assert.deepEqual(tests.run.split("\n").slice(-2), [
+        'python -I scripts/ci/test-runner.py windows "$REPORT" --in-place --harnesses focused --gpui-windows-checks --crates "$CRATES" --unify-crates "$UNIFY_CRATES"',
+        'python -I scripts/ci/test-runner.py verify-windows "$REPORT"',
+      ]);
+      const app = workflows["_os-windows"].jobs.build.steps.find((step) => step.name === "Build Windows application");
+      assert.equal(app.if, undefined);
+      assert.ok(app.run.includes('cargo build --locked --release -p app-host --target "$TARGET"'));
     }
   }
 });
@@ -226,19 +406,110 @@ test("seed generations continue sequentially and a resume cannot wipe its own tr
   assert.equal(wipe.if, "inputs.fresh == 'true' && inputs.first == 'true'");
 });
 
-test("CLI packaging validates three platforms and never publishes a dry run", () => {
+test("CLI packaging validates every platform and never publishes a dry run", () => {
   const cli = workflows["release-plugins"];
   assert.deepEqual(cli.on.push.tags, ["cli-v*"]);
   assert.equal(cli.on.workflow_dispatch.inputs.dry_run.default, true);
   assert.deepEqual(
     [cli.jobs["build-macos"]["runs-on"], ...cli.jobs.build.strategy.matrix.include.map(({ runner }) => runner)],
-    ci.jobs.cli.strategy.matrix.runner,
+    [...new Set(ci.jobs.cli.strategy.matrix.include.map(({ runner }) => runner))],
   );
   assert.equal(cli.jobs["sign-macos"]["runs-on"], "macos-26");
   assert.equal(cli.jobs["package-macos"]["runs-on"], "macos-26");
-  assert.deepEqual(cli.jobs.publish.needs, ["validate", "build", "package-macos"]);
+  assert.deepEqual(cli.jobs.publish.needs, ["validate", "build", "build-windows", "package-macos"]);
+  for (const need of ["build", "build-windows", "package-macos"]) assert.ok(cli.jobs.publish.if.includes(`needs.${need}.result == 'success'`), need);
   assert.match(cli.jobs.publish.steps.at(-1).if, /!inputs.dry_run/);
   assert.equal(workflows.maintenance.jobs["update-cua-driver"].if, "github.event.schedule == '0 13 * * *'");
+});
+
+test("the CLI release builds, checks and publishes Windows x64 and arm64 archives", (t) => {
+  const { "build-windows": build, publish } = workflows["release-plugins"].jobs;
+  assert.equal(build.needs, "validate");
+  assert.deepEqual(build.strategy.matrix.include, [
+    { platform: "windows-x64", runner: "windows-2025" },
+    { platform: "windows-arm64", runner: "windows-11-arm" },
+  ]);
+  assert.equal(build["runs-on"], "${{ matrix.runner }}");
+  assert.equal(build.defaults.run.shell, "bash");
+  assert.equal(build.env.ARDIA_CLI_PLATFORM, "${{ matrix.platform }}");
+  assert.doesNotMatch(JSON.stringify(build), /secrets\.|continue-on-error/);
+  const at = (text) => build.steps.findIndex((step) => (step.run ?? step.uses).includes(text));
+  assert.ok(at("plugins/cli/build.sh") > 0);
+  assert.ok(at("scripts/release/cli-check-build.sh") > at("plugins/cli/build.sh"));
+  assert.ok(at("actions/upload-artifact@") > at("scripts/release/cli-check-build.sh"));
+  const upload = build.steps[at("actions/upload-artifact@")].with;
+  assert.equal(upload.name, "cli-${{ matrix.platform }}");
+  assert.equal(upload["if-no-files-found"], "error");
+  assert.deepEqual(
+    upload.path.trim().split("\n"),
+    ["ardia-cli", "cli-plugin"].flatMap((name) => ["", ".sha256"].map((end) => "${{ runner.temp }}/out/" + name + "-${{ env.VERSION }}-${{ matrix.platform }}.tar.gz" + end)),
+  );
+
+  const download = publish.steps.find((step) => step.with?.pattern === "cli-windows-*");
+  assert.equal(download.with["merge-multiple"], true);
+  assert.equal(download.with.path, "assets");
+  const verify = publish.steps.findIndex((step) => step.name === "Verify checksums and prepare the installer");
+  assert.ok(publish.steps.indexOf(download) < verify);
+  assert.match(publish.steps.at(-1).run, /gh release create "cli-v\$VERSION" assets\/\*/);
+
+  const dir = mkdtempSync(join(tmpdir(), "cli-publish-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "plugins/cli"), { recursive: true });
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "plugins/cli/install.sh"), "#!/bin/sh\nrepo=old\n");
+  writeFileSync(join(dir, "bin/sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n', { mode: 0o755 });
+  const names = ["macos-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"]
+    .flatMap((platform) => ["cli-plugin", "ardia-cli"].map((name) => `${name}-1.2.3-${platform}.tar.gz`));
+  const run = (change = () => {}) => {
+    rmSync(join(dir, "assets"), { recursive: true, force: true });
+    mkdirSync(join(dir, "assets"));
+    for (const name of names) {
+      writeFileSync(join(dir, "assets", name), name);
+      writeFileSync(join(dir, "assets", name + ".sha256"), `${createHash("sha256").update(name).digest("hex")}  ${name}\n`);
+    }
+    change();
+    return spawnSync("bash", ["-ec", publish.steps[verify].run], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, VERSION: "1.2.3", GITHUB_REPOSITORY: "ardia-browser/ardia" },
+    });
+  };
+  const good = run();
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(readFileSync(join(dir, "assets/install.sh"), "utf8"), /^repo=ardia-browser\/ardia$/m);
+  for (const name of names) {
+    assert.notEqual(run(() => writeFileSync(join(dir, "assets", name), "changed")).status, 0, `${name} was changed`);
+    assert.notEqual(run(() => rmSync(join(dir, "assets", name + ".sha256"))).status, 0, `${name} has no checksum`);
+  }
+});
+
+test("cargo-deny checks every crate for advisories on dependency changes and once a day", () => {
+  const uses = "./.github/actions/cargo-deny";
+  const { steps } = readYaml("../actions/cargo-deny/action.yml").runs;
+  const [install, advisories, ...rest] = steps;
+  assert.match(install.env.DENY_SHA256, /^[a-f0-9]{64}$/);
+  assert.match(install.run, /--retry 5 --retry-all-errors --max-time 60/);
+  assert.match(install.run, /sha256sum --check --strict/);
+  assert.equal(advisories.if, undefined);
+  assert.match(advisories.run, /^cargo deny --locked --workspace --all-features --config \.config\/deny\.toml check advisories$/);
+  for (const step of rest) assert.equal(step.if, "inputs.advisories-only != 'true'");
+  for (const check of ["sources", "bans licenses"]) assert.ok(rest.some(({ run }) => run.includes("check " + check)), check);
+  for (const step of steps) {
+    assert.equal(step["continue-on-error"], undefined);
+    assert.doesNotMatch(step.run, /\|\| true/);
+  }
+  assert.ok(existsSync(path(".config/deny.toml")));
+
+  const { deny } = ci.jobs;
+  assert.equal(deny.if, "needs.gate.outputs.run == 'true' && needs.gate.outputs.deny == 'true'");
+  assert.equal(ci.jobs.gate.outputs.deny, "${{ steps.plan.outputs.deny }}");
+  assert.deepEqual(deny.steps.at(-1), { uses });
+
+  const daily = workflows.maintenance.jobs.advisories;
+  for (const job of [deny, daily]) assert.equal(job["continue-on-error"], undefined);
+  assert.deepEqual(daily.steps.at(-1), { uses, with: { "advisories-only": "true" } });
+  const crons = workflows.maintenance.on.schedule.map(({ cron }) => cron).filter((cron) => daily.if.includes(cron));
+  assert.equal(crons.length, 1);
+  assert.match(crons[0], /^\d+ \d+ \* \* \*$/);
+  assert.ok(workflows.maintenance.on.workflow_dispatch.inputs.task.options.includes("advisories"));
 });
 
 test("release ubo-seed publishes a directory only after a successful nonempty engine fetch", (t) => {
@@ -270,8 +541,8 @@ test("release packaging checks out all engine inputs", () => {
 });
 
 test("Windows verifies signatures in CI and checks the release installer hash before all seven shards", () => {
-  const { build, test, signpath } = workflows["_os-windows"].jobs;
-  for (const job of [build, signpath]) assert.ok(job.steps.some((step) => step.run === "scripts/build/windows/verify-authenticode.test.ps1"));
+  const { check, test, signpath } = workflows["_os-windows"].jobs;
+  for (const job of [check, signpath]) assert.ok(job.steps.some((step) => step.run === "scripts/build/windows/verify-authenticode.test.ps1"));
   assert.deepEqual(JSON.parse(test.strategy.matrix.shard.match(/'([^']*?,[^']*)'/)[1]), ["1,6,7", "2", "5", "3,4"]);
   assert.equal(test.env.CHECK_SHARD, "${{ matrix.shard }}");
   const run = test.steps.map((step) => step.run).join("\n");

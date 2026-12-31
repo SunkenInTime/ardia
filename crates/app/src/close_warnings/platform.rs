@@ -1,23 +1,66 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::task::{Context, Poll};
 
 use futures::channel::oneshot;
-use futures::future::{Either, select};
+use futures::future::{Either, FutureExt as _, select};
 
 use crate::close_warnings::{CANCEL, Warning, WarningAnswer, WarningAsk, WarningKind};
 use crate::coordinator::AppCoordinator;
 
 static LAST_REQUEST: AtomicU64 = AtomicU64::new(0);
 
+type Shown = (Option<String>, oneshot::Sender<()>);
+
 thread_local! {
-    static SHOWN: RefCell<HashMap<u64, oneshot::Sender<()>>> = RefCell::new(HashMap::new());
+    static SHOWN: RefCell<HashMap<u64, Shown>> = RefCell::new(HashMap::new());
+}
+
+pub(crate) struct Withdrawal {
+    request: u64,
+    withdrawn: oneshot::Receiver<()>,
+}
+
+impl Future for Withdrawal {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.withdrawn.poll_unpin(cx).map(|_| ())
+    }
+}
+
+impl Drop for Withdrawal {
+    fn drop(&mut self) {
+        let _ = SHOWN.try_with(|shown| shown.borrow_mut().remove(&self.request));
+    }
+}
+
+pub(crate) fn withdrawable(tag: Option<&str>) -> Withdrawal {
+    let request = LAST_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let (withdraw, withdrawn) = oneshot::channel();
+    let entry = (tag.map(str::to_owned), withdraw);
+    SHOWN.with(|shown| shown.borrow_mut().insert(request, entry));
+    Withdrawal { request, withdrawn }
+}
+
+pub(crate) fn withdraw(picked: impl Fn(u64, Option<&str>) -> bool) -> bool {
+    let taken: Vec<_> = SHOWN.with(|shown| {
+        shown
+            .borrow_mut()
+            .extract_if(|request, (tag, _)| picked(*request, tag.as_deref()))
+            .collect()
+    });
+    let mut told = false;
+    for (_, (_, withdraw)) in taken {
+        told |= withdraw.send(()).is_ok();
+    }
+    told
 }
 
 pub(crate) fn take_away(request: u64) -> bool {
-    SHOWN
-        .with(|shown| shown.borrow_mut().remove(&request))
-        .is_some_and(|withdraw| withdraw.send(()).is_ok())
+    withdraw(|shown, _| shown == request)
 }
 
 impl AppCoordinator {
@@ -25,7 +68,7 @@ impl AppCoordinator {
         &self,
         warning: &Warning,
         sheet_only: bool,
-        _dismissable_as: Option<&str>,
+        dismissable_as: Option<&str>,
         ask: &WarningAsk,
         answer: oneshot::Sender<WarningAnswer>,
     ) {
@@ -42,17 +85,20 @@ impl AppCoordinator {
                 CANCEL,
                 sheet_only,
             );
-            let request = LAST_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
-            let (withdraw, withdrawn) = oneshot::channel();
-            SHOWN.with(|shown| shown.borrow_mut().insert(request, withdraw));
-            ask.showing(Some(request));
+            let withdrawn = withdrawable(dismissable_as);
+            ask.showing(Some(withdrawn.request));
             let asked = ask.clone();
             self.spawn(async move {
-                let given = match select(confirmed, withdrawn).await {
-                    Either::Left((given, _)) => given,
-                    Either::Right(_) => Ok(false),
+                let given = match select(withdrawn, confirmed).await {
+                    Either::Left(_) => {
+                        let _ = answer.send(WarningAnswer {
+                            dismissed: true,
+                            ..WarningAnswer::default()
+                        });
+                        return;
+                    }
+                    Either::Right((given, _)) => given,
                 };
-                SHOWN.with(|shown| shown.borrow_mut().remove(&request));
                 if sheet_only && given.is_err() {
                     asked.had_none();
                 }

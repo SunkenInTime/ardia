@@ -1,17 +1,7 @@
 use crate::common::{World, check_invariants, reloaded};
-use state::actions::{Action, ActionError, PageUpdate};
+use state::actions::{Action, ActionError};
 use state::ids::TabId;
 use state::model::TabPin;
-
-fn go(w: &mut World, tab: &TabId, url: &str) {
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
-}
 
 fn tile(w: &mut World, tab: &TabId) {
     w.set_pin(tab, Some(TabPin::TILE));
@@ -23,7 +13,7 @@ fn replace_pin_takes_the_current_page_and_back_to_pinned_returns_to_it() {
     let win = w.open();
     let a = w.open_tab(&win, "a.com");
     tile(&mut w, &a);
-    go(&mut w, &a, "https://a.com/login");
+    w.report_url(&a, "https://a.com/login");
     w.act(Action::SetPinnedUrl {
         tab: a.clone(),
         url: None,
@@ -32,7 +22,7 @@ fn replace_pin_takes_the_current_page_and_back_to_pinned_returns_to_it() {
         w.state.tabs[&a].pinned_url.as_deref(),
         Some("https://a.com/login")
     );
-    go(&mut w, &a, "https://a.com/elsewhere");
+    w.report_url(&a, "https://a.com/elsewhere");
     w.act(Action::ReturnToPinnedUrl { tab: a.clone() });
     assert_eq!(w.state.tabs[&a].url, "https://a.com/login");
     check_invariants(&w.state);
@@ -61,7 +51,7 @@ fn editing_the_pinned_url_saves_it_and_goes_there_unless_it_is_the_same_page() {
         !w.state.tabs[&a].live.loading,
         "loading waits for the engine to report it"
     );
-    go(&mut w, &a, "https://b.com/home#top");
+    w.report_url(&a, "https://b.com/home#top");
     w.act(Action::SetPinnedUrl {
         tab: a.clone(),
         url: Some("https://b.com/home/".into()),
@@ -88,7 +78,7 @@ fn unpinning_a_pinned_group_tab_that_has_no_pin_of_its_own_keeps_its_home_in_eve
         name: "G".into(),
     });
     let other = w.open();
-    go(&mut w, &a, "https://a.com/");
+    w.report_url(&a, "https://a.com/");
     let home = Some("https://a.com/".to_owned());
     assert_eq!(w.state.tabs[&a].pinned_url, home);
     let copy = w.state.windows[&other]
@@ -107,7 +97,7 @@ fn unpinning_a_pinned_group_tab_that_has_no_pin_of_its_own_keeps_its_home_in_eve
             "{tab} stays in the pinned group"
         );
     }
-    go(&mut w, &a, "https://a.com/notes");
+    w.report_url(&a, "https://a.com/notes");
     w.set_pin(&a, None);
     w.act(Action::ReturnToPinnedUrl { tab: a.clone() });
     assert_eq!(w.state.tabs[&a].url, "https://a.com/");

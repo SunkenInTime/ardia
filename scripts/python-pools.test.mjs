@@ -9,20 +9,9 @@ import { PYTHON_SCRIPT_PATTERN } from "./ci/select-root-tests.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 const LEFT = new Set([
-  "apps/dashboard/pipeline/ch_sync.py",
-  "scripts/dev/agent/film-gnome",
   "scripts/ci/test-runner.py",
-  "engine/scripts/ci/artifact_store.py",
-  "engine/scripts/ci/mtime_rescue.py",
-  "engine/scripts/ci/snapshot_index.py",
-  "engine/scripts/ci/sync_tree_win.py",
-  "engine/scripts/ci/tripwire.py",
   "engine/scripts/fetch_ranges.py",
   "scripts/build/linux/interruptible.py",
-  "scripts/build/linux/linux_formats.py",
-  "scripts/build/linux/publish_engine.py",
-  "scripts/release/official-plugins.py",
-  "scripts/release/swift-shims.py",
 ]);
 
 const LOCK_CALL = /\b(?:flock|lockf)\((?:[^()]|\([^()]*\))*\)/g;
@@ -49,5 +38,5 @@ test("no new Python script waits for a thread pool or a file lock that Ctrl-C ca
     return (file.endsWith(".py") || /^#!.*python/.test(source)) && missesInterrupts(source);
   });
   assert.ok(scripts.includes("scripts/build/linux/package.py"));
-  assert.deepEqual(missing, [], "run jobs with at_once in scripts/build/linux/interruptible.py, and poll for a file lock with LOCK_NB");
+  assert.deepEqual(missing, [], "run jobs with Pool or at_once in scripts/build/linux/interruptible.py, and poll for a file lock with LOCK_NB");
 });

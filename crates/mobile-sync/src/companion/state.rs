@@ -1,4 +1,5 @@
 use super::adapters::Titles;
+use super::spaces::SpaceReceipts;
 use crate::clock;
 use crate::host::Host;
 use crate::js;
@@ -6,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use sync_merge::scope::keeps_record;
 use sync_merge::{IndexMap, LogFile, Millis, ScopeState, canonical, js_json, restore_journal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -259,6 +261,7 @@ impl CompanionState {
                         js_json(&to_json(&s.extra)),
                         js_json(&to_json(&s.seen)),
                         js_json(&to_json(&s.skipped_oversized)),
+                        js_json(&to_json(&s.other)),
                     ]
                     .join("|"),
                 ))
@@ -317,6 +320,7 @@ pub struct Companion {
     saved_json: String,
     saved_print: String,
     view_json: String,
+    pub(crate) receipts: SpaceReceipts,
 }
 
 impl Companion {
@@ -463,20 +467,20 @@ impl Companion {
             }
             for op in state.outbox.clone() {
                 clock.observe(&op.h);
-                let origin = (previous.device.clone(), state.seq + 1);
-                state.put_record(
-                    &op.k,
-                    sync_merge::SyncRecord {
-                        h: op.h.clone(),
-                        v: op.v.clone(),
-                        o: origin,
-                    },
-                );
-                if op.v.is_null() {
+                let record = sync_merge::SyncRecord {
+                    h: op.h,
+                    v: op.v,
+                    o: (previous.device.clone(), state.seq + 1),
+                };
+                if keeps_record(state.records.get(&op.k), &record) {
+                    continue;
+                }
+                if record.v.is_null() {
                     state.drop_base(&op.k);
                 } else {
-                    state.put_base(&op.k, canonical(&op.v));
+                    state.put_base(&op.k, canonical(&record.v));
                 }
+                state.put_record(&op.k, record);
             }
             scopes.insert(name.clone(), state);
         }

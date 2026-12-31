@@ -2,11 +2,13 @@ pub mod extras;
 #[deny(unused_imports)]
 mod mac;
 mod scripts;
+#[cfg(test)]
+mod selection;
 
 pub use mac::{
     attach, configure, enter_if_requested, forget_strict_passes, host_trusted, is_filtering,
     loads_waiting, pass_strict, settings_changed, start, state, strict_blocks, unfinished_saves,
-    user_filters_text,
+    user_filters_text, user_filters_text_if,
 };
 
 pub(crate) use mac::on_main_after;

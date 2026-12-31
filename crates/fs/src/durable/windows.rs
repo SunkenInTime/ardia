@@ -58,7 +58,9 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 pub fn replace(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<File>> {
-    replace_with(staged, from, to, rename_over_readers)
+    replace_with(staged, from, to, |file, target| {
+        crate::retry_windows_rename(|| rename_over_readers(file, target), std::thread::sleep)
+    })
 }
 
 pub(super) fn replace_with(
@@ -71,7 +73,8 @@ pub(super) fn replace_with(
         Ok(()) => Ok(Ok(staged)),
         Err(error) if posix_rename_unsupported(&error) => {
             drop(staged);
-            move_over(from, to).map(|()| OpenOptions::new().write(true).open(to))
+            crate::retry_windows_rename(|| move_over(from, to), std::thread::sleep)
+                .map(|()| OpenOptions::new().write(true).open(to))
         }
         Err(error) => Err(error),
     }

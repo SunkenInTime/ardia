@@ -70,7 +70,7 @@ impl Shell {
             }
             ShellEffect::OpenUtility(
                 kind @ (UtilityWindowKind::Onboarding | UtilityWindowKind::Intro),
-            ) if !self.presented_browser => {
+            ) if !self.ready_for_onboarding() => {
                 self.onboarding_waits = Some(kind);
             }
             ShellEffect::OpenUtility(kind) => self.open_utility(kind, cx),
@@ -125,12 +125,24 @@ impl Shell {
                 }
             }
             ShellEffect::ChooseFilesToOpen { ask, private } => {
-                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: true,
-                    prompt: None,
-                });
+                let parent = match ask.window() {
+                    Some(window) => {
+                        let Some(handle) = self.coordinator.gpui_window(window) else {
+                            return;
+                        };
+                        Some(handle)
+                    }
+                    None => None,
+                };
+                let paths = cx.prompt_for_paths_in(
+                    parent,
+                    gpui::PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: true,
+                        prompt: None,
+                    },
+                );
                 let coordinator = self.coordinator.clone();
                 self.coordinator
                     .spawn_under(crate::counted::token(), async move {
@@ -176,7 +188,7 @@ impl Shell {
                 self.come_forward_to_ask(None, cx);
                 self.ask_about_quitting_with_downloads(count, attempt, cx);
             }
-            ShellEffect::DismissQuitQuestion { attempt } => Self::dismiss_quit_question(attempt),
+            ShellEffect::DismissQuitQuestion { attempt } => self.dismiss_quit_question(attempt),
             ShellEffect::WindowsRanOut => {
                 if self.quits_with_last_window && cx.windows().is_empty() {
                     self.coordinator.quit_if_no_window_is_left();
@@ -200,7 +212,9 @@ impl Shell {
                 let graphics = crate::graphics_report::lines(cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("{text}\n{graphics}")));
             }
-            ShellEffect::CopyImage(copy) => copy.write(|item| cx.write_to_clipboard(item)),
+            ShellEffect::CopyImage(copy) => {
+                copy.write(|item, done| cx.write_to_clipboard_with_result(item, done))
+            }
             ShellEffect::SyntheticInput { window, steps } => {
                 let found = if window.as_str() == crate::synthetic_input::IMPORT_WINDOW {
                     cx.windows()
@@ -254,7 +268,7 @@ impl Shell {
                             if scrolled && !is_scroll {
                                 let drawn = handle.update(cx, |_, window, cx| {
                                     window.refresh();
-                                    window.draw(cx).clear(cx);
+                                    window.draw(cx);
                                 });
                                 if drawn.is_err() {
                                     return;

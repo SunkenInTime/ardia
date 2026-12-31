@@ -255,8 +255,23 @@ pub fn is_shown_on_screen(coordinator: &AppCoordinator, window: &WindowId) -> bo
 pub const SLIDE_RECHECK: Duration = Duration::from_millis(100);
 
 pub fn slides_on_screen(coordinator: &AppCoordinator, state: &BrowserState) -> bool {
-    state.window_order.iter().any(|window| {
-        ui::sidebar::pager::paging(window.as_str()) && is_shown_on_screen(coordinator, window)
+    slide_recheck_after(coordinator, state, Duration::ZERO).is_some()
+}
+
+pub fn slide_recheck_after(
+    coordinator: &AppCoordinator,
+    state: &BrowserState,
+    grace: Duration,
+) -> Option<Duration> {
+    state.window_order.iter().find_map(|window| {
+        if !grace.is_zero()
+            && let Some(age) = ui::sidebar::pager::slide_frame_age(window.as_str())
+            && age < grace
+        {
+            return Some(grace - age);
+        }
+        (ui::sidebar::pager::paging(window.as_str()) && is_shown_on_screen(coordinator, window))
+            .then_some(SLIDE_RECHECK)
     })
 }
 

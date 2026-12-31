@@ -31,6 +31,79 @@ pub struct EngineOutside {
     clocks: Mutex<ClockSource>,
 }
 
+pub(super) struct PreparedDelete {
+    outside: Arc<EngineOutside>,
+    pub(super) device: String,
+    pub(super) folder: String,
+    keys: Option<Arc<SyncKeys>>,
+}
+
+impl Outside for PreparedDelete {
+    fn quitting(&self) -> bool {
+        self.outside.quitting()
+    }
+
+    fn run(&self, effect: &Effect, at_launch: bool) -> EffectOutcome {
+        if let Effect::DeleteChain { device, folder } = effect
+            && !at_launch
+            && device == &self.device
+            && folder == &self.folder
+        {
+            if let Some(keys) = &self.keys {
+                return self.outside.delete_with_key(folder, keys.clone());
+            }
+            if !self.outside.reachable(device) {
+                return EffectOutcome::Later;
+            }
+            return match self.outside.key_for(device) {
+                Ok(Some(keys)) => self.outside.delete_with_key(folder, keys),
+                Ok(None) | Err(_) => EffectOutcome::Later,
+            };
+        }
+        self.outside.run(effect, at_launch)
+    }
+}
+
+impl super::SyncEngine {
+    pub(super) fn prepare_delete(&self) -> Result<PreparedDelete, String> {
+        let (device, folder) = {
+            let doc = self.doc.lock();
+            (doc.device_id.clone(), doc.folder.clone())
+        };
+        let missing = || {
+            let target = if folder
+                .as_deref()
+                .and_then(state::sync_api::google_drive_account)
+                .is_some()
+            {
+                "your sync data in Google Drive"
+            } else {
+                "the sync folder"
+            };
+            format!(
+                "Your synced data wasn't deleted because this {}'s sync key is missing. Enter your recovery phrase first, or delete {target} by hand.",
+                super::COMPUTER
+            )
+        };
+        let device = device.ok_or_else(missing)?;
+        let keys = match self.key_store.lookup(&device) {
+            Ok(Some(entropy)) if entropy.len() == ENTROPY_BYTES => {
+                Some(Arc::new(SyncKeys::new(&entropy[..])))
+            }
+            Ok(_) if self.key_store.reachable(&device) => return Err(missing()),
+            Ok(_) | Err(_) => None,
+        };
+        let folder =
+            folder.ok_or("Your synced data wasn't deleted because its location is missing.")?;
+        Ok(PreparedDelete {
+            outside: self.inner.lock().writer.outside().clone(),
+            device,
+            folder,
+            keys,
+        })
+    }
+}
+
 fn same_folder(a: &Path, b: &Path) -> bool {
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     a == b || canonical(a) == canonical(b)
@@ -156,6 +229,10 @@ impl EngineOutside {
                 return EffectOutcome::Later;
             }
         };
+        self.delete_with_key(folder, keys)
+    }
+
+    fn delete_with_key(&self, folder: &str, keys: Arc<SyncKeys>) -> EffectOutcome {
         if let Some(account) = state::sync_api::google_drive_account(folder) {
             let is_current = self.active.lock().folder.as_deref() == Some(Path::new(folder));
             if is_current {

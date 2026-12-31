@@ -65,26 +65,41 @@ impl Vault {
             Err(_) if !self.chain_exists() => return Err(TransportError::ChainMissing),
             Err(problem) => return Err(TransportError::Unreadable(problem.to_string())),
         };
-        let outcomes = crate::vault_parallel::map_parallel_until(
-            ids,
-            PARALLEL_DECRYPT_THRESHOLD,
-            MAX_DECRYPT_WORKERS,
-            |id| {
-                let name = vault::file_name(id);
-                if self.ubiquity.downloading(&directory.join(&name)) {
-                    return None;
-                }
-                Some(self.read_one(&folder, &directory, &scope_tag, id, &name))
-            },
-            |outcome| matches!(outcome, Some(FileReadOutcome::TimedOut)),
-        );
-        let opened = outcomes.into_iter().flatten();
-        let files: Vec<(String, String)> = opened
-            .filter_map(|outcome| match outcome {
-                FileReadOutcome::Opened(id, payload) => Some((id, payload)),
-                _ => None,
-            })
-            .collect();
+        let timed_out =
+            |outcome: &Option<FileReadOutcome>| matches!(outcome, Some(FileReadOutcome::TimedOut));
+        let read = |ids: &[String]| {
+            crate::vault_parallel::map_parallel_until(
+                ids,
+                PARALLEL_DECRYPT_THRESHOLD,
+                MAX_DECRYPT_WORKERS,
+                |id| {
+                    let name = vault::file_name(id);
+                    if self.ubiquity.downloading(&directory.join(&name)) {
+                        return None;
+                    }
+                    Some(self.read_one(&folder, &directory, &scope_tag, id, &name))
+                },
+                timed_out,
+            )
+        };
+        let opened = |outcomes: Vec<Option<FileReadOutcome>>| {
+            outcomes
+                .into_iter()
+                .flatten()
+                .filter_map(|outcome| match outcome {
+                    FileReadOutcome::Opened(id, payload) => Some((id, payload)),
+                    _ => None,
+                })
+        };
+        let outcomes = read(ids);
+        let again = outcomes.iter().any(timed_out);
+        let mut files: Vec<(String, String)> = opened(outcomes).collect();
+        if again {
+            let there: HashSet<&String> = files.iter().map(|(id, _)| id).collect();
+            let left = ids.iter().filter(|id| !there.contains(id)).cloned();
+            let left: Vec<String> = left.collect();
+            files.extend(opened(read(&left)));
+        }
         if files.len() < ids.len() {
             log::warn!("[sync] a new sync file can't be read any more, so the next round goes on");
         }

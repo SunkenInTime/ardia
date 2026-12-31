@@ -29,7 +29,7 @@ impl AppCoordinator {
             audible: playing || tab.live.audible,
             last_audible_at: book.last_audible_at.get(&tab.id).copied().unwrap_or(0),
             call: capturing,
-            picture_in_picture: bridge.media.book.pip_open.contains(&tab.id),
+            picture_in_picture: bridge.media.pip_keeps_page_awake(&tab.id),
             loading: tab.live.loading,
             ask_again_at: book.ask_again_at.get(&tab.id).copied().unwrap_or(0),
             seen_refused_at: book.seen_refused_at.get(&tab.id).copied(),

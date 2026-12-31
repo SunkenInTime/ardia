@@ -89,6 +89,7 @@ const EXPECTED_SCENARIOS = [
   "cmd-t-pinned",
   "little-ardia",
   "close-second-window",
+  "incognito-rock-mode",
 ];
 
 process.env.ARDIA_FILM_PLATFORM = "darwin";
@@ -294,6 +295,8 @@ test("--help exits 0 and invalid CLI arguments, unknown scenarios, and prototype
     const help = runCliProc(["--help"], { HOME: fixtureHome });
     assert.equal(help.status, 0, help.stderr);
     assert.match(help.stdout, /scripts\/dev\/agent\/film-flow --list/);
+    const scenarios = help.stdout.match(/^Scenarios: (.+)\.$/m);
+    assert.deepEqual(scenarios?.[1].split(", ").sort(), [...EXPECTED_SCENARIOS].sort());
 
     const unknown = runCliProc(
       [

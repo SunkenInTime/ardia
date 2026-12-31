@@ -20,7 +20,7 @@ nonisolated extension ShellEvent {
 
   var cancelsDetour: Bool {
     switch self {
-    case .closeSearch, .dismissCover, .coverDismissed, .present: true
+    case .closeSearch, .dismissCover, .coverDismissed, .present, .dismissForNavigation: true
     default: false
     }
   }

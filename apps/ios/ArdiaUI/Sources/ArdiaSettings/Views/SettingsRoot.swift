@@ -150,7 +150,7 @@ struct SettingsPageView: View {
     case .tabs: TabsPage(services: services)
     case .pictureInPicture: PictureInPicturePage(services: services)
     case .search: SearchPage(services: services)
-    case .searchEngine: SearchEnginePage(services: services)
+    case .searchEngine: SearchEnginePage(services: services, core: model.core)
     case .siteSearches: CustomSiteSearchesPage(core: model.core)
     case .experimental: ExperimentalPage(services: services)
     case .appearance: AppearancePage(services: services)

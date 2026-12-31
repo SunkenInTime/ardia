@@ -34,7 +34,7 @@ measured from each process's CPU time over the tick, stays at or under PCT by pa
 one resumes once its last rate fits under PCT again. When the match ends, everything is resumed and taken out of
 background QoS: full speed.
 """
-import argparse, os, re, signal, subprocess, sys, time
+import argparse, os, re, select, signal, subprocess, sys, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 MARKERS = (REPO + "/", REPO + " ", "/private/tmp/claude-", "/tmp/ac-", os.path.expanduser("~/ardia-scratch/"))
@@ -258,8 +258,16 @@ def resume_all(*_):
     sys.exit(0)
 
 
+wake, poke = os.pipe()
+os.set_blocking(poke, False)
+signal.set_wakeup_fd(poke)
 for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(s, resume_all)
+
+
+def wait(seconds):
+    select.select([wake], [], [], seconds)
+
 
 def pausable(cmd):
     return os.path.basename(cmd.split()[0]) not in TOOLS
@@ -272,7 +280,7 @@ def share_loop():
     rate = {}
     log(f"share mode: ours <= {a.share}% while {a.during} runs; repo {REPO}")
     while True:
-        time.sleep(a.every)
+        wait(a.every)
         procs = snapshot()
         now = time.time()
         dt, last_at = now - last_at, now
@@ -361,7 +369,7 @@ if a.memory_only:
     try:
         while True:
             memory_tick(ours())
-            time.sleep(a.every)
+            wait(a.every)
     except Exception as e:
         log(f"error {e!r}")
         resume_all()
@@ -412,7 +420,7 @@ try:
                 log(f"cpu {cpu:.0f}%: resumed {pid}")
             except ProcessLookupError:
                 pass
-        time.sleep(a.every)
+        wait(a.every)
 except Exception as e:
     log(f"error {e!r}")
     resume_all()

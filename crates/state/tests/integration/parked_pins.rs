@@ -1,4 +1,4 @@
-use crate::common::{World, check_invariants};
+use crate::common::{World, check_invariants, counted};
 use serde_json::{Value, json};
 use state::actions::{Action, NewTab, Outcome, PageUpdate};
 use state::closed::ParkedPins;
@@ -1058,10 +1058,8 @@ fn adopt_parked_pins_handles_missing_group_row_ordering_and_counts() {
     let mut h = Harness::work(false);
     h.park_tabs(&[tile("t1", "one.work"), row("r1", "two.work")]);
     let key = "profile_switch_parked_pins_adopted";
-    let f = |(k, v): &(&str, u64)| (*k == key).then_some(*v);
-    let count = |o: &Outcome| o.counts.iter().filter_map(f).sum::<u64>();
-    assert_eq!(count(&h.switch_work()), 2);
-    assert_eq!(count(&h.switch_work()), 0);
+    assert_eq!(counted(&h.switch_work().counts, key), 2);
+    assert_eq!(counted(&h.switch_work().counts, key), 0);
     h.check();
 }
 

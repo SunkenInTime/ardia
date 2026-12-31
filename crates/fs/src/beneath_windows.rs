@@ -837,6 +837,16 @@ impl Folder {
     }
 
     pub fn write_atomic(&self, name: &str, bytes: &[u8], replace: bool) -> io::Result<()> {
+        self.place_atomic(name, bytes, replace, |rename| rename())
+    }
+
+    pub fn place_atomic(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        replace: bool,
+        by: impl FnOnce(&dyn Fn() -> io::Result<()>) -> io::Result<()>,
+    ) -> io::Result<()> {
         if self.metadata_at(name)?.is_some_and(|meta| !meta.is_file()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -850,7 +860,10 @@ impl Folder {
         let result = file
             .write_all(bytes)
             .and_then(|()| file.sync_all())
-            .and_then(|()| rename_entry(&file, None, &name_utf16(name)?, replace));
+            .and_then(|()| {
+                let name = name_utf16(name)?;
+                by(&|| rename_entry(&file, None, &name, replace))
+            });
         if result.is_err() {
             let _ = dispose(file);
         }

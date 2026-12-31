@@ -17,6 +17,7 @@ import { active, add, count, type DisplayImage, flag } from "../metrics.ts";
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readSync, unlinkSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import nodePath from "node:path";
+import { windowsFold } from "../../windows.ts";
 import { defaultPath } from "../media/paths.ts";
 import { describeRedirect, frontFor, newTab, pageTitle, PROFILE_NEEDS_NAME, showInPlace } from "../commands/core.ts";
 import { openingTab } from "../commands/opening.ts";
@@ -38,7 +39,7 @@ import { hasPendingReaction, reactionWaits, settleReaction } from "../changes/ob
 import { SPACE_CLASS, trimSpace } from "../../util/space.ts";
 import { codePointCount, codePoints } from "../../util/codepoints.ts";
 import { formatG, groupThousands } from "../../util/numbers.ts";
-import { quoteShellWord, splitShellWords } from "../../util/shell-words.ts";
+import { splitShellWords } from "../../util/shell-words.ts";
 import { TypedError } from "../../util/exceptions.ts";
 
 export { DEFAULT_TIMEOUT, MAX_TIMEOUT, parseTimeout } from "./timeout.ts";
@@ -85,6 +86,10 @@ function numberOf(value: unknown): number | null {
   return given !== null && given !== undefined && Number.isFinite(number) && number > 0 ? number : null;
 }
 
+function shotKey(file: string): string {
+  return process.platform === "win32" ? windowsFold(nodePath.resolve(file)) : file;
+}
+
 export function rememberShot(state: State, file: string, data: unknown): DisplayImage | null {
   if (!SHOT_EXTENSION.test(file) || file.length > DISPLAY_PATH_LIMIT || file.includes("\0")) return null;
   const facts = data !== null && typeof data === "object" ? (data as Record<string, unknown>) : {};
@@ -94,14 +99,15 @@ export function rememberShot(state: State, file: string, data: unknown): Display
     shots = new Map();
     shotsTaken.set(state, shots);
   }
-  shots.delete(file);
-  shots.set(file, shot);
+  const key = shotKey(file);
+  shots.delete(key);
+  shots.set(key, shot);
   while (shots.size > SHOTS_KEPT) shots.delete(shots.keys().next().value as string);
   return shot;
 }
 
 export function shotTaken(state: State, file: string): DisplayImage | null {
-  return shotsTaken.get(state)?.get(file) ?? null;
+  return shotsTaken.get(state)?.get(shotKey(file)) ?? null;
 }
 
 export const LIGHT_CALLS: ReadonlySet<string> = new Set(["click", "dblclick", "fill", "type", "press", "keyboard", "mouse", "select", "check", "uncheck", "hover", "focus", "scroll"]);
@@ -123,10 +129,6 @@ export function clampedLine(lines: number, wrappedLine: unknown): number | null 
 
 export function sourceLine(source: string, wrappedLine: unknown): number | null {
   return clampedLine(lineCount(source), wrappedLine);
-}
-
-export function showArgv(argv: unknown): string {
-  return (Array.isArray(argv) ? argv : []).map((word) => quoteShellWord(String(word))).join(" ");
 }
 
 function renderValue(message: Message): string | null {

@@ -763,6 +763,83 @@ mod tests {
     }
 
     #[test]
+    fn the_other_pane_of_a_split_with_a_top_app_is_marked_on_both_sides() {
+        use crate::sidebar::pinned_split::split_partner;
+        let mut world = World::new();
+        let window = world
+            .act(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://a.example".into()),
+                frame: None,
+            })
+            .window
+            .expect("a window");
+        let app = tab(&mut world, &window, "https://app.example");
+        let page = tab(&mut world, &window, "https://page.example");
+        let alone = tab(&mut world, &window, "https://alone.example");
+        world.act(Action::PinTabs {
+            tabs: vec![app.clone()],
+            pin: Some(TabPin::TILE),
+        });
+        world.act(Action::SplitTabs {
+            tabs: vec![app.clone(), page.clone()],
+            orientation: state::model::Orientation::Horizontal,
+        });
+        let state = &world.state;
+        assert_eq!(
+            state.tabs[&app].pin,
+            Some(TabPin::TILE),
+            "the Top App stays a tile"
+        );
+        assert!(
+            state.tabs[&page].pin.is_none(),
+            "the page stays a plain row"
+        );
+        assert!(
+            split_partner(state, Some(&page), &app),
+            "the tile shows it is the other pane"
+        );
+        assert!(
+            split_partner(state, Some(&app), &page),
+            "the row shows it is the other pane"
+        );
+        assert!(
+            !split_partner(state, Some(&page), &page),
+            "the focused pane keeps its own look"
+        );
+        assert!(!split_partner(state, Some(&alone), &app));
+        assert!(!split_partner(state, None, &app));
+
+        let x = tab(&mut world, &window, "https://x.example");
+        let y = tab(&mut world, &window, "https://y.example");
+        world.act(Action::SplitTabs {
+            tabs: vec![x.clone(), y.clone()],
+            orientation: state::model::Orientation::Horizontal,
+        });
+        assert!(
+            !split_partner(&world.state, Some(&x), &y),
+            "a split of two rows already shows as one split row"
+        );
+
+        for (item, tab) in [("1", &x), ("2", &y)] {
+            world.act(Action::SetTabLiveItem {
+                tab: tab.clone(),
+                live_item: Some(state::model::LiveItem {
+                    folder_id: "lf".into(),
+                    item_id: item.into(),
+                    completed: false,
+                }),
+                home: None,
+            });
+        }
+        assert!(
+            split_partner(&world.state, Some(&x), &y),
+            "two live folder items have no split row, so the other one is marked"
+        );
+    }
+
+    #[test]
     fn sections_split_tiles_pins_groups_and_rows() {
         let mut world = World::new();
         let window = world.window("https://a.example");

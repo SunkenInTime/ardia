@@ -1,4 +1,6 @@
+pub(crate) mod access;
 mod blobs;
+mod changes;
 pub(crate) mod contents;
 mod parts;
 pub(crate) mod rejected;
@@ -17,6 +19,7 @@ pub(crate) use contents::any_sync_data;
 pub use contents::has_sync_data;
 
 use super::drive::{Credentials, Drive, MEDIA_LIMIT};
+use access::Access;
 use rejected::{InFolder, Rejected, Snapshot, age_ms};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -55,10 +58,6 @@ pub fn icloud_default_folder_for(home: &Path, icloud_supported: bool) -> Option<
 
 pub fn is_dir(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_dir())
-}
-
-fn now_ms() -> i64 {
-    state::store::now_ms()
 }
 
 fn missing(problem: &std::io::Error) -> bool {
@@ -127,6 +126,10 @@ pub struct Vault {
 }
 
 impl Vault {
+    pub(crate) fn chain_tag(&self) -> &str {
+        self.keys.chain_tag()
+    }
+
     pub fn new(folder: &Path, keys: Arc<SyncKeys>, ubiquity: Arc<dyn Ubiquity>) -> Self {
         Vault {
             folder: folder.to_path_buf(),
@@ -238,6 +241,16 @@ impl Vault {
         payload: &[u8],
         id: &str,
     ) -> Result<(), TransportError> {
+        self.write_under(&Access::default(), scope, payload, id)
+    }
+
+    fn write_under(
+        &self,
+        access: &Access,
+        scope: &str,
+        payload: &[u8],
+        id: &str,
+    ) -> Result<(), TransportError> {
         if !is_tag(id) {
             return Err(TransportError::Failed("invalid vault record id".into()));
         }
@@ -247,9 +260,9 @@ impl Vault {
             .seal(payload, &tag, id)
             .map_err(|e| TransportError::Failed(e.code().into()))?;
         if let Some(drive) = &self.drive {
-            return self.write_to_drive(drive, &tag, id, &sealed);
+            return self.write_to_drive(drive, &tag, id, &sealed, access);
         }
-        self.write_local(&tag, id, &sealed)
+        self.write_local(&tag, id, &sealed, access)
     }
 
     pub fn read_scope(
@@ -453,48 +466,6 @@ impl Vault {
             Err(TransportError::ChainMissing)
         }
     }
-
-    fn write_to_drive(
-        &self,
-        drive: &Drive,
-        scope_tag: &str,
-        id: &str,
-        sealed: &[u8],
-    ) -> Result<(), TransportError> {
-        let chain = self.keys.chain_tag();
-        if !drive.state(chain)? {
-            return Err(TransportError::ChainMissing);
-        }
-        drive
-            .write(chain, scope_tag, id, sealed)
-            .map_err(Into::into)
-    }
-
-    fn remove_from_drive(
-        &self,
-        drive: &Drive,
-        scope: &str,
-        ids: &[String],
-    ) -> Result<(), TransportError> {
-        let chain = self.keys.chain_tag();
-        let scope = self.keys.scope_tag(scope);
-        let covered: HashSet<_> = ids.iter().map(String::as_str).collect();
-        for (id, copies) in drive.scope(chain, &scope)? {
-            if covered.contains(id.as_str()) {
-                for row in copies {
-                    drive.delete(&row)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn remove_files(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
-        if let Some(drive) = &self.drive {
-            return self.remove_from_drive(drive, scope, ids);
-        }
-        self.remove_local_files(&self.keys.scope_tag(scope), ids)
-    }
 }
 
 impl Transport for Vault {
@@ -507,12 +478,7 @@ impl Transport for Vault {
     }
 
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError> {
-        let id = state::sync_engine::sync_core::new_file_id()
-            .map_err(|e| TransportError::Failed(e.code().to_owned()))?;
-        let restored = restore_legacy_passwords(payload.as_bytes(), &self.keys)
-            .map_err(TransportError::Failed)?;
-        self.write_with_id(scope, &restored, &id)?;
-        Ok(id)
+        self.write_while(&Access::default(), scope, payload)
     }
 
     fn read(&self, scope: &str, known: &[String]) -> Result<Listing, TransportError> {
@@ -558,7 +524,7 @@ impl Transport for Vault {
     }
 
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
-        self.remove_files(scope, ids)
+        self.remove_while(&Access::default(), scope, ids)
     }
 }
 
@@ -618,10 +584,6 @@ fn settle_read_outcomes(
 pub use super::vault_parallel::{hide_legacy_passwords, restore_legacy_passwords};
 
 pub use crate::vault_cloud::*;
-
-pub fn clock_now() -> i64 {
-    now_ms()
-}
 
 #[test]
 fn every_read_is_opened_damaged_or_pending_exactly_once() {

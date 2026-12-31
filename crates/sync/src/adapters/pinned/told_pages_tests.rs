@@ -340,3 +340,65 @@ fn a_title_that_changes_here_while_sync_edits_a_pin_forgets_nothing() {
     assert!(with_told(&adapter.cx, &adapter.profile, PIN_TAB, |all| all
         .contains_key(&record)));
 }
+
+#[test]
+fn moving_an_open_tab_keeps_a_title_from_another_computer() {
+    let (cx, _) = fake::context(
+        BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0),
+        "AAAA",
+    );
+    let profile = ProfileId::new("default");
+    let store = cx.host.store().clone();
+    let url = "https://chat.example/";
+    let act = Action::OpenWindow {
+        kind: WindowKind::Main,
+        profile: Some(profile.clone()),
+        url: Some(url.into()),
+        frame: None,
+    };
+    let window = store.dispatch(act).unwrap().window.unwrap();
+    let mut state = (*store.snapshot()).clone();
+    let id = state.windows[&window].tab_ids[0].clone();
+    let tab = tab_mut(&mut state, id.as_str()).unwrap();
+    tab.title = "Old".into();
+    let key = format!("{OPEN_TAB}{}", tab.pin_key());
+    let copy = id.to_string();
+    store.replace(state);
+    let told = Told::after(
+        None,
+        (
+            copy,
+            Page {
+                url: url.into(),
+                title: "Old".into(),
+            },
+        ),
+        None,
+    );
+    with_told(&cx, &profile, OPEN_TAB, |all| all.insert(key.clone(), told));
+    let s = store.snapshot();
+    for (from, to) in [
+        (json!(null), json!(null)),
+        (json!("g1"), json!("g1")),
+        (json!("g1"), json!("g2")),
+        (json!(null), json!("g2")),
+        (json!("g1"), json!(null)),
+    ] {
+        let was = json!({ "u": url, "t": "From B", "pos": "a", "g": from, "a": 0 });
+        let mut values = IndexMap::from_iter([(
+            key.clone(),
+            json!({ "u": url, "t": "Old", "pos": "b", "g": to, "a": 0 }),
+        )]);
+        super::hold_told_pages(
+            &cx,
+            (&s, &profile),
+            (OPEN_TAB, "t"),
+            &mut values,
+            &|k| (k == key).then(|| was.clone()),
+            &|_| false,
+            1_000,
+        );
+        assert_eq!(values[&key]["t"], "From B", "{from} -> {to}");
+        assert_eq!(values[&key]["g"], to, "{from} -> {to}");
+    }
+}

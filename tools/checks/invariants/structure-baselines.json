@@ -15,7 +15,7 @@
     "productionLines": 773
   },
   "crates/app/src/content_blocker/mod.rs": {
-    "productionLines": 1835
+    "productionLines": 1771
   },
   "crates/app/src/control_apply.rs": {
     "productionLines": 2440
@@ -172,9 +172,6 @@
   },
   "crates/app/src/plugins/v3/manager.rs": {
     "productionLines": 674
-  },
-  "crates/app/src/policy.rs": {
-    "productionLines": 715
   },
   "crates/app/src/program_control.rs": {
     "productionLines": 755,
@@ -463,7 +460,7 @@
     "productionLines": 769
   },
   "crates/state/src/shared_folders.rs": {
-    "productionLines": 2137
+    "productionLines": 2048
   },
   "crates/state/src/shortcuts.rs": {
     "productionLines": 706,

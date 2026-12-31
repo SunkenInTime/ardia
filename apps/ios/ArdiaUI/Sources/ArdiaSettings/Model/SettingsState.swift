@@ -45,8 +45,17 @@ nonisolated public struct SyncSummary: Hashable, Sendable {
   public var folderName: String?
   public var devices: [SyncDeviceRow]
   public var passwordsLeftOnPhone: Bool
+  public var hasDeferredPairing: Bool
 
-  public init(isEnabled: Bool = false, attention: SyncAttention = .none, statusText: String = "", hasOversized: Bool = false, deviceName: String = "iPhone", folderName: String? = nil, devices: [SyncDeviceRow] = [], passwordsLeftOnPhone: Bool = false) {
+  public var canStop: Bool {
+    isEnabled ? attention != .reset : hasDeferredPairing && attention == .stalled
+  }
+
+  public init(
+    isEnabled: Bool = false, attention: SyncAttention = .none, statusText: String = "", hasOversized: Bool = false,
+    deviceName: String = "iPhone", folderName: String? = nil, devices: [SyncDeviceRow] = [], passwordsLeftOnPhone: Bool = false,
+    hasDeferredPairing: Bool = false
+  ) {
     self.isEnabled = isEnabled
     self.attention = attention
     self.statusText = statusText
@@ -55,6 +64,7 @@ nonisolated public struct SyncSummary: Hashable, Sendable {
     self.folderName = folderName
     self.devices = devices
     self.passwordsLeftOnPhone = passwordsLeftOnPhone
+    self.hasDeferredPairing = hasDeferredPairing
   }
 
   public static let off = SyncSummary()
@@ -161,10 +171,12 @@ nonisolated public struct FilterListRow: Hashable, Sendable, Identifiable {
 nonisolated public struct SearchEngineRow: Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
+  public var detail: String?
 
-  public init(id: String, name: String) {
+  public init(id: String, name: String, detail: String? = nil) {
     self.id = id
     self.name = name
+    self.detail = detail
   }
 }
 

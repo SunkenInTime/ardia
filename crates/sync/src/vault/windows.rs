@@ -1,4 +1,4 @@
-use super::{NewFolderError, Vault, missing};
+use super::{Access, NewFolderError, Vault, missing};
 use ::fs::beneath::{Folder, file_identity, is_staged_write};
 use state::sync_engine::{
     TransportError,
@@ -127,6 +127,7 @@ impl Vault {
         scope_tag: &str,
         id: &str,
         sealed: &[u8],
+        access: &Access,
     ) -> Result<(), TransportError> {
         #[cfg(test)]
         if super::FAIL_WRITES.with(std::cell::Cell::get) {
@@ -139,10 +140,14 @@ impl Vault {
                 TransportError::Failed(e.to_string())
             }
         })?;
-        chain
-            .create_folder(scope_tag)
+        access
+            .change(|| chain.create_folder(scope_tag))
             .and_then(|_| chain.folder_at(scope_tag))
-            .and_then(|folder| folder.replace(&vault::file_name(id), sealed))
+            .and_then(|folder| {
+                folder.place_atomic(&vault::file_name(id), sealed, true, |rename| {
+                    access.change(rename)
+                })
+            })
             .map_err(|e| TransportError::Failed(e.to_string()))
     }
 
@@ -150,6 +155,7 @@ impl Vault {
         &self,
         scope_tag: &str,
         ids: &[String],
+        access: &Access,
     ) -> Result<(), TransportError> {
         let folder = match self.open_scope(scope_tag) {
             Ok(folder) => folder,
@@ -157,8 +163,8 @@ impl Vault {
             Err(e) => return Err(TransportError::Failed(e.to_string())),
         };
         for id in ids.iter().filter(|id| is_tag(id)) {
-            folder
-                .delete_regular(&vault::file_name(id))
+            access
+                .change(|| folder.delete_regular(&vault::file_name(id)))
                 .map_err(|e| TransportError::Failed(e.to_string()))?;
         }
         Ok(())

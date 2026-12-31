@@ -3,3 +3,5 @@ dist/
 .astro/
 .env
 .local/
+public/feature-clips/*.mp4
+public/feature-clips/*.webp

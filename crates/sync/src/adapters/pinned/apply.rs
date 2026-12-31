@@ -30,6 +30,7 @@ use crate::adapters::CycleContext;
 
 #[derive(Clone, Debug)]
 struct PinValue {
+    has_separate_home: bool,
     g: Option<String>,
     u: String,
     t: Option<String>,
@@ -52,8 +53,10 @@ fn text(v: &Value, key: &str) -> Option<String> {
 }
 
 fn pin_value(v: &Value) -> PinValue {
+    let g = text(v, "g");
     PinValue {
-        g: text(v, "g"),
+        has_separate_home: g.is_some(),
+        g,
         u: state::tabs::app_new_tab_address(text(v, "u").unwrap_or_default()),
         t: text(v, "t"),
         i: text(v, "i"),
@@ -273,21 +276,26 @@ pub fn apply_pinned(
                         super::folds_of(&next.state, profile, true, PIN_NEST_GROUP, visible);
                     let wrote = next.changed.then(|| (orig.clone(), next.state.clone()));
                     let open = next.open_elsewhere;
+                    let mut kept = if next.changed {
+                        next.state
+                    } else {
+                        orig.clone()
+                    };
+                    let folded = super::note_folds(&mut kept, profile, folds);
                     (
-                        next.changed.then_some(next.state),
-                        (true, folds, wrote, open),
+                        (next.changed || folded).then_some(kept),
+                        (true, wrote, open),
                     )
                 }
-                None => (None, (false, Vec::new(), None, Vec::new())),
+                None => (None, (false, None, Vec::new())),
             }
         })
-        .is_some_and(|(applied, folds, wrote, open)| {
+        .is_some_and(|(applied, wrote, open)| {
             if !open.is_empty() {
                 let take = |s: &BrowserState| (take_places_of_copies(s, profile, &open), ());
                 cx.host.update_state(take);
             }
             super::told_pages::forget_pages_sync_wrote(cx, profile, PIN_TAB, wrote);
-            super::note_folds(cx, profile, folds);
             applied
         })
 }
@@ -797,10 +805,7 @@ pub fn pinned_state(
         noted.insert(key.to_owned(), entry);
     };
     for (id, v) in &pins {
-        let group =
-            v.g.as_ref()
-                .filter(|g| all.contains(*g))
-                .and_then(|g| s.groups.get(g.as_str()).cloned());
+        let group = v.g.as_ref().and_then(|g| s.groups.get(g.as_str()).cloned());
         if let Some(old) = s.tabs.get(id.as_str()).cloned() {
             let key = old.pin_key().to_owned();
             let home_synced = synced_home(base(&format!("{PIN_HOME_KEY}{key}")).as_ref());
@@ -818,10 +823,10 @@ pub fn pinned_state(
                     })
                 })
             };
-            tab.pinned_url = if group.is_some() {
+            tab.pinned_url = if v.has_separate_home {
                 member_home(
                     old.pinned_url.as_deref(),
-                    home_synced,
+                    home_synced.filter(|_| !super::homes::is_local_file(old.pin_home())),
                     pinned_member.contains(id.as_str()),
                     &v.u,
                 )
@@ -830,7 +835,7 @@ pub fn pinned_state(
             };
             tab.custom_title = v.t.clone();
             tab.custom_icon = v.i.clone();
-            if old.page.is_asleep() && !keeps_page {
+            if old.page.is_asleep() && !keeps_page && !super::homes::is_local_file(old.pin_home()) {
                 if old.url != v.u {
                     tab.page.wake = None;
                 }
@@ -870,7 +875,7 @@ pub fn pinned_state(
         if key != *id {
             tab.pin_key = Some(key.to_owned());
         }
-        let home_synced = if group.is_some() {
+        let home_synced = if v.has_separate_home {
             synced_home(base(&format!("{PIN_HOME_KEY}{key}")).as_ref())
         } else {
             None

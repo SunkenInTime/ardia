@@ -1,3 +1,4 @@
+from collections import deque
 import concurrent.futures
 import contextlib
 import ctypes
@@ -15,21 +16,94 @@ FLUSH_SECONDS = 5
 JOBS = "interruptible-job"
 PR_SET_CHILD_SUBREAPER = 36
 SIGNALS = (signal.SIGINT, signal.SIGTERM)
+SIGNALS_SEEN = []
+
+
+def check_interrupt():
+    if SIGNALS_SEEN:
+        raise KeyboardInterrupt(SIGNALS_SEEN[0])
+
+
+def result(future, *, cleanup=False):
+    while not future.done():
+        concurrent.futures.wait([future], timeout=CHECK_SECONDS)
+        if not cleanup:
+            check_interrupt()
+    return future.result(timeout=0)
+
+
+def completed(futures):
+    pending = set(futures)
+    while pending:
+        done, pending = concurrent.futures.wait(pending, timeout=CHECK_SECONDS, return_when="FIRST_COMPLETED")
+        check_interrupt()
+        yield from done
+
+
+def executor(workers, **options):
+    if "mp_context" in options:
+        return concurrent.futures.ProcessPoolExecutor(max_workers=workers, **options)
+    return concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix=JOBS)
+
+
+class Pool:
+    def __init__(self, workers, *, children=False):
+        self.executor = executor(workers) if isinstance(workers, int) else workers
+        self.children = children
+        self.pending = set()
+        self.changed = threading.Condition()
+
+    def __enter__(self):
+        return self
+
+    def finished(self, future):
+        with self.changed:
+            self.pending.discard(future)
+            if not self.pending:
+                self.changed.notify_all()
+
+    def submit(self, work, *args):
+        future = self.executor.submit(work, *args)
+        with self.changed:
+            self.pending.add(future)
+        future.add_done_callback(self.finished)
+        return future
+
+    def ordered(self, work, items):
+        jobs = deque(self.submit(work, item) for item in items)
+        return (result(jobs.popleft()) for _ in range(len(jobs)))
+
+    def __exit__(self, kind, error, trace):
+        stopped = True
+        try:
+            if not SIGNALS_SEEN and not isinstance(error, KeyboardInterrupt):
+                with self.changed:
+                    while self.pending:
+                        self.changed.wait(timeout=CHECK_SECONDS)
+                        check_interrupt()
+                stopped = False
+        finally:
+            self.executor.shutdown(wait=not stopped, cancel_futures=stopped)
+            if stopped and self.children:
+                stop_all(jobs=True)
+            check_interrupt()
 
 
 def at_once(work, items, workers):
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix=JOBS)
+    jobs = executor(workers)
     interrupted = True
     try:
-        futures = [executor.submit(work, item) for item in items]
+        futures = [jobs.submit(work, item) for item in items]
         while waiting := [future for future in futures if not future.done()]:
             concurrent.futures.wait(waiting, timeout=CHECK_SECONDS, return_when="FIRST_EXCEPTION")
+            check_interrupt()
             if any(future.done() and not future.cancelled() and future.exception() for future in futures):
                 for future in waiting:
                     future.cancel()
         interrupted = False
     finally:
-        executor.shutdown(wait=not interrupted, cancel_futures=True)
+        jobs.shutdown(wait=not interrupted, cancel_futures=True)
+        check_interrupt()
     return [future.result(timeout=0) for future in futures]
 
 
@@ -84,6 +158,7 @@ def hold_signals():
 
 
 def interrupted(number, frame):
+    SIGNALS_SEEN.append(number)
     hold_signals()
     while frame is not None:
         if frame.f_code is interrupted.__code__:
@@ -125,6 +200,7 @@ def let_go():
 
 
 def run(main):
+    SIGNALS_SEEN.clear()
     try:
         adopt_orphans()
         for number in SIGNALS:
@@ -132,15 +208,19 @@ def run(main):
                 signal.signal(number, interrupted)
         try:
             result = main()
+            check_interrupt()
         except KeyboardInterrupt:
             raise
         except BaseException:
+            check_interrupt()
             let_go()
             raise
         let_go()
         return result
     except KeyboardInterrupt as stopped:
         number = stopped.args[0] if stopped.args else signal.SIGINT
+        if os.name == "nt":
+            os._exit(128 + number)
         stop_all()
         try:
             write(sys.stdout)

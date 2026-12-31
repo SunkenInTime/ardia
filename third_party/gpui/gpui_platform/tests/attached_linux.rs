@@ -31,6 +31,7 @@ mod linux_host {
         cell::{Cell, RefCell},
         ffi::c_void,
         os::fd::RawFd,
+        path::PathBuf,
         ptr::NonNull,
         rc::Rc,
         time::{Duration, Instant},
@@ -590,6 +591,7 @@ mod linux_host {
         let page = create_page(&engine);
         page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
         page_survives_its_window(&host, &platform, &engine, page);
+        a_destroyed_page_gives_its_keys_back_to_its_window(&host, &platform, &engine);
         a_switch_between_unpainted_translucent_pages_stays_opaque(
             &host, &platform, &engine, required,
         );
@@ -612,6 +614,7 @@ mod linux_host {
                 "attached_linux: placement checks skipped, a window manager places windows here"
             );
         } else {
+            openbox_refocusing_a_window_never_blurs_its_page(&host, &platform);
             initial_window_hints_match_the_requested_placement(&platform, &engine);
             a_window_opens_at_the_origin_it_asked_for(&host, &platform, &engine);
             a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
@@ -2561,6 +2564,150 @@ mod linux_host {
         drop(attachment);
     }
 
+    fn a_destroyed_page_gives_its_keys_back_to_its_window(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 3);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let scale = window.scale_factor();
+        let keys = Rc::new(Cell::new(0));
+        window.on_input(Box::new({
+            let keys = keys.clone();
+            move |input| {
+                if matches!(input, PlatformInput::KeyDown(_)) {
+                    keys.set(keys.get() + 1);
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        let root = engine.setup().roots[0].root;
+        let focus = || engine.get_input_focus().unwrap().reply().unwrap().focus;
+        let show_page = |id: NativeViewId| {
+            let page = create_page(engine);
+            let view = NonNull::new(page as usize as *mut c_void).unwrap();
+            let attachment =
+                unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+            window.draw(&scene_with_page(id, scale));
+            host.pump_until(|| is_viewable(engine, page), "the page to show");
+            (page, parent_of(engine, page), attachment)
+        };
+        let wait_for_unmap = |container| {
+            host.pump_until(
+                || !is_viewable(engine, container),
+                "GPUI to unmap the destroyed page's container",
+            );
+        };
+        let detach = |container, attachment| {
+            drop(attachment);
+            host.pump_until(
+                || engine.get_geometry(container).unwrap().reply().is_err(),
+                "GPUI to destroy the detached page's container",
+            );
+        };
+        let gpui_hears_a_key = |when: &str| {
+            keys.set(0);
+            press_key(engine);
+            assert_ne!(focus(), x11rb::NONE, "{when}, X focus is on no window");
+            host.pump_until(|| keys.get() > 0, when);
+            assert_eq!(keys.get(), 1, "{when}, X focus is on {:#x}", focus());
+        };
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((1000, 900)));
+
+        let mut round = 20;
+        for leaves_keys in [false, true] {
+            for (destroyed, noticed) in [(true, true), (true, false), (false, false)] {
+                focus_window(host, engine, xid);
+                round += 1;
+                let id = NativeViewId::for_test(round);
+                let (page, container, attachment) = show_page(id);
+                window.set_focused_native_view(Some(id));
+                host.pump_until(|| focus() == page, "the page has the keys");
+                window.leave_keys_to_pointer(leaves_keys);
+                if leaves_keys && !destroyed {
+                    engine
+                        .set_input_focus(xproto::InputFocus::PARENT, page, x11rb::CURRENT_TIME)
+                        .unwrap();
+                    engine.sync().unwrap();
+                }
+                if destroyed {
+                    engine.destroy_window(page).unwrap();
+                    engine.sync().unwrap();
+                }
+                if noticed {
+                    wait_for_unmap(container);
+                    gpui_hears_a_key("a destroyed page gives its keys back");
+                }
+                detach(container, attachment);
+                gpui_hears_a_key("a detached page gives its keys back");
+                window.set_focused_native_view(None);
+                gpui_hears_a_key("and GPUI keeps them");
+                window.leave_keys_to_pointer(false);
+                if !destroyed {
+                    engine.destroy_window(page).unwrap();
+                }
+            }
+        }
+
+        let other_app = create_page(engine);
+        engine.map_window(other_app).unwrap();
+        engine.sync().unwrap();
+        for (round, destroyed) in [(30, true), (31, false)] {
+            focus_window(host, engine, xid);
+            let id = NativeViewId::for_test(round);
+            let (page, container, attachment) = show_page(id);
+            window.set_focused_native_view(Some(id));
+            host.pump_until(|| focus() == page, "the page has the keys");
+            focus_window(host, engine, other_app);
+            assert_eq!(focus(), other_app, "until another app takes them");
+            if destroyed {
+                engine.destroy_window(page).unwrap();
+                engine.sync().unwrap();
+                wait_for_unmap(container);
+                assert_eq!(focus(), other_app, "which keeps them past a destroyed page");
+            }
+            detach(container, attachment);
+            assert_eq!(focus(), other_app, "and past a detached one");
+            window.set_focused_native_view(None);
+            host.pump_for(Duration::from_millis(50));
+            assert_eq!(focus(), other_app, "and past GPUI's own focus change");
+            if !destroyed {
+                engine.destroy_window(page).unwrap();
+            }
+        }
+        engine.destroy_window(other_app).unwrap();
+        focus_window(host, engine, root);
+
+        if !window_manager_gives_out_keys(engine) {
+            let nobody = u32::from(xproto::InputFocus::POINTER_ROOT);
+            fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((790, 590)));
+            for (round, destroyed) in [(40, true), (41, false)] {
+                let id = NativeViewId::for_test(round);
+                let (page, container, attachment) = show_page(id);
+                focus_window(host, engine, nobody);
+                window.set_focused_native_view(Some(id));
+                host.pump_until(|| focus() == page, "a page borrows keys nobody holds");
+                if destroyed {
+                    engine.destroy_window(page).unwrap();
+                    engine.sync().unwrap();
+                    wait_for_unmap(container);
+                    assert_eq!(focus(), nobody, "and a destroyed one gives them back");
+                }
+                detach(container, attachment);
+                assert_eq!(focus(), nobody, "as a detached one does");
+                gpui_hears_a_key("the window under the pointer hears them");
+                window.set_focused_native_view(None);
+                if !destroyed {
+                    engine.destroy_window(page).unwrap();
+                }
+            }
+            focus_window(host, engine, root);
+        }
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
+    }
+
     fn translucent_page(
         engine: &RustConnection,
         visual: xproto::Visualid,
@@ -3889,6 +4036,84 @@ mod linux_host {
         assert_eq!(focus(), nobody, "with that app gone nobody holds the keys");
     }
 
+    fn openbox_refocusing_a_window_never_blurs_its_page(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+    ) {
+        let (x, _) = x11rb::connect(None).unwrap();
+        let manager = fake_window_manager(&x, b"Openbox");
+        let (window, xid) = open_window(platform, 16723);
+        host.pump_until(|| is_viewable(&x, xid), "the window to map");
+        let page = create_page(&x);
+        let id = NativeViewId::for_test(16723);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.unwrap();
+        window.draw(&scene_with_page(id, window.scale_factor()));
+        host.pump_until(|| is_viewable(&x, page), "the page to show");
+        let protocols = atom(&x, b"WM_PROTOCOLS");
+        let take = atom(&x, b"WM_TAKE_FOCUS");
+        let direct = x11rb::properties::WmHints::get(&x, xid)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .and_then(|h| h.input)
+            .unwrap_or(true);
+        let notify = x
+            .get_property(false, xid, protocols, xproto::AtomEnum::ATOM, 0, 32)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .unwrap()
+            .any(|a| a == take);
+        let offer = || {
+            if direct {
+                x.set_input_focus(xproto::InputFocus::POINTER_ROOT, xid, x11rb::CURRENT_TIME)
+                    .unwrap();
+            }
+            if notify {
+                let event = xproto::ClientMessageEvent::new(
+                    32,
+                    xid,
+                    protocols,
+                    [take, x11rb::CURRENT_TIME, 0, 0, 0],
+                );
+                x.send_event(false, xid, xproto::EventMask::NO_EVENT, event)
+                    .unwrap();
+            }
+            x.sync().unwrap();
+        };
+        let focus = || x.get_input_focus().unwrap().reply().unwrap().focus;
+        let other = create_page(&x);
+        x.map_window(other).unwrap();
+        focus_window(host, &x, other);
+        window.set_focused_native_view(Some(id));
+        offer();
+        host.pump_until(
+            || focus() == page,
+            "Openbox activating the page from another window",
+        );
+        while x.poll_for_event().unwrap().is_some() {}
+        for _ in 0..2 {
+            offer();
+            host.pump_for(Duration::from_millis(50));
+            x.sync().unwrap();
+            while let Some(event) = x.poll_for_event().unwrap() {
+                assert!(
+                    !matches!(event, Event::FocusOut(e) if e.event == page),
+                    "even a momentary blur dismisses a select popup"
+                );
+            }
+            assert_eq!(focus(), page);
+        }
+        focus_window(host, &x, x.setup().roots[0].root);
+        drop(attachment);
+        drop(window);
+        x.destroy_window(page).unwrap();
+        x.destroy_window(other).unwrap();
+        remove_fake_window_manager(&x, manager);
+    }
+
     fn a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(
         host: &PollLoop,
         platform: &Rc<dyn Platform>,
@@ -4002,8 +4227,28 @@ mod linux_host {
             );
         }
 
-        focus_window(host, &manager, manager.setup().roots[0].root);
+        focus_window(host, &manager, xid);
+        page_from_gpui();
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), page, "the page has the keys before teardown");
+        let asked_for_the_dialog = time_now();
+        host.pump_until(
+            || time_now() != asked_for_the_dialog,
+            "the X clock to advance",
+        );
         drop(attachment);
+        assert_ne!(
+            focus(),
+            x11rb::NONE,
+            "GPUI keeps the keys until the dialog gets them"
+        );
+        manager
+            .set_input_focus(xproto::InputFocus::PARENT, dialog, asked_for_the_dialog)
+            .unwrap();
+        manager.sync().unwrap();
+        assert_eq!(focus(), dialog, "a pending request survives page teardown");
+
+        focus_window(host, &manager, manager.setup().roots[0].root);
         drop(window);
         manager.destroy_window(page).unwrap();
         manager.destroy_window(dialog).unwrap();
@@ -5430,13 +5675,26 @@ mod linux_host {
             || device_bounds(window.as_ref()) == place_at,
             "the window to settle where it was placed",
         );
+        let files: Vec<PathBuf> = (0..200)
+            .map(|file| format!("/tmp/photos/holiday/IMG_{file:04}.jpg").into())
+            .collect();
+        let list: String = files
+            .iter()
+            .map(|file| format!("file://{}\r\n", file.display()))
+            .collect();
+        assert!(list.len() > 4096);
+        let dragged = Rc::new(RefCell::new(Vec::new()));
         let asked = Rc::new(RefCell::new(Vec::new()));
         window.on_input(Box::new({
             let asked = asked.clone();
+            let dragged = dragged.clone();
             move |input| {
                 if let PlatformInput::FileDrop(event) = input {
                     asked.borrow_mut().push(match event {
-                        FileDropEvent::Entered { .. } => "entered",
+                        FileDropEvent::Entered { paths, .. } => {
+                            *dragged.borrow_mut() = paths.paths().to_vec();
+                            "entered"
+                        }
                         FileDropEvent::Submit { .. } => "dropped",
                         _ => "moved",
                     });
@@ -5477,7 +5735,7 @@ mod linux_host {
                                 request.requestor,
                                 request.property,
                                 request.target,
-                                b"file:///tmp/dragged.txt\r\n",
+                                list.as_bytes(),
                             )
                             .unwrap();
                         let ready = xproto::SelectionNotifyEvent {
@@ -5504,14 +5762,15 @@ mod linux_host {
             }
             told.borrow().len()
         };
-        let list = atom(engine, b"text/uri-list");
-        send(b"XdndEnter", [source, 5 << 24, list, 0, 0]);
+        let uri_list = atom(engine, b"text/uri-list");
+        send(b"XdndEnter", [source, 5 << 24, uri_list, 0, 0]);
         let position = [source, 0, (240 << 16) | 240, 0, copy];
         send(b"XdndPosition", position);
         host.pump_until(
             || listen() == 2 && asked.borrow().contains(&"entered"),
-            "the answer once the dragged file has arrived",
+            "the answer once the dragged files have arrived",
         );
+        assert_eq!(*dragged.borrow(), files, "no file is lost from a long list");
         send(b"XdndPosition", position);
         host.pump_until(|| listen() == 3, "the answer to the second move");
         send(b"XdndDrop", [source, 0, 0, 0, 0]);

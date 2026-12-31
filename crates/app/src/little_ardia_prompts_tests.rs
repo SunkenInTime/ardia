@@ -298,10 +298,21 @@ fn escape_from_another_thread(little: &Little) -> Option<bool> {
     let (sent, answer) = std::sync::mpsc::channel();
     let app = Arc::clone(&little.app);
     let window = little.little.clone();
+    let telemetry = telemetry::scope::Carried::here();
     std::thread::spawn(move || {
-        let _ = sent.send(app.handle_unclaimed_escape_in_window(window));
+        let _ = sent.send(telemetry.run(|| app.handle_unclaimed_escape_in_window(window)));
     });
     answer.recv_timeout(Duration::from_secs(5)).ok()
+}
+
+fn counted() -> impl Fn(&str) -> u64 {
+    let counts = telemetry::counts::take(telemetry::consent_now().as_ref());
+    move |field| {
+        counts
+            .get(field)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    }
 }
 
 #[gpui::test]
@@ -344,6 +355,61 @@ fn the_pages_escape_closes_little_ardia_without_waiting_on_a_busy_bridge(cx: &mu
             .window(little.little.as_str())
             .is_none(),
         "with no ask waiting, the Escape taken on a busy bridge closes Little Ardia once it is free"
+    );
+}
+
+#[gpui::test]
+fn an_escape_taken_on_a_busy_bridge_that_then_does_nothing_is_counted(cx: &mut TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _motion = SteppedMotion::start();
+    let _started = crate::telemetry::test_client::start(true);
+    let little = Little::open(cx);
+    little.link_asks(cx, "x-counted");
+    assert!(little.shows(cx, "site-external-app-prompt"));
+    let _ = counted();
+
+    assert!(
+        !little
+            .app
+            .handle_unclaimed_escape_in_window(little.little.clone())
+    );
+    settle(&little.app, cx);
+    assert_eq!(
+        counted()("little_ardia_escape_bridge_busy_skipped"),
+        0,
+        "an Escape left alone on a free bridge is not a skip"
+    );
+
+    let busy = little.app.bridge.lock();
+    let answer = escape_from_another_thread(&little);
+    drop(busy);
+    assert_eq!(answer, Some(true));
+    settle(&little.app, cx);
+    assert_eq!(
+        counted()("little_ardia_escape_bridge_busy_skipped"),
+        1,
+        "the Escape taken on a busy bridge found its ask waiting and did nothing"
+    );
+
+    little.press(cx, "external-app-cancel");
+    let _ = counted();
+    let busy = little.app.bridge.lock();
+    let answer = escape_from_another_thread(&little);
+    drop(busy);
+    assert_eq!(answer, Some(true));
+    settle(&little.app, cx);
+    assert_eq!(
+        counted()("little_ardia_escape_bridge_busy_skipped"),
+        0,
+        "an Escape taken on a busy bridge that closes Little Ardia is not a skip"
+    );
+    assert!(
+        little
+            .app
+            .store()
+            .snapshot()
+            .window(little.little.as_str())
+            .is_none()
     );
 }
 
@@ -392,4 +458,54 @@ fn the_pages_escape_closes_little_ardia_once_back_hides_its_ask_behind_a_new_tab
             .window(little.little.as_str())
             .is_none()
     );
+}
+
+#[gpui::test]
+fn a_popup_blocked_in_little_ardia_is_listed_there_and_the_pages_escape_closes_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _motion = SteppedMotion::start();
+    let little = Little::open(cx);
+    let popover = |little: &Little| {
+        little
+            .app
+            .store()
+            .snapshot()
+            .window(little.little.as_str())
+            .expect("Little Ardia stays open")
+            .chrome
+            .popover
+            .clone()
+    };
+    let page = little.app.engine_tab(&little.tab).expect("a page");
+    little.engine.emit(EngineEvent::PopupBlocked {
+        tab: page,
+        popup: engine::BlockedPopup {
+            id: "pop-1".into(),
+            url: "https://login.example/start".into(),
+            origin: "https://news.example".into(),
+        },
+    });
+    for _ in 0..200 {
+        settle(&little.app, cx);
+        if popover(&little).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    settle(&little.app, cx);
+    assert!(
+        little.shows(cx, "site-blocked-popups"),
+        "the window whose page was blocked lists the pop-up"
+    );
+
+    assert!(
+        little
+            .app
+            .handle_unclaimed_escape_in_window(little.little.clone())
+    );
+    settle(&little.app, cx);
+    assert_eq!(popover(&little), None);
+    assert!(!little.shows(cx, "site-blocked-popups"));
 }

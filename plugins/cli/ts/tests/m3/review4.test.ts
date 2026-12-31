@@ -93,8 +93,7 @@ describe("review round 4", () => {
     };
     const outer = await caught(opened.execute({ method: "Target.attachToTarget", params }, 5, ident));
     expect(outer).toBeInstanceOf(ForbiddenCommand);
-    await until(() => on.messages.some((message) => message["id"] === ident));
-    await Bun.sleep(100);
+    await opened.execute({ method: "Test.echo" });
     expect(on.messages.filter((message) => message["id"] === ident).map((message) => message["params"])).toEqual([{ targetId: "inner" }]);
     on.conns[0]?.send({ id: ident, result: { sessionId: "S" } });
     expect(await (inner as Promise<unknown> | null)).toEqual({ id: ident, result: { sessionId: "S" } });
@@ -152,8 +151,8 @@ describe("review round 4", () => {
     expect(await caught(browser.send("Target.attachToTarget", { targetId: "T" }, { timeout: 0, mutation: true }))).toBeInstanceOf(CdpTimeout);
     expect(await caught(browser.send("Input.dispatchKeyEvent", { type: "keyDown" }, { timeout: 0 }))).toBeInstanceOf(CdpTimeout);
     expect(await caught(browser.send("Test.x", {}, { timeout: 0, mutation: true }))).toBeInstanceOf(CdpTimeout);
-    await Bun.sleep(50);
-    expect(on.messages).toEqual([]);
+    await browser.send("Test.echo");
+    expect(on.messages.map((message) => message["method"])).toEqual(["Test.echo"]);
     expect(browser.link?.attaching.size).toBe(0);
   });
 
@@ -170,7 +169,8 @@ describe("review round 4", () => {
     };
     expect(await caught(opened.execute({ method: "Target.attachToTarget", params }, 5, ident, controller.signal))).toBeInstanceOf(Cancelled);
     expect(opened.attaching.size).toBe(0);
-    expect(on.messages).toEqual([]);
+    await opened.execute({ method: "Test.echo" });
+    expect(on.messages.map((message) => message["method"])).toEqual(["Test.echo"]);
     expect(await caught(opened.executeNoWait({ method: "Test.x", params: { toJSON: () => { throw new Error("no"); } } }))).toBeInstanceOf(Error);
     expect(opened.lost).toBe(false);
     expect(await caught(new CdpLink("ws://127.0.0.1:9/x").execute({ method: "Test.x" }))).toBeInstanceOf(LinkLost);

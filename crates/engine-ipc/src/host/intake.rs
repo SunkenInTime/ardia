@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, Thread};
 
 use super::ledger::{Ledger, locked};
 use super::{Clock, DELIVERY_RETRY};
@@ -17,13 +17,14 @@ pub(super) struct Intake {
     pub(super) ledger: Arc<Mutex<Ledger>>,
     pub(super) resync_owed: bool,
     pub(super) delivering: bool,
+    pub(super) supervisor: Thread,
 }
 
 impl Intake {
     pub(super) fn accept(&mut self, message: EngineMessage) {
-        if self.delivering {
-            self.last_frame_ms
-                .store(self.clock.now_ms().max(1), Ordering::Release);
+        let frame_ms = self.clock.now_ms().max(1);
+        if self.delivering && self.last_frame_ms.swap(frame_ms, Ordering::AcqRel) == 0 {
+            self.supervisor.unpark();
         }
         if self.resync_owed {
             let resync = locked(&self.ledger).resync();
@@ -34,7 +35,9 @@ impl Intake {
             && (self.resync_owed || !self.queue(event))
         {
             self.resync_owed = true;
-            self.dropped.fetch_add(1, Ordering::AcqRel);
+            if self.dropped.fetch_add(1, Ordering::AcqRel) == 0 {
+                self.supervisor.unpark();
+            }
         }
     }
 
@@ -104,6 +107,7 @@ mod tests {
             ledger,
             resync_owed: false,
             delivering: true,
+            supervisor: thread::current(),
         };
         (intake, pending)
     }

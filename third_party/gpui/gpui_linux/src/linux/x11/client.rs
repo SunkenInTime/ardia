@@ -217,7 +217,7 @@ pub struct X11ClientState {
     family_windows: HashMap<xproto::Window, bool>,
     pub(crate) xkb: xkbc::State,
     keyboard_layout: LinuxKeyboardLayout,
-    pub(crate) ximc: Option<X11rbClient<Rc<XCBConnection>>>,
+    pub(crate) ximc: Option<crate::fast::xim_text::XimClient>,
     pub(crate) xim_handler: Option<XimHandler>,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
@@ -546,15 +546,7 @@ impl X11Connection {
 
         let xkb_context = new_xkb_context()?;
         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
-        let xkb_state = {
-            let xkb_keymap = xkbc::x11::keymap_new_from_device(
-                &xkb_context,
-                &xcb_connection,
-                xkb_device_id,
-                xkbc::KEYMAP_COMPILE_NO_FLAGS,
-            );
-            xkbc::x11::state_new_from_device(&xkb_keymap, &xcb_connection, xkb_device_id)
-        };
+        let xkb_state = read_xkb_state(&xkb_context, &xcb_connection, xkb_device_id)?;
         let layout_idx = xkb_state.serialize_layout(STATE_LAYOUT_EFFECTIVE);
         let keyboard_layout = LinuxKeyboardLayout::from_keymap(&xkb_state.get_keymap(), layout_idx);
 
@@ -579,7 +571,8 @@ impl X11Connection {
             }
         };
 
-        let ximc = X11rbClient::init(Rc::clone(&xcb_connection), x_root_index, None).ok();
+        let xim_connection = crate::fast::xim_text::XimConnection::new(&xcb_connection);
+        let ximc = X11rbClient::init(xim_connection, x_root_index, None).ok();
         let xim_handler = if ximc.is_some() {
             Some(XimHandler::new())
         } else {
@@ -837,6 +830,14 @@ impl X11Client {
             }
         }));
         Ok(())
+    }
+
+    pub(crate) fn trim_memory(&self) {
+        if let Ok(state) = self.0.try_borrow() {
+            for window in state.windows.values() {
+                window.trim_memory();
+            }
+        }
     }
 
     pub(crate) fn has_windows(&self) -> bool {
@@ -1357,9 +1358,18 @@ impl X11Client {
             Event::ClientMessage(event) => {
                 let window = self.get_window(event.window)?;
                 let [atom, arg1, arg2, arg3, arg4] = event.data.as_data32();
-                let delete_window_atom = self.0.borrow().atoms.WM_DELETE_WINDOW;
+                let atoms = self.0.borrow().atoms;
+                if event.type_ == atoms.WM_PROTOCOLS
+                    && event.format == 32
+                    && atom == atoms.WM_TAKE_FOCUS
+                {
+                    if event.window == window.x_window && window.state.borrow().takes_focus {
+                        window.native_views.take_focus(arg1);
+                    }
+                    return Some(());
+                }
 
-                if atom == delete_window_atom {
+                if atom == atoms.WM_DELETE_WINDOW {
                     if window.should_close() {
                         // window "x" button clicked by user
                         // Rest of the close logic is handled in drop_window()
@@ -1580,20 +1590,12 @@ impl X11Client {
             }
             Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
                 let mut state = self.0.borrow_mut();
-                let xkb_state = {
-                    let xkb_keymap = xkbc::x11::keymap_new_from_device(
-                        &state.xkb_context,
-                        &state.xcb_connection,
-                        state.xkb_device_id,
-                        xkbc::KEYMAP_COMPILE_NO_FLAGS,
-                    );
-                    xkbc::x11::state_new_from_device(
-                        &xkb_keymap,
-                        &state.xcb_connection,
-                        state.xkb_device_id,
-                    )
-                };
-                state.xkb = xkb_state;
+                state.xkb = read_xkb_state(
+                    &state.xkb_context,
+                    &state.xcb_connection,
+                    state.xkb_device_id,
+                )
+                .log_err()?;
                 drop(state);
                 self.handle_keyboard_layout_change();
             }
@@ -2466,6 +2468,23 @@ impl X11Client {
         written
     }
 
+    pub(crate) fn write_concealed_to_clipboard(&self, text: String, copied: Box<dyn FnOnce(bool)>) {
+        let mut state = self.0.borrow_mut();
+        let succeeded = state
+            .clipboard
+            .set_concealed(text.clone())
+            .context("X11: Failed to write a concealed copy to clipboard (clipboard)")
+            .log_with_level(log::Level::Debug)
+            .is_some();
+        if succeeded {
+            state
+                .clipboard_item
+                .replace(gpui::ClipboardItem::new_string(text));
+        }
+        drop(state);
+        copied(succeeded);
+    }
+
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
         let state = self.0.borrow_mut();
         state
@@ -2542,26 +2561,30 @@ impl X11Client {
         Some(handles)
     }
 
-    fn focused_window(&self) -> Option<X11WindowStatePtr> {
-        let focused = self.0.borrow().keyboard_focused_window?;
-        self.get_window(focused)
-    }
-
-    pub(crate) fn window_identifier(
-        &self,
-    ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
-        let owner = self.focused_window().map(|window| window.x_window as u64);
-        std::future::ready(owner.map(WindowIdentifier::from_xid))
-    }
-
     pub(crate) fn open_picker(
         &self,
-    ) -> Result<
-        Option<crate::linux::open_pickers::OpenPicker>,
-        crate::linux::open_pickers::PickerIsOpen,
-    > {
-        let window = self.focused_window();
-        window.map(|window| window.pickers.open()).transpose()
+        parent: Option<AnyWindowHandle>,
+    ) -> Result<crate::linux::open_pickers::Picker, crate::linux::open_pickers::PickerIsOpen> {
+        let window = match parent {
+            Some(parent) => self
+                .0
+                .borrow()
+                .windows
+                .values()
+                .find(|window| window.handle() == parent)
+                .map(|entry| entry.window.clone()),
+            None => self
+                .0
+                .borrow()
+                .keyboard_focused_window
+                .and_then(|id| self.get_window(id)),
+        };
+        let picker = window
+            .as_ref()
+            .map(|window| window.pickers.open())
+            .transpose()?;
+        let identifier = window.map(|window| WindowIdentifier::from_xid(window.x_window as u64));
+        Ok((Box::pin(std::future::ready(identifier)), picker))
     }
 }
 
@@ -2570,7 +2593,7 @@ impl X11ClientState {
         self.ximc.is_some() && self.xim_handler.is_some()
     }
 
-    fn take_xim(&mut self) -> Option<(X11rbClient<Rc<XCBConnection>>, XimHandler)> {
+    fn take_xim(&mut self) -> Option<(crate::fast::xim_text::XimClient, XimHandler)> {
         let ximc = self
             .ximc
             .take()
@@ -2585,7 +2608,7 @@ impl X11ClientState {
         }
     }
 
-    fn restore_xim(&mut self, ximc: X11rbClient<Rc<XCBConnection>>, xim_handler: XimHandler) {
+    fn restore_xim(&mut self, ximc: crate::fast::xim_text::XimClient, xim_handler: XimHandler) {
         self.ximc = Some(ximc);
         self.xim_handler = Some(xim_handler);
     }
@@ -3678,6 +3701,29 @@ fn key_names(xkb: &xkbc::State, key: xproto::Keycode) -> Vec<String> {
         .into()
 }
 
+fn read_xkb_state(
+    context: &xkbc::Context,
+    connection: &XCBConnection,
+    device_id: i32,
+) -> anyhow::Result<xkbc::State> {
+    let keymap = xkbc::x11::keymap_new_from_device(
+        context,
+        connection,
+        device_id,
+        xkbc::KEYMAP_COMPILE_NO_FLAGS,
+    );
+    anyhow::ensure!(
+        !keymap.get_raw_ptr().is_null(),
+        "X11: Failed to read the keymap"
+    );
+    let state = xkbc::x11::state_new_from_device(&keymap, connection, device_id);
+    anyhow::ensure!(
+        !state.get_raw_ptr().is_null(),
+        "X11: Failed to read the keyboard state"
+    );
+    Ok(state)
+}
+
 #[inline]
 fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -> xkbc::State {
     let keymap = xkb.get_keymap();
@@ -3763,6 +3809,54 @@ fn note_xinput_press(clicks: &mut ClickCount, over_gpui: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_keymap_that_cannot_be_read_leaves_the_last_one_in_use() -> anyhow::Result<()> {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+
+        let mut xvfb = Command::new("Xvfb")
+            .args(["-displayfd", "1", "-nolisten", "tcp"])
+            .args(["-screen", "0", "640x480x24"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let output = xvfb.stdout.take().context("Xvfb's output")?;
+        let _cleanup = gpui_util::defer(move || {
+            let _ = xvfb.kill();
+            let _ = xvfb.wait();
+        });
+        let number = BufReader::new(output)
+            .lines()
+            .next()
+            .context("Xvfb's display")??;
+        let environment = GraphicalEnvironment {
+            x11_display: Some(format!(":{number}").into()),
+            ..Default::default()
+        };
+        let event_loop = calloop::EventLoop::try_new()?;
+        let (common, _main, _power) = LinuxCommon::new(event_loop.get_signal());
+        let connection = X11Connection::attach(
+            event_loop.handle(),
+            Rc::new(RefCell::new(common)),
+            &environment,
+        )?;
+        let client = connection.0.clone();
+        let changed = || client.handle_event(Event::XkbMapNotify(Default::default()));
+        let in_use = || client.0.borrow().xkb.get_keymap();
+
+        let first = in_use();
+        let keyboard = std::mem::replace(&mut client.0.borrow_mut().xkb_device_id, 127);
+        changed();
+        assert_eq!(in_use().get_raw_ptr(), first.get_raw_ptr());
+
+        client.0.borrow_mut().xkb_device_id = keyboard;
+        changed();
+        assert_ne!(in_use().get_raw_ptr(), first.get_raw_ptr());
+        assert!(!in_use().get_raw_ptr().is_null());
+        Ok(())
+    }
 
     #[test]
     fn x11_can_ask_for_every_type_a_drop_is_read_from() {

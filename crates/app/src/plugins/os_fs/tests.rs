@@ -118,6 +118,29 @@ fn a_pointer_swaps_reads_back_and_is_removed() {
 
 #[cfg(unix)]
 #[test]
+fn removing_a_pointer_checks_the_link_even_when_the_target_is_not_text() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let entry = folder.join("launcher");
+    for byte in 1..=u8::MAX {
+        let bytes = [b'a', byte, b'b'];
+        std::os::unix::fs::symlink(OsStr::from_bytes(&bytes), &entry).unwrap();
+        assert_eq!(
+            pointer::read(folder, "launcher").as_deref(),
+            std::str::from_utf8(&bytes).ok()
+        );
+        assert!(pointer::remove(folder, "launcher"));
+    }
+    std::fs::write(&entry, "other").unwrap();
+    assert!(!pointer::remove(folder, "launcher"));
+    assert_eq!(std::fs::read(&entry).unwrap(), b"other");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_pointer_publish_never_overwrites_an_entry_that_appears_during_staging() {
     for existing in [false, true] {
         let dir = tempfile::tempdir().unwrap();

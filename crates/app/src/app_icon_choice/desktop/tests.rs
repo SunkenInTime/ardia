@@ -277,3 +277,70 @@ fn a_picked_icon_is_saved_as_a_taskbar_icon_file_beside_the_choice() {
     assert!(taskbar::write(&dir, "default").is_none());
     assert!(!data.path().join("app-icon-default.ico").exists());
 }
+
+#[test]
+fn windows_shortcut_matching_and_default_icon_resolution_cover_all_install_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("Ardia.exe");
+    std::fs::write(&exe, b"exe").unwrap();
+    assert_eq!(taskbar::default_icon_for(&exe), exe);
+
+    let bundled = dir.path().join("Ardia.ico");
+    std::fs::write(&bundled, b"ico").unwrap();
+    assert_eq!(taskbar::default_icon_for(&exe), bundled);
+
+    assert!(taskbar::same_path_icase(
+        r"\\?\C:\Users\Me\AppData\Local\Ardia\app-icon-midnight-flat.ico",
+        r"c:/users/me/appdata/local/ardia/app-icon-midnight-flat.ico"
+    ));
+    assert!(!taskbar::same_path_icase(
+        r"C:\Ardia\Ardia.ico",
+        r"C:\Ardia\app-icon-midnight-flat.ico"
+    ));
+
+    let expected_exe = std::path::Path::new(r"C:\Users\Me\AppData\Local\Programs\Ardia\Ardia.exe");
+    assert!(taskbar::shortcut_matches(
+        Some("ardia.browser"),
+        None,
+        "Ardia.Browser",
+        expected_exe
+    ));
+    assert!(!taskbar::shortcut_matches(
+        Some("Other.Browser"),
+        Some(expected_exe),
+        "Ardia.Browser",
+        expected_exe
+    ));
+    assert!(taskbar::shortcut_matches(
+        None,
+        Some(std::path::Path::new(
+            r"c:\users\me\appdata\local\programs\ardia\ardia.exe"
+        )),
+        "Ardia.Browser",
+        expected_exe
+    ));
+    assert!(!taskbar::shortcut_matches(
+        None,
+        Some(std::path::Path::new(r"C:\Other\Other.exe")),
+        "Ardia.Browser",
+        expected_exe
+    ));
+
+    let dirs = taskbar::shortcut_dirs_from(
+        Some(std::path::PathBuf::from("programs")),
+        Some(std::path::PathBuf::from("roaming")),
+        Some(std::path::PathBuf::from("desktop")),
+    );
+    assert_eq!(dirs.len(), 3);
+    assert_eq!(dirs[0], std::path::PathBuf::from("programs"));
+    assert_eq!(
+        dirs[1],
+        std::path::PathBuf::from("roaming")
+            .join("Microsoft")
+            .join("Internet Explorer")
+            .join("Quick Launch")
+            .join("User Pinned")
+            .join("TaskBar")
+    );
+    assert_eq!(dirs[2], std::path::PathBuf::from("desktop"));
+}

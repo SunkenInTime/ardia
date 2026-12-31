@@ -220,21 +220,108 @@ fn a_lost_file_that_comes_back_and_is_lost_again_does_not_start_the_day_again() 
 }
 
 #[test]
-fn a_backlog_that_is_interrupted_again_and_again_is_read_at_once() {
+fn a_backlog_that_is_interrupted_again_and_again_goes_on_in_parts_without_the_lost_files() {
     let files = files();
-    let whole = round_at(&mut joined(), &Shelf::whole(&files), NOW).1;
     let order = order_of(&Device::new(), &files);
-    for parts in splits(&order) {
+    let at = |round| NOW + ROUND * Millis::from(round);
+    let mut tried = 0;
+    for code in 1..(1_u32 << files.len()) {
+        let picked = files.iter().enumerate();
+        let picked = picked.filter(|(n, _)| code >> n & 1 == 1);
+        let lost: HashSet<String> = picked.map(|(_, (id, _))| id.clone()).collect();
+        let nothing_left = lost.len() == files.len();
+        let without = Shelf::whole(&files);
+        without.away.replace(lost.clone());
+        let mut usual = joined();
+        let (_, as_usual) = round_at(&mut usual, &without, NOW);
+        let mut complete = usual.clone();
+        without.away.take();
+        assert!(round_at(&mut complete, &without, NOW).0);
+        for parts in splits(&order) {
+            let case = format!("{lost:?} of {parts:?}");
+            let shelf = split_into(&files, &parts);
+            shelf.never_twice.replace(lost.clone());
+            let mut device = joined();
+            for round in 0..MOST_INTERRUPTIONS {
+                let interrupted = round_at(&mut device, &shelf, at(round));
+                assert_eq!(interrupted, (false, vec![]), "{case}");
+                assert!(device.state.records.is_empty(), "{case}");
+            }
+            let (done, applied) = round_at(&mut device, &shelf, at(MOST_INTERRUPTIONS));
+            assert!(done, "{case}");
+            assert_eq!(shelf.read_at_once.get(), 0, "{case}");
+            assert_eq!(device.state.records, usual.state.records, "{case}");
+            assert_eq!(device.state.vv, usual.state.vv, "{case}");
+            assert_eq!(device.state.files, usual.state.files, "{case}");
+            assert_eq!(device.state.pending, lost.len() as u64, "{case}");
+            if device.state.waits_for_lost_files() {
+                assert!(applied.is_empty(), "{case}: {applied:?}");
+            } else {
+                assert_eq!(applied, as_usual, "{case}");
+            }
+
+            if !nothing_left {
+                shelf.never_twice.take();
+            }
+            assert!(round_at(&mut device, &shelf, at(MOST_INTERRUPTIONS + 1)).0);
+            let at_once = usize::from(nothing_left);
+            assert_eq!(shelf.read_at_once.get(), at_once, "{case}");
+            assert_eq!(device.state.records, complete.state.records, "{case}");
+            assert_eq!(device.state.vv, complete.state.vv, "{case}");
+            assert!(device.state.unapplied.is_empty(), "{case}");
+            assert!(!device.state.waits_for_lost_files(), "{case}");
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 127 * 64);
+}
+
+#[test]
+fn a_new_file_that_is_missed_while_sync_goes_on_without_others_holds_changes_back_too() {
+    let files = files();
+    let [older, deletion]: [String; 2] = only_here(&files).try_into().unwrap();
+    let at = |round| NOW + ROUND * Millis::from(round);
+    for parts in splits(&order_of(&Device::new(), &files)) {
+        let case = format!("{parts:?}");
         let shelf = split_into(&files, &parts);
-        shelf.never_twice.set(true);
+        shelf
+            .never_twice
+            .replace([older.clone(), deletion.clone()].into());
+        shelf.put(&deletion, Now::Gone);
         let mut device = joined();
         for round in 0..MOST_INTERRUPTIONS {
-            let at = NOW + ROUND * Millis::from(round);
-            assert_eq!(round_at(&mut device, &shelf, at), (false, vec![]));
-            assert!(device.state.records.is_empty());
+            assert!(!round_at(&mut device, &shelf, at(round)).0, "{case}");
         }
-        let at = NOW + ROUND * Millis::from(MOST_INTERRUPTIONS);
-        assert_eq!(round_at(&mut device, &shelf, at), (true, whole.clone()));
-        assert!(!device.state.waits_for_lost_files());
+        shelf.put(&deletion, Now::Here);
+        let goes_on = round_at(&mut device, &shelf, at(MOST_INTERRUPTIONS));
+        assert_eq!(goes_on, (true, vec![]), "{case}");
+
+        shelf.never_twice.take();
+        shelf.put(&deletion, Now::Downloading);
+        let without = round_at(&mut device, &shelf, at(MOST_INTERRUPTIONS + 1));
+        assert_eq!(without, (true, vec![]), "{case}: the deletion is missing");
+        shelf.put(&deletion, Now::Here);
+        let (done, applied) = round_at(&mut device, &shelf, at(MOST_INTERRUPTIONS + 2));
+        assert_eq!((done, applied.len()), (true, 1), "{case}");
     }
+}
+
+#[test]
+fn an_undone_pull_lists_the_keys_it_put_back() {
+    let record = |seq| SyncRecord {
+        h: crate::format_hlc(NOW, seq, "there"),
+        v: serde_json::json!(seq),
+        o: ("there".into(), seq),
+    };
+    let mut state = ScopeState::default();
+    state.put_record("pin:t:1", record(1));
+    let before = Before::of(&mut state);
+    state.put_record("pin:t:2", record(2));
+    state.drop_record("pin:t:1");
+    assert_eq!(state.records_with("pin:").len(), 1);
+    let during = state.inputs(String::new());
+    before.put_back(&mut state);
+    assert_ne!(state.inputs(String::new()), during);
+    let found = state.records_with("pin:");
+    assert_eq!(found, [(&"pin:t:1".to_owned(), &record(1))]);
 }

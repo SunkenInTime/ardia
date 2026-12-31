@@ -39,7 +39,6 @@ import os
 import pathlib
 import random
 import shutil
-import signal
 import ssl
 import subprocess
 import sys
@@ -51,6 +50,9 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "scripts/build/linux"))
+from interruptible import Pool as worker_pool, completed, result as result_of, run
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import snapshot_index  # noqa: E402
@@ -82,7 +84,6 @@ URL_REFRESH_AFTER_ERRORS = 2
 RETRYABLE_HTTP_CODES = {408, 429}
 LOCAL_FS_ERRNOS = {errno.ENOSPC, errno.EBADF, errno.EROFS, errno.EACCES, errno.EPERM, errno.EFBIG}
 TRANSIENT_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError)
-SIGNAL_CHECK_SECONDS = 0.2
 SLEEP = time.sleep
 NOW = time.time
 UNIFORM = random.uniform
@@ -256,32 +257,6 @@ def open_blob(location, headers=None, timeout=120):
         request = urllib.request.Request(location, headers=headers or {}) if headers else location
         return urllib.request.urlopen(request, timeout=timeout)
     return _BLOB_POOL.open(location, headers=headers, timeout=timeout)
-
-
-def completed(futures):
-    pending = set(futures)
-    while pending:
-        done, pending = concurrent.futures.wait(pending, timeout=SIGNAL_CHECK_SECONDS, return_when="FIRST_COMPLETED")
-        yield from done
-
-
-def result_of(future):
-    while not future.done():
-        concurrent.futures.wait([future], timeout=SIGNAL_CHECK_SECONDS)
-    return future.result(timeout=0)
-
-
-@contextlib.contextmanager
-def worker_pool(workers):
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
-    interrupted = False
-    try:
-        yield pool
-    except KeyboardInterrupt:
-        interrupted = True
-        raise
-    finally:
-        pool.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
 
 class LocalFilesystemError(OSError):
@@ -1269,7 +1244,7 @@ class StreamUnpacker:
             workers = list(self.workers)
         for ended in workers:
             if not ended.cancel():
-                result_of(ended)
+                result_of(ended, cleanup=True)
         clear_unpack_root(self.root, self.parts)
 
 
@@ -1600,10 +1575,4 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        signal.raise_signal(signal.SIGINT)
+    run(main)

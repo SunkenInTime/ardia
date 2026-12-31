@@ -8,6 +8,7 @@ use state::sync_engine::assign_positions;
 use state::sync_engine::scope::{ExtractContext, Extraction};
 use state::{BrowserState, ProfileId};
 
+use super::homes::is_local_file;
 use super::{
     PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_ROW, PIN_TAB, choice_still_out, choices,
     group_choice_key, home_window, is_row, legacy_color, pin_sync, place_choice_key,
@@ -247,13 +248,19 @@ pub fn pinned_values(
                     .and_then(|e| e.get("w"))
                     .and_then(Value::as_f64)
                     .map_or(0, |w| w as i64);
-        let url = match group {
-            Some(_) => t.url.clone(),
-            None => t
-                .pinned_url
-                .clone()
-                .filter(|u| !state::tabs::is_blank_address(u))
-                .unwrap_or_else(|| t.url.clone()),
+        let home = t
+            .pinned_url
+            .as_deref()
+            .filter(|u| !state::tabs::is_blank_address(u));
+        let showing_file = is_local_file(&t.url);
+        let url = match home {
+            Some(home) if group.is_none() || showing_file || is_local_file(home) => home,
+            _ => &t.url,
+        };
+        let title = if showing_file && !is_local_file(url) {
+            ""
+        } else {
+            &t.title
         };
         let g = if waiting {
             was_g.map_or(Value::Null, Value::String)
@@ -268,7 +275,7 @@ pub fn pinned_values(
         } else {
             Value::String(pos.to_owned())
         };
-        json!({ "g": g, "u": url, "t": opt(&t.custom_title), "i": opt(&t.custom_icon), "ti": t.title, "pos": pos })
+        json!({ "g": g, "u": url, "t": opt(&t.custom_title), "i": opt(&t.custom_icon), "ti": title, "pos": pos })
     };
     let mut values: IndexMap<String, Value> = IndexMap::new();
     fn nest(area: &Area, key: &str, values: &mut IndexMap<String, Value>) {
@@ -361,8 +368,66 @@ fn has_news(cx: &ExtractContext, key: &str) -> bool {
     let (Some(theirs), Some(was)) = (cx.remote(key), cx.base(key)) else {
         return false;
     };
-    let mut fields = ["g", "pos", "t", "i"].iter();
-    theirs.is_null() || fields.any(|field| theirs.get(field) != was.get(field))
+    let changed = |field: &str| theirs.get(field) != was.get(field);
+    let own_address = theirs.get("g").is_none_or(Value::is_null);
+    theirs.is_null()
+        || ["g", "pos", "t", "i"].into_iter().any(changed)
+        || (own_address && changed("u"))
+}
+
+fn names_a_local_file(pin: &Value) -> bool {
+    let address = pin.get("u").and_then(Value::as_str);
+    address.is_some_and(super::homes::is_local_file)
+}
+
+#[derive(Default)]
+pub(super) struct LocalFilePins {
+    pub(super) tabs: HashSet<String>,
+    pub(super) groups: HashSet<String>,
+}
+
+impl LocalFilePins {
+    pub(super) fn of(values: &IndexMap<String, Value>) -> Self {
+        let mut files = Self::default();
+        if !values
+            .iter()
+            .any(|(k, v)| k.starts_with(PIN_TAB) && names_a_local_file(v))
+        {
+            return files;
+        }
+        let mut shared = HashSet::new();
+        for (k, v) in values {
+            let Some(key) = k.strip_prefix(PIN_TAB) else {
+                continue;
+            };
+            let groups = if names_a_local_file(v) {
+                files.tabs.insert(k.clone());
+                files.tabs.insert(format!("{PIN_NEST_TAB}{key}"));
+                &mut files.groups
+            } else {
+                &mut shared
+            };
+            let inner = values.get(&format!("{PIN_NEST_TAB}{key}")).unwrap_or(v);
+            let mut group = inner.get("g").and_then(Value::as_str);
+            while let Some(g) = group {
+                let nested = format!("{PIN_NEST_GROUP}{g}");
+                if !groups.insert(nested.clone()) {
+                    break;
+                }
+                groups.insert(format!("{PIN_GROUP}{g}"));
+                group = values
+                    .get(&nested)
+                    .and_then(|v| v.get("p"))
+                    .and_then(Value::as_str);
+            }
+        }
+        files.groups.retain(|key| !shared.contains(key));
+        files
+    }
+
+    fn hold(&self, k: &str) -> bool {
+        self.tabs.contains(k) || self.groups.contains(k)
+    }
 }
 
 pub fn extract_pinned(
@@ -371,32 +436,30 @@ pub fn extract_pinned(
     cx: &ExtractContext,
 ) -> Option<Extraction> {
     let s = cycle.view.profile_view(profile)?;
-    let recorded = super::recorded_folds(cycle, profile, cx.state(), PIN_NEST_GROUP);
+    let recorded = super::recorded_folds(&s, profile, cx.state(), PIN_NEST_GROUP);
     let mut values = pinned_values(&s, profile, &|k| cx.base(k), &recorded, cx.now);
+    let local_files = LocalFilePins::of(&values);
+    values.retain(|k, _| !local_files.hold(k));
     let outgoing = super::told_pages::hold_told_pages(
         cycle,
         (&s, profile),
         (PIN_TAB, "ti"),
         &mut values,
-        &|k| cx.base(k),
+        &|k| cx.base(k).filter(|v| !names_a_local_file(v)),
         &|k| !cx.has_pulled() || has_news(cx, k),
         cx.now,
     );
     super::removed_pins::note_left_over(cycle, profile, &s, cx.state(), &|k| cx.base(k));
     let chosen = choices(&s, profile);
-    let republished: HashSet<String> = cx
-        .state()
-        .records
-        .keys()
+    let shared = cx.state().records_with("pin:");
+    let shared = || shared.iter().map(|(key, _)| *key);
+    let republished: HashSet<String> = shared()
         .chain(values.keys())
         .filter(|k| k.starts_with("pin:") && !cx.queued(k))
         .filter(|k| choice_of(k).is_some_and(|c| choice_still_out(&chosen, &c, cx.stamp(k))))
         .cloned()
         .collect();
-    let kept: HashSet<String> = cx
-        .state()
-        .records
-        .keys()
+    let kept: HashSet<String> = shared()
         .chain(values.keys())
         .filter(|k| k.starts_with("pin:"))
         .filter(|k| choice_of(k).is_some_and(|c| choice_still_out(&chosen, &c, cx.stamp(k))))
@@ -421,7 +484,7 @@ pub fn extract_pinned(
     let cycle = cycle.clone();
     let profile = profile.clone();
     let extraction = Extraction::of(values)
-        .ignoring(move |k| k.starts_with(PIN_ROW) || folded.contains(k))
+        .ignoring(move |k| k.starts_with(PIN_ROW) || folded.contains(k) || local_files.hold(k))
         .republishing(move |k| republished.contains(k))
         .keeping_local(move |k| kept.contains(k))
         .on_published(move |keys| {

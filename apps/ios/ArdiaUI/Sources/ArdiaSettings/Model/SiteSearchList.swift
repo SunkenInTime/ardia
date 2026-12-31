@@ -47,21 +47,71 @@ nonisolated public enum SiteSearchCopy {
   }
 }
 
+nonisolated public struct SavedSearchWords: Sendable {
+  let kind: OmniboxSavedKind
+  let systemImage: String
+  var header: String?
+  let footer: String
+  let addRow: String
+  let add: String
+  let edit: String
+  let editHint: String
+  let delete: String
+  let confirmDelete: String
+  let couldNotSave: String
+  let couldNotRemove: String
+  let sample: SiteSearchDraft
+
+  public static let site = SavedSearchWords(
+    kind: .site,
+    systemImage: "globe",
+    footer: SiteSearchCopy.footer,
+    addRow: String(localized: "Add Site Search…"),
+    add: String(localized: "Add Site Search"),
+    edit: String(localized: "Edit Site Search"),
+    editHint: String(localized: "Edits this site search."),
+    delete: String(localized: "Delete Site Search"),
+    confirmDelete: String(localized: "Delete This Site Search?"),
+    couldNotSave: SiteSearchCopy.couldNotSave,
+    couldNotRemove: SiteSearchCopy.couldNotRemove,
+    sample: SiteSearchDraft(name: "YouTube", keyword: "yt", url: "https://youtube.com/results?search_query=%s")
+  )
+
+  public static let engine = SavedSearchWords(
+    kind: .engine,
+    systemImage: "magnifyingglass",
+    header: String(localized: "Your Search Engines"),
+    footer: String(localized: "Add a search engine, then choose it above. You can also type its shortcut and a space in the address bar."),
+    addRow: String(localized: "Add Search Engine…"),
+    add: String(localized: "Add Search Engine"),
+    edit: String(localized: "Edit Search Engine"),
+    editHint: String(localized: "Edits this search engine."),
+    delete: String(localized: "Delete Search Engine"),
+    confirmDelete: String(localized: "Delete This Search Engine?"),
+    couldNotSave: String(localized: "Ardia couldn’t save this search engine. Try again."),
+    couldNotRemove: String(localized: "Ardia couldn’t remove this search engine. Try again."),
+    sample: SiteSearchDraft(name: "Wikipedia", keyword: "wiki", url: "https://en.wikipedia.org/w/index.php?search=%s")
+  )
+}
+
 @Observable
 public final class SiteSearchList {
   public private(set) var searches: [OmniboxSiteSearch] = []
   public private(set) var failure: String?
   @ObservationIgnored private let omnibox: (any OmniboxServices)?
 
-  public init(omnibox: (any OmniboxServices)?) {
+  let words: SavedSearchWords
+
+  public init(omnibox: (any OmniboxServices)?, words: SavedSearchWords = .site) {
     self.omnibox = omnibox
+    self.words = words
     reload()
   }
 
   public var isAvailable: Bool { omnibox != nil }
 
   public func reload() {
-    let next = omnibox?.siteSearches() ?? []
+    let next = omnibox?.siteSearches(words.kind) ?? []
     if next != searches { searches = next }
   }
 
@@ -81,6 +131,7 @@ public final class SiteSearchList {
     guard draft.canSave else { return nil }
     do throws(CoreError) {
       let result = try omnibox.saveSiteSearch(
+        words.kind,
         id: draft.searchID,
         name: draft.name.trimmingCharacters(in: .whitespacesAndNewlines),
         keyword: draft.keyword.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -93,10 +144,10 @@ public final class SiteSearchList {
         reload()
         return nil
       case .refused(let message):
-        return message.isEmpty ? SiteSearchCopy.couldNotSave : message
+        return message.isEmpty ? words.couldNotSave : message
       }
     } catch {
-      return SiteSearchCopy.couldNotSave
+      return words.couldNotSave
     }
   }
 
@@ -104,12 +155,12 @@ public final class SiteSearchList {
   public func remove(id: String) -> Bool {
     guard let omnibox else { return false }
     do throws(CoreError) {
-      let removed = try omnibox.removeSiteSearch(id: id)
+      let removed = try omnibox.removeSiteSearch(words.kind, id: id)
       failure = nil
       reload()
       return removed
     } catch {
-      failure = SiteSearchCopy.couldNotRemove
+      failure = words.couldNotRemove
       return false
     }
   }

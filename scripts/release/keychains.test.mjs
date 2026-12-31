@@ -115,6 +115,47 @@ test("a keychain is put first in a search list whose paths hold spaces, each pat
   assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")).list, [added, ...list]);
 });
 
+const OVER_TWO_PIPE_BUFFERS = 128 * 1024;
+const manyKeychains = Array.from({ length: 2500 }, (_, n) => `/tmp/filler/${String(n).padStart(40, "0")}.keychain-db`);
+
+test("the default keychain is read from output larger than a pipe holds", () => {
+  const state = testFolder("keychains-");
+  const bin = join(state, "bin");
+  mkdirSync(bin);
+  const listed = ["/a b", ...manyKeychains].map((path) => `    "${path}"\n`).join("");
+  assert.ok(listed.length > OVER_TWO_PIPE_BUFFERS);
+  writeFileSync(join(state, "listed"), listed);
+  writeFileSync(join(bin, "security"), `#!/bin/sh\ncat ${JSON.stringify(join(state, "listed"))}\n`, { mode: 0o755 });
+  const result = run(state, bin, "default_keychain");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "/a b\n");
+});
+
+test("a keychain is put first in a search list larger than a pipe holds, and the list is read to its end", () => {
+  const state = testFolder("keychains-");
+  assert.ok(manyKeychains.join("\n").length > OVER_TWO_PIPE_BUFFERS);
+  writeFileSync(join(state, "state.json"), JSON.stringify({ default: "/a", list: manyKeychains }));
+  const bin = fakeSecurity(state);
+  const statuses = join(state, "statuses");
+  const recorded = `eval "original_$(declare -f searched_keychains)"; searched_keychains() { local status=0; original_searched_keychains || status=$?; echo "$status" >> ${JSON.stringify(statuses)}; return "$status"; }`;
+  const result = run(state, bin, `${recorded}; prepend_keychain "/tmp/release signing/release.keychain-db"`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(statuses, "utf8"), "0\n0\n");
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")).list, ["/tmp/release signing/release.keychain-db", ...manyKeychains]);
+});
+
+test("saved settings larger than a pipe holds are restored exactly", () => {
+  const state = testFolder("keychains-");
+  const original = { default: "/a b", list: manyKeychains };
+  writeFileSync(join(state, "state.json"), JSON.stringify({ default: "/test", list: ["/test"] }));
+  const bin = fakeSecurity(state);
+  const saved = join(state, "saved");
+  writeFileSync(saved, `${[original.default, ...original.list].join("\n")}\n`);
+  const result = run(state, bin, `restore_keychains ${JSON.stringify(saved)}`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")), original);
+});
+
 test("a search list that can't be read stops the change before anything is set", () => {
   const state = testFolder("keychains-");
   const bin = join(state, "bin");
@@ -179,6 +220,18 @@ test("an identity is the team's by its certificate's OU, not the name in its par
   const releaseOne = pick([developerId, development], "Developer ID Application");
   assert.equal(releaseOne.stdout.trim(), developerId.hash);
   assert.notEqual(pick([developerId], "Apple Development").status, 0, "a Developer ID identity is never taken for an Apple Development one");
+});
+
+test("a team identity is found when its certificate comes before more output than a pipe holds", () => {
+  const state = testFolder("keychains-team-");
+  const ours = certificate(state, "ours", "/UID=U5L5T3NGVV/CN=Developer ID Application: Someone (U5L5T3NGVV)/OU=U5L5T3NGVV/O=Someone/C=US");
+  const bin = identityKeychain(state, [ours]);
+  const others = `SHA-1 hash: ${"0".repeat(40)}\n${ours.pem}`.repeat(200);
+  assert.ok(others.length > OVER_TWO_PIPE_BUFFERS);
+  writeFileSync(join(state, "certificates.txt"), others, { flag: "a" });
+  const result = run(state, bin, `team_identity /tmp/test.keychain-db "Developer ID Application" U5L5T3NGVV`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), ours.hash);
 });
 
 test("signing cleanup deletes the temporary keychain, key files and exported paths", () => {

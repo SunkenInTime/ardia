@@ -5,7 +5,7 @@ use crate::json::Fields;
 use crate::model::Millis;
 use crate::persistence::DataDir;
 use crate::persistence::documents::{
-    DocRead, load_onboarding, read_versioned, update_onboarding, write_versioned,
+    DocRead, load_onboarding, read_versioned, update_onboarding, usable, write_versioned,
 };
 
 static RELEASE_NOTES_IO: Mutex<()> = Mutex::new(());
@@ -96,13 +96,6 @@ pub struct ReleaseNotesDoc {
     pub last_version: String,
     pub pending: Option<PendingNotes>,
     pub version_tracked: bool,
-}
-
-fn usable(read: DocRead) -> Option<Fields> {
-    match read {
-        DocRead::Usable { doc, .. } => Some(doc),
-        _ => None,
-    }
 }
 
 fn millis(value: Option<&Value>) -> Option<Millis> {
@@ -510,7 +503,7 @@ pub fn inspect_release_notes(
     now: Millis,
 ) -> InspectedReleaseNotes {
     let read = read_versioned(dir, RELEASE_NOTES_DOC, "version", RELEASE_NOTES_VERSION);
-    if matches!(read, DocRead::Newer) {
+    if matches!(read, DocRead::Newer | DocRead::Unusable("unreadable")) {
         return InspectedReleaseNotes {
             doc: ReleaseNotesDoc {
                 last_version: String::new(),
@@ -785,6 +778,50 @@ mod tests {
         let repeat_nightly = inspect_release_notes(&dir, "0.2.50-nightly.4", true, 400);
         assert!(!repeat_nightly.updated && !repeat_nightly.needs_save);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_unreadable_release_notes_marker_defers_tracking_until_it_can_be_read() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = DataDir::new(root.path());
+        let marker = root.path().join(RELEASE_NOTES_DOC);
+        let hidden = root.path().join("hidden.json");
+        let saved = track_release_notes(None, "0.2.50-nightly.2", false, 100).doc;
+        assert!(save_release_notes(&dir, &saved));
+        std::fs::rename(&marker, &hidden).expect("hide marker");
+        std::fs::create_dir(&marker).expect("block reads");
+        for has_session in [true, false] {
+            let unreadable = inspect_release_notes(&dir, "1.0", has_session, 200);
+            assert!(!unreadable.updated);
+            assert!(!unreadable.needs_save);
+            assert!(unreadable.doc.pending.is_none());
+        }
+
+        std::fs::remove_dir(&marker).expect("unblock reads");
+        std::fs::rename(&hidden, &marker).expect("restore marker");
+        let same = inspect_release_notes(&dir, "0.2.50-nightly.2", true, 300);
+        assert!(!same.updated && !same.needs_save);
+        let next = inspect_release_notes(&dir, "1.0", true, 300);
+        assert!(next.updated && next.needs_save);
+        assert!(next.doc.pending.is_some());
+        assert!(save_release_notes(&dir, &next.doc));
+        assert_eq!(load_release_notes(&dir), Some(next.doc));
+    }
+
+    #[test]
+    fn missing_and_damaged_release_notes_markers_still_start_tracking() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = DataDir::new(root.path());
+        for damaged in [false, true] {
+            if damaged {
+                std::fs::write(root.path().join(RELEASE_NOTES_DOC), b"{").expect("damage marker");
+            }
+            for has_session in [false, true] {
+                let plan = inspect_release_notes(&dir, "1.0", has_session, 100);
+                assert_eq!(plan.updated, has_session);
+                assert!(plan.needs_save);
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ export function plan(files, { full = false, draft = false, main = false } = {}) 
   const touches = (pattern) => files.some((path) => pattern.test(path));
   const mobilePath = /^(apps\/(ios|android)\/|mobile\/|crates\/(mobile(?:-ux)?|uniffi-bindgen|import-ffi)\/)/;
   const shared = full || touches(/^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo\/|\.config\/|\.github\/(actions\/|workflows\/(ci|release)\.yml)|scripts\/(build|ci|lib|release)\/|packaging\/cli\/|third_party\/|spec\/data\/|official-plugins\.json$|version\.env$)/);
-  const cli = full || touches(/^(plugins\/cli\/|scripts\/release\/cli-|\.github\/(actions\/cli\/|workflows\/release-plugins\.yml))/);
+  const cli = full || touches(/^(plugins\/cli\/|scripts\/release\/cli-|\.github\/(actions\/cli\/|workflows\/release-plugins\.yml)|crates\/app\/src\/(control_|ipc[._/]|coordinator\/control_socket\.rs$|plugins\/folders\/shared_table\.json$))/);
   const desktop = shared || files.some((file) => !mobilePath.test(file) && !file.startsWith("plugins/cli/") && /^(crates|plugins|engine)\//.test(file) && !/^engine\/(ios|linux|windows|prebuilt)\//.test(file));
   const ready = full || !draft;
   const affected = (os) => ready && (desktop || touches(new RegExp(`^(packaging/${os}/|engine/(${os}/|prebuilt/${os}[-.])|\\.github/workflows/_os-${os}\\.yml$)`)));
@@ -24,6 +24,8 @@ export function plan(files, { full = false, draft = false, main = false } = {}) 
     ios,
     android,
     web: full || touches(/^(apps\/(site|docs|dashboard|bot|vault)\/|scripts\/lib\/|infra\/|integrations\/|crates\/web-demo\/|spec\/data\/|pnpm-(lock|workspace)\.yaml$|package\.json$)/),
+    deny: full || touches(/^(Cargo\.lock$|(.+\/)?Cargo\.toml$|rust-toolchain\.toml$|\.cargo\/config(\.toml)?$|\.config\/deny\.toml$)/)
+      || touches(/^(scripts\/ci\/plan\.mjs$|\.github\/(actions\/cargo-deny\/|workflows\/(ci|maintenance)\.yml$))/),
     rust: desktop || touches(/^(crates|mobile|engine|packaging)\//),
   };
 }

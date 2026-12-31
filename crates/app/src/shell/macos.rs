@@ -32,6 +32,10 @@ impl ShellBackend for Shell {
     const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
     const QUIT_QUESTIONS_ARE_APP_WIDE: bool = true;
 
+    fn new_windows_take_the_keyboard() -> bool {
+        false
+    }
+
     fn install_identity(_: &mut App) {}
 
     fn install_controls(cx: &mut App, mode: ShellMode, coordinator: &Arc<AppCoordinator>) {
@@ -101,7 +105,7 @@ impl ShellBackend for Shell {
         ]))
     }
 
-    fn dismiss_quit_question(attempt: u64) {
+    fn dismiss_quit_question(&mut self, attempt: u64) {
         let tag = crate::close_warnings::quit_question_tag(attempt);
         if let Err(problem) = engine::macos::dialogs::Alert::dismiss(&tag) {
             log::warn!("the question for quit {attempt} couldn't close: {problem}");

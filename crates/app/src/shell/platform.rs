@@ -2,6 +2,11 @@ use super::{
     App, AppCoordinator, DownloadsChoice, DownloadsQuestion, Shell, ShellEffect, WakeReceiver,
 };
 
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+
+use zeroize::Zeroizing;
+
 use crate::platform::shell_backend as native;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -15,14 +20,48 @@ pub enum PlatformEffect {
     },
     ApplyAppIcon,
     UpdateNotice(native::UpdateNotice, crate::counted::Carried),
+    CopyConcealed(ConcealedCopy),
+}
+
+#[derive(Clone)]
+pub struct ConcealedCopy {
+    text: Arc<Zeroizing<String>>,
+    copied: crate::counted::Counted<SyncSender<bool>>,
+}
+
+impl PartialEq for ConcealedCopy {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.text, &other.text)
+    }
+}
+
+impl std::fmt::Debug for ConcealedCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConcealedCopy")
+    }
 }
 
 impl PlatformEffect {
-    pub(super) fn apply(self, shell: &mut Shell, cx: &mut App) {
+    pub fn copy_concealed(text: &str) -> (Self, Receiver<bool>) {
+        let (copied, answer) = sync_channel(1);
+        let copied = crate::counted::Counted::new(copied);
+        let text = Arc::new(Zeroizing::new(text.to_owned()));
+        (Self::CopyConcealed(ConcealedCopy { text, copied }), answer)
+    }
+
+    pub(crate) fn apply(self, shell: &mut Shell, cx: &mut App) {
         match self {
             Self::ChooseSyncFolder { id, prompt } => shell.choose_sync_folder(id, prompt, cx),
             Self::ApplyAppIcon => shell.apply_app_icon(cx),
             Self::UpdateNotice(notice, carried) => shell.show_update_notice(notice, carried, cx),
+            Self::CopyConcealed(ConcealedCopy { text, copied }) => {
+                if !shell.coordinator.hidden_instance() {
+                    let answer = move |succeeded| {
+                        let _ = copied.get().try_send(succeeded);
+                    };
+                    cx.write_concealed_to_clipboard(text.to_string(), Box::new(answer));
+                }
+            }
         }
     }
 }
@@ -83,7 +122,9 @@ impl Shell {
     ) {
         let coordinator = self.coordinator.clone();
         let no_window_is_open = coordinator.focused_window().is_none();
-        self.ask_about_downloads(
+        let tag = crate::close_warnings::quit_question_tag(attempt);
+        self.ask_about_downloads_until(
+            crate::platform::close_warnings::withdrawable(Some(&tag)),
             None,
             DownloadsQuestion::new(count, true),
             no_window_is_open,

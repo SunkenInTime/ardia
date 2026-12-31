@@ -1,5 +1,7 @@
 # Sync verification
 
+For a history address move (#18674, #18690), `Clock::right_after` appends `!<moving device>` to the old stamp so the deletion beats the old record and leaves the next counter free for a visit.
+
 From the repository root, use Kani 0.68.0 with an isolated target. Keep unwinding assertions enabled.
 
 ```sh
@@ -10,6 +12,12 @@ RUSTFLAGS='--edition=2024 -Copt-level=1' kani --target-dir "$CARGO_TARGET_DIR" -
 ```
 
 The ten Cargo proofs cover the stamp transition, record selection and ties, sequence decoding, two queued sequence numbers, tombstone age, byte-sized chunk coordinates, base-62 midpoints, history expiry and four ASCII seal bytes. The join proof checks commutativity, associativity and idempotence on three writes from two devices. Each write independently takes one of three ordered stamp suffixes, including ties, a boolean value or a deletion, and a symbolic 64-bit sequence number. The harness omits the identical stamp prefix. An origin identifies one immutable log. The tie proof uses a full stamp and checks deletion priority and sequence order. Both omit teardown.
+
+## Reconnecting with queued writes
+
+`cargo test -p sync --lib links::reconnect_tests` checks a desktop profile relink and a phone folder change. Both must keep the same winner as a peer reading the queued writes. A later stamp wins. At a tied stamp a deletion wins, then the higher sequence number from the same device.
+
+The test walks all 1,728 three-write histories per path and checks each prefix. Each write to one key on one device can be an edit or a deletion at any of three stamps. A reconnect occurs just before or just after each write enters the journal. The test reloads the serialized scope, checks the queue and winning record against the write history, then replays the journal entry even if it already landed locally. Desktop leaves the key pending for apply. The phone rebuilds its base from the winner.
 
 ## Deterministic replay
 
@@ -43,3 +51,7 @@ scripts/dev/agent/run -- cargo test -p app --lib bookmark_merge
 ```
 
 The native suites enumerate short delivery histories, repeated and reordered chunks, gap closure by logs or snapshots, profile retirement, and boundary values for wide counters and clocks. They also exercise serialization and the complete clock, ordering and merge paths. The proofs exclude OS prompts, filesystem scheduling and network delivery.
+
+## Key lists
+
+`ScopeState` keeps the keys of `records` and `base` by prefix. Change those maps only through its writers (`put_record`, `drop_record`, `drop_records`, `put_base`, `drop_base`, `drop_bases`), because a direct write leaves a kept list stale. Only debug builds notice that. A new `ScopeState` can be filled directly (#19289).

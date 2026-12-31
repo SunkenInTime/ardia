@@ -9,6 +9,30 @@ import test from "node:test";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const hdiutilLib = join(root, "scripts", "lib", "hdiutil.sh");
 const packageScript = join(root, "scripts", "release", "package.sh");
+const dmg = join(root, "packaging", "macos", "dmg");
+
+test("the DMG renderer uses the same landscape as the website installer", () => {
+  const site = join(root, "apps", "site", "src");
+  const installer = readFileSync(join(site, "components", "Installer.astro"), "utf8");
+  const html = readFileSync(join(dmg, "background.html"), "utf8");
+  const landscape = "ink-dawn.webp";
+  assert.ok(installer.includes(`../assets/winter/${landscape}`));
+  assert.ok(html.includes(`src="${landscape}"`));
+  assert.ok(readFileSync(join(dmg, landscape)).equals(readFileSync(join(site, "assets", "winter", landscape))));
+});
+
+test("both DMG background layers fit the 660 by 384 point Finder window", { skip: process.platform !== "darwin" && "needs macOS tiffutil" }, () => {
+  const info = spawnSync("tiffutil", ["-info", join(dmg, "background.tiff")], { encoding: "utf8" });
+  assert.equal(info.status, 0, info.stderr);
+  const layers = info.stdout.split("Directory at ").slice(1);
+  assert.equal(layers.length, 2);
+  for (const scale of [1, 2]) {
+    const layer = layers[scale - 1];
+    assert.ok(layer.includes(`Image Width: ${660 * scale} Image Length: ${384 * scale}\n`), layer);
+    assert.ok(layer.includes(`Resolution: ${72 * scale}, ${72 * scale}\n`), layer);
+    assert.ok(layer.includes("Resolution Unit: pixels/inch"), layer);
+  }
+});
 
 const FAKE_HDIUTIL = `#!/usr/bin/env bash
 verb="$1"

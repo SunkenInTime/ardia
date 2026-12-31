@@ -1,3 +1,4 @@
+use crate::site_search::{CustomSiteSearch, same_shortcut};
 use crate::url::{host_of, search_url_for};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -14,20 +15,7 @@ pub struct SearchEngine {
     pub brand_color: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomSearchEngine {
-    pub id: String,
-    pub name: String,
-    pub keyword: String,
-    pub url: String,
-    #[serde(
-        default,
-        deserialize_with = "string_brand_color",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub brand_color: Option<String>,
-}
+pub type CustomSearchEngine = CustomSiteSearch;
 
 pub(crate) fn string_brand_color<'de, D: Deserializer<'de>>(
     deserializer: D,
@@ -230,6 +218,53 @@ pub fn search_template_error(url: &str) -> Option<&'static str> {
         (Some(_), Some(_)) => Some(QUERY_IN_ADDRESS),
         _ => Some("Enter a URL with a valid site address."),
     }
+}
+
+pub fn is_google_host(host: &str) -> bool {
+    let bare = host.strip_prefix("www.").unwrap_or(host);
+    let Some(rest) = bare.strip_prefix("google.") else {
+        return false;
+    };
+    let lower_letters = |part: &str, sizes: std::ops::RangeInclusive<usize>| {
+        sizes.contains(&part.len()) && part.bytes().all(|c| c.is_ascii_lowercase())
+    };
+    let mut parts = rest.split('.');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(a), None, None) => lower_letters(a, 2..=3),
+        (Some(a), Some(b), None) => lower_letters(a, 2..=3) && lower_letters(b, 2..=2),
+        _ => false,
+    }
+}
+
+fn encoding_parameter(host: &str) -> Option<&'static str> {
+    if is_google_host(host) {
+        Some("ie")
+    } else if host == "search.yahoo.co.jp"
+        || host == "search.yahoo.com"
+        || host.ends_with(".search.yahoo.com")
+    {
+        Some("ei")
+    } else {
+        None
+    }
+}
+
+pub fn declare_utf8(mut address: String) -> String {
+    let sent = address.trim_end().split('#').next().unwrap_or_default();
+    let end = sent.len();
+    let undeclared = url::Url::parse(sent).ok().and_then(|url| {
+        let parameter = url.host_str().and_then(encoding_parameter)?;
+        let web_search = url.path().eq_ignore_ascii_case("/search")
+            && url.query().is_some()
+            && !url
+                .query_pairs()
+                .any(|(name, _)| name.eq_ignore_ascii_case(parameter));
+        web_search.then_some(parameter)
+    });
+    if let Some(parameter) = undeclared {
+        address.insert_str(end, &format!("&{parameter}=UTF-8"));
+    }
+    address
 }
 
 pub const LEGACY_CUSTOM_KEYWORD: &str = "custom";
@@ -477,6 +512,23 @@ pub fn validate_engine_with_color(
     })
 }
 
+pub fn validate_custom_engine(
+    name: &str,
+    keyword: &str,
+    url: &str,
+    brand_color: &str,
+    sites: &[CustomSiteSearch],
+    engines: &[SearchEngine],
+    ignore_id: Option<&str>,
+) -> Result<CustomSearchEngine, String> {
+    let engine = validate_engine_with_color(name, keyword, url, brand_color, engines, ignore_id)?;
+    let keyword = &engine.keyword;
+    if sites.iter().any(|s| same_shortcut(&s.keyword, keyword)) {
+        return Err(format!("“{keyword}” is already used by a site search."));
+    }
+    Ok(engine)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,7 +559,7 @@ mod tests {
         assert_eq!(engine_by_id(&engines, "missing").id, "google");
         assert_eq!(
             engine_by_id(&engines, "google").search_url("a b"),
-            "https://www.google.com/search?q=a%20b"
+            "https://www.google.com/search?q=a%20b&ie=UTF-8"
         );
         assert_eq!(
             engine_by_id(&engines, "duckduckgo").host(),

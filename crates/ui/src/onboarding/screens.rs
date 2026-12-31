@@ -1,5 +1,5 @@
 use crate::primitives::controls::flow_buttons;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, img,
@@ -50,27 +50,24 @@ pub fn pinned_hosts(state: &BrowserState, window: &WindowId) -> HashSet<String> 
         .collect()
 }
 
-pub fn preselected_sites(visits: &[(String, u32)], pinned: &HashSet<String>) -> Vec<String> {
-    let mut by_host: Vec<(String, u64)> = Vec::new();
+pub fn preselected_sites<'a>(
+    visits: impl IntoIterator<Item = (&'a str, u32)>,
+    pinned: &HashSet<String>,
+) -> Vec<String> {
+    let mut by_host: HashMap<_, _> = copy::PINNABLE_SITES
+        .iter()
+        .map(|site| (host_of(site.url), 0_u64))
+        .collect();
     for (url, count) in visits {
-        let host = host_of(url);
-        if host.is_empty() {
-            continue;
-        }
-        match by_host.iter_mut().find(|(h, _)| *h == host) {
-            Some((_, total)) => *total += u64::from(*count),
-            None => by_host.push((host, u64::from(*count))),
+        if let Some(total) = by_host.get_mut(&host_of(url)) {
+            *total += u64::from(count);
         }
     }
     let mut picks: Vec<(&str, u64)> = copy::PINNABLE_SITES
         .iter()
         .filter(|site| !pinned.contains(&host_of(site.url)))
         .map(|site| {
-            let host = host_of(site.url);
-            let total = by_host
-                .iter()
-                .find(|(h, _)| *h == host)
-                .map_or(0, |(_, n)| *n);
+            let total = by_host.get(&host_of(site.url)).copied().unwrap_or(0);
             (site.id, total)
         })
         .filter(|(_, total)| *total >= 3)
@@ -889,20 +886,7 @@ impl OnboardingWindowView {
         if let Some(pins) = &self.flow.extras.pins {
             return pins.clone();
         }
-        let pinned = self
-            .target
-            .as_ref()
-            .map(|w| pinned_hosts(&self.state, w))
-            .unwrap_or_default();
-        let profile = self.profile();
-        let visits: Vec<(String, u32)> = self
-            .host
-            .store()
-            .snapshot()
-            .history_of(&profile)
-            .map(|h| h.entries().map(|e| (e.url.clone(), e.visits)).collect())
-            .unwrap_or_default();
-        preselected_sites(&visits, &pinned)
+        self.suggested_pins()
     }
 
     fn pins_section(

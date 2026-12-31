@@ -4,6 +4,7 @@ import path from "node:path";
 import { codeLine } from "./batch-line.ts";
 import { opaqueSlot } from "../opaque.ts";
 import { waitTakesNext } from "../wait-flags.ts";
+import { expandUser, WINDOWS } from "../../paths.ts";
 import { redact, redactJson } from "../../redact.ts";
 import { BrowseError, ConnectionLost, OutcomeUnknown, StaleRef, Usage } from "../daemon-errors.ts";
 import type { JsonObject } from "../../json.ts";
@@ -170,7 +171,7 @@ export function takeOut(argv: string[], command: string): [string[], string | nu
 }
 
 export function saveText(given: string, text: string | Uint8Array): string {
-  const target = given.startsWith("~/") ? path.join(process.env["HOME"] ?? "~", given.slice(2)) : given;
+  const target = WINDOWS ? expandUser(given) : given.startsWith("~/") ? path.join(process.env["HOME"] ?? "~", given.slice(2)) : given;
   let isDir = false;
   try {
     isDir = fs.statSync(target).isDirectory();

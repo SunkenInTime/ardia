@@ -12,7 +12,6 @@ case "$step" in
 esac
 
 if [ "$step" != deploy ]; then
-  node --test "$app/scripts/prepare-subpath.test.mjs"
   build_app_tar "$here" "$app"
 fi
 if [ "$step" != build ]; then

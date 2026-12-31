@@ -83,8 +83,11 @@ pub fn stop_waits_for_start_for_test(tab: &TabId) -> bool {
 
 fn apply_zoom(page: &Page, zoom: f64) {
     let profile = page.delegate.ivars().profile.borrow().clone();
+    let host = page
+        .committed_zoom_host()
+        .unwrap_or_else(|| host_of(&current_url(&page.web)));
     unsafe { page.web.setPageZoom(zoom) };
-    store_zoom(&profile, &host_of(&current_url(&page.web)), zoom);
+    store_zoom(&profile, &host, zoom);
     page.delegate.emit(WebKitEvent::Zoom(zoom));
 }
 

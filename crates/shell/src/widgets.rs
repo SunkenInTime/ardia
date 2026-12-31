@@ -133,8 +133,11 @@ pub trait NativeWidget: Send + Sync + 'static {
     fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement;
 }
 
+pub type WidgetRenderScope = fn(&gpui::Context<crate::ShellView>) -> Box<dyn std::any::Any>;
+
 #[derive(Default, Clone)]
 pub struct NativeWidgetRegistry {
+    pub render_scope: Option<WidgetRenderScope>,
     widgets: BTreeMap<SharedString, Arc<dyn NativeWidget>>,
     slots: BTreeMap<SharedString, Arc<dyn NativeWidget>>,
 }

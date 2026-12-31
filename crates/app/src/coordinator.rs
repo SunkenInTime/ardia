@@ -16,9 +16,9 @@ use ui::UtilityWindowKind;
 use ui::host_data::HostSignal;
 
 use crate::events_pump::EngineFeed;
-use crate::links::Batch;
 use crate::main_thread::MainThread;
 use crate::maps::ProfileOwner;
+use queued_records::PendingUrl;
 
 mod bridge;
 mod closing;
@@ -170,7 +170,8 @@ pub struct AppCoordinator {
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
     waker: Mutex<Option<Waker>>,
-    touched: Mutex<HashMap<WindowId, bool>>,
+    touched: Mutex<HashMap<WindowId, pump::Touch>>,
+    icon_changes: Mutex<Vec<ui::primitives::favicon::readers::IconKey>>,
     spare_renderer_due: Mutex<Option<EngineProfileId>>,
     pub(crate) launch_spare_after_present: Mutex<Option<WindowId>>,
     dirty: AtomicBool,
@@ -186,6 +187,8 @@ pub struct AppCoordinator {
     pub(crate) shows_windows_before_tabs: AtomicBool,
     pub(crate) first_window_tabs_shown: AtomicBool,
     pub(crate) first_window_hold_since: Mutex<Option<std::time::Instant>>,
+    pub(crate) front_window_opens_last: AtomicBool,
+    pub(crate) front_at_launch: Mutex<Option<WindowId>>,
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) session_ending: AtomicBool,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
@@ -200,7 +203,7 @@ pub struct AppCoordinator {
     pub(crate) launch_config_pending: AtomicBool,
     release_notes_launch:
         Mutex<Option<crate::counted::Counted<state::ntp_extras::InspectedReleaseNotes>>>,
-    pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
+    pending_urls: Mutex<Vec<crate::counted::Counted<PendingUrl>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     pub(crate) queued_records: queued_records::QueuedRecords,
     next_link_batch: std::sync::atomic::AtomicU64,
@@ -311,6 +314,7 @@ impl AppCoordinator {
             feed,
             waker: Mutex::new(None),
             touched: Mutex::new(HashMap::new()),
+            icon_changes: Mutex::default(),
             spare_renderer_due: Mutex::new(None),
             launch_spare_after_present: Mutex::new(None),
             dirty: AtomicBool::new(true),
@@ -324,6 +328,8 @@ impl AppCoordinator {
             shows_windows_before_tabs: AtomicBool::new(false),
             first_window_tabs_shown: AtomicBool::new(false),
             first_window_hold_since: Mutex::new(None),
+            front_window_opens_last: AtomicBool::new(false),
+            front_at_launch: Mutex::new(None),
             shutting_down,
             session_ending: AtomicBool::new(false),
             quit_attempt: Mutex::new(None),

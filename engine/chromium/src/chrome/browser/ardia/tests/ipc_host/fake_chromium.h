@@ -57,7 +57,7 @@ struct World {
   std::function<void()> terminating;
 };
 
-inline World* world = nullptr;
+inline thread_local World* world = nullptr;
 
 }
 

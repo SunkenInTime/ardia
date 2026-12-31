@@ -409,6 +409,13 @@ impl TestAppContext {
     }
 
     #[allow(missing_docs)]
+    pub fn defer_next_clipboard_write(&self) -> impl FnOnce(bool) + use<> {
+        let (send, mut receive) = oneshot::channel();
+        self.test_platform.next_copy.set(Some(send));
+        move |ok| receive.try_recv().unwrap().expect("no clipboard write")(ok)
+    }
+
+    #[allow(missing_docs)]
     pub fn simulate_clipboard_refusing_writes(&self, refuses: bool) {
         self.test_platform.clipboard_refuses.set(refuses);
     }
@@ -1198,7 +1205,13 @@ impl VisualTestContext {
 
     #[allow(missing_docs)]
     pub fn window_control_under_mouse(&self) -> Option<crate::WindowControlArea> {
-        self.cx.test_window(self.window).hit_test_window_control()
+        let position = self
+            .cx
+            .update(|cx| cx.update_window(self.window, |_, window, _| window.mouse_position()))
+            .unwrap();
+        self.cx
+            .test_window(self.window)
+            .hit_test_window_control(position)
     }
 
     #[allow(missing_docs)]
@@ -1253,7 +1266,7 @@ impl VisualTestContext {
         E: Element,
     {
         self.update(|window, cx| {
-            let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+            let _arena_scope = ElementArenaScope::enter(&cx.element_arena);
 
             crate::fast::retained::draw_outside_frames(window);
             window.invalidator.set_phase(DrawPhase::Prepaint);
@@ -1268,7 +1281,6 @@ impl VisualTestContext {
             window.refresh();
 
             drop(element);
-            arena_scope.exit(&cx.element_arena).clear(cx);
 
             (request_layout_state, prepaint_state)
         })
@@ -1512,7 +1524,7 @@ mod tests {
         SystemNotificationAction, SystemNotificationResponse, TestAppContext,
     };
     use futures::{FutureExt as _, StreamExt as _, stream::FusedStream as _};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
 
@@ -1849,5 +1861,97 @@ mod tests {
 
         let response = receiver.await.unwrap().unwrap();
         assert_eq!(response, None);
+    }
+
+    #[gpui::test]
+    fn on_drop_guards_dropped_during_an_update_run_after_it(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| 0);
+        let async_app = cx.to_async();
+
+        entity.update(cx, |_, cx| {
+            drop(cx.on_drop(|count, _| *count += 1));
+            drop(async_app.on_drop(&cx.weak_entity(), |count, _| *count += 10));
+        });
+        assert_eq!(entity.read_with(cx, |count, _| *count), 0);
+        cx.run_until_parked();
+        assert_eq!(entity.read_with(cx, |count, _| *count), 11);
+
+        cx.read(|_| drop(async_app.on_drop(&entity.downgrade(), |count, _| *count += 100)));
+        assert_eq!(entity.read_with(cx, |count, _| *count), 11);
+        cx.run_until_parked();
+        assert_eq!(entity.read_with(cx, |count, _| *count), 111);
+
+        drop(async_app.on_drop(&entity.downgrade(), |count, _| *count += 1000));
+        assert_eq!(entity.read_with(cx, |count, _| *count), 1111);
+    }
+
+    #[gpui::test]
+    fn on_drop_guards_survive_a_panicking_update(cx: &mut TestAppContext) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let entity = cx.new(|_| 0);
+        let async_app = cx.to_async();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            async_app.update(|_| {
+                let _guard = async_app.on_drop(&entity.downgrade(), |count, _| *count += 1);
+                panic!("panic during an update");
+            })
+        }));
+        assert!(result.is_err());
+        cx.run_until_parked();
+        assert_eq!(entity.read_with(cx, |count, _| *count), 1);
+    }
+
+    #[gpui::test]
+    fn on_drop_guards_dropped_while_quitting_are_skipped(cx: &mut TestAppContext) {
+        let entity = cx.new(|_| 0);
+        let dropped = Rc::new(Cell::new(false));
+        cx.update(|cx| {
+            let async_app = cx.to_async();
+            let mut guard = Some(async_app.on_drop(&entity.downgrade(), |count, _| *count += 1));
+            let dropped = dropped.clone();
+            cx.on_app_quit(move |_| {
+                let guard = guard.take();
+                let dropped = dropped.clone();
+                async move {
+                    drop(guard);
+                    dropped.set(true);
+                }
+            })
+            .detach();
+        });
+        cx.quit();
+        cx.run_until_parked();
+        assert!(dropped.get());
+        assert_eq!(entity.read_with(cx, |count, _| *count), 0);
+    }
+
+    #[gpui::test]
+    fn on_drop_guards_deferred_past_the_app_release_are_skipped(cx: &mut TestAppContext) {
+        let mut released = TestAppContext::build(cx.dispatcher.clone(), None);
+        let entity = released.new(|_| ());
+        released.update(|cx| {
+            let guard = cx
+                .to_async()
+                .on_drop(&entity.downgrade(), |_, _| panic!("the app was released"));
+            drop(guard);
+        });
+        drop(entity);
+        let app = Rc::downgrade(&released.app);
+        drop(released);
+        assert!(app.upgrade().is_none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn closing_a_window_while_the_app_is_released_does_not_panic(cx: &mut TestAppContext) {
+        let mut released = TestAppContext::build(cx.dispatcher.clone(), None);
+        let window = released.add_window(|_, _| crate::EmptyView);
+        cx.run_until_parked();
+        super::test_window(&released.app, window.into()).simulate_close();
+        let app = Rc::downgrade(&released.app);
+        drop(released);
+        assert!(app.upgrade().is_none());
+        cx.run_until_parked();
     }
 }

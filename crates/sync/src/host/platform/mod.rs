@@ -2,7 +2,7 @@ use crate::platform::host as native;
 pub(super) use native::computer_name;
 #[cfg(windows)]
 pub(crate) use native::{icloud_drive_from_registry, ordinary_default_folder};
-pub(crate) use native::{os_label, removing_fills_the_trash};
+pub(crate) use native::{machine_id, os_label, removing_fills_the_trash};
 
 #[cfg(not(windows))]
 pub(crate) fn ordinary_default_folder() -> Option<std::path::PathBuf> {

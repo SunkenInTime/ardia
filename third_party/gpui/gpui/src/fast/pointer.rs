@@ -1,4 +1,4 @@
-use crate::{DispatchPhase, MouseExitEvent, StyleRefinement, Window};
+use crate::{DispatchPhase, MouseExitEvent, MouseMoveEvent, StyleRefinement, Window};
 
 const MAX_CORRECTIONS_IN_A_ROW: u8 = 3;
 
@@ -36,6 +36,34 @@ fn only_recolors_text(style: &StyleRefinement) -> bool {
     rest.border_color = None;
     rest.opacity = None;
     rest == StyleRefinement::default()
+}
+
+pub(crate) fn follow_hover(
+    kept: Option<std::rc::Rc<std::cell::RefCell<crate::ElementHoverState>>>,
+    style: Option<&StyleRefinement>,
+    hitbox: crate::HitboxId,
+    window: &mut Window,
+) {
+    let state = kept.unwrap_or_else(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(crate::ElementHoverState {
+            element: !window.last_input_was_touch() && hitbox.is_hovered(window),
+            ..Default::default()
+        }))
+    });
+    note_painted_hover(&Some(state.clone()), style, false, &hitbox, window);
+    let current_view = window.current_view();
+    let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
+    window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Capture {
+            return;
+        }
+        let hovered = hitbox.is_hovered(window);
+        if hovered != state.borrow().element {
+            state.borrow_mut().element = hovered;
+            crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
+            cx.notify(current_view);
+        }
+    });
 }
 
 pub(crate) fn note_painted_hover(

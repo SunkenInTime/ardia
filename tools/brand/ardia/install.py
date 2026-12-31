@@ -44,10 +44,10 @@ def web():
     tile.save(ROOT / "apps/site/public/favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)])
     tile.resize((128, 128), LZ).save(ROOT / "apps/dashboard/public/app-icon.png")
     tile.resize((64, 64), LZ).save(ROOT / "apps/dashboard/public/favicon.png")
-    for folder in ("apps/docs", "apps/site/public"):
-        shutil.copyfile(OUT / "apple-touch-icon.png", ROOT / folder / ("apple-icon.png" if folder == "apps/docs" else "apple-touch-icon.png"))
+    for folder in ("apps/docs/public", "apps/site/public"):
+        shutil.copyfile(OUT / "apple-touch-icon.png", ROOT / folder / ("apple-icon.png" if folder == "apps/docs/public" else "apple-touch-icon.png"))
     shutil.copyfile(ROOT / "apps/site/public/favicon.ico", ROOT / "apps/docs/public/favicon.ico")
-    shutil.copyfile(ROOT / "apps/site/public/favicon.png", ROOT / "apps/docs/icon.png")
+    shutil.copyfile(ROOT / "apps/site/public/favicon.png", ROOT / "apps/docs/public/icon.png")
 
 
 def engine():

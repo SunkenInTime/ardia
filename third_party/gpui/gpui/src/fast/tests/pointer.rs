@@ -39,7 +39,7 @@ fn test_mouse_exited_on_window_edge_clears_hover(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.hovered.set(true);
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window.dispatch_event(
             MouseMoveEvent {
                 position: edge,
@@ -48,7 +48,7 @@ fn test_mouse_exited_on_window_edge_clears_hover(cx: &mut TestAppContext) {
             .to_platform_input(),
             cx,
         );
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(background(window), crate::red());
 
         window.dispatch_event(
@@ -61,7 +61,7 @@ fn test_mouse_exited_on_window_edge_clears_hover(cx: &mut TestAppContext) {
         );
         window.hovered.set(false);
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(background(window), crate::black());
 
         // Re-entering hovers again.
@@ -74,10 +74,73 @@ fn test_mouse_exited_on_window_edge_clears_hover(cx: &mut TestAppContext) {
             .to_platform_input(),
             cx,
         );
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(background(window), crate::red());
     })
     .expect("update window");
+}
+
+#[crate::test]
+fn mouse_exit_clears_a_hover_style_without_an_id(cx: &mut TestAppContext) {
+    struct Controls;
+
+    impl Render for Controls {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .size(px(40.))
+                    .bg(crate::black())
+                    .hover(|style| style.bg(crate::red())),
+            )
+        }
+    }
+
+    let window = cx.add_window(|_, _| Controls);
+    let inside = point(px(10.), px(10.));
+    let background = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, _| {
+            window
+                .rendered_frame
+                .scene
+                .quads
+                .first()
+                .expect("control quad")
+                .background
+                .solid
+        })
+        .unwrap()
+    };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.hovered.set(true);
+        window.draw(cx);
+        window.simulate_mouse_move(point(px(100.), px(100.)), cx);
+    })
+    .unwrap();
+    assert_eq!(background(cx), crate::black());
+
+    for _ in 0..2 {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.hovered.set(true);
+            window.simulate_mouse_move(inside, cx);
+        })
+        .unwrap();
+        assert_eq!(background(cx), crate::red());
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.hovered.set(false);
+            window.dispatch_event(
+                crate::MouseExitEvent {
+                    position: inside,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(background(cx), crate::black());
+    }
 }
 
 // gpui-kit#4072: the hover style clears when an overlay closes under a still pointer.
@@ -132,7 +195,7 @@ mod hover_style_after_overlay {
         let any_window = AnyWindowHandle::from(window);
 
         cx.update_window(any_window, |_, window, cx| {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             window.simulate_mouse_move(point(px(5.), px(5.)), cx);
         })
         .unwrap();
@@ -145,11 +208,11 @@ mod hover_style_after_overlay {
                 cx.notify();
             })
             .unwrap();
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
         // Layout ran against the previous hit test; draw once more, as any later redraw would.
         window.update(cx, |_, window, _| window.refresh()).unwrap();
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+        cx.update_window(any_window, |_, window, cx| window.draw(cx))
             .unwrap();
         assert_eq!(width.get(), px(20.));
 
@@ -245,7 +308,7 @@ mod hover_style_after_window_exit {
         // notified, like a platform frame would.
         cx.update_window(window, |_, window, cx| {
             window.hovered.set(true);
-            window.draw(cx).clear(cx);
+            window.draw(cx);
         })
         .unwrap();
         assert_eq!(group_width.get(), px(10.));
@@ -330,7 +393,7 @@ mod hover_text_color_after_layout_moves {
         cx.update_window(window, |_, window, cx| {
             let mut frames = 0;
             while frames < SETTLE_LIMIT {
-                window.draw(cx).clear(cx);
+                window.draw(cx);
                 frames += 1;
                 if window.retained_state.dirty_subtrees.is_empty() {
                     break;

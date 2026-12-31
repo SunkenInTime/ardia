@@ -23,6 +23,7 @@ use state::sync_engine::scope::{
 use state::sync_engine::sync_core::SyncKeys;
 use state::sync_engine::{Clock, IndexMap, IndexSet, canonical};
 use state::{BookmarkId, BrowserState, BrowserStore, ProfileId};
+use sync_protocol::spaces::SPACES_SCOPE;
 
 use super::adapters::data_engine::fake::FakeEngine;
 use super::adapters::data_engine::{EngineHook, HOOK};
@@ -232,9 +233,38 @@ pub(super) fn install_fake(engine: &SyncEngine, fake: Arc<FakeEngine>) {
 }
 
 fn node_with_ubiquity(name: &str, ubiquity: Arc<dyn Ubiquity>) -> Node {
-    let quiet = telemetry::test_client::quiet_unless_counting();
     let dir = tempfile::tempdir().unwrap();
-    let store = fresh_store(name);
+    node_in(dir, fresh_store(name), name, ubiquity)
+}
+
+pub(super) fn copied_to_another_mac(from: &Node, name: &str) -> Node {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    from.engine.save_doc_now().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    copy(from.dir.path(), dir.path());
+    let state = (*from.store.snapshot()).clone();
+    let ids = IdGen::with_launch(format!("{name} copy"));
+    let store = Arc::new(BrowserStore::in_memory(state, ids));
+    node_in(dir, store, name, Arc::new(PlainFolders))
+}
+
+fn node_in(
+    dir: tempfile::TempDir,
+    store: Arc<BrowserStore>,
+    name: &str,
+    ubiquity: Arc<dyn Ubiquity>,
+) -> Node {
+    let quiet = telemetry::test_client::quiet_unless_counting();
     let engine = SyncEngine::with_parts(
         dir.path(),
         true,
@@ -246,6 +276,7 @@ fn node_with_ubiquity(name: &str, ubiquity: Arc<dyn Ubiquity>) -> Node {
         DeviceDetails {
             version: Some("0.3.0".into()),
             os: Some("macOS 26.1".into()),
+            machine: Some(name.to_owned()),
         },
     );
     let data = Arc::new(Mutex::new(EngineData::default()));
@@ -309,7 +340,7 @@ pub(super) fn enable_all_types(engine: &SyncEngine) {
     }
 }
 
-fn pair(a: &Node, b: &Node, folder: &Path) {
+pub(super) fn pair(a: &Node, b: &Node, folder: &Path) {
     let path = folder.to_string_lossy().into_owned();
     enable_all_types(&a.engine);
     enable_all_types(&b.engine);
@@ -1157,6 +1188,39 @@ fn persistent_vault_and_transport_failure_keeps_local_edits_and_store_o1() {
     );
 }
 
+#[test]
+fn a_spaces_file_still_downloading_is_counted_as_waiting() {
+    let folder = tempfile::tempdir().unwrap();
+    let held = Arc::new(Mutex::new(HashSet::new()));
+    let a = node("Counts A");
+    let b = node_with_ubiquity("Counts B", Arc::new(HeldUbiquity(held.clone())));
+    pair(&a, &b, folder.path());
+    for _ in 0..3 {
+        a.engine.run_cycle_now(false, true);
+        b.engine.run_cycle_now(false, true);
+    }
+    assert_eq!(b.engine.published().status.pending, 0);
+    let keys = a.engine.keys().keys().unwrap();
+    let spaces = folder
+        .path()
+        .join(keys.chain_tag())
+        .join(keys.scope_tag(SPACES_SCOPE));
+    let files = || -> HashSet<PathBuf> {
+        let entries = std::fs::read_dir(&spaces).unwrap();
+        entries.map(|entry| entry.unwrap().path()).collect()
+    };
+    let before = files();
+    super::rebase_tests::create_profile(&a.store, "Work");
+    for _ in 0..2 {
+        a.engine.run_cycle_now(false, true);
+    }
+    held.lock().extend(files().difference(&before).cloned());
+    let waiting = held.lock().len() as u64;
+    assert!(waiting > 0);
+    b.engine.run_cycle_now(false, true);
+    assert_eq!(b.engine.published().status.pending, waiting);
+}
+
 fn duplicate_history_batches(count: usize, keys_per_batch: usize, now: i64) -> Vec<ApplyBatch> {
     let mut k = IndexMap::new();
     for i in 0..keys_per_batch {
@@ -1556,6 +1620,9 @@ impl<A: Adapter> Adapter for BorrowAdapter<'_, A> {
         records: &ApplyRecords,
     ) -> bool {
         self.0.apply(visible, changed, records)
+    }
+    fn accepts_single_upsert(&self) -> bool {
+        self.0.accepts_single_upsert()
     }
     fn apply_waits(&self) -> bool {
         self.0.apply_waits()

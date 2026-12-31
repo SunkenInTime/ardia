@@ -29,7 +29,7 @@ fi
 
 '''
 FIXTURE_FILES = ('engine/engine-key.sh', 'engine/engine-key.py', 'scripts/build/linux/fetch-engine.sh', 'scripts/build/linux/runtime_files.py', 'scripts/build/linux/publish-engine.sh',
-                 'scripts/build/linux/publish_engine.py', 'scripts/build/linux/package.py', 'scripts/dev/agent/locked', MAC_FETCH)
+                 'scripts/build/linux/publish_engine.py', 'scripts/build/linux/interruptible.py', 'scripts/build/linux/package.py', 'scripts/dev/agent/locked', MAC_FETCH)
 GIT_ENV = {'GIT_CONFIG_GLOBAL': SCRATCH_GIT_CONFIG, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
            'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.com'}
 ELF = pathlib.Path(shutil.which('true') or '/usr/bin/true')

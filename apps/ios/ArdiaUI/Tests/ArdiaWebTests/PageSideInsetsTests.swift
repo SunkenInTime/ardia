@@ -12,7 +12,7 @@ struct PageSideInsetsTests {
     #expect(!upright.laysOutInsideSides)
     #expect(upright.contentTop(wanted: 62) == 0)
     #expect(upright.contentTop(wanted: 62) + upright.top == 62)
-    #expect(upright.contentBottom == 0)
+    #expect(upright.contentBottom(endRoom: 0) == 0)
     #expect(upright.indicatorTop(wanted: 62) == 0)
   }
 
@@ -20,7 +20,7 @@ struct PageSideInsetsTests {
     let closed = PageSideInsets(top: 0, left: 0, bottom: 34, right: 84)
     #expect(closed.laysOutInsideSides)
     #expect(closed.contentTop(wanted: 0) == 0)
-    #expect(closed.contentBottom == 0)
+    #expect(closed.contentBottom(endRoom: 0) == 0)
     #expect(closed.indicatorTop(wanted: 0) == 0)
   }
 
@@ -29,7 +29,7 @@ struct PageSideInsetsTests {
     #expect(landscape.laysOutInsideSides)
     #expect(landscape.contentTop(wanted: 20) == 0)
     #expect(landscape.contentTop(wanted: 20) + landscape.top == 20)
-    #expect(landscape.contentBottom == 0)
+    #expect(landscape.contentBottom(endRoom: 0) == 0)
     #expect(landscape.indicatorTop(wanted: 20) == 0)
   }
 
@@ -37,7 +37,7 @@ struct PageSideInsetsTests {
     let duoCard = PageSideInsets(top: 0, left: 0, bottom: 0, right: 0)
     #expect(duoCard.contentTop(wanted: 63) == 63)
     #expect(duoCard.indicatorTop(wanted: 63) == 63)
-    #expect(duoCard.contentBottom == 0)
+    #expect(duoCard.contentBottom(endRoom: 0) == 0)
 
     let deckPull = PageSideInsets(top: 20, left: 0, bottom: 0, right: 0)
     #expect(deckPull.contentTop(wanted: 62) == 42)
@@ -48,6 +48,32 @@ struct PageSideInsetsTests {
     #expect(peek.contentTop(wanted: 0) == -20)
     #expect(peek.contentTop(wanted: 0) + peek.top == 0)
     #expect(peek.indicatorTop(wanted: 0) == 0)
+  }
+
+  @Test func `the end of a page scrolls clear of the bar, counting the home indicator once`() {
+    let upright = PageSideInsets(top: 62, left: 0, bottom: 34, right: 0)
+    #expect(upright.contentBottom(endRoom: 88) == 54)
+    #expect(upright.contentBottom(endRoom: 88, systemBottom: 34) + 34 == 88)
+    #expect(PageSideInsets().contentBottom(endRoom: 88) == 88)
+    #expect(upright.contentBottom(endRoom: 20) == 0)
+  }
+
+  @Test func `an open keyboard already clears the bar, so the page gets no extra room above it`() {
+    let upright = PageSideInsets(top: 62, left: 0, bottom: 34, right: 0)
+    #expect(upright.contentBottom(endRoom: 88, systemBottom: 336) == 0)
+    #expect(upright.contentBottom(endRoom: 88, systemBottom: 60) == 28)
+  }
+
+  @Test func `a page at its end stays there when the bar's room comes back after the keyboard`() {
+    func end(_ current: CGFloat, to newEnd: CGFloat = 2470, interacting: Bool = false) -> CGFloat? {
+      PageSideInsets.followedEndY(current: current, top: 62, previousEnd: 2416, newEnd: newEnd, interacting: interacting)
+    }
+    #expect(end(2416) == 2470)
+    #expect(end(2700) == 2470)
+    #expect(end(1200) == nil)
+    #expect(end(2416, interacting: true) == nil)
+    #expect(end(2416, to: 2416) == nil)
+    #expect(PageSideInsets.followedEndY(current: -62, top: 62, previousEnd: -100, newEnd: -46, interacting: false) == nil)
   }
 
   @Test func `restoring scroll offset recovers a top inset clamp when safe area drops during a deck pull`() {
@@ -128,9 +154,16 @@ struct PageSideInsetsTests {
     tab.setInsets(top: 62, bottom: 88)
     #expect(view.obscuredContentInsets == UIEdgeInsets(top: 62, left: 0, bottom: 88, right: 0))
     #expect(view.scrollView.contentInsetAdjustmentBehavior == .always)
-    #expect(view.scrollView.contentInset == UIEdgeInsets(top: 62, left: 0, bottom: 0, right: 0))
+    #expect(view.scrollView.contentInset == UIEdgeInsets(top: 62, left: 0, bottom: 88, right: 0))
     #expect(view.scrollView.verticalScrollIndicatorInsets.top == 62)
     #expect(view.scrollView.contentOffset.y == -62)
+    tab.setInsets(top: 62, bottom: 64, endRoom: 88)
+    #expect(view.obscuredContentInsets.bottom == 64)
+    #expect(view.scrollView.adjustedContentInset.bottom == 88)
+    tab.setInsets(top: 62, bottom: 64, endRoom: 88, held: UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0))
+    #expect(view.scrollView.adjustedContentInset.bottom == 88)
+    tab.setInsets(top: 62, bottom: 0)
+    #expect(view.scrollView.adjustedContentInset.bottom == 0)
   }
   #endif
 }

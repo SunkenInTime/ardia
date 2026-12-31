@@ -1,95 +1,16 @@
 use std::cell::RefCell;
-use std::fs::File;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
-use std::thread::JoinHandle;
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
 use ui::UiHost;
 use ui::sync_api::{SyncAction, SyncAnswer, SyncReply};
 
+use super::held_key::HeldKey;
 use super::{
-    Broken, GIVE_UP, Invariant, Lab, LabOptions, Scenario, Step, assert_holds, expect_only,
-    explore, release,
+    Broken, Invariant, Lab, LabOptions, Scenario, Step, assert_holds, expect_only, explore, release,
 };
-
-const KEY: [u8; 32] = [7; 32];
-
-struct HeldKey {
-    fifo: tempfile::TempDir,
-    gate: PathBuf,
-    opened: Receiver<std::io::Result<File>>,
-    opener: Option<JoinHandle<()>>,
-}
-
-impl HeldKey {
-    fn new(dir: &Path) -> Self {
-        let fifo = tempfile::tempdir().expect("the key's own folder");
-        let held = fifo.path().join("key");
-        let name = std::ffi::CString::new(held.as_os_str().as_encoded_bytes()).expect("a path");
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        let gate = dir.join(".sync-key-gate");
-        std::os::unix::fs::symlink(&held, &gate).expect("the gate points at the held key");
-        std::os::unix::fs::symlink(&gate, dir.join("sync-key-dev"))
-            .expect("the key points at its gate");
-        let (tell, opened) = std::sync::mpsc::channel();
-        let opener = std::thread::spawn(move || {
-            let _ = tell.send(File::options().write(true).open(held));
-        });
-        Self {
-            fifo,
-            gate,
-            opened,
-            opener: Some(opener),
-        }
-    }
-
-    fn once_read(mut self) -> WaitingReader {
-        let reader = self
-            .opened
-            .recv_timeout(GIVE_UP)
-            .expect("nothing read the sync key")
-            .expect("the gate opens");
-        if let Some(opener) = self.opener.take() {
-            opener.join().expect("the gate's thread ends");
-        }
-        WaitingReader { key: self, reader }
-    }
-
-    fn let_go(&mut self) -> bool {
-        let Some(opener) = self.opener.take() else {
-            return true;
-        };
-        let read_end = File::options()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(self.fifo.path().join("key"));
-        read_end.is_ok() && opener.join().is_ok()
-    }
-}
-
-impl Drop for HeldKey {
-    fn drop(&mut self) {
-        self.let_go();
-    }
-}
-
-struct WaitingReader {
-    key: HeldKey,
-    reader: File,
-}
-
-impl WaitingReader {
-    fn hand_over(mut self) {
-        let ready = self.key.gate.with_extension("ready");
-        std::fs::write(&ready, KEY).expect("the key for later reads");
-        std::fs::rename(&ready, &self.key.gate).expect("later reads skip the gate");
-        self.reader.write_all(&KEY).expect("the waiting read");
-    }
-}
+use crate::sync_engine::keys::{FileKeyStore, KeyStore};
 
 pub(super) fn saved_doc(dir: &Path) -> Option<serde_json::Value> {
     use crate::sync_engine::store::{RealFs, migrate};
@@ -124,6 +45,7 @@ pub(super) fn sync_cold_start(telemetry: bool) -> (Lab, SyncRun) {
             let doc = json!({"v": 1, "enabled": true, "folder": dir.join("not-mounted"), "deviceId": "dev",
                 "profiles": {"default": {"syncId": "s1", "enabled": true}}});
             std::fs::write(dir.join("sync.json"), doc.to_string()).expect("sync doc");
+            assert!(FileKeyStore::new(dir).save(&[7; 32], "dev"));
             *slot.borrow_mut() = Some(HeldKey::new(dir));
         })),
     });
@@ -270,35 +192,6 @@ fn class3_stop_sync_during_cold_init_then_quit() {
         ],
         Invariant::UserSettingKept,
     );
-}
-
-#[test]
-fn a_held_key_waits_for_its_reader_and_later_reads_never_wait() {
-    use crate::sync_engine::keys::{FileKeyStore, KeyStore};
-    let dir = tempfile::tempdir().expect("data dir");
-    let key = HeldKey::new(dir.path());
-    let keys = FileKeyStore::new(dir.path());
-    std::thread::scope(|threads| {
-        let first = threads.spawn(|| keys.load("dev"));
-        let waiting = key.once_read();
-        assert!(!first.is_finished(), "the first read waits for the key");
-        waiting.hand_over();
-        let read = first.join().expect("the first read").expect("a key");
-        assert_eq!(read.as_slice(), KEY);
-    });
-    let again = keys.load("dev").expect("the key again");
-    assert_eq!(again.as_slice(), KEY);
-    keys.delete("dev");
-    assert!(keys.load("dev").is_none(), "a removed key stays removed");
-}
-
-#[test]
-fn a_held_key_nobody_reads_ends_its_thread_even_after_the_data_folder_is_gone() {
-    let dir = tempfile::tempdir().expect("data dir");
-    let mut key = HeldKey::new(dir.path());
-    drop(dir);
-    assert!(key.let_go(), "the thread waiting for a reader ends");
-    assert!(key.opener.is_none());
 }
 
 #[test]

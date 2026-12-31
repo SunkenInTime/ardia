@@ -122,7 +122,7 @@ function readFolder(folder: string): Map<string, string> {
     for (const name of readdirSync(dir)) {
       const full = path.join(dir, name);
       if (statSync(full).isDirectory()) walk(full);
-      else files.set(path.relative(folder, full).split(path.sep).join("/"), readFileSync(full, "utf8"));
+      else files.set(path.relative(folder, full).split(path.sep).join("/"), readFileSync(full, "utf8").replace(/\r\n/g, "\n"));
     }
   };
   walk(folder);
@@ -146,4 +146,4 @@ function main(argv: readonly string[]): number {
   return 1;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (import.meta.main) process.exitCode = main(process.argv.slice(2));

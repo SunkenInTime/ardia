@@ -1,0 +1,32 @@
+{
+  "pages": [
+    "---[rocket]Getting Started---",
+    "index",
+    "install",
+    "import",
+    "linux",
+    "---[panel-left]Browsing---",
+    "sidebar-and-tabs",
+    "spaces-and-profiles",
+    "command-bar",
+    "split-view",
+    "shortcuts",
+    "---[palette]Personalize---",
+    "settings",
+    "appearance",
+    "site-controls",
+    "---[smartphone]Sync and Phone---",
+    "sync",
+    "phone",
+    "---[terminal]Command Line---",
+    "...cli",
+    "---[puzzle]Extend---",
+    "plugins",
+    "automation",
+    "config",
+    "---[life-buoy]Help---",
+    "privacy",
+    "troubleshooting",
+    "windows-blocked"
+  ]
+}

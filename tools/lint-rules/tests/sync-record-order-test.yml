@@ -13,3 +13,7 @@ invalid:
     fn restore(known: &SyncRecord, op: &Op) -> bool {
         known.h > op.h
     }
+  - |
+    fn relink(known: &SyncRecord, op: &Op) -> bool {
+        known.h < op.h
+    }

@@ -1,4 +1,4 @@
-use gpui::Entity;
+use gpui::{Context, Entity, Task, Window};
 use state::TabId;
 use state::tabs::FindState;
 
@@ -59,12 +59,50 @@ impl Presence {
 
 #[derive(Default)]
 pub struct FindMemory {
+    selections: std::collections::HashMap<TabId, Task<()>>,
     drafts: ReplaceDrafts,
     scrolls: std::collections::HashMap<TabId, gpui::ScrollHandle>,
     presence: std::collections::HashMap<TabId, Presence>,
 }
 
 impl FindMemory {
+    pub(crate) fn read_selection<V: 'static>(
+        &mut self,
+        tab: TabId,
+        host: &dyn crate::UiHost,
+        window: &Window,
+        cx: &mut Context<V>,
+        apply: fn(&mut V, TabId, String, &mut Window, &mut Context<V>),
+    ) {
+        let read = host.selection_for_find(tab.clone());
+        let focus = window.focused(cx).map(|handle| handle.downgrade());
+        let active = window.is_window_active();
+        let target = tab.clone();
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let Some(query) = read
+                .await
+                .ok()
+                .flatten()
+                .and_then(|text| super::selection_query(&text))
+            else {
+                return;
+            };
+            let _ = view.update_in(cx, |view, window, cx| {
+                if active && !window.is_window_active() {
+                    return;
+                }
+                if window.focused(cx).map(|handle| handle.downgrade()) == focus {
+                    apply(view, target, query, window, cx);
+                }
+            });
+        });
+        self.selections.insert(tab, task);
+    }
+
+    pub(crate) fn cancel_selection(&mut self, tab: &TabId) {
+        self.selections.remove(tab);
+    }
+
     pub fn sync(
         &mut self,
         state: &state::BrowserState,
@@ -77,6 +115,8 @@ impl FindMemory {
                 .tab(tab.as_str())
                 .is_some_and(|tab| tab.live.find.open)
         };
+        self.selections
+            .retain(|tab, _| state.tab(tab.as_str()).is_some());
         self.settle_presence(state, shown, motion_clock::now());
         let shown: Vec<TabId> = shown.iter().filter(|tab| open(tab)).cloned().collect();
         self.scrolls.retain(|tab, _| open(tab));

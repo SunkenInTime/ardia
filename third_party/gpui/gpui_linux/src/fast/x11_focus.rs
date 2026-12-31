@@ -6,7 +6,39 @@
 //! as deactivation (as upstream does) blurs the window while the child has
 //! focus.
 
-use x11rb::protocol::xproto::{FocusInEvent, NotifyDetail, NotifyMode};
+use x11rb::protocol::xproto::{self, ConnectionExt as _, FocusInEvent, NotifyDetail, NotifyMode};
+use x11rb::xcb_ffi::XCBConnection;
+
+use crate::linux::XcbAtoms;
+
+pub(crate) fn openbox(xcb: &XCBConnection, root: xproto::Window, atoms: &XcbAtoms) -> bool {
+    let manager = |window| {
+        xcb.get_property(
+            false,
+            window,
+            atoms._NET_SUPPORTING_WM_CHECK,
+            xproto::AtomEnum::WINDOW,
+            0,
+            1,
+        )
+        .ok()?
+        .reply()
+        .ok()?
+        .value32()?
+        .next()
+    };
+    let Some(check) = manager(root).filter(|&id| manager(id) == Some(id)) else {
+        return false;
+    };
+    xcb.get_property(false, check, atoms._NET_WM_NAME, atoms.UTF8_STRING, 0, 64)
+        .ok()
+        .and_then(|request| request.reply().ok())
+        .is_some_and(|reply| reply.value == b"Openbox")
+}
+
+pub(crate) fn needs_focus(window: xproto::Window, mapped: bool, focus: &[xproto::Window]) -> bool {
+    mapped && !focus.is_empty() && !focus.contains(&window)
+}
 
 /// Whether a focus event only moves focus between the window and a child.
 pub(crate) fn is_inferior(detail: NotifyDetail) -> bool {
@@ -41,6 +73,23 @@ mod tests {
             ROOT => vec![ROOT],
             PAGE => vec![PAGE, MAIN, ROOT],
             top_level => vec![top_level, ROOT],
+        }
+    }
+
+    #[test]
+    fn only_a_mapped_window_without_the_keys_accepts_a_focus_offer() {
+        for window in [MAIN, SECOND, BAR] {
+            for mapped in [false, true] {
+                assert!(!needs_focus(window, mapped, &[]));
+                for focus in [NOBODY, FOLLOWS_POINTER].into_iter().chain(ON_SCREEN) {
+                    let mut path = up_from(focus);
+                    if path.is_empty() {
+                        path.push(focus);
+                    }
+                    let owns_keys = focus == window || (window == MAIN && focus == PAGE);
+                    assert_eq!(needs_focus(window, mapped, &path), mapped && !owns_keys);
+                }
+            }
         }
     }
 

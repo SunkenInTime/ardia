@@ -5,7 +5,7 @@ import { now } from "./clock.ts";
 import { dataRoot } from "./control.ts";
 import type { Said } from "./deliver.ts";
 import { dumps, type JsonObject, object, parse, type Value } from "./json.ts";
-import { abspath, envSet, errnoOf, expandUser, strerror } from "./paths.ts";
+import { abspath, baseName, envSet, errnoOf, expandUser, strerror } from "./paths.ts";
 import { close, closeDir, notFound, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, openPrivateFile, readFd, renameIn, unlinkQuietly, writeOnce } from "./privatefs.ts";
 import { cachedCaller } from "./caller.ts";
 import { freeText, onlyPlaceholders, scrub } from "./scrub.ts";
@@ -112,11 +112,6 @@ function cleanDescription(text: string): [string, boolean] {
   const [clean, truncated] = freeText(stripped, MAX_DESCRIPTION);
   if (onlyPlaceholders(clean)) throw new Refused("nothing is left of the description once secrets and personal data are removed; describe what happened without them");
   return [clean, truncated];
-}
-
-function baseName(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
-  return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
 
 function attachmentKind(path: string, counts: Map<string, number>): Kind {

@@ -447,7 +447,11 @@ pub fn hosted_coordinator(
     );
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), reserved)));
     telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
-    coordinator.take_launch(&config.switches, config.open_urls.clone());
+    coordinator.take_launch_from(
+        &config.switches,
+        config.open_urls.clone(),
+        config.opened_by.clone(),
+    );
     let plugins =
         crate::plugins::v3::Launch::preload(&coordinator, &config.data_dir, config.scratch);
     let once_owned: Owned = {
@@ -544,6 +548,7 @@ fn run_standalone(
     crate::auto_clean_up::start(&coordinator);
     telemetry::counts::add("launch_command_line_links", config.open_urls.len() as u64);
     coordinator.take_launch(&config.switches, config.open_urls.clone());
+    coordinator.start_blocker_before_windows();
     coordinator.start_plugins(&config.data_dir, config.scratch, plugins);
     coordinator.start_user_scripts(&config.data_dir);
     ipc::start_ipc(&config, &coordinator);
@@ -560,8 +565,7 @@ fn run_standalone(
         let coordinator = coordinator.clone();
         app.on_open_urls(move |urls| {
             crate::link_activation::link_arrived(&urls);
-            crate::link_sources::remember(&urls, &crate::link_sources::current_sender());
-            coordinator.queue_urls(urls)
+            coordinator.queue_urls_from(urls, crate::link_sources::current_sender())
         });
     }
     let shell_coordinator = coordinator.clone();
@@ -747,6 +751,7 @@ mod launch_session_counts {
                 tab_freezing: true,
             },
             remote_debugging_port: None,
+            opened_by: None,
             open_urls: Vec::new(),
             switches: Vec::new(),
             framework: None,
@@ -773,7 +778,7 @@ mod launch_session_counts {
             app.hidden_instance(),
             "a --background hosted launch is hidden"
         );
-        let reaches = crate::capture::desktop_copy_reaches_clipboard(app.hidden_instance(), false);
+        let reaches = crate::capture::desktop_copy_reaches_clipboard(app.hidden_instance());
         assert!(!reaches);
         let _ = app.take_effects();
         let mut png = Vec::new();
@@ -861,5 +866,83 @@ mod launch_session_counts {
         let again = telemetry::counts::take(on.as_ref());
         assert_eq!(again.get("windows_realigned_to_auto_hide_tabs"), None);
         drop(store);
+    }
+
+    #[test]
+    fn hosted_launch_defers_blocker_until_after_first_window_and_holds_first_page() {
+        use engine::{BrowserEngine, MockBrowserEngine};
+        use state::persistence::session::LoadOptions;
+        use state::{Action, BrowserStore, DataDir, windows::WindowKind};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let _telemetry = crate::telemetry::test_client::start(false);
+        let dir = tempfile::tempdir().expect("dir");
+        {
+            let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default())
+                .expect("store");
+            store
+                .dispatch(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://first.example/".into()),
+                    frame: None,
+                })
+                .expect("window");
+            assert!(store.flush(Duration::from_secs(5)));
+        }
+
+        let engine = Arc::new(MockBrowserEngine::started());
+        let default = engine.default_profile().expect("default profile");
+        let boot =
+            super::hosted_coordinator(&launch_config(dir.path()), engine.clone(), true, Vec::new())
+                .expect("hosted coordinator");
+        let app = boot.coordinator.clone();
+        app.set_content_blocker_extension(Some("blocker-fixture".into()));
+
+        let kept = (boot.once_owned)();
+        assert_eq!(engine.component_loads_asked(default), 0);
+        assert!(!engine.holds_navigations(default));
+        assert!(engine.live_tabs().is_empty());
+        assert!(engine.requests().is_empty());
+
+        app.show_windows_before_tabs();
+        app.start();
+        assert!(!app.bridge.lock().gpui_requested.is_empty());
+        assert_eq!(engine.component_loads_asked(default), 0);
+        assert!(!engine.holds_navigations(default));
+        assert!(engine.live_tabs().is_empty());
+
+        app.pump();
+        assert_eq!(engine.component_loads_asked(default), 1);
+        assert!(engine.holds_navigations(default));
+        let requests = engine.requests();
+        let page = requests
+            .iter()
+            .find(|request| request.url == "https://first.example/")
+            .expect("first page requested");
+        assert!(page.held);
+        assert!(
+            requests
+                .iter()
+                .filter(|request| request.url.starts_with("https://"))
+                .all(|request| request.held),
+            "a page loaded before the blocker hold was armed: {requests:?}"
+        );
+        let page_tab = engine
+            .live_tabs()
+            .into_iter()
+            .find(|tab| {
+                engine
+                    .tab_info(*tab)
+                    .is_ok_and(|info| info.url == "https://first.example/")
+            })
+            .expect("first page tab");
+        assert_eq!(engine.extensions_at_open(page_tab), Some(1));
+
+        app.begin_shutdown();
+        let _ = app.stop_extras_by(Instant::now() + Duration::from_secs(5));
+        drop(kept);
+        crate::telemetry::quit();
     }
 }

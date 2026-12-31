@@ -23,10 +23,6 @@ public final class LiveOnboardingSettings: OnboardingSettings {
   }
 
   public var isSyncConnected: Bool { sync.isEnabled }
-  public var offersSearchEngine: Bool {
-    _ = sync.view
-    return runtime.syncedEngineName == nil
-  }
 
   public var archiveInterval: ArdiaOnboarding.ArchiveInterval {
     _ = revision
@@ -46,11 +42,14 @@ public final class LiveOnboardingSettings: OnboardingSettings {
     return raw
   }
 
-  public var searchEngineID: String {
-    _ = revision
-    guard case .text(let raw) = getByName("browsing.searchEngine") else { return "google" }
-    return raw
+  private var searchEngine: EngineInfo? {
+    _ = (revision, sync.view)
+    return runtime.client?.omnibox.currentEngine()
   }
+
+  public var searchEngineID: String { searchEngine?.id ?? "google" }
+  public var searchEngineName: String { searchEngine?.name ?? "Google" }
+  public var searchEngineSite: String? { searchEngine.flatMap { $0.custom ? $0.host : nil } }
 
   public var deckGrid: Bool {
     _ = revision

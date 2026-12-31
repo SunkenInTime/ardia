@@ -138,7 +138,18 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
+        Self::new_with_options(instance, surface, config, compositor_gpu, false, false)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn new_for_surface(
+        instance: wgpu::Instance,
+        surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+        is_x11: bool,
+    ) -> anyhow::Result<Self> {
+        Self::new_with_options(instance, surface, config, compositor_gpu, false, is_x11)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -148,8 +159,16 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        is_x11: bool,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, reject_software)
+        Self::new_with_options(
+            instance,
+            surface,
+            config,
+            compositor_gpu,
+            reject_software,
+            is_x11,
+        )
     }
 
     pub(crate) fn draws_in_software(&self) -> bool {
@@ -163,6 +182,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        is_x11: bool,
     ) -> anyhow::Result<Self> {
         let device_id_filter = Self::device_id_filter();
 
@@ -182,6 +202,7 @@ impl WgpuContext {
             config,
             compositor_gpu.as_ref(),
             reject_software,
+            is_x11,
         ))?;
 
         Ok(Self {
@@ -542,6 +563,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<&CompositorGpuHint>,
         reject_software: bool,
+        is_x11: bool,
     ) -> anyhow::Result<(
         wgpu::Adapter,
         wgpu::Device,
@@ -561,6 +583,9 @@ impl WgpuContext {
         }
 
         Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
+        crate::fast::old_mesa::try_last(&mut adapters, |adapter| {
+            presents_nothing(adapter, surface)
+        });
 
         // Log all available adapters (in sorted order)
         log::info!("Found {} GPU adapter(s):", adapters.len());
@@ -591,7 +616,7 @@ impl WgpuContext {
 
             log::info!("Testing adapter: {} ({:?})...", info.name, info.backend);
 
-            match Self::try_adapter_with_surface(&adapter, surface, config).await {
+            match Self::try_adapter_with_surface(&adapter, surface, config, is_x11).await {
                 Ok((
                     device,
                     queue,
@@ -604,6 +629,13 @@ impl WgpuContext {
                         info.name,
                         info.backend
                     );
+                    if presents_nothing(&adapter, surface) {
+                        log::warn!(
+                            "{} cannot draw into this window, which may stay black. \
+                             Install Mesa's OpenGL driver (libEGL), or Mesa 24.0.2 or later.",
+                            info.driver_info
+                        );
+                    }
                     return Ok((
                         adapter,
                         device,
@@ -687,6 +719,7 @@ impl WgpuContext {
         adapter: &wgpu::Adapter,
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
+        is_x11: bool,
     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat, bool)> {
         let caps = surface.get_capabilities(adapter);
         if caps.formats.is_empty() {
@@ -701,7 +734,7 @@ impl WgpuContext {
         // Test with the configuration the renderer will use, so that it doesn't need to
         // configure the surface a second time.
         let (surface_config, _, _) =
-            WgpuRenderer::surface_configuration(surface, adapter, &device, config)?;
+            WgpuRenderer::surface_configuration(surface, adapter, &device, config, is_x11)?;
         let errors = crate::fast::error_scopes::ErrorScopes::open(&device);
         surface.configure(&device, &surface_config);
         if let Some(error) = errors.close().await {
@@ -798,6 +831,18 @@ impl WgpuContext {
     pub fn errors(&self) -> &Arc<DeviceErrorState> {
         &self.errors
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn presents_nothing(adapter: &wgpu::Adapter, surface: &wgpu::Surface<'_>) -> bool {
+    let info = adapter.get_info();
+    let vulkan = info.backend == wgpu::Backend::Vulkan;
+    crate::fast::old_mesa::presents_nothing(vulkan, &info.driver, &info.driver_info, || {
+        surface
+            .get_capabilities(adapter)
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::Opaque)
+    })
 }
 
 #[cfg(not(target_family = "wasm"))]

@@ -4,12 +4,13 @@ import { dumps, type JsonObject, type Value } from "../json.ts";
 import { errnoOf } from "../paths.ts";
 import type { ScriptsArgs } from "./args.ts";
 import { build, type Build } from "./build.ts";
-import { dataRoot, EndpointError, explicitDataRoot, requireControl } from "../control-file.ts";
+import { type ControlTarget, dataTarget } from "../control.ts";
+import { EndpointError, requireControl } from "../control-file.ts";
 import { describe, profileLines } from "./describe.ts";
 import { BrokenPipe, Interrupted, type Say } from "./output.ts";
 import { recordId } from "./records.ts";
 import { OsError, Store } from "./store.ts";
-import { repairIfPresent, waitStatus } from "./store-repair.ts";
+import { openForListing, waitStatus } from "./store-repair.ts";
 import { StoreError } from "./store-fs.ts";
 import { checkMatch, ScriptError, slug } from "./userscript.ts";
 import { trimSpace } from "../util/space.ts";
@@ -74,10 +75,10 @@ export function runNew(args: ScriptsArgs, out: Say): number {
   return 0;
 }
 
-function alive(root: string, named: boolean): () => boolean {
+function alive(target: ControlTarget): () => boolean {
   return () => {
     try {
-      requireControl(root, named);
+      requireControl(target);
       return true;
     } catch (error) {
       if (error instanceof EndpointError) return false;
@@ -92,8 +93,8 @@ function failure(error: unknown): string | undefined {
 }
 
 export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
-  const root = dataRoot(args.dataDir);
-  const named = explicitDataRoot(args.dataDir) !== null;
+  const target = dataTarget(args.dataDir);
+  const { root } = target;
   let built: Build | undefined;
   if (args.sub === "install") {
     try {
@@ -110,7 +111,7 @@ export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
     }
   }
   try {
-    requireControl(root, named);
+    requireControl(target);
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;
     out.complain(`ardia: ${error.message}`);
@@ -147,7 +148,7 @@ export async function runChange(args: ScriptsArgs, out: Say): Promise<Ending> {
     }
     out.say(summary);
     out.say(`generation ${generation}`);
-    [outcome, status] = await waitStatus(store, generation, alive(root, named), interrupted);
+    [outcome, status] = await waitStatus(store, generation, alive(target), interrupted);
   } catch (error) {
     if (error instanceof BrokenPipe) {
       out.complain("ardia scripts: [Errno 32] Broken pipe");
@@ -183,35 +184,33 @@ function printProfiles(out: Say, status: JsonObject | null, removed: boolean): n
 }
 
 export async function runList(args: ScriptsArgs, out: Say): Promise<number> {
-  const root = dataRoot(args.dataDir);
-  let trusted = explicitDataRoot(args.dataDir) !== null;
+  const target = dataTarget(args.dataDir);
+  const { root } = target;
+  let trusted = !target.isDefault;
   if (!trusted) {
     try {
-      requireControl(root);
+      requireControl(target);
       trusted = true;
     } catch (error) {
       if (!(error instanceof EndpointError)) throw error;
     }
   }
   let note: string | null = null;
-  if (trusted) {
-    try {
-      note = await repairIfPresent(root, interrupted);
-    } catch (error) {
-      const message = failure(error);
-      if (message === undefined) throw error;
-      out.complain(`ardia scripts: can't check the installed scripts (${message})`);
-      return 1;
-    }
-    if (note && !args.json) out.say(`repaired: ${note}`);
-  }
-  const store = new Store(dataRoot(args.dataDir));
+  const store = new Store(root);
   let scripts: JsonObject[];
   let generation: bigint;
   let status: JsonObject | null;
   let removed: boolean;
   try {
-    store.open(false);
+    try {
+      note = await openForListing(store, trusted, interrupted);
+    } catch (error) {
+      const message = failure(error);
+      if (message === undefined || !trusted) throw error;
+      out.complain(`ardia scripts: can't check the installed scripts (${message})`);
+      return 1;
+    }
+    if (note && !args.json) out.say(`repaired: ${note}`);
     scripts = store.installed();
     generation = store.generation();
     status = store.status();

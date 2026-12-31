@@ -96,7 +96,8 @@ pub(crate) fn download_signed(
         progress,
     );
     drop(file);
-    if let Err(failure) = finished.and_then(|()| std::fs::rename(partial, destination).map_err(io))
+    if let Err(failure) =
+        finished.and_then(|()| ::fs::rename_with_retry(partial, destination).map_err(io))
     {
         std::fs::remove_file(partial).ok();
         return Err(failure);

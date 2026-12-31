@@ -575,6 +575,14 @@ impl AppCoordinator {
         self.with_rules(decide_rules).unwrap_or_default()
     }
 
+    pub(crate) fn has_rules_for(&self, event: &str) -> bool {
+        let (hooks, approvals) = self.active_decide_hooks();
+        hooks.iter().any(|hook| {
+            hook.decide.as_deref() == Some(event)
+                && crate::control_decide::hook_active(&approvals, hook)
+        })
+    }
+
     pub(crate) fn active_omnibox_hooks(&self) -> Vec<HookSpec> {
         self.with_rules_snapshot(|loaded| {
             loaded
