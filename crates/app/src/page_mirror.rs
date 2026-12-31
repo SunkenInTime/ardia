@@ -108,6 +108,8 @@ fn show(thumbnail: isize, placed: Edges) -> bool {
         fSourceClientAreaOnly: 1,
         ..DWM_THUMBNAIL_PROPERTIES::default()
     };
+    #[cfg(test)]
+    tests::SHOWN.set(tests::SHOWN.get() + 1);
     unsafe { DwmUpdateThumbnailProperties(thumbnail, &raw const properties) >= 0 }
 }
 
@@ -118,7 +120,7 @@ impl Mirrors {
         }
     }
 
-    fn follow(&mut self, page: HWND) {
+    fn follow(&mut self, page: HWND, window_moved: bool) {
         let key = page as isize;
         let owner = unsafe { GetWindow(page, GW_OWNER) };
         let placed = (self.owners.contains(&(owner as isize)) && shows_a_page(page))
@@ -136,7 +138,7 @@ impl Mirrors {
             self.drop_page(key);
         }
         if let Some(mirror) = self.pages.get_mut(&key) {
-            if mirror.placed != placed && show(mirror.thumbnail, placed) {
+            if (window_moved || mirror.placed != placed) && show(mirror.thumbnail, placed) {
                 mirror.placed = placed;
             }
             return;
@@ -165,7 +167,7 @@ impl Mirrors {
 
     fn follow_all_of(&mut self, owner: isize) {
         for page in pages_owned_by(owner) {
-            self.follow(page as HWND);
+            self.follow(page as HWND, false);
         }
     }
 
@@ -252,10 +254,10 @@ fn note(mirrors: &mut Mirrors, window: HWND, gone: bool) {
         mirrors.forget(key);
     } else if mirrors.owners.contains(&key) {
         for page in mirrors.copied_into(key) {
-            mirrors.follow(page as HWND);
+            mirrors.follow(page as HWND, true);
         }
     } else {
-        mirrors.follow(window);
+        mirrors.follow(window, false);
     }
 }
 
@@ -280,6 +282,10 @@ mod tests {
     use super::*;
 
     const FAR: i32 = -20_000;
+
+    thread_local! {
+        pub(super) static SHOWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     fn window(class: &str, at: Edges, owner: HWND) -> HWND {
         let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
@@ -350,6 +356,14 @@ mod tests {
             )
         };
         assert_eq!(placed(page), Some([100, 50, 780, 590]));
+
+        let told = SHOWN.get();
+        unsafe { SetWindowPos(owner, std::ptr::null_mut(), FAR, FAR, 800, 601, flags) };
+        assert_eq!(placed(page), Some([100, 50, 780, 590]));
+        assert!(
+            SHOWN.get() > told,
+            "Windows draws the copy where the window was until it is told again"
+        );
 
         unsafe { ShowWindow(page, SW_HIDE) };
         assert_eq!(placed(page), None);
