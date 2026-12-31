@@ -9,6 +9,9 @@ use zeroize::Zeroizing;
 
 use crate::platform::shell_backend as native;
 #[cfg(windows)]
+#[path = "foreground.rs"]
+mod foreground;
+#[cfg(windows)]
 #[path = "windows.rs"]
 mod windows;
 
@@ -154,6 +157,10 @@ impl Shell {
     pub(super) fn note_app_active(coordinator: &AppCoordinator, active: bool, in_front: bool) {
         crate::calendar::note_app_active(coordinator, active);
         crate::global_hotkey::note_app_active(coordinator, in_front);
+        #[cfg(windows)]
+        let Some(active) = foreground::ardia_in_front(active) else {
+            return;
+        };
         let before = coordinator.bridge.lock().app_active.replace(active);
         if before.is_some_and(|before| before != active) {
             crate::control_events::emit(

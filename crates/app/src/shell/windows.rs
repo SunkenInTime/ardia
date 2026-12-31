@@ -29,7 +29,9 @@ impl ShellBackend for Shell {
         crate::window_frames::saved_utility_placement(kind, data_dir, true, cx)
     }
 
-    fn install_controls(_: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {}
+    fn install_controls(_: &mut App, _: ShellMode, app: &Arc<AppCoordinator>) {
+        super::foreground::watch(app);
+    }
     fn observe_browser(&self, _: &WindowId, _: WindowKind, handle: AnyWindowHandle, cx: &mut App) {
         let app = Arc::downgrade(&self.coordinator);
         if let Some(browser) = handle.downcast::<ui::BrowserWindowView>() {
