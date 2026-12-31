@@ -1,0 +1,27 @@
+id: profile-dir-read-under-its-engine-name
+language: rust
+severity: error
+message: "reads a profile's files under the name the engine is called with: pass the folder through crate::idle_profiles::profile_dir_on_disk first"
+note: "service_profile_dir answers `Profile X`, the name engine services take. Windows' engine keeps that profile on disk as `Ardia X` with other characters hex-escaped, so the path is missing there for every profile but the default one, and a missing file reads as nothing saved. Services keep the answered text; anything that opens a file uses profile_dir_on_disk(engine, dir)."
+files:
+  - crates/app/src/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/*_tests.rs
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: (^|::)(Path::new|PathBuf::from)$
+    - has:
+        field: arguments
+        regex: ^\(\s*&?(\w+\.)*\w*(dir|directory|folder)\s*\)$
+    - inside:
+        stopBy: end
+        kind: function_item
+        has:
+          stopBy: end
+          pattern: $APP.service_profile_dir($$$ARGS)
+    - not:
+        matches: in-test-code

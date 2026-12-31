@@ -288,6 +288,7 @@ pub(super) fn shoot_the_question_before_deleting_a_profile() {
     for language in ["en", "zh-Hans"] {
         for (name, shared, has_containers) in [
             ("normal", false, true),
+            ("synced", false, true),
             ("default", false, true),
             ("shared-with-containers", true, true),
             ("shared-without-containers", true, false),
@@ -317,6 +318,15 @@ pub(super) fn shoot_the_question_before_deleting_a_profile() {
                 });
             }
             let asked = if name == "default" { default } else { work };
+            if name == "synced" {
+                shot.host.set_sync_status(ui::host_data::SyncStatus {
+                    profiles: vec![ui::host_data::SyncedProfile {
+                        profile_id: asked.clone(),
+                        enabled: true,
+                    }],
+                    ..Default::default()
+                });
+            }
             let deleted = shot.host.data_deleted_with(&asked).try_recv();
             let deleted = deleted.expect("the mock answers").expect("at once");
             let question =

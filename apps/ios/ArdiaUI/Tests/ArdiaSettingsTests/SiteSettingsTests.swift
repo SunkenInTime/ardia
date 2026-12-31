@@ -84,6 +84,7 @@ private final class FailingTrustSettingsServices: SettingsServices {
   var notifications: NotificationsState { inner.notifications }
   var filterLists: [FilterListRow] { inner.filterLists }
   var myFilters: String { inner.myFilters }
+  var myFiltersSkipped: Int { inner.myFiltersSkipped }
   var trustedHosts: [String] {
     get { inner.trustedHosts }
     set { inner.trustedHosts = newValue }

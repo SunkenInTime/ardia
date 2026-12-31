@@ -23,6 +23,7 @@
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_app_links.h"
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
@@ -58,6 +59,7 @@
 #include "ardia/linux/ac_linux_page_channel.h"
 #include "ardia/linux/ac_linux_page_holes.h"
 #include "ardia/linux/ac_linux_page_media.h"
+#include "ardia/linux/ac_linux_page_prompts.h"
 #include "ardia/linux/ac_linux_page_shortcuts.h"
 #include "ardia/linux/ac_linux_password_prompt.h"
 #include "ardia/linux/ac_linux_pressed_key.h"
@@ -746,6 +748,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
         },
         weak_factory_.GetWeakPtr());
     ardia::desktop::InstallDesktopExtensionInstallPrompt(emit_bridge);
+    ardia::desktop::InstallDesktopExternalApps(
+        emit_bridge, [](const std::string& scheme, const std::string& name) {
+          return ardia::desktop::DesktopProgram{
+              .name = LinuxProgramForLinks(scheme, name)};
+        });
     ardia::desktop::InstallDesktopExtensionSidePanel(emit_bridge);
     ardia::desktop::InstallDesktopCast(emit_bridge, {});
     ardia::desktop::InstallDesktopExtensionRequests(
@@ -771,6 +778,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       TheLifecycle().FinishStart(false);
       fd_watches_.StopAll();
       ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+      ardia::desktop::UninstallDesktopExternalApps();
       ardia::desktop::UninstallDesktopExtensionSidePanel();
       ardia::desktop::UninstallDesktopExtensionRequests();
       ac_engine_set_event_sink(nullptr, nullptr);
@@ -824,6 +832,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     app_attached_pages_.clear();
     wanted_keyboard_pages_.Clear();
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+    ardia::desktop::UninstallDesktopExternalApps();
     ardia::desktop::UninstallDesktopExtensionSidePanel();
     ardia::desktop::UninstallDesktopExtensionRequests();
     ac_engine_set_event_sink(nullptr, nullptr);
@@ -1913,6 +1922,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     TheLifecycle().FinishStop();
     ardia::SetCliVisibleHoldObserver(nullptr);
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+    ardia::desktop::UninstallDesktopExternalApps();
     ardia::desktop::UninstallDesktopExtensionSidePanel();
     ardia::desktop::UninstallDesktopExtensionRequests();
     DetachAllWindows();

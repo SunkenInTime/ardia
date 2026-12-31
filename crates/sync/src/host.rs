@@ -9,6 +9,7 @@ use state::actions::{Action, ActionError, Outcome};
 use state::{BrowserState, BrowserStore, ProfileId};
 
 use super::COMPUTER_TITLE;
+use super::adapters::DeviceDetails;
 
 mod open_writes;
 mod platform;
@@ -16,6 +17,14 @@ pub(crate) use platform::*;
 
 pub fn device_name() -> String {
     platform::computer_name().unwrap_or_else(|| format!("This {COMPUTER_TITLE}"))
+}
+
+pub fn this_device_details(version: String) -> DeviceDetails {
+    DeviceDetails {
+        version: Some(version),
+        os: platform::os_label(),
+        machine: platform::machine_id(),
+    }
 }
 
 pub type MainJob = Box<dyn FnOnce(&dyn MainThread) + Send>;

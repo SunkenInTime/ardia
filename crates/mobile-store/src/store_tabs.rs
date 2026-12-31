@@ -267,7 +267,7 @@ impl Store {
                 .filter(|url| tabs::is_syncable_url(url) && is_clean_url(url)),
             ..commit
         };
-        let (outcome, tab_changed, is_private, space_id) = {
+        let (outcome, tab_changed, is_private, visited) = {
             let mut data = self.tabs.write();
             let stays = data
                 .find(&commit.tab_id)
@@ -287,7 +287,8 @@ impl Store {
             };
             let (is_private, space_id) = (tab.is_private, tab.space_id.clone());
             let (outcome, _) = self.commit_delta(&data, delta, None, Vec::new(), changed, None)?;
-            (outcome, changed, is_private, space_id)
+            let visited = self.commit_visit(&commit, is_private, space_id);
+            (outcome, changed, is_private, visited)
         };
         let revision = outcome.revision;
         if tab_changed {
@@ -296,39 +297,7 @@ impl Store {
                 change: (!is_private).then(|| Box::new(outcome)),
             });
         }
-        let (visit_id, history_change, needs_prune) = {
-            let mut commits = self.commits.lock();
-            let keeps_history = !is_private && history::keeps_url(&commit.url);
-            let (visit, history_change) = match commits.step(&commit, keeps_history) {
-                navigation::VisitStep::Record => {
-                    match self.record_visit_deferred(&history::VisitInput {
-                        url: commit.url.clone(),
-                        title: commit.title.clone(),
-                        transition: commit.transition,
-                        space_id,
-                        visited_ms: commit.committed_ms,
-                        is_private: false,
-                    })? {
-                        Some((visit, change)) => (Some(visit), Some(change)),
-                        None => (None, None),
-                    }
-                }
-                navigation::VisitStep::Amend { visit, url, title } => {
-                    let (updated, change) = self.amend_visit_deferred(
-                        visit,
-                        url.then_some(commit.url.as_str()),
-                        title.then_some(commit.title.as_str()),
-                    )?;
-                    (Some(updated), change)
-                }
-                navigation::VisitStep::Nothing => (None, None),
-            };
-            let needs_prune = commits.remember(&commit, visit);
-            let visit_id = commits
-                .get(&commit.tab_id)
-                .and_then(navigation::Committed::visit_id);
-            (visit_id, history_change, needs_prune)
-        };
+        let (visit_id, history_change, needs_prune) = visited?;
         if let Some(change) = history_change {
             self.emit(StoreEvent::HistoryChanged { change });
         }
@@ -352,6 +321,45 @@ impl Store {
                 can_go_forward: commit.can_go_forward,
             },
         })
+    }
+
+    fn commit_visit(
+        &self,
+        commit: &navigation::NavigationCommit,
+        is_private: bool,
+        space_id: Option<String>,
+    ) -> StoreResult<(Option<i64>, Option<history::HistoryChange>, bool)> {
+        let mut commits = self.commits.lock();
+        let keeps_history = !is_private && history::keeps_url(&commit.url);
+        let (visit, history_change) = match commits.step(commit, keeps_history) {
+            navigation::VisitStep::Record => {
+                match self.record_visit_deferred(&history::VisitInput {
+                    url: commit.url.clone(),
+                    title: commit.title.clone(),
+                    transition: commit.transition,
+                    space_id,
+                    visited_ms: commit.committed_ms,
+                    is_private: false,
+                })? {
+                    Some((visit, change)) => (Some(visit), Some(change)),
+                    None => (None, None),
+                }
+            }
+            navigation::VisitStep::Amend { visit, url, title } => {
+                let (updated, change) = self.amend_visit_deferred(
+                    visit,
+                    url.then_some(commit.url.as_str()),
+                    title.then_some(commit.title.as_str()),
+                )?;
+                (Some(updated), change)
+            }
+            navigation::VisitStep::Nothing => (None, None),
+        };
+        let needs_prune = commits.remember(commit, visit);
+        let visit_id = commits
+            .get(&commit.tab_id)
+            .and_then(navigation::Committed::visit_id);
+        Ok((visit_id, history_change, needs_prune))
     }
 
     #[must_use]

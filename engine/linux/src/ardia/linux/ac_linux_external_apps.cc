@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "ardia/linux/ac_linux_page_prompt_policy.h"
+#include "ardia/linux/ac_linux_page_prompts.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
@@ -214,6 +215,14 @@ std::string ResolveExternalApp(int window, const base::DictValue& input) {
   }
   ExternalProtocolHandler::LaunchUrlWithoutSecurityCheck(pending.ask.url, contents, pending.ask.initiator);
   return std::string();
+}
+
+}
+
+namespace ardiacore {
+
+std::string LinuxProgramForLinks(const std::string& scheme, const std::string& name) {
+  return linux_page_prompts::KnownExternalApp(name) ? name : linux_page_prompts::DefaultHandlerName(scheme);
 }
 
 }

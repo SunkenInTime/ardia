@@ -93,6 +93,10 @@ class CoreStore internal constructor(
     private val readingState = MutableStateFlow(0L)
     val readingRevision: StateFlow<Long> = readingState.asStateFlow()
 
+    fun noteIconsUnlisted() {
+        unlistedIconsState.value += 1
+    }
+
     fun noteReadingListChanged() {
         readingState.value += 1
     }

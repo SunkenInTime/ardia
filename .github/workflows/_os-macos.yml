@@ -258,7 +258,7 @@ jobs:
       - build
       - sign
     if: "!cancelled() && needs.build.result == 'success' && ((inputs.mode == 'release' && needs.sign.result == 'success') || (inputs.mode == 'ci' && (inputs.mac_keyboard || inputs.mac_scripts)))"
-    runs-on: macos-26
+    runs-on: ${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -312,6 +312,9 @@ jobs:
         run: |-
           source scripts/lib/releases.sh
           stem=$(mac_asset_stem "$VERSION")
+          if [[ "$ARDIA_ARCH" == x86_64 ]]; then
+            arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
+          fi
           scripts/release/check-packages.sh "$PWD/assets" "$VERSION"
           ditto -x -k "assets/$stem.zip" assets/export
           scripts/release/launch-check.sh assets/export/Ardia.app

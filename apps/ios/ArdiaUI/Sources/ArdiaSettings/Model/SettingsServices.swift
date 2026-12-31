@@ -12,6 +12,7 @@ public protocol SettingsServices: SettingsStorage {
   var notifications: NotificationsState { get }
   var filterLists: [FilterListRow] { get }
   var myFilters: String { get }
+  var myFiltersSkipped: Int { get }
   var trustedHosts: [String] { get }
   var sitePermissions: [SitePermissionRow] { get }
   var siteEntries: [String: SiteEntry] { get }

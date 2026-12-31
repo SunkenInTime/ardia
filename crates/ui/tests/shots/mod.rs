@@ -16,6 +16,7 @@ mod media_pill;
 mod overlay_stage;
 mod plugin_tabs;
 mod plugins;
+mod rock_mode;
 mod settings;
 mod sidebar;
 mod sidebar_text;
@@ -323,6 +324,7 @@ pub fn main() {
     }
     let films: &[(&str, fn())] = &[
         ("design-review", design_review::shoot),
+        ("rock-mode", rock_mode::film),
         (
             "favicon-contrast",
             favicons::shoot_favicon_contrast_on_dark_and_tinted_sidebars,

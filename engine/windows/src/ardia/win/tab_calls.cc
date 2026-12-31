@@ -15,7 +15,6 @@
 #include "ardia/linux/ac_linux_extensions.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/autoplay.h"
-#include "ardia/win/external_apps.h"
 #include "ardia/win/kept_pages.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/tab_events.h"
@@ -596,21 +595,6 @@ void SetFrozen(content::WebContents* contents,
   std::move(reply).Run(Ok());
 }
 
-void ExternalAppAliveCall(content::WebContents* contents,
-                          const base::DictValue& args,
-                          Reply reply) {
-  base::DictValue answer;
-  answer.Set("alive", ExternalAppAlive(contents, Text(args, "id")));
-  std::move(reply).Run(std::move(answer));
-}
-
-void ExternalAppForgetCall(content::WebContents* contents,
-                           const base::DictValue& args,
-                           Reply reply) {
-  ForgetExternalApp(contents, Text(args, "id"));
-  std::move(reply).Run(Ok());
-}
-
 void ExecuteExtensionActionCall(content::WebContents* contents,
                                 const base::DictValue& args,
                                 bool wrap_result,
@@ -761,8 +745,6 @@ constexpr NamedMethod kMethods[] = {
     {"mediaSessionActionForTest", &MediaSessionActionForTest},
     {"testClient", &TestClientForTest},
     {"discardEligibilityForTest", &DiscardEligibilityForTest},
-    {"externalAppAlive", &ExternalAppAliveCall},
-    {"externalAppForget", &ExternalAppForgetCall},
 };
 
 }

@@ -1073,6 +1073,32 @@ export const SCENARIOS = Object.freeze({
       { label: "after-return", atSec: 6.8 },
     ],
   },
+  "incognito-rock-mode": {
+    name: "incognito-rock-mode",
+    description: "Open an Incognito tab and watch the eyes look around and raise an eyebrow above the search box",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "incognito",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "toolbar", cliPrivateWindows: true },
+      env: {},
+    },
+    actions: [
+      { type: "wait", ms: 1500, label: "settle-start" },
+      { type: "rpc", method: "settings.set", params: { values: { newTabOpens: "page" } }, label: "new-tabs-open-a-page" },
+      { type: "wait", ms: 500, label: "settle-setting", capture: "start" },
+      { type: "rpc", method: "windows.create", params: { private: true }, saveAs: "private", label: "open-incognito-window" },
+      { type: "rpc", method: "windows.close", params: { window: "w1" }, label: "close-the-window-in-front" },
+      { type: "wait", ms: 700, label: "settle-incognito" },
+      { type: "rpc", method: "input", params: { window: "$private.id", actions: [{ type: "key", key: "cmd-t" }] }, label: "open-incognito-tab" },
+      { type: "wait", ms: 4000, label: "eyes-look-and-raise", capture: "raised" },
+    ],
+    keyframes: [
+      { label: "start", atSec: 1.8 },
+      { label: "raised", atSec: 5.5 },
+    ],
+  },
   "close-second-window": {
     name: "close-second-window",
     description: "Start with two windows side by side and close the right one: it goes, and the left one stays as it is (Linux only)",

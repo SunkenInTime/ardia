@@ -105,7 +105,7 @@ impl ShellBackend for Shell {
         ]))
     }
 
-    fn dismiss_quit_question(attempt: u64) {
+    fn dismiss_quit_question(&mut self, attempt: u64) {
         let tag = crate::close_warnings::quit_question_tag(attempt);
         if let Err(problem) = engine::macos::dialogs::Alert::dismiss(&tag) {
             log::warn!("the question for quit {attempt} couldn't close: {problem}");

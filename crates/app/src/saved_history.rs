@@ -12,6 +12,7 @@ use state::tabs::Tab;
 use state::{ProfileId, TabId};
 
 use crate::coordinator::AppCoordinator;
+use crate::idle_profiles::profile_dir_on_disk;
 
 pub const HISTORY_FOLDER: &str = "Ardia Tab History";
 pub const CLEARED_MARKER: &str = "Ardia Tab History Cleared";
@@ -218,10 +219,10 @@ impl AppCoordinator {
                 (Some(app), Ok(info)) => {
                     let state = app.store().snapshot();
                     drop_history_keys_in_use(&state, &mut keys);
+                    let on_disk = profile_dir_on_disk(engine.as_ref(), &info.path);
                     keys.retain(|(_, key)| {
                         state.tab(key).is_none_or(|tab| {
-                            !tab.page.has_page()
-                                && app.saves_no_history(&info.path, &TabId::new(key))
+                            !tab.page.has_page() && app.saves_no_history(&on_disk, &TabId::new(key))
                         })
                     });
                     Some(info.path)
@@ -264,9 +265,9 @@ impl AppCoordinator {
         });
     }
 
-    fn saves_no_history(&self, folder: &str, tab: &TabId) -> bool {
+    fn saves_no_history(&self, folder: &Path, tab: &TabId) -> bool {
         self.engine_tab(tab).is_none()
-            && matches!(history_file(Path::new(folder), tab).try_exists(), Ok(false))
+            && matches!(history_file(folder, tab).try_exists(), Ok(false))
     }
 
     pub(crate) fn finish_reopen_restore(
@@ -290,7 +291,12 @@ impl AppCoordinator {
         }
         let restored = self.finish_restore(tab, generation, saved);
         if restored && taken {
-            self.retire_saved_history(Path::new(folder), key, tab, false);
+            self.retire_saved_history(
+                &profile_dir_on_disk(engine.as_ref(), folder),
+                key,
+                tab,
+                false,
+            );
         }
         restored
     }
@@ -343,7 +349,7 @@ impl AppCoordinator {
         let Some(folder) = self.service_profile_dir(&listed.profile_id) else {
             return false;
         };
-        let profile_dir = PathBuf::from(&folder);
+        let profile_dir = profile_dir_on_disk(engine.as_ref(), &folder);
         let file = history_file(&profile_dir, key);
         let Some(size) = std::fs::metadata(&file)
             .ok()

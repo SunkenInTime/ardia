@@ -22,7 +22,10 @@ import com.ardia.android.telemetry.Poster
 import com.ardia.android.telemetry.TelemetryGate
 import com.ardia.android.telemetry.TelemetryScheduler
 import com.ardia.android.telemetry.TelemetryStore
+import com.ardia.mobile.OpenRequest
 import com.ardia.mobile.SettingKey
+import com.ardia.mobile.TabAction
+import com.ardia.mobile.TabOrigin
 import com.ardia.mobile.Transition
 import com.ardia.mobile.VisitInput
 import kotlinx.coroutines.CoroutineStart
@@ -237,5 +240,25 @@ class ExitClearReturnTest {
         finish(leave())
         assertEquals("history", 0, visits())
         assertNull("counted", counted())
+    }
+
+    @Test
+    fun aTabArchivedWhileItsPageLoadsIsNotOpened() {
+        val request = OpenRequest(url = "https://archived.example/", title = null, origin = TabOrigin.TYPED, isPrivate = false, after = null, selecting = true, spaceId = null, received = null, pinnedKey = null)
+        val id = browser.store.apply(TabAction.Open(request))!!.opened!!.id
+        browser.showTab(id)
+        browser.store.apply(TabAction.Archive(listOf(id), false))
+        runMainWhile { browser.surface.value != Surface.Deck }
+        assertNull(browser.pageOf(id))
+    }
+
+    @Test
+    fun aTabArchivedRightAfterItOpensLeavesNoPage() {
+        val id = browser.openTab("https://archived.example/", TabOrigin.TYPED, isPrivate = false, select = false)!!
+        val kept = browser.openTab("https://kept.example/", TabOrigin.TYPED, isPrivate = false, select = false)!!
+        assertNotNull(browser.pageOf(id))
+        browser.store.apply(TabAction.Archive(listOf(id), false))
+        runMainWhile { browser.pageOf(id) != null }
+        assertNotNull(browser.pageOf(kept))
     }
 }

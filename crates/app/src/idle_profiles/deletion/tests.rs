@@ -328,6 +328,11 @@ fn a_kill_at_any_step_keeps_a_deleted_profile_whole_or_leaves_nothing_of_it() {
                 assert_eq!(computer.is_whole(), named, "{case}");
                 assert_eq!(computer.is_gone(), !named, "{case}");
                 assert!(saved.persisted.data_to_delete.is_empty(), "{case}");
+                assert_eq!(
+                    !saved.sync_deleted().is_empty(),
+                    !named && !shared,
+                    "{case}"
+                );
                 if named {
                     kept += 1;
                 } else {
@@ -459,6 +464,34 @@ fn a_container_whose_deletion_fails_once_goes_at_the_next_launch() {
             assert!(computer.saved().persisted.data_to_delete.is_empty());
         }
     }
+}
+
+#[test]
+fn sync_is_told_of_a_folder_left_until_a_restart_only_once_it_is_gone() {
+    let _scope = ControlScope::isolated();
+    let computer = Computer::new(false);
+    let later = "Some data of “side” will be deleted when you restart Ardia";
+    for told in [vec![later.to_owned()], Vec::new()] {
+        let engine = Arc::new(MockBrowserEngine::started());
+        engine.set_profile_root(computer.path("Chromium").to_str().unwrap());
+        engine.set_service_handler(DELETE_PROFILE_DATA, |_, _| Ok(json!({ "deleted": false })));
+        let run = computer.start(engine);
+        if !told.is_empty() {
+            run.delete();
+        }
+        run.live(&Life::of(FOREVER));
+        assert_eq!(run.toasts(), told);
+        run.die();
+        let saved = computer.saved();
+        assert_eq!(saved.sync_deleted(), Vec::<String>::new());
+        assert_eq!(saved.persisted.data_to_delete.len(), 1);
+    }
+    let run = computer.launch(&Life::of(FOREVER));
+    run.live(&Life::of(FOREVER));
+    run.die();
+    let saved = computer.saved();
+    assert_eq!(saved.sync_deleted(), ["side"]);
+    assert!(saved.persisted.data_to_delete.is_empty() && computer.is_gone());
 }
 
 #[test]

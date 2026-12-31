@@ -528,6 +528,7 @@ a Windows build needs.
 | `chromium-web-app-tab-without-click-stays-behind.patch` | left out (`mac`) | Mac only | Only the Mac host lets a show request bring Ardia forward (#18021). Windows takes a web app's tab through a tab offer. |
 | `chromium-hosted-link-preview.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-dma-buf-modifier-bits.patch` | left out (`linux`) | Linux only | Linux graphics buffers |
+| `chromium-linux-hdr-video-reference-luminance.patch` | left out (`linux`) | Linux only | Wayland HDR video |
 | `chromium-hosted-location-bar-children-on-demand.patch` | applies (`linux,win`) | OS-neutral | Shared (`linux,win`); a hosted normal window (`g_ardia_win_hosts_normal_windows`) builds its location bar's content setting icons the first time one has something to show |
 | `chromium-idle-timers-off.patch` | left out (`mac,linux`) | OS-neutral | `TerminationTargetPolicy` reads the process memory metrics the notifier's interest token keeps fresh, and Windows' HTTP cache is blockfile, so Windows keeps these timers |
 | `chromium-isolated-world-trusted-events.patch` | applies (`linux,win`) | OS-neutral | Shared (`linux,win`); opts in the Windows `ardia-links` inspector isolated world under `#if BUILDFLAG(IS_WIN)` in `DOMWrapperWorld::EnsureInspectorIsolatedWorldWithName`. |

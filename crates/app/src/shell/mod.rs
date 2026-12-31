@@ -182,7 +182,7 @@ pub struct Shell {
     opened_browser: bool,
     onboarding_waits: Option<UtilityWindowKind>,
     pending_focus: Option<(WindowId, Option<String>)>,
-    quit_question: std::rc::Weak<AnyWindowHandle>,
+    pub(crate) quit_question: std::rc::Weak<AnyWindowHandle>,
     interface_scale: f32,
     health_refreshed: Option<std::time::Instant>,
 }
@@ -600,6 +600,7 @@ fn in_front(active: Option<AnyWindowHandle>) -> bool {
 fn follow_platform_focus(coordinator: &AppCoordinator, cx: &App) {
     let active = cx.active_window();
     Shell::note_app_active(coordinator, active.is_some(), in_front(active));
+    coordinator.note_front_for_pop_outs(active.is_some());
     let browser = active.and_then(|handle| coordinator.state_window_for_gpui(handle.window_id()));
     coordinator.follow_platform_focus(browser.as_ref());
 }

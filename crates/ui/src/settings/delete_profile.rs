@@ -2,6 +2,7 @@ use state::platform::{Platform, PlatformProfile};
 
 const DELETE_PROFILE_WARNING: &str =
     "All data associated with this Profile will be removed. This action cannot be undone.";
+const DELETE_ON_PHONES_WARNING: &str = "All data associated with this Profile will be removed. If none of your other computers has it, its history is deleted from your synced phones too. This action cannot be undone.";
 const DATA_STAYS_WARNING: &str = "This Profile will be removed from Ardia, but its browsing data stays on this computer. This action cannot be undone.";
 const ONLY_CONTAINERS_WARNING: &str = "This Profile will be removed from Ardia, and the data of its containers will be deleted. The rest of its browsing data stays on this computer. This action cannot be undone.";
 const DELETE_PROFILE: &str = "Delete Profile";
@@ -9,6 +10,7 @@ const DELETE_PROFILE: &str = "Delete Profile";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeletedData {
     Everything,
+    EverythingAndOnPhones,
     OnlyContainers,
     Nothing,
 }
@@ -25,9 +27,18 @@ impl DeletedData {
         }
     }
 
+    pub fn when_synced(self, synced: bool) -> Self {
+        if synced && self == Self::Everything {
+            Self::EverythingAndOnPhones
+        } else {
+            self
+        }
+    }
+
     fn warning(self) -> &'static str {
         match self {
             Self::Everything => DELETE_PROFILE_WARNING,
+            Self::EverythingAndOnPhones => DELETE_ON_PHONES_WARNING,
             Self::OnlyContainers => ONLY_CONTAINERS_WARNING,
             Self::Nothing => DATA_STAYS_WARNING,
         }
@@ -74,6 +85,15 @@ mod tests {
                 DeletedData::Everything
             };
             assert_eq!([decide(false, true), decide(false, false)], [unshared; 2]);
+            let synced = decide(false, true).when_synced(true);
+            assert_eq!(
+                synced == DeletedData::EverythingAndOnPhones,
+                !default_folder
+            );
+            assert_eq!(
+                decide(true, true).when_synced(true),
+                DeletedData::OnlyContainers
+            );
         }
     }
 }

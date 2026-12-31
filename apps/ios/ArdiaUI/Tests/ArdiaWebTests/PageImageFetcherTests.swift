@@ -1,6 +1,32 @@
+import ArdiaDesign
 import Foundation
 import Testing
 @testable import ArdiaWeb
+
+nonisolated final class SecureWeb: URLProtocol {
+  static let pages: [String: (status: Int, headers: [String: String])] = [
+    "/plain.png": (200, [:]),
+    "/kept.png": (200, ["Cache-Control": "public, max-age=600"]),
+    "/secret.png": (200, ["Cache-Control": "max-age=0, No-Store"]),
+    "/own.png": (200, ["Cache-Control": "private, max-age=600"]),
+    "/hop-plain": (302, ["Location": "/plain.png"]),
+    "/hop-secret": (301, ["Location": "/hop-plain", "Cache-Control": "no-store"]),
+    "/hop-to-secret": (302, ["Location": "/secret.png", "Cache-Control": "public"]),
+  ]
+
+  override class func canInit(with request: URLRequest) -> Bool { request.url?.scheme == "https" }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    guard let url = request.url, let page = Self.pages[url.path()],
+      let response = HTTPURLResponse(url: url, statusCode: page.status, httpVersion: "HTTP/1.1", headerFields: page.headers)
+    else { return }
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    if page.status == 200 { client?.urlProtocol(self, didLoad: Data("icon bytes".utf8)) }
+    client?.urlProtocolDidFinishLoading(self)
+  }
+}
 
 @Suite(.serialized) struct PageImageFetcherTests {
   func images(_ web: FakeWeb) -> PageImageFetcher {
@@ -77,11 +103,40 @@ import Testing
     #expect(try await load("http://public.example/page", from: web) == nil)
   }
 
+  @Test(arguments: [
+    ("plain.png", true), ("kept.png", true), ("secret.png", false), ("own.png", false),
+    ("hop-plain", true), ("hop-secret", false), ("hop-to-secret", false),
+  ])
+  func aSecureIconMayBeStoredOnlyWhenEveryHopAllowsIt(path: String, mayStore: Bool) async throws {
+    let images = PageImageFetcher {
+      ResearchPageFetcher(makeProxy: { ResearchProxy(resolve: FakeWeb.names) }, onRefused: {}) { $0.protocolClasses = [SecureWeb.self] }
+    }
+    let icon = await images.icon(at: try #require(URL(string: "https://public.example/\(path)")))
+    #expect(icon == FetchedIcon(data: Data("icon bytes".utf8), mayStore: mayStore))
+  }
+
+  @Test func aPlainIconMayBeStoredOnlyWhenEveryHopAllowsIt() async throws {
+    let web = try await FakeWeb()
+    let images = images(web)
+    let cases = [
+      ("", "", true), ("Cache-Control: max-age=600\r\n", "Cache-Control: no-cache\r\n", true),
+      ("Cache-Control: no-store\r\n", "", false), ("", "Cache-Control: public, NO-STORE\r\n", false),
+      ("", "Cache-Control: max-age=600\r\nCache-Control: no-store\r\n", false), ("Cache-Control: private=\"Set-Cookie\"\r\n", "", false),
+    ]
+    for (index, (redirect, image, mayStore)) in cases.enumerated() {
+      let (hop, target) = ("public.example/hop\(index)", "www.public.example/icon\(index).png")
+      web.reply(hop, "HTTP/1.1 302 Found\r\nLocation: http://\(target)\r\n\(redirect)Content-Length: 0\r\nConnection: close\r\n\r\n")
+      web.reply(target, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\(image)Content-Length: 4\r\nConnection: close\r\n\r\nicon")
+      let icon = await images.icon(at: try #require(URL(string: "http://\(hop)")))
+      #expect(icon == FetchedIcon(data: Data("icon".utf8), mayStore: mayStore), "\(redirect)\(image)")
+    }
+  }
+
   @Test func aFetcherWorksAgainAfterItsLastImage() async throws {
     let web = try await FakeWeb()
     web.image("public.example/a.png", "icon bytes")
     let images = images(web)
     let url = try #require(URL(string: "http://public.example/a.png"))
-    for _ in 0..<3 { #expect(await images.icon(at: url) == Data("icon bytes".utf8)) }
+    for _ in 0..<3 { #expect(await images.icon(at: url)?.data == Data("icon bytes".utf8)) }
   }
 }

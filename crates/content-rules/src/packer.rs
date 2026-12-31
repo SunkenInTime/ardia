@@ -41,6 +41,13 @@ fn header(text: &str) -> Vec<Option<i64>> {
 }
 
 pub fn lists(texts: &[String], user: &[NetworkRule]) -> Vec<String> {
+    lists_with_counts(texts, user)
+        .into_iter()
+        .map(|(json, _)| json)
+        .collect()
+}
+
+pub(crate) fn lists_with_counts(texts: &[String], user: &[NetworkRule]) -> Vec<(String, usize)> {
     let mut groups: std::collections::BTreeMap<i64, Vec<Rule>> = Default::default();
     let mut blocks: Vec<Rule> = Vec::new();
     let mut allows: Vec<Rule> = Vec::new();
@@ -121,23 +128,23 @@ pub fn lists(texts: &[String], user: &[NetworkRule]) -> Vec<String> {
         rules.sort_by(ordered);
         let mut chunk: Vec<Rule> = Vec::new();
         let mut weight = 0usize;
-        let flush = |chunk: &mut Vec<Rule>, out: &mut Vec<String>| {
+        let flush = |chunk: &mut Vec<Rule>, own: usize, out: &mut Vec<(String, usize)>| {
             let mut parts: Vec<Rule> = chunk.drain(..).chain(allows.iter().cloned()).collect();
             parts.sort_by(ordered);
             let mut joined: Vec<&str> = parts.iter().map(|rule| rule.json).collect();
             joined.push(IGNORE_TOP_DOCUMENTS);
-            out.push(format!("[{}]", joined.join(",")));
+            out.push((format!("[{}]", joined.join(",")), own));
         };
         for rule in rules {
             if !chunk.is_empty() && weight + rule.weight > budget {
-                flush(&mut chunk, &mut out);
+                flush(&mut chunk, weight, &mut out);
                 weight = 0;
             }
             weight += rule.weight;
             chunk.push(rule);
         }
         if !chunk.is_empty() {
-            flush(&mut chunk, &mut out);
+            flush(&mut chunk, weight, &mut out);
         }
     };
     for (_, rules) in std::mem::take(&mut groups) {
@@ -145,7 +152,7 @@ pub fn lists(texts: &[String], user: &[NetworkRule]) -> Vec<String> {
     }
     pack(std::mem::take(&mut blocks));
     for slice in cosmetic.chunks(RULE_BUDGET) {
-        out.push(format!("[{}]", slice.join(",")));
+        out.push((format!("[{}]", slice.join(",")), slice.len()));
     }
     out
 }

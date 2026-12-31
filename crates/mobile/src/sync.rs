@@ -10,7 +10,7 @@ use mobile_sync::{
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
-use mobile_store::now_ms;
+use mobile_store::{Store, now_ms};
 
 mod bridge;
 mod records;
@@ -27,6 +27,7 @@ pub use records::{
 use crate::core::Inner;
 use crate::error::{CoreError, CoreResult, InvalidReason, SyncCode};
 use crate::events::CoreEvent;
+use crate::logging::{LogLevel, log};
 use crate::worker::Lane;
 
 const LONGEST_SYNC_TEXT: usize = 8 * 1024;
@@ -85,6 +86,19 @@ fn checked_reason(reason: &str) -> CoreResult<()> {
         Ok(())
     } else {
         Err(CoreError::invalid("reason", InvalidReason::NotAllowed))
+    }
+}
+
+fn settle_deleted_spaces(store: &Store, outcome: &CycleOutcome) {
+    let kept = outcome.kept_receipts.iter().map(|space| {
+        store.keep_space_receipt(&space.space_id, space.before.as_deref(), &space.receipt)
+    });
+    let cleared = outcome.deleted_spaces.iter().map(|space| {
+        let (before, fallback) = (space.before.as_deref(), space.fallback.as_deref());
+        store.clear_deleted_space(&space.space_id, before, &space.receipt, fallback, now_ms())
+    });
+    for _ in kept.chain(cleared).filter(Result::is_err) {
+        log(LogLevel::Warn, "sync.deleted_space_kept", None);
     }
 }
 
@@ -212,10 +226,17 @@ impl SyncSession {
         checked_text(&local.device_name, "device name")?;
         let deadline = cycle_deadline(deadline_ms);
         let desk = self.inner.desk.clone();
+        let store = Arc::clone(&self.inner.store);
         let outcome = self
             .with_engine(move |engine| {
                 desk.drain_quietly(engine, now_ms());
+                if let Ok(receipts) = store.space_receipts() {
+                    engine.set_space_receipts(receipts);
+                }
                 let outcome = engine.cycle_since(ticket, &local, retiring, Some(deadline));
+                if let Ok(outcome) = &outcome {
+                    settle_deleted_spaces(&store, outcome);
+                }
                 desk.drain_quietly(engine, now_ms());
                 Ok(outcome)
             })

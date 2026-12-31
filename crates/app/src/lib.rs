@@ -172,6 +172,7 @@ pub mod page_inert;
 pub mod page_keys;
 pub mod page_notifications;
 pub mod page_overlays;
+mod page_popups;
 pub mod page_script;
 pub mod page_scroll_direction;
 pub mod page_surfaces;

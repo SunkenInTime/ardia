@@ -2,6 +2,7 @@ mod mutations;
 mod run;
 
 use super::adapters::{LocalTab, LocalVisit, Shared, Work, is_web_url};
+use super::spaces::{DeletedSpace, Deletions, SpaceReceipts, deleted_spaces};
 use super::state::{Ack, Companion, CompanionError, CompanionState, Num};
 use super::view::{View, build_view, default_profile_id, live_profiles, visible};
 use crate::clock;
@@ -18,7 +19,7 @@ use run::{Run, scopes_run};
 
 pub use mutations::{BookmarkInput, Mutation, ProfileKey, RemovalsDone, SendInput};
 
-const APP: &str = "app";
+pub(super) const APP: &str = "app";
 const GHOST_MS: f64 = 30.0 * 86_400_000.0;
 const SEND_KEY_KEPT_MS: f64 = 8.0 * 86_400_000.0;
 
@@ -66,6 +67,10 @@ pub struct CycleOutput {
     pub received: Vec<Received>,
     pub history_removed: Vec<Removal>,
     pub visits_due: Vec<String>,
+    #[serde(skip)]
+    pub deleted_spaces: Vec<DeletedSpace>,
+    #[serde(skip)]
+    pub kept_receipts: Vec<DeletedSpace>,
     pub published: usize,
     pub changed: usize,
     pub pending: u64,
@@ -221,6 +226,7 @@ impl Companion {
         now: Millis,
     ) -> Result<CycleOutput, CompanionError> {
         let (now, passed) = (input.now.unwrap_or(now), host.passed_ms());
+        let receipts = self.receipts.clone();
         let c = self.state_mut()?;
         let history_removed = removals_of(c);
         let visits_due = due_of(c);
@@ -233,6 +239,8 @@ impl Companion {
                 received: Vec::new(),
                 history_removed,
                 visits_due,
+                deleted_spaces: Vec::new(),
+                kept_receipts: Vec::new(),
                 published: 0,
                 changed: 0,
                 pending: 0,
@@ -250,18 +258,22 @@ impl Companion {
             changed: 0,
             pending: 0,
             recovered: false,
+            deletions: Deletions::default(),
         };
         c.ghosts.retain(|g| float(now) - g.since.0 < GHOST_MS);
         let scopes_before = c.scopes.len();
         let seen_before = seen_by_device(c);
+        let deleted_before = deleted_spaces(c.scopes.get(APP));
         let work = take_work(c);
-        let outcome = scopes_run(c, &work, input, &mut run);
+        let outcome = scopes_run(c, &work, input, &receipts, &mut run);
         put_work(c, &work);
         if let Err(err) = outcome {
             self.clear_view();
             return Err(err.into());
         }
-        let scopes_changed = c.scopes.len() != scopes_before || seen_by_device(c) != seen_before;
+        let scopes_changed = c.scopes.len() != scopes_before
+            || seen_by_device(c) != seen_before
+            || deleted_spaces(c.scopes.get(APP)) != deleted_before;
         c.clock = Some(run.clock.last());
         forget_old_sends(c, float(now));
         let received = if input.retiring {
@@ -275,6 +287,8 @@ impl Companion {
             received,
             history_removed: removals_of(c),
             visits_due: due_of(c),
+            deleted_spaces: run.deletions.clear,
+            kept_receipts: run.deletions.keep,
             published: run.published,
             changed: run.changed,
             pending: run.pending,
@@ -292,6 +306,10 @@ impl Companion {
             }
         }
         Ok(out)
+    }
+
+    pub fn set_space_receipts(&mut self, receipts: SpaceReceipts) {
+        self.receipts = receipts;
     }
 
     pub fn view(&mut self) -> Result<View, CompanionError> {

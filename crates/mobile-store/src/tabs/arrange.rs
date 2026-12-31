@@ -77,6 +77,30 @@ impl TabsData {
         self.run_lifecycle(command, delta).changed
     }
 
+    pub fn close_space(
+        &mut self,
+        space: &str,
+        fallback: Option<&str>,
+        now: i64,
+        delta: &mut Delta,
+    ) {
+        let ids: Vec<String> = self
+            .open
+            .iter()
+            .filter(|tab| tab.space_id.as_deref() == Some(space))
+            .map(|tab| tab.id.clone())
+            .collect();
+        self.archive_tabs(&ids, false, now, delta);
+        let mut spaces = self.spaces.clone();
+        spaces.known.retain(|id| id != space);
+        for shown in [&mut spaces.current, &mut spaces.default_id] {
+            if shown.as_deref() == Some(space) {
+                *shown = fallback.map(str::to_owned);
+            }
+        }
+        self.set_spaces(spaces, now, delta);
+    }
+
     pub(super) fn touch(&mut self, id: &str, now: i64, delta: &mut Delta) {
         if let Some(tab) = self.open.iter_mut().find(|t| t.id == id) {
             tab.last_active_ms = now;

@@ -48,7 +48,11 @@ impl ShellBackend for Shell {
     fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
     fn restore_minimized(_: &mut Window) {}
     fn activate_app(_: &mut App) {}
-    fn dismiss_quit_question(_: u64) {}
+    fn dismiss_quit_question(&mut self, attempt: u64) {
+        self.quit_question = std::rc::Weak::new();
+        let ended = crate::close_warnings::quit_question_tag(attempt);
+        crate::platform::close_warnings::withdraw(|_, tag| tag == Some(ended.as_str()));
+    }
 }
 
 fn is_wayland_session(wayland_display: Option<&OsStr>, session_type: Option<&OsStr>) -> bool {

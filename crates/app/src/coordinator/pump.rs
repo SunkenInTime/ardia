@@ -8,7 +8,6 @@ use state::{Topics, Update, WindowId};
 use ui::primitives::favicon::readers::IconKey;
 
 use super::{AppCoordinator, Job, LocalTask, ShellEffect};
-use crate::links::Batch;
 
 #[cfg(any(windows, test))]
 mod first_visible;
@@ -393,7 +392,7 @@ impl AppCoordinator {
         for _ in 0..MAX_PUMP_ROUNDS {
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
             let events = self.feed.take_counted();
-            let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
+            let urls = if self.is_started() {
                 std::mem::take(&mut *self.pending_urls.lock())
             } else {
                 Vec::new()
@@ -420,12 +419,13 @@ impl AppCoordinator {
                 .flatten();
             for url in urls {
                 self.require_reconcile();
-                url.run(|(url, batch)| {
+                url.run(|pending| {
                     let arrival = crate::links::LinkArrival {
+                        source: Arc::unwrap_or_clone(pending.source),
                         front_incognito: front_incognito.clone(),
                         ..Default::default()
                     };
-                    self.open_url_seen(&url, batch, arrival)
+                    self.open_url_seen(&pending.url, pending.batch, arrival)
                 });
             }
             if self.take_dirty() && self.is_started() {

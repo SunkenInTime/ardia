@@ -40,6 +40,7 @@ pub mod settings;
 mod store_groups;
 mod store_library;
 mod store_sites;
+mod store_spaces;
 mod store_tabs;
 pub mod tab_groups;
 pub mod tabs;

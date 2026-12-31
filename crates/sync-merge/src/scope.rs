@@ -26,7 +26,9 @@ pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
 pub use settled::Inputs;
 pub use turns::put_back;
-pub use waits::{holds_back, note_file_health, note_saved_waits, pull_settled, restore_saved};
+pub use waits::{
+    has_refused_files, holds_back, note_file_health, note_saved_waits, pull_settled, restore_saved,
+};
 
 pub type Origin = (String, u64);
 

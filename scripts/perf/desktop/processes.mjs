@@ -11,8 +11,14 @@ export function parseTable(text) {
   }));
 }
 
-export const processTable = () =>
-  parseTable(spawnSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,lstart=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }).stdout ?? "");
+const readTable = (limits) => spawnSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,lstart=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, ...limits });
+
+export const processTable = () => parseTable(readTable().stdout ?? "");
+
+export function boundedProcessTable(timeout) {
+  const r = readTable({ timeout, killSignal: "SIGKILL", maxBuffer: 64 << 20 });
+  return r.error || r.status !== 0 ? [] : parseTable(r.stdout);
+}
 
 export function descendants(root, table = processTable()) {
   const children = new Map();
@@ -63,8 +69,8 @@ export async function stopTree(tree, app, { graceMs = 10_000, pollMs = 100 } = {
   return left.map((p) => p.pid);
 }
 
-export function processRows() {
-  return execFileSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 64 << 20 })
+export function processRows({ timeout } = {}) {
+  return execFileSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 64 << 20, timeout, killSignal: "SIGKILL" })
     .split("\n").map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
     .map(([, pid, ppid, command]) => ({ pid: +pid, ppid: +ppid, command }));
 }

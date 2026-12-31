@@ -1329,15 +1329,7 @@ impl AppCoordinator {
                 mut activation,
                 pointer,
             } => {
-                if let Some(sender) = sender {
-                    crate::link_sources::remember(
-                        &urls,
-                        &state::air_traffic::LinkSource {
-                            bundle_id: sender.bundle_id,
-                            app_name: sender.app_name,
-                        },
-                    );
-                }
+                let source = crate::link_sources::from_sender(sender);
                 let len = urls.len();
                 let id = self.new_link_batch();
                 let front_incognito = crate::links::front_incognito(&self.store.snapshot());
@@ -1347,6 +1339,7 @@ impl AppCoordinator {
                         crate::links::Batch { index, len, id },
                         crate::links::LinkArrival {
                             front_incognito: front_incognito.clone(),
+                            source: source.clone(),
                             activation: activation.take_for_link(),
                             pointer,
                         },
@@ -1939,7 +1932,7 @@ impl AppCoordinator {
         }
     }
 
-    fn on_tab_inserted(
+    pub(crate) fn on_tab_inserted(
         &self,
         window: EngineWindowId,
         tab: EngineTabId,
@@ -2039,7 +2032,7 @@ impl AppCoordinator {
             self.shelter_private_tab(tab, known, &info, by_page);
             return;
         }
-        if disposition == "popup" && self.opens_popup_window(window, tab, opener) {
+        if disposition == "popup" && self.opens_popup_window(window, tab, opener, &info) {
             return;
         }
         let (opener, disposition, by_page) = if !window_private
@@ -2169,43 +2162,6 @@ impl AppCoordinator {
         self.warm_spare_renderer_after_insert(profile);
     }
 
-    fn opens_popup_window(
-        &self,
-        window: EngineWindowId,
-        tab: EngineTabId,
-        opener: Option<EngineTabId>,
-    ) -> bool {
-        if self.popups_open_as_tabs() {
-            telemetry::counts::count("popups_opened_as_tabs");
-            return false;
-        }
-        let Some(engine) = self.engine() else {
-            return false;
-        };
-        let action = engine::TabAction::OpenPopupWindow {
-            home: window,
-            opener,
-        };
-        match engine.tab_action(tab, action) {
-            Ok(true) => {
-                telemetry::counts::count("popup_windows_opened");
-                self.note_share_popup(tab, window, opener);
-                true
-            }
-            Ok(false) => {
-                telemetry::counts::count("popup_windows_listed_as_tabs");
-                false
-            }
-            Err(problem) => {
-                log::debug!(
-                    "{tab} couldn't open as a popup window, so it opens as a tab: {problem}"
-                );
-                telemetry::counts::count("popup_windows_listed_as_tabs");
-                false
-            }
-        }
-    }
-
     fn routes_link_in_place(&self, tab: EngineTabId, pending: &PendingLink, url: &str) -> bool {
         pending.opener_is_showing(&self.store.snapshot())
             && self.opens_in_place(
@@ -2279,7 +2235,11 @@ impl AppCoordinator {
                 return;
             }
             EngineEvent::TabWillClose { tab } | EngineEvent::TabRemoved { tab, .. } => {
-                self.bridge.lock().pending_links.remove(tab);
+                {
+                    let mut bridge = self.bridge.lock();
+                    bridge.pending_links.remove(tab);
+                    bridge.popup_offers.remove(tab);
+                }
                 self.forget_link_notes(*tab);
                 self.forget_stray_rewrite(*tab);
                 self.forget_unbound_commits(*tab);
@@ -2321,6 +2281,9 @@ impl AppCoordinator {
         info: TabInfo,
         hidden: bool,
     ) {
+        if self.opens_waiting_popup(tab, &pending, &info) {
+            return;
+        }
         let opener = pending.opener_engine.filter(|_| {
             (crate::link_clicks::waits_for_click(&pending.disposition)
                 || self.plain_window_click_may_open_app(&pending))
@@ -2411,7 +2374,7 @@ impl AppCoordinator {
         home.is_some_and(|home| self.state_window(from).as_ref() != Some(&home))
     }
 
-    fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
+    pub(crate) fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
         let wait = self.clock().sleep("ardia-link-wait", LINK_URL_WAIT);
         let me = self.weak();
         let token = crate::counted::token();

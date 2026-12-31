@@ -35,6 +35,7 @@ impl AppCoordinator {
         let Some(tab) = self.engine_media_tab(tab) else {
             return;
         };
+        let now = self.clock_now();
         let changed = {
             let mut bridge = self.bridge.lock();
             if state.active {
@@ -42,8 +43,10 @@ impl AppCoordinator {
             } else {
                 bridge.media.pip_kinds.remove(&tab);
             }
+            bridge.media.pop_outs.reported(&tab, state.active, now);
             bridge.media.pip_reported(&tab, state.active)
         };
+        self.ask_to_reconsider_pop_outs();
         if !changed {
             return;
         }

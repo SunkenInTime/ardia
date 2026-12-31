@@ -48,11 +48,6 @@
       "issue": 6739,
       "reason": "Close-with-active-downloads confirmation op is not wired in LinuxAppHost::DispatchEngineOp"
     },
-    "engine.resolveExternalApp": {
-      "status": "tracked",
-      "issue": 5077,
-      "reason": "External app launch prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.resolvePermission": {
       "status": "tracked",
       "issue": 13139,
@@ -92,11 +87,6 @@
       "status": "tracked",
       "issue": 13139,
       "reason": "Test chooser event log query is not wired in LinuxAppHost::DispatchEngineOp"
-    },
-    "engine.testExternalLaunches": {
-      "status": "tracked",
-      "issue": 5077,
-      "reason": "Test external launch log query is not wired in LinuxAppHost::DispatchEngineOp"
     },
     "engine.videoUpscalingState": {
       "status": "macOS-only",
@@ -305,11 +295,6 @@
       "issue": 6739,
       "reason": "Close-with-active-downloads confirmation op is not wired in Windows Host::DispatchEngineOp"
     },
-    "engine.resolveExternalApp": {
-      "status": "tracked",
-      "issue": 13408,
-      "reason": "External app launch prompt resolution op is not wired in Windows Host::DispatchEngineOp"
-    },
     "engine.resolvePermission": {
       "status": "tracked",
       "issue": 13139,
@@ -354,11 +339,6 @@
       "status": "tracked",
       "issue": 13139,
       "reason": "Test chooser event log query is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.testExternalLaunches": {
-      "status": "tracked",
-      "issue": 13408,
-      "reason": "Test external launch log query is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.videoUpscalingState": {
       "status": "macOS-only",

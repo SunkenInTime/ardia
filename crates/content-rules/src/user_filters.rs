@@ -754,10 +754,10 @@ pub fn rejection_message(
 
 #[derive(Clone, Debug)]
 pub struct Bisect {
-    pending: Vec<std::ops::Range<usize>>,
-    bad: Vec<usize>,
+    pub(crate) pending: Vec<std::ops::Range<usize>>,
+    pub(crate) bad: Vec<usize>,
     attempts: usize,
-    limit: usize,
+    pub(crate) limit: usize,
 }
 
 impl Bisect {

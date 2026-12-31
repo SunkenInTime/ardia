@@ -466,7 +466,7 @@ pub fn minimize_all(cx: &mut gpui::App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(urls, vec!["https://restored.example/".to_owned()]);
     }
 
-    fn write_approved_hooks(dir: &std::path::Path, hooks_json: serde_json::Value) {
+    pub(crate) fn write_approved_hooks(dir: &std::path::Path, hooks_json: serde_json::Value) {
         std::fs::create_dir_all(dir.join("config")).expect("config dir");
         std::fs::write(dir.join("config/hooks.json"), hooks_json.to_string()).expect("hooks");
         let mut approvals = state::automation_rules::Approvals::default();

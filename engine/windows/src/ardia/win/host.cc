@@ -28,8 +28,10 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/context_menu.h"
 #include "ardia/win/extension_view_policy.h"
+#include "ardia/win/external_apps.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
+#include "ardia/win/link_sender.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/private_sessions.h"
@@ -625,11 +627,13 @@ void Host::Start() {
   }
   started_ = true;
   PrivateSessions::Get();
-  ardia::desktop::InstallDesktopExtensionInstallPrompt(
+  ardia::desktop::DesktopBridgeEventEmitter emit =
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
-      }),
-      ProfileDisplayNames());
+      });
+  ardia::desktop::InstallDesktopExtensionInstallPrompt(emit,
+                                                       ProfileDisplayNames());
+  ardia::desktop::InstallDesktopExternalApps(emit, &ProgramForLinks);
   ardia::desktop::InstallDesktopExtensionSidePanel(
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
@@ -731,6 +735,7 @@ void Host::Stop() {
   g_ardia_linux_unhandled_key = nullptr;
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+  ardia::desktop::UninstallDesktopExternalApps();
   ardia::desktop::UninstallDesktopExtensionSidePanel();
   ardia::desktop::UninstallDesktopExtensionRequests();
   while (!parents_.empty()) {
@@ -1393,6 +1398,8 @@ base::DictValue Host::Info() {
   result.Set("chromiumVersion", std::string(version_info::GetVersionNumber()));
   result.Set("keepAlive", KeepAliveActive());
   result.Set("pageInFront", true);
+  result.Set("openedBy",
+             LinkSender(*base::CommandLine::ForCurrentProcess()));
   result.Set("capabilities",
              base::ListValue().Append(
                  ardia::desktop::kExtensionWindowsCapability));
