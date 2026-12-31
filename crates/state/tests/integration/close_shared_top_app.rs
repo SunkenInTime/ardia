@@ -52,16 +52,6 @@ fn activate(w: &mut World, tab: &TabId) {
     w.act(Action::ActivateTab { tab: tab.clone() });
 }
 
-fn go_to(w: &mut World, tab: &TabId, url: &str) {
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
-}
-
 fn copy_in(w: &World, window: &WindowId, key: &str) -> TabId {
     w.order(window)
         .into_iter()
@@ -271,7 +261,7 @@ fn a_reopened_page_still_waiting_to_load_is_kept_when_its_pin_loads_in_another_w
         (HOME, AWAY),
     ] {
         let mut s = Shared::new(TabPin::TILE, false);
-        go_to(&mut s.w, &s.page, waiting);
+        s.w.report_url(&s.page, waiting);
         s.w.close(&[&s.page]);
         s.w.act(Action::ReopenClosed {
             window: Some(s.first.clone()),
@@ -283,7 +273,7 @@ fn a_reopened_page_still_waiting_to_load_is_kept_when_its_pin_loads_in_another_w
         );
         assert!(s.w.state.closed.tabs.is_empty());
 
-        go_to(&mut s.w, &s.copy, loads);
+        s.w.report_url(&s.copy, loads);
         let picture = &s.w.state.tabs[&s.page];
         assert_eq!(picture.url, loads);
         assert!(matches!(picture.page.kind, PageKind::Frozen { .. }));
@@ -308,7 +298,7 @@ fn every_copy_reopens_at_the_page_it_was_closed_on_when_the_pin_keeps_it() {
     for reopens_home in [true, false] {
         let mut s = Shared::new(TabPin::TILE, false);
         s.w.set_setting("pinnedTabsReopenAtPinnedUrl", reopens_home);
-        go_to(&mut s.w, &s.page, AWAY);
+        s.w.report_url(&s.page, AWAY);
         assert_eq!(s.w.state.tabs[&s.copy].url, HOME);
         s.close_copy();
         assert_eq!(live_pages(&s.w, s.key()), 0);

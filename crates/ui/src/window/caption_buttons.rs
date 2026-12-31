@@ -582,25 +582,21 @@ impl CaptionInk {
             pressed: p.toolbar_pressed,
         }
     }
-
-    pub fn of_toolbar(ink: &crate::content::toolbar::ToolbarInk) -> CaptionInk {
-        CaptionInk {
-            icon: ink.icon,
-            hover: ink.hover,
-            pressed: ink.pressed,
-        }
-    }
 }
 
-pub fn corner_caption_ink(
+fn corner_toolbar_palette(
     toolbar: &crate::content::toolbar::ToolbarInk,
     on_plate: bool,
     p: &Palette,
-) -> CaptionInk {
+) -> Palette {
     if on_plate {
-        CaptionInk::of_palette(p)
-    } else {
-        CaptionInk::of_toolbar(toolbar)
+        return *p;
+    }
+    Palette {
+        icon: toolbar.icon,
+        toolbar_hover: toolbar.hover,
+        toolbar_pressed: toolbar.pressed,
+        ..*p
     }
 }
 
@@ -1098,18 +1094,16 @@ pub fn corner_captions(
     if shown.is_empty() {
         return Vec::new();
     }
-    let in_strip = corner_in_strip(c.layout);
-    let strip_chrome = in_strip.then(|| c.ink());
-    let menu_p = strip_chrome.as_ref().map_or(c.p, |chrome| chrome.p);
-    let ink = if let Some(chrome) = &strip_chrome {
-        CaptionInk::of_palette(chrome.p)
+    let p = if corner_in_strip(c.layout) {
+        c.look.ink().p
     } else {
-        corner_caption_ink(
+        corner_toolbar_palette(
             &crate::content::toolbar::corner_ink(c),
             plate.is_some(),
             c.p,
         )
     };
+    let ink = CaptionInk::of_palette(&p);
     let m = corner_metrics();
     let left = first[0] - m.button / 2.0;
     let top = first[1] - m.height / 2.0;
@@ -1132,7 +1126,7 @@ pub fn corner_captions(
         .children(shown.into_iter().enumerate().map(|(index, control)| {
             let center = [m.button / 2.0 + index as f32 * m.pitch, m.height / 2.0];
             if control == Control::Menu {
-                menu_element(c.emit, menu_p, menu_look, center, [left, top], window, cx)
+                menu_element(c.emit, &p, menu_look, center, [left, top], window, cx)
                     .into_any_element()
             } else {
                 inked_caption_button(control, center, ink, m, closes_the_browser_window(c))
@@ -2672,8 +2666,10 @@ mod tests {
         ] {
             let toolbar = crate::content::toolbar::site_ink(site);
             let fill = toolbar.fill.expect("a site toolbar has a fill");
-            let ink = corner_caption_ink(&toolbar, false, &look.p);
-            assert_eq!(ink, CaptionInk::of_toolbar(&toolbar), "{name}");
+            let ink = corner_toolbar_palette(&toolbar, false, &look.p);
+            assert_eq!(ink.icon, toolbar.icon, "{name}");
+            assert_eq!(ink.toolbar_hover, toolbar.hover, "{name}");
+            assert_eq!(ink.toolbar_pressed, toolbar.pressed, "{name}");
             assert!(
                 contrast(ink.icon, fill) >= 3.0,
                 "{name}: caption glyphs read on the toolbar: {}",
@@ -2683,8 +2679,8 @@ mod tests {
         let toolbar =
             crate::content::toolbar::site_ink(theme::RgbaColor::new(0.08, 0.09, 0.14, 1.0));
         assert_eq!(
-            corner_caption_ink(&toolbar, true, &look.p),
-            CaptionInk::of_palette(&look.p),
+            corner_toolbar_palette(&toolbar, true, &look.p),
+            look.p,
             "on the plate over the page they keep the window's own ink"
         );
     }

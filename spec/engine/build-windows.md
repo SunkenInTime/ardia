@@ -471,6 +471,7 @@ a Windows build needs.
 | `chromium-mac-window-restoration.patch` | left out (`mac`) | Mac only | Remote Cocoa handles AppKit window restoration only on macOS. |
 | `chromium-mac-battery-read-off-main.patch` | left out (`mac`) | Mac only | `battery_level_provider_mac.mm` and `power_monitor_device_source_mac.mm` are compiled for macOS alone; Chromium’s Windows provider already reads on a worker (#14267). |
 | `chromium-mac-known-screens-off-main.patch` | left out (`mac`) | Mac only | Its only file, `ui/display/mac/screen_mac.mm`, isn't compiled on Windows |
+| `chromium-mac-new-screen-built-once.patch` | left out (`mac`) | Mac only | Its only file, `ui/display/mac/screen_mac.mm`, isn't compiled on Windows |
 | `chromium-mac-frame-adjustment-skips-space-query.patch` | left out (`mac`) | Mac only | Only AppKit asks about Spaces when it fits a window to a changed screen. |
 | `chromium-mac-window-order-only-when-used.patch` | left out (`mac`) | Mac only | Its only file, `components/remote_cocoa/app_shim/window_occlusion_checker_mac.mm`, isn't compiled on Windows |
 | `chromium-zombie-dealloc-tagged-pointers.patch` | left out (`mac`) | Mac only | `components/crash/core/common/objc_zombie.mm` hooks the Objective-C runtime and is compiled only on Apple platforms. |
@@ -556,6 +557,7 @@ a Windows build needs.
 | `chromium-native-hosts-end-after-quit.patch` | left out (`mac,linux`) | POSIX | Ends leftover native messaging hosts with a shell script. Windows has the same gap and needs another way (#16536) |
 | `chromium-mac-page-menu-without-spelling-wait.patch` | left out (`mac`) | Mac only | Its only files, `chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac.{h,mm}`, are the macOS page menu and aren't compiled on Windows |
 | `chromium-restored-form-state-until-restored.patch` | applies | OS-neutral | Shared; a tab reopened and closed again keeps its form values, and a ticked checkbox or chosen radio button survives closing the tab, on Windows as on macOS and Linux |
+| `chromium-webrtc-audio-extension-renumber.patch` | applies | OS-neutral | Shared; a call that gives an audio header extension a new number no longer crashes the page |
 
 The plan (`series_win.py`) applies the shared patches marked "applies" in series order, followed by the
 [Windows-only patches](#windows-only-patches) in `series-win`. `test_patch_docs.py` fails when a

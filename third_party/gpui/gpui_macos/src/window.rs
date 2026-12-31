@@ -106,6 +106,7 @@ pub(crate) mod native_views;
 mod present_mode;
 mod renderer_health;
 mod silent_links;
+mod sliding_layer;
 mod snapshot;
 mod traffic_lights;
 mod underlay;
@@ -2456,6 +2457,8 @@ impl MacWindow {
             this.pending_drawable_size.is_some() || this.deferred_presents.holds_layouts();
         let mut native_view_layout =
             native_views::plan_layout(&this, scene, needs_full_layout, &groups);
+        native_view_layout.slides =
+            composited_groups::GlassSlide::all(&groups, this.scale_factor());
         let shown = this.traffic_light_position;
         let alpha = this.traffic_light_alpha;
         native_view_layout.set_traffic_light(this.traffic_light_requests.for_scene(
@@ -2559,6 +2562,7 @@ impl MacWindow {
             this.link_frames_deferred_for_groups += 1;
             return false;
         }
+        this.composited_groups.keep_motions(&composited.groups);
         native_view_layout.apply_composited(&this, scene, composited.groups);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
@@ -3983,6 +3987,23 @@ impl PlatformWindow for MacWindow {
 
     fn set_native_view_warp(&self, id: gpui::NativeViewId, warp: Option<gpui::NativeViewWarp>) {
         native_views::set_warp(&self.0, id, warp);
+    }
+
+    fn supports_layer_motion(&self) -> bool {
+        sliding_layer::plays_in_real_time()
+    }
+
+    fn moves_layer(&self, key: u64, motion: Option<&gpui::LayerMotion>) -> bool {
+        let state = &mut *self.0.lock();
+        let moves = state.composited_groups.moves_layer(key, motion);
+        if moves
+            && let Some(motion) = motion
+            && let Some(group) = state.composited_groups.glass_under(key)
+            && let Some(glass) = &mut state.liquid_glass
+        {
+            glass.follow_page(group, motion);
+        }
+        moves
     }
 
     fn wake_native_view_behind(&self, id: gpui::NativeViewId, behind: gpui::NativeViewId) -> bool {

@@ -26,12 +26,12 @@ const repo = (dir) => {
   git(dir, "commit", "-q", "-m", "port");
 };
 
-test("release jobs use the dispatched checkout and transfer only the staged archives", () => {
+test("release jobs check out the release commit and transfer only the staged archives", () => {
   for (const { steps } of Object.values(jobs)) {
     const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
     assert.equal(checkouts.length, 1);
     assert.equal(checkouts[0].with["persist-credentials"], false);
-    assert.equal(checkouts[0].with.ref, undefined);
+    assert.equal(checkouts[0].with.ref, "${{ inputs.ref }}");
     assert.equal(checkouts[0].with.path, undefined);
   }
   const uploads = (job) => job.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@") && !step.if?.includes("inputs.mode == 'ci'")).map((step) => step.with.path);

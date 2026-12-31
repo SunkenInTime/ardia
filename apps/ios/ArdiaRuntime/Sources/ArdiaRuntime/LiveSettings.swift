@@ -294,12 +294,16 @@ public final class LiveSettings: SettingsServices {
   }
 
   public var engines: [SearchEngineRow] {
-    runtime.client?.omnibox.engines().map { SearchEngineRow(id: $0.id, name: $0.name) } ?? []
+    runtime.client?.omnibox.engines().map(Self.row) ?? []
   }
 
-  public var syncedEngine: String? {
-    _ = coordinator.view
-    return runtime.syncedEngineName
+  nonisolated static func row(_ engine: EngineInfo) -> SearchEngineRow {
+    SearchEngineRow(id: engine.id, name: engine.name, detail: engine.custom ? engine.host : nil)
+  }
+
+  public var currentEngineID: String {
+    _ = values[.searchEngine]
+    return runtime.client?.omnibox.currentEngine().id ?? "google"
   }
 
   public private(set) var appIcon = AppIcon(alternateName: UIApplication.shared.alternateIconName)

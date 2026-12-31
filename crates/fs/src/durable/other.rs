@@ -12,6 +12,10 @@ pub fn replace(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<Fi
     std::fs::rename(from, to).map(|()| Ok(staged))
 }
 
+pub fn flush_before_rename(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
 pub fn sync_folder(_folder: &Path) -> io::Result<()> {
     Ok(())
 }

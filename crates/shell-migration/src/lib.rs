@@ -4,6 +4,9 @@ pub mod credentials;
 pub mod fsafe;
 pub mod migrate;
 pub mod names;
+#[cfg_attr(unix, path = "platform/unix.rs")]
+#[cfg_attr(windows, path = "platform/windows.rs")]
+mod platform;
 #[cfg(windows)]
 pub mod windows;
 

@@ -620,3 +620,58 @@ fn an_ordinary_day_with_two_windows_makes_no_entry() {
         }
     }
 }
+
+#[test]
+fn closing_a_pin_and_a_pinned_folder_pane_records_each_closed_page_once() {
+    for last_closes_window in [true, false] {
+        for order in [&[0_usize, 1][..], &[1, 0], &[0], &[1]] {
+            let mut w = World::new();
+            let window = w.open();
+            let from_folder = w.active(&window);
+            let folder = w
+                .act(Action::GroupTabs {
+                    tabs: vec![from_folder.clone()],
+                    name: "Docs".into(),
+                    pinned: true,
+                })
+                .group
+                .unwrap();
+            w.act(page(&from_folder, A));
+            let pin = w.tab_in(&window, &w.default_profile(), B);
+            w.act(page(&pin, B));
+            w.act(Action::DropIntoSplit {
+                tab: from_folder.clone(),
+                anchor: pin.clone(),
+                side: SplitSide::Right,
+            });
+            w.set_pin(&pin, Some(TabPin::Row));
+            assert!(w.state.split_of(pin.as_str()).is_some());
+            assert!(!w.state.in_pinned_container(from_folder.as_str()));
+            let panes = [&from_folder, &pin];
+            w.act(Action::CloseTabs {
+                tabs: order.iter().map(|&i| panes[i].clone()).collect(),
+                last_closes_window,
+            });
+            check_invariants(&w.state);
+            let mut recorded: Vec<_> = w
+                .state
+                .closed
+                .snapshots()
+                .map(|tab| tab.url.as_str())
+                .collect();
+            recorded.sort_unstable();
+            let mut expected: Vec<_> = order.iter().map(|&i| [A, B][i]).collect();
+            expected.sort_unstable();
+            assert_eq!(
+                recorded, expected,
+                "{order:?}, last_closes_window={last_closes_window}"
+            );
+            if !order.contains(&0) {
+                assert_eq!(w.state.groups[&folder].tab_ids, [from_folder]);
+            }
+            if order.len() == 2 {
+                assert_eq!(w.state.windows.is_empty(), last_closes_window);
+            }
+        }
+    }
+}

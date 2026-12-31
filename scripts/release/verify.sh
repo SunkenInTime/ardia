@@ -91,8 +91,15 @@ if grants_browser_passkeys "$app/Contents/embedded.provisionprofile"; then
 else
   [[ "$app_ents" != *web-browser.public-key-credential* ]] || die "the app is signed with com.apple.developer.web-browser.public-key-credential, which its profile doesn't grant"
 fi
-for helper in "$fwv"/Helpers/*"Renderer).app" "$fwv"/Helpers/*"GPU).app"; do
+for helper in "$fwv"/Helpers/*"Renderer).app"; do
   [[ "$(entitlements "$helper")" == *cs.allow-jit* ]] || die "$(basename "$helper") lost allow-jit"
+done
+for helper in "$fwv"/Helpers/*"GPU).app"; do
+  if [ -e "$fwv/Libraries/libvk_swiftshader.dylib" ]; then
+    [[ "$(entitlements "$helper")" == *cs.allow-jit* ]] || die "$(basename "$helper") lost allow-jit, which the bundled SwiftShader needs"
+  else
+    [[ "$(entitlements "$helper")" != *cs.allow-jit* ]] || die "$(basename "$helper") has allow-jit, which only SwiftShader needs"
+  fi
 done
 for helper in "$fwv"/Helpers/*"Alerts).app"; do
   for key in CFBundleName CFBundleDisplayName; do

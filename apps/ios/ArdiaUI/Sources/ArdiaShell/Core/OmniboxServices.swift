@@ -171,6 +171,11 @@ public nonisolated struct OmniboxSiteSearch: Hashable, Sendable, Identifiable {
   }
 }
 
+public nonisolated enum OmniboxSavedKind: Hashable, Sendable {
+  case site
+  case engine
+}
+
 public nonisolated enum OmniboxSiteSearchSave: Hashable, Sendable {
   case saved(OmniboxSiteSearch)
   case refused(String)
@@ -192,9 +197,9 @@ public nonisolated protocol OmniboxServices: AnyObject, Sendable {
   func suggest(_ query: String, options: OmniboxSuggestOptions) async throws(CoreError) -> OmniboxResult
   func idle(limit: Int) async -> OmniboxIdle
   func forgetSearch(_ query: String) async throws(CoreError)
-  func siteSearches() -> [OmniboxSiteSearch]
-  func saveSiteSearch(id: String?, name: String, keyword: String, url: String, brandColor: String) throws(CoreError) -> OmniboxSiteSearchSave
-  func removeSiteSearch(id: String) throws(CoreError) -> Bool
+  func siteSearches(_ kind: OmniboxSavedKind) -> [OmniboxSiteSearch]
+  func saveSiteSearch(_ kind: OmniboxSavedKind, id: String?, name: String, keyword: String, url: String, brandColor: String) throws(CoreError) -> OmniboxSiteSearchSave
+  func removeSiteSearch(_ kind: OmniboxSavedKind, id: String) throws(CoreError) -> Bool
   func keywordScope(_ text: String) -> OmniboxScope?
   func offeredScope(typed: String, completion: String) -> OmniboxScope?
   func scopedSearchURL(_ scope: OmniboxScope, query: String) -> String?
@@ -202,11 +207,11 @@ public nonisolated protocol OmniboxServices: AnyObject, Sendable {
 
 nonisolated extension OmniboxServices {
   public func suggestWarm(_ query: String, options: OmniboxSuggestOptions) -> OmniboxResult? { nil }
-  public func siteSearches() -> [OmniboxSiteSearch] { [] }
-  public func saveSiteSearch(id: String?, name: String, keyword: String, url: String, brandColor: String) throws(CoreError) -> OmniboxSiteSearchSave {
+  public func siteSearches(_ kind: OmniboxSavedKind) -> [OmniboxSiteSearch] { [] }
+  public func saveSiteSearch(_ kind: OmniboxSavedKind, id: String?, name: String, keyword: String, url: String, brandColor: String) throws(CoreError) -> OmniboxSiteSearchSave {
     .refused(OmniboxSiteSearchCopy.unavailable)
   }
-  public func removeSiteSearch(id: String) throws(CoreError) -> Bool { false }
+  public func removeSiteSearch(_ kind: OmniboxSavedKind, id: String) throws(CoreError) -> Bool { false }
   public func keywordScope(_ text: String) -> OmniboxScope? { nil }
   public func offeredScope(typed: String, completion: String) -> OmniboxScope? { nil }
   public func scopedSearchURL(_ scope: OmniboxScope, query: String) -> String? { nil }

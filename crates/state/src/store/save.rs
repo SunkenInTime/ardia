@@ -81,8 +81,8 @@ pub(super) fn save_dirty(
     }
     if dirty.downloads {
         let kept = if files.downloads_aside {
-            dir.keep_aside(documents::DOWNLOADS, now)
-                .map(|_| files.downloads_aside = false)
+            dir.keep_newest_aside(documents::DOWNLOADS, now)
+                .map(|()| files.downloads_aside = false)
         } else {
             Ok(())
         };

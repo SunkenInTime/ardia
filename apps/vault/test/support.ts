@@ -144,7 +144,7 @@ export async function harness(store: Store, options: HarnessOptions = {}): Promi
     repo = new MemoryRepository(tables, now);
   }
   const allowedOrigins = options.allowedOrigins ?? ["https://allowed.example"];
-  const auth = createAuth({ database, secret: SECRET, baseURL: BASE, trustedOrigins: allowedOrigins, rateLimit: options.authRateLimit ?? false, rateLimitStorage: "memory", sendVerificationEmail: options.sendVerificationEmail });
+  const auth = createAuth({ database, secret: SECRET, baseURL: BASE, trustedOrigins: allowedOrigins, rateLimit: options.authRateLimit ?? false, rateLimitStorage: "memory", signIns: repo, now, sendVerificationEmail: options.sendVerificationEmail });
   const { fetch } = createApp({ auth, repo, secret: SECRET, baseURL: BASE, allowedOrigins, now, perUserPerMinute: options.perUserPerMinute, perIpPerMinute: options.perIpPerMinute, maxInflightBodyBytes: options.maxInflightBodyBytes, maxInflightClientBytes: options.maxInflightClientBytes, maxInflightBodies: options.maxInflightBodies, maxInflightPerClient: options.maxInflightPerClient, bodyReadTimeoutMs: options.bodyReadTimeoutMs, clientIpHeader: options.clientIpHeader, requireEmailVerification: options.requireEmailVerification });
   return { store, fetch, repo, auth, pool, clock, close: async () => pool?.end() };
 }

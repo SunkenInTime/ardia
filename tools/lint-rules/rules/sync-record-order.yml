@@ -3,6 +3,8 @@ language: rust
 severity: error
 message: "Use record_order for sync conflicts so a reused stamp cannot make the first delivery win."
 files:
+  - crates/sync/src/links.rs
+  - crates/mobile-sync/src/companion/state.rs
   - crates/sync-merge/src/scope.rs
   - crates/sync-merge/src/scope/**/*.rs
 rule:

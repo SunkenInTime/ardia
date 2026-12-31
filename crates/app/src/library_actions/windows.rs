@@ -56,5 +56,15 @@ pub(crate) fn exclusive_rename_path(
     let (Some(from), Some(to)) = (encode(from.as_ref()), encode(to.as_ref())) else {
         return false;
     };
-    unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) != 0 }
+    ::fs::retry_windows_rename(
+        || {
+            if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        },
+        std::thread::sleep,
+    )
+    .is_ok()
 }

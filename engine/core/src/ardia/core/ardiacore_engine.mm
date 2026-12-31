@@ -85,6 +85,7 @@ using ardiacore::g_delegate;
 @protocol ArdiaCoreSessionEnding <NSObject>
 @optional
 - (void)engineSessionWillEnd;
+- (void)enginePrepareForExit:(void (*)(void))ready;
 - (void)engineShutdownWillBegin:(BOOL)sessionEnding;
 @end
 using ardiacore::g_engine;
@@ -241,6 +242,15 @@ int OnProfileAcquired() {
     return 1;
   }
   return [delegate engineDidAcquireProfileAtPath:base::SysUTF8ToNSString(user_data_dir.value())];
+}
+
+void PrepareForExit(void (*ready)()) {
+  id<ArdiaCoreSessionEnding> delegate = (id<ArdiaCoreSessionEnding>)g_delegate;
+  if ([delegate respondsToSelector:@selector(enginePrepareForExit:)]) {
+    [delegate enginePrepareForExit:ready];
+  } else {
+    ready();
+  }
 }
 
 void OnEngineShuttingDown() {

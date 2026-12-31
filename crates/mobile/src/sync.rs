@@ -20,8 +20,7 @@ pub use bridge::{
     LocalStore, LocalStoreError, SyncFolder, SyncFolderError, sync_folder_at, sync_store_at,
 };
 pub use records::{
-    CachedSyncView, SyncAttention, SyncCycle, SyncSearch, SyncSnapshot, SyncStart, SyncStarted,
-    SyncView,
+    CachedSyncView, SyncAttention, SyncCycle, SyncSnapshot, SyncStart, SyncStarted, SyncView,
 };
 
 use crate::core::Inner;
@@ -109,6 +108,7 @@ pub struct SyncSession {
     engine: Arc<Mutex<SyncEngine>>,
     cancel: mobile_sync::CancelToken,
     device_id: String,
+    takes_mac_engine: bool,
 }
 
 impl SyncSession {
@@ -123,11 +123,15 @@ impl SyncSession {
             secret,
             folder_identity,
             chain_seen,
+            takes_mac_engine,
         } = start;
         let secret = Zeroizing::new(secret);
         checked_secret(&secret)?;
         checked_text(&device_id, "device id")?;
         checked_text(&folder_identity, "folder identity")?;
+        if takes_mac_engine && !chain_seen {
+            inner.store.keep_chosen_search_engine()?;
+        }
         let options = EngineOptions {
             chain_seen,
             ..EngineOptions::default()
@@ -153,6 +157,9 @@ impl SyncSession {
         inner.desk.attach(&engine);
         if let CachedSnapshot::Read(snapshot) = &cached {
             inner.spaces.learn(&snapshot.view, &inner.store, &inner.hub);
+            if takes_mac_engine && chain_seen {
+                let _ = inner.take_mac_engine(snapshot.view.search.as_ref());
+            }
         }
         let lane = Lane::new("ardia-sync")?;
         let session = Arc::new(Self {
@@ -161,6 +168,7 @@ impl SyncSession {
             engine,
             cancel,
             device_id,
+            takes_mac_engine,
         });
         Ok(SyncStarted {
             session,
@@ -185,6 +193,9 @@ impl SyncSession {
             pending: outcome.pending,
         });
         if let Some(snapshot) = &outcome.snapshot {
+            if self.takes_mac_engine && outcome.status == ChainStatus::Ok {
+                let _ = self.inner.take_mac_engine(snapshot.view.search.as_ref());
+            }
             hub.send(CoreEvent::SyncViewChanged);
             self.inner
                 .spaces

@@ -1,4 +1,7 @@
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div};
+use gpui::{
+    AnyElement, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div,
+};
 use theme::layout::panel::POPOVER_MARGIN;
 
 use crate::scale::px;
@@ -45,6 +48,14 @@ pub struct PanelPlace {
 }
 
 impl PanelPlace {
+    pub fn scroller(&self, id: &'static str) -> Stateful<Div> {
+        let border = 2.0 * crate::primitives::controls::POPOVER_BORDER;
+        div()
+            .id(id)
+            .max_h(px((self.bottom - self.top - border).max(0.0)))
+            .overflow_y_scroll()
+    }
+
     pub fn hold(self, panel: impl IntoElement) -> AnyElement {
         let place = div().absolute().left(px(self.left)).top(px(self.top));
         if self.drop <= 0.0 {

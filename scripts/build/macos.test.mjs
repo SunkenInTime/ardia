@@ -394,7 +394,7 @@ test("both macOS releases require the Linux seed from the same commit before pac
   const { build, "ubo-seed": seed } = workflows["_os-macos"].jobs;
   assert.equal(seed.if, "inputs.mode == 'release'");
   assert.equal(seed["runs-on"], "ubuntu-24.04");
-  for (const job of [seed, build]) assert.equal(job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with.ref, undefined);
+  for (const job of [seed, build]) assert.equal(job.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with.ref, "${{ inputs.ref }}");
   const out = workflows["_os-linux"].jobs.package.steps.find((step) => step.uses === "./.github/actions/ubo-seed").with.out_dir;
   assert.equal(seed.steps.find((step) => step.id === "ubo").with.out_dir, out);
   const compile = seed.steps.find((step) => step.uses === "./.github/actions/ubo-seed");

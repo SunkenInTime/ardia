@@ -180,16 +180,16 @@ update themselves from the network, as uBO's do everywhere):
 
 ```bash
 scripts/build/update-ubo.sh     # "uBO <x> is the latest release", or "uBO <old> -> <new> (sha256 …)"
-git add engine/scripts/ubo.sh && git commit -m "Content blocker: uBlock Origin <new>"   # only if it moved
+git add crates/app/resources/ubo.sh && git commit -m "Content blocker: uBlock Origin <new>"   # only if it moved
 scripts/build/update-ubol.sh    # WebKit pages: uBlock Origin Lite's Safari rulesets, converted to WebKit content rules
-git add engine/scripts/ubol.sh && git commit -m "WebKit content blocker: uBlock Origin Lite <new>"   # only if it moved
+git add crates/app/resources/ubol-webkit.sh && git commit -m "WebKit content blocker: uBlock Origin Lite <new>"   # only if it moved
 ```
 
 WebKit pages block with uBlock Origin Lite's rulesets (its Safari build), which, like uBOL everywhere, change only
 with a new uBOL release, so they are as fresh as the last Ardia release that moved `UBOL_VERSION`.
 
 It checks the zip against GitHub's SHA-256 digest and the manifest's version, rewrites the pin in
-`engine/scripts/ubo.sh` and installs it into `engine/vendor/ubo`. Verify after release.sh
+`crates/app/resources/ubo.sh` and installs it into `engine/vendor/ubo`. Verify after release.sh
 that the export carries it: `python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])'
 dist/<version>/export/Ardia.app/Contents/Resources/Extensions/ublock/manifest.json` prints the
 pinned `UBO_VERSION` followed by ubo.sh's patch level as a fourth part (`1.75.0.8`: uBO refreshes its cached
@@ -197,7 +197,7 @@ scriptlets when that version changes, so our patches reach existing profiles), a
 the release is odd (no digest, a version mismatch): keep the old pin and say so in the report.
 
 Profiles updating from `1.77.4b45` or later keep their compiled filter lists while `compiledMagic` is unchanged. When the
-pin moves, always raise `compiledMagic` in both `ubo.sh` copies, then run
+pin moves, always raise `compiledMagic` in `ubo.sh`, then run
 `node --test engine/tests/ubo-compiled-lists.test.mjs` and record the values it reports in that file.
 
 For a stable bump (`nightly.mjs` does it for a nightly), append a row to `plugins.<name>` in `spec/data/official-plugins-history.json`
@@ -218,12 +218,12 @@ Before any of that, check the commit in about a second:
 scripts/release/preflight.mjs <version>    # --mode dry-run as the CI dry run checks it
 ```
 
-It reads the published appcast once and fails on everything that would stop the release later: a version that fits
+It reads the published appcast and both live Windows feeds once and fails on everything that would stop the release later: a version that fits
 no channel, missing, empty or unreadable notes, `ARDIA_VERSION`, `ARDIA_BUILD` or `ARDIA_MIN_MACOS` set more than
 once in `version.env` or a version that isn't `<version>`, a GPUI `Info.plist` template that stopped taking them from
 the build (`@VERSION@`, `@BUILD@`), a missing or mismatched plugin history entry for `v<version>`, a stable
-that isn't above the latest stable in the feed, and a build number that isn't above every build in it (stable and
-nightly share one feed). `release.sh` and the
+that isn't above the latest stable in the feed, a build number that isn't above every build in it (stable and
+nightly share one feed), and one that isn't above both live Windows feeds. `release.sh` and the
 Release workflow's `preflight` job run it first, so a stale build number fails in seconds instead of after the engine
 fetch and the build.
 
@@ -240,8 +240,8 @@ When `engine/` changed since the last published engine, wait for Engine CI (`.gi
 `engine/windows/prebuilt.json`) before cutting the release, or CI has nothing to link. (Manual local fallback
 only if building from `AC_CHROMIUM_BUILD`: `scripts/publish-engine.sh`.)
 
-`ARDIA_BUILD` in `version.env` is the build number Sparkle compares — it must go up every release, nightlies included
-(release.sh refuses one that isn't above every build in the published feed; read the current value with `grep ARDIA_BUILD version.env`). release.sh refuses to run
+`ARDIA_BUILD` in `version.env` is the build number Sparkle and installed Windows apps compare — it must go up every release, nightlies included
+(release.sh refuses one that isn't above every build in the published appcast and both live Windows feeds; read the current value with `grep ARDIA_BUILD version.env`). release.sh refuses to run
 if `ARDIA_VERSION` doesn't match, the notes file is missing, the tree has uncommitted app or engine
 changes, or `*.tsv` lacks a published engine for HEAD's engine key (`.agents/guides/releasing-reference.md` lists what it checks). It notarizes the app and the DMG with the
 `ardia` notarytool profile (an App Store Connect API key in the login keychain, set up 2026-09-26) and
@@ -389,7 +389,7 @@ scripts/release/feed.sh <version>           # with a local dist/<version>/export
 ```
 
 The `publish` job pushes `v<version>` (on the dry run's commit when promoting) and runs `publish.sh`, which merges the appcast
-onto the published feed, creates the release as latest with the DMG, zip and appcast (the `ardia` command is released from ardia-browser/plugins, `spec/cli.md`), checks
+onto the published feed, creates the release as latest with the DMG, zip and appcast (the `ardia` command has its own `cli-v<version>` releases, `spec/cli.md`), checks
 `releases/latest/download/appcast.xml` and `https://ardia.dev/appcast.xml` list the version, and updates the tap when it has `HOMEBREW_TAP_TOKEN` (else run `update-tap.sh <version>`). Locally:
 `git tag v<version> && git push origin main v<version>`, then `scripts/release/publish.sh <version>`.
 The release also ships up to three Sparkle deltas (`Ardia<build>-<earlier build>.delta`) that `appcast.sh` builds
@@ -422,11 +422,14 @@ scripts/release/macos-smoke.sh dist/<version>-rc <version>
 scripts/perf/desktop/stable-gate.sh dist/<version>-rc/Ardia-<version>.dmg      # a stable only (step 4b)
 ```
 
+**Releasing while `main` moves.** Add `-f commit=<40-character SHA>` to the dry run to build a commit of `main` whose CI
+is green, so merges can go on. Promote it with `from_run` alone (`.agents/guides/releasing.md` › Releasing an older commit).
+
 **Promoting a dry run.** Once a dry run passed its smoke jobs and the perf gate, publish its exact artifacts with
 `-f dry_run=false -f from_run=<dry-run id>` (and the same `linux`, `windows` and `gpui_ref`) instead of building again.
 Leave `from_run` empty only to rebuild from scratch. Preflight (`scripts/release/promote-source.sh`) refuses unless
 `from_run` is the numeric ID of a completed, successful `release.yml` dry run in this repository whose `publish` job
-passed, built on the dispatched commit or one before it, whose `version.env` there is `<version>`, and whose
+passed, built from the dispatched commit or one before it, whose `version.env` there is `<version>`, and whose
 `release`, `release-zip` and `release-dmg` artifacts haven't expired (14 days). With `linux=true` it also needs
 `linux` and `linux-update` and a passed `linux-sign`; with `windows=true`, the three `windows-release-*` artifacts,
 `windows-update` and a passed `windows-sign`. Intel ships when the dry run has `intel-release` and a passed
@@ -546,8 +549,9 @@ one envelope, `windows-update.feed` ("ardia-windows-update 1" and a newline, the
 feed and its signature can never drift apart. `publish.sh` puts it on the latest stable release, where installed GPUI
 Windows apps read it (`releases/latest/download/windows-update-<channel>.feed`, `crates/app/src/windows_updates.rs`):
 a stable attaches it as `windows-update-stable.feed` and `windows-update-nightly.feed` (keeping the live nightly feed
-instead when its build is newer), a nightly uploads it over `windows-update-nightly.feed` unless the live one's build
-is already at or past it. A stable without Windows files carries both live feeds over, so `latest` never loses them.
+instead when its build is newer), a nightly uploads it over `windows-update-nightly.feed` unless the live one already
+offers that nightly. A build that isn't above the live feed of its own channel stops the publish before anything
+uploads, since installed apps would never take it (#20274). A stable without Windows files carries both live feeds over, so `latest` never loses them.
 A live feed that is listed but won't download, or that `scripts/release/windows-feed-check.mjs` refuses (not signed by
 the pinned key, a manifest installed apps would refuse, or a nightly on the stable feed), stops the publish, and after
 publishing `publish.sh` downloads each feed it put up and fails when the live bytes differ. Report whether both feeds moved.

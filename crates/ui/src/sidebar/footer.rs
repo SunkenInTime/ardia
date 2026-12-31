@@ -355,6 +355,17 @@ fn in_footer_update(c: &Chrome) -> bool {
     downloads_in_footer(c) && update_button::pending(c).is_some()
 }
 
+fn following_dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
+    crate::window::parts::sidebar_part(c, "profile-dots", 0, true, move |c| {
+        let shown = crate::sidebar::pager::shown_position(c.window.id.as_str());
+        let moving = crate::sidebar::Frames::for_motion(shown.is_some(), false);
+        div()
+            .child(dots(c, side_room, shown.unwrap_or(position)))
+            .child(moving)
+            .into_any_element()
+    })
+}
+
 fn dots(c: &Chrome, side_room: f32, position: f32) -> AnyElement {
     let p = *c.p;
     let window_id = c.window.id.clone();
@@ -771,7 +782,7 @@ fn stock_footer(c: &Chrome, position: f32) -> Option<AnyElement> {
                         .left_0()
                         .right_0()
                         .bottom_0()
-                        .child(dots(c, side_room, position)),
+                        .child(following_dots(c, side_room, position)),
                 )
             })
             .when(footer_downloads || footer_update, |this| {

@@ -1,5 +1,10 @@
 #![deny(unsafe_code)]
 
+#[cfg_attr(unix, path = "platform/unix.rs")]
+#[cfg_attr(windows, path = "platform/windows.rs")]
+#[cfg_attr(not(any(unix, windows)), path = "platform/unsupported.rs")]
+mod platform;
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -324,43 +329,8 @@ fn parse_windows_request(
     })
 }
 
-#[cfg(unix)]
-fn open_without_following(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-}
-
-#[cfg(windows)]
-fn open_without_following(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        || metadata.file_type().is_symlink()
-    {
-        return Err(io::Error::other("a reparse point"));
-    }
-    Ok(file)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_without_following(path: &Path) -> io::Result<File> {
-    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(io::Error::other("a symbolic link"));
-    }
-    File::open(path)
-}
-
 fn open_regular(path: &Path) -> Result<(File, u64), ReadFailure> {
-    let file = open_without_following(path).map_err(|_| ReadFailure::Unreadable)?;
+    let file = platform::open_without_following(path).map_err(|_| ReadFailure::Unreadable)?;
     let metadata = file.metadata().map_err(|_| ReadFailure::Unreadable)?;
     if !metadata.is_file() {
         return Err(ReadFailure::NotRegular);

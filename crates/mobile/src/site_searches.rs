@@ -1,4 +1,6 @@
+use mobile_store::SettingKey;
 use mobile_store::ids::new_id;
+use omnibox::engines::validate_custom_engine;
 use omnibox::safety::{LONGEST_QUERY, clamp_text};
 use omnibox::site_search::{
     CustomSiteSearch, POPULAR_SITE_SEARCHES, ScopeKind, ScopeSources, SearchScope, keyword_scope,
@@ -6,10 +8,18 @@ use omnibox::site_search::{
 };
 
 use crate::browsing::web_page_url;
+use crate::core::Inner;
 use crate::error::CoreResult;
+use crate::events::CoreEvent;
 use crate::omnibox::Omnibox;
 
 const LONGEST_SCOPE_INPUT: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SavedSearchKind {
+    Site,
+    Engine,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SiteSearchInfo {
@@ -78,7 +88,36 @@ impl From<SearchScope> for SearchScopeInfo {
     }
 }
 
+impl Inner {
+    pub(crate) fn engines_changed(&self) {
+        self.reload_engines();
+        let keys = vec![SettingKey::SearchEngine];
+        self.hub.send(CoreEvent::SettingsChanged { keys });
+    }
+}
+
 impl Omnibox {
+    fn saved(&self, kind: SavedSearchKind) -> Vec<CustomSiteSearch> {
+        match kind {
+            SavedSearchKind::Site => self.inner.store.custom_site_searches(),
+            SavedSearchKind::Engine => self.inner.store.custom_search_engines(),
+        }
+    }
+
+    fn update<T>(
+        &self,
+        kind: SavedSearchKind,
+        change: impl FnOnce(&mut Vec<CustomSiteSearch>) -> T,
+    ) -> CoreResult<T> {
+        let store = &self.inner.store;
+        if kind == SavedSearchKind::Site {
+            return Ok(store.update_custom_site_searches(change)?);
+        }
+        let changed = store.update_custom_search_engines(change)?;
+        self.inner.engines_changed();
+        Ok(changed)
+    }
+
     fn with_sources<T>(&self, work: impl FnOnce(&ScopeSources<'_>) -> T) -> T {
         let (engines, _) = self.inner.omnibox.engines();
         let custom_sites = without_engine_shortcuts(
@@ -135,31 +174,34 @@ impl Omnibox {
 #[uniffi::export]
 impl Omnibox {
     #[must_use]
-    pub fn site_searches(&self) -> Vec<SiteSearchInfo> {
-        self.inner
-            .store
-            .custom_site_searches()
-            .into_iter()
-            .map(SiteSearchInfo::from)
-            .collect()
+    pub fn site_searches(&self, kind: SavedSearchKind) -> Vec<SiteSearchInfo> {
+        let saved = self.saved(kind).into_iter();
+        saved.map(SiteSearchInfo::from).collect()
     }
 
     pub fn save_site_search(
         &self,
+        kind: SavedSearchKind,
         id: Option<String>,
         name: String,
         keyword: String,
         url: String,
         brand_color: String,
     ) -> CoreResult<SiteSearchSave> {
+        let _saving = self.inner.omnibox.saving.lock();
+        let sites = self.saved(SavedSearchKind::Site);
         let (engines, _) = self.inner.omnibox.engines();
-        let saved = self.inner.store.update_custom_site_searches(|sites| {
-            let checked = validate_site_search(
+        let check = match kind {
+            SavedSearchKind::Site => validate_site_search,
+            SavedSearchKind::Engine => validate_custom_engine,
+        };
+        let saved = self.update(kind, |saved| {
+            let checked = check(
                 &name,
                 &keyword,
                 &url,
                 &brand_color,
-                sites,
+                &sites,
                 &engines,
                 id.as_deref(),
             );
@@ -168,16 +210,16 @@ impl Omnibox {
                 Err(message) => return SiteSearchSave::Refused { message },
             };
             if let Some(id) = &id {
-                let Some(slot) = sites.iter_mut().find(|s| &s.id == id) else {
+                let Some(slot) = saved.iter_mut().find(|s| &s.id == id) else {
                     return SiteSearchSave::Refused {
-                        message: "That site search no longer exists.".into(),
+                        message: "That search no longer exists.".into(),
                     };
                 };
                 site.id.clone_from(id);
                 slot.clone_from(&site);
             } else {
                 site.id = new_id();
-                sites.push(site.clone());
+                saved.push(site.clone());
             }
             SiteSearchSave::Saved {
                 search: site.into(),
@@ -186,12 +228,17 @@ impl Omnibox {
         Ok(saved)
     }
 
-    pub fn remove_site_search(&self, id: String) -> CoreResult<bool> {
-        Ok(self.inner.store.update_custom_site_searches(|sites| {
-            let before = sites.len();
-            sites.retain(|site| site.id != id);
-            sites.len() != before
-        })?)
+    pub fn remove_site_search(&self, kind: SavedSearchKind, id: String) -> CoreResult<bool> {
+        let removed = self.update(kind, |saved| {
+            let before = saved.len();
+            saved.retain(|site| site.id != id);
+            saved.len() != before
+        })?;
+        if removed && kind == SavedSearchKind::Engine {
+            self.inner.store.unchoose_search_engine(&id)?;
+            self.inner.engines_changed();
+        }
+        Ok(removed)
     }
 
     #[must_use]

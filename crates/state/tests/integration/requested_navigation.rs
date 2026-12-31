@@ -8,16 +8,6 @@ fn webkit_only(w: &mut World) {
     w.set_setting("engineMode", "webkit");
 }
 
-fn page_moves_to(w: &mut World, tab: &state::TabId, url: &str) {
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
-}
-
 #[test]
 fn asking_for_the_same_address_again_is_a_new_navigation() {
     let mut w = World::new();
@@ -31,7 +21,7 @@ fn asking_for_the_same_address_again_is_a_new_navigation() {
     let again = w.state.tabs[&tab].page.navigation_seq();
     assert!(first.is_some() && again.is_some());
     assert_ne!(first, again);
-    page_moves_to(&mut w, &tab, "https://a.test/next");
+    w.report_url(&tab, "https://a.test/next");
     assert_eq!(
         w.state.tabs[&tab].page.navigation_seq(),
         again,
@@ -91,7 +81,7 @@ fn a_copy_of_a_chromium_page_keeps_the_address_its_source_asked_for() {
         w.state.tabs[&copy].page.navigation(),
         w.state.tabs[&tab].page.navigation()
     );
-    page_moves_to(&mut w, &copy, "https://developer.chrome.com/docs");
+    w.report_url(&copy, "https://developer.chrome.com/docs");
     assert_eq!(
         tab_engine(&w.state, copy.as_str()),
         PageEngine::Chromium,
@@ -172,7 +162,7 @@ fn a_webkit_popup_stays_a_webkit_tab_when_it_sleeps_without_its_opener() {
     assert!(w.state.tabs[&popup].page.is_asleep());
     assert_eq!(w.state.tabs[&popup].page.adopted_from(), None);
     assert_eq!(tab_engine(&w.state, popup.as_str()), PageEngine::Webkit);
-    page_moves_to(&mut w, &popup, "https://popup.example/");
+    w.report_url(&popup, "https://popup.example/");
     assert_eq!(
         w.state.tabs[&popup].page.adopted_from(),
         Some(PageEngine::Webkit),

@@ -9,7 +9,7 @@ import { State } from "../src/browse/state/state.ts";
 
 type Answer = Record<string, unknown>;
 
-async function runMock(source: string, handler: (request: Record<string, unknown>) => Answer) {
+async function runMock(source: string, handler: (request: Record<string, unknown>) => Answer = () => ok()) {
   const { runner } = takeRunner();
   const requests: Record<string, unknown>[] = [];
   try {
@@ -35,6 +35,104 @@ async function runMock(source: string, handler: (request: Record<string, unknown
 const ok = (data: unknown = {}, text = ""): Answer => ({ ok: true, text, data });
 const argvOf = (request: Record<string, unknown>) => (Array.isArray(request["argv"]) ? (request["argv"] as string[]) : []);
 const calls = (requests: Record<string, unknown>[]) => requests.filter((request) => request["op"] === "call").map(argvOf);
+
+describe("script options", () => {
+  test("page.click rejects CLI flags before dispatch and points to browse", async () => {
+    const { result, requests } = await runMock("await page.click('#probe', '--touch')");
+    expect(requests).toEqual([]);
+    expect(result).toMatchObject({ kind: "error", name: "TypeError", line: 1 });
+    expect(result["message"]).toContain("page.click()");
+    expect(result["message"]).toContain("browse(");
+  });
+
+  test("waitForFunction accepts a placeholder only when string expression options follow it", async () => {
+    const { result, requests } = await runMock(`
+      await page.waitForFunction("true", null, { timeout: 10 });
+      await page.waitForFunction("true", { timeout: 20 });
+      await page.waitForFunction("true", null);
+    `);
+    expect(calls(requests)).toEqual([
+      ["wait", "--fn", "true", "--timeout", "10"],
+      ["wait", "--fn", "true", "--timeout", "20"],
+    ]);
+    expect(result).toMatchObject({ kind: "error", name: "TypeError" });
+    expect(result["message"]).toContain("page.waitForFunction()");
+  });
+
+  test("invalid options never reach the script bridge, including through wrappers", async () => {
+    const { result, requests } = await runMock(`
+      const loc = page.locator("#a");
+      const failures = [];
+      for (const options of [null, false, 0, "", [], new Date(), new Map(), new (class {})(), () => {}]) {
+        try { await page.click("#a", options); failures.push(typeof options); }
+        catch (e) { if (!(e instanceof TypeError)) failures.push(e.message); }
+      }
+      for (const call of [
+        () => page.dblclick("#a", false), () => page.hover("#a", 0), () => page.focus("#a", []),
+        () => page.fill("#a", "x", null), () => page.type("#a", "x", "--delay"),
+        () => page.fillForm({ "#a": "x" }, true), () => page.check("#a", 1), () => page.uncheck("#a", true), () => page.editCell("#a", "x", []),
+        () => page.drag("#a", "#b", 1), () => page.scroll("down", 100, []), () => page.fillOtp("123", false),
+        () => page.press("#a", "Enter", "--flag"), () => page.press("Enter", false), () => page.press("Enter", "--flag"), () => loc.press("Enter", []),
+        () => page.keyboard.press("Enter", false), () => page.mouse.click(1, 2, "--button"), () => page.mouse.move(1, 2, []),
+        () => page.select("#a", "one", new Date()), () => page.act.click("#a", "--touch"), () => page.act("press", "#a", "Enter", 1),
+        () => page.goto("/next", true), () => page.screenshot(1), () => loc.screenshot(false), () => page.pdf([]),
+        () => page.snapshot(false), () => page.wait(5, false), () => page.wait("#a", []), () => loc.waitFor(false),
+        () => page.waitForSelector("#a", 1), () => page.waitForText("#a", "a", []),
+        () => page.waitForFunction(() => true, 0, false), () => page.waitForFunction("true", 0),
+        () => page.waitForURL("/", 1), () => page.waitForLoadState("load", false),
+        () => page.getByRole("button", false), () => loc.getByText("x", 1), () => loc.filter([]),
+        () => page.waitForEvent("dialog", false), () => page.read(1), () => page.form([]), () => page.query("#a", false), () => page.fetch("/x", 1),
+        () => page.readUrls(["/x"], []), () => page.assertText("row", false), () => page.runPlan([], 1),
+        () => page.a11y("/x", false), () => page.console(null), () => page.cdp("Page.getLayoutMetrics", {}, new Date()),
+        () => read("/x", []), () => openTab("/x", false), () => attachTab("x", []), () => snapshot(page, 1)
+      ]) {
+        try { await call(); failures.push(String(call)); }
+        catch (e) { if (!(e instanceof TypeError) || !e.message.includes("options object")) failures.push([String(call), e.message]); }
+      }
+      return failures;
+    `);
+    expect(result).toMatchObject({ kind: "done", value: [] });
+    expect(requests).toEqual([]);
+  });
+
+  test("runPlan records invalid step options without dispatching the step", async () => {
+    const { result, requests } = await runMock(`
+      const steps = ["click", "hover", "select", "press", "snapshot"].map(action =>
+        ({ action, selector: "#a", value: "one", key: "Enter", options: false }));
+      const plan = await page.runPlan(steps, { stopOnError: false });
+      return plan.steps.map(step => !step.ok && step.error.includes("options object"));
+    `);
+    expect(result["value"]).toEqual([true, true, true, true, true]);
+    expect(requests).toEqual([]);
+  });
+
+  test("omitted options and overloaded script arguments keep their command shapes", async () => {
+    const { result, requests } = await runMock(`
+      await page.click("#a", undefined);
+      await page.click("#a", Object.assign(Object.create(null), { button: "right" }));
+      await browse("click", "#a", "--touch");
+      await page.press("Enter", undefined);
+      await page.press("#a", "Enter", undefined);
+      await page.act.press("Escape", { timeout: 500 });
+      await page.select("#a", ["one", "two"], { label: "three" });
+      await page.act.select("#a", "one", undefined);
+      await page.snapshot("-i -c");
+      await page.snapshot(["-s", "main"]);
+      await page.screenshot("shot.png");
+      await page.pdf("doc.pdf");
+      await page.wait({ text: "ready" });
+      await page.waitForFunction(x => x, false, { timeout: 10 });
+    `);
+    expect(result["kind"]).toBe("done");
+    expect(calls(requests)).toEqual([
+      ["click", "#a"], ["click", "#a", "--button", "right"], ["click", "#a", "--touch"],
+      ["press", "Enter"], ["press", "#a", "Enter"], ["press", "Escape"], ["select", "#a", "one", "two", "three"],
+      ["select", "#a", "one"], ["snapshot", "-i", "-c"], ["snapshot", "-s", "main"], ["screenshot", "--out", "shot.png"],
+      ["pdf", "doc.pdf"], ["wait", "--text", "ready"], ["wait", "--fn", "(x => x)(false)", "--timeout", "10"],
+    ]);
+    expect(requests[5]).toMatchObject({ receipt: true, timeout_ms: 500 });
+  });
+});
 
 describe("page.pdf in the prelude", () => {
   test("a call without a path still sends one, ahead of the format and landscape flags", async () => {

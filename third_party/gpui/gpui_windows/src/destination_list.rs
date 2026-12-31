@@ -310,6 +310,14 @@ mod tests {
         }
     }
 
+    struct Apartment;
+
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
     fn fill_fake_list(
         category_result: HRESULT,
         folders: SmallVec<[PathBuf; 2]>,
@@ -318,6 +326,7 @@ mod tests {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
             .unwrap();
+        let _apartment = Apartment;
         let accepted = Rc::new(RefCell::new(Vec::new()));
         let result = {
             let list = FakeList {
@@ -332,7 +341,6 @@ mod tests {
                 &Vec::new(),
             )
         };
-        unsafe { CoUninitialize() };
         (result, accepted.take())
     }
 

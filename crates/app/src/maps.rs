@@ -210,6 +210,13 @@ impl<K: Eq + Hash, V: Clone> SharedMap<K, V> {
     pub fn retain(&self, keep: impl FnMut(&K, &mut V) -> bool) {
         self.0.lock().retain(keep);
     }
+
+    pub fn keys(&self) -> Vec<K>
+    where
+        K: Clone,
+    {
+        self.0.lock().keys().cloned().collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

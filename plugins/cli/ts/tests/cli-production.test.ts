@@ -135,9 +135,6 @@ test("browser detection distinguishes the main executable from helpers and stale
   expect(browserProcess(`${pid} S 00:05 /Applications/Ardia.app/Contents/MacOS/Ardia`, "darwin")).toBe(true);
   expect(browserProcess(`${pid} S 00:05 /Applications/Ardia Helper.app/Contents/MacOS/Ardia Helper`, "darwin")).toBe(false);
   expect(browserProcess(`${pid} Z 00:05 /Applications/Ardia.app/Contents/MacOS/Ardia`, "darwin")).toBe(false);
-  expect(browserProcess(`"Ardia.exe","${pid}","Console"`, "win32")).toBe(true);
-  expect(browserProcess(`"Ardia.exe","${process.pid}","Console"`, "win32")).toBe(false);
-  expect(browserProcess(`"Ardia Helper.exe","${pid}","Console"`, "win32")).toBe(false);
   expect(browserProcess(`${pid} S 00:05 chrome`, "linux", () => "/usr/lib/chromium/chrome")).toBe(false);
   expect(browserProcess(`${pid} S 00:05 chrome`, "linux", () => "/usr/lib/ardia/chrome (deleted)")).toBe(true);
   expect(browserProcess(`${pid} S 00:05 chrome`, "linux", () => "/usr/lib/chromium/chrome (deleted)")).toBe(false);

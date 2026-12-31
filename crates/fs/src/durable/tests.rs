@@ -864,3 +864,17 @@ fn a_flush_that_fails_after_the_rename_still_counts_as_published() {
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
+
+#[test]
+fn bytes_flushed_before_a_rename_are_there_under_the_new_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("staged"), dir.path().join("saved"));
+    std::fs::write(&to, b"old").unwrap();
+    let mut staged = new_private_file(&from).unwrap();
+    staged.write_all(b"new").unwrap();
+    flush_before_rename(&staged).unwrap();
+    rename(staged, &from, &to).unwrap().unwrap();
+    sync_folder(dir.path()).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"new");
+    assert!(!from.exists());
+}

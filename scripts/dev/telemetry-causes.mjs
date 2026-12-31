@@ -33,7 +33,7 @@ const EVENT_LOOP = /nextEventMatchingMask|MessagePump|RunLoop|NSApplication run\
 const HELPER = /^(partition_alloc|gwp_asan|ipcz|__alloc_token\w*|allocator_shim|logging|base::(WaitableEvent|ConditionVariable|Lock|internal|Bind|OnceCallback|RepeatingCallback)|std|core|alloc|mojo|smallvec|hashbrown|parking_lot|memchr|miniz_oxide|flate2|sha2|serde|serde_json|objc2\w*|block2|ZombieDealloc|operator (new|delete))\b/;
 const RAW_OFFSET = / \+ 0x[0-9a-f]+$/;
 const PLACEHOLDER = /^(<.*>|_*OUTLINED_FUNCTION_\d+|\?+|unknown)$/;
-const VAGUE = new Set(["", "none", "unattributed", "system_other", "unknown", "other"]);
+const VAGUE = new Set(["", "none", "unattributed", "system_other", "unknown", "other", "focus_change_burst", "engine_reply", "ipc_wait", "os_event_loop"]);
 
 const parsed = (text) => {
   try {

@@ -1,9 +1,12 @@
 #if os(iOS)
+import ArdiaShell
 import Observation
 import PassKit
 import UIKit
 
 final class WalletPresenter: NSObject, PKAddPassesViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+  var onIdle: () -> Void = {}
+  var onFailure: () -> Void = {}
   var showsPrivate: () -> Bool = { false }
   var isActive = UIApplication.shared.applicationState == .active {
     didSet { update() }
@@ -12,31 +15,35 @@ final class WalletPresenter: NSObject, PKAddPassesViewControllerDelegate, UIAdap
   private var loading: Task<Void, Never>?
   private var sheet: PKAddPassesViewController?
   private var isOnScreen = false
+  private var isDismissing = false
   private var isWatching = false
 
-  func offer(_ file: URL, isPrivate: Bool) {
-    guard PKAddPassesViewController.canAddPasses() else { return }
-    queue.add(.init(file: file, isPrivate: isPrivate))
-    update()
+  func offer(_ offer: WalletQueue.Offer, canAddPasses: Bool = PKAddPassesViewController.canAddPasses()) -> Bool {
+    defer { update() }
+    guard offer.kind.isSupported, canAddPasses else { return false }
+    queue.add(offer)
+    return true
   }
 
   func update() {
+    guard !isDismissing else { return }
     if isOnScreen, sheet?.presentingViewController == nil {
       giveBack()
     }
     switch queue.next(isActive: isActive, showsPrivate: showsPrivate()) {
     case .keep:
-      break
+      if isActive, queue.current == nil { onIdle() }
     case .hide:
       dismiss()
       Task { [weak self] in self?.update() }
     case .show(let offer):
       loading = Task { [weak self] in
-        let pass = await WalletPass.load(offer.file)
+        let pass = await WalletPass.load(offer.file, kind: offer.kind)
         guard let self, !Task.isCancelled else { return }
         loading = nil
-        guard let pass, let made = PKAddPassesViewController(pass: pass) else {
+        guard let made = pass?.controller() else {
           queue.closed()
+          onFailure()
           update()
           return
         }
@@ -64,8 +71,16 @@ final class WalletPresenter: NSObject, PKAddPassesViewControllerDelegate, UIAdap
 
   func addPassesViewControllerDidFinish(_ controller: PKAddPassesViewController) {
     guard controller === sheet else { return }
+    dismissSheet { controller.dismiss(animated: true, completion: $0) }
+  }
+
+  func dismissSheet(_ dismiss: (@escaping @MainActor @Sendable () -> Void) -> Void) {
+    isDismissing = true
     forgetSheet()
-    controller.dismiss(animated: true) { [weak self] in self?.update() }
+    dismiss { [weak self] in
+      self?.isDismissing = false
+      self?.update()
+    }
   }
 
   func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {

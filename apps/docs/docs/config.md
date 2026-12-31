@@ -1,0 +1,258 @@
+---
+title: "Config and themes"
+description: "Set up Ardia from plain files: config.json, themes, hooks, userscripts and site notes."
+date: "2026-12-01"
+---
+
+Ardia can be set up from plain files in a config folder, so you can keep your setup in a dotfiles repo.
+
+## The config folder
+
+:::tabs
+::tab[macOS and Linux]
+```bash
+~/.config/ardia/
+```
+
+::tab[Windows]
+```text
+%USERPROFILE%\.config\ardia\
+```
+
+::tab[Flatpak]
+```bash
+~/.var/app/dev.ardia.Ardia/config/ardia/
+```
+:::
+
+:::files
+config.json
+hooks.json
+themes/
+  my-theme.json
+plugins/
+  my-plugin/
+    plugin.json
+config.schema.json
+theme.schema.json
+:::
+
+| File | What it's for |
+| --- | --- |
+| `config.json` | Settings and the theme choice. |
+| `hooks.json` | Automation hooks. |
+| `themes/` | Your themes, one `.json` file each. |
+| `plugins/` | Your own plugins, one folder each (macOS). |
+| `*.schema.json` | Written by Ardia so your editor can check the other files as you type. |
+
+Ardia never creates the folder. Create it yourself, or run `ardia config init`, which also writes a starter `config.json` and the schemas. `ardia config path` prints where it is. The folder and the files in it may be symlinks.
+
+:::warning{notitle}
+**On Linux, Command Line 0.12.1 and older use another folder.** Their `ardia config` and `ardia plugins` commands work in `~/.config/ardia/config/`, and Ardia doesn't read settings or plugins from there. Until you have a newer version, edit `~/.config/ardia/config.json` yourself and put plugins into `~/.config/ardia/plugins/`. `ardia --version` shows your version.
+:::
+
+Ardia watches the folder: save a file and the change applies at once, with no restart.
+
+## config.json
+
+```json
+{
+  "$schema": "./config.schema.json",
+  "theme": "nord",
+  "settings": {
+    "tabLayout": "top",
+    "selectedTabGlow": "soft",
+    "shortcuts": { "newTab": "cmd+shift+n", "reopenClosedTab": "" }
+  }
+}
+```
+
+- `settings` takes most of the settings you can change in Settings. With the `$schema` line, your editor lists every key and its allowed values.
+- `theme` names a file in `themes/` (without `.json`), or `null` for Ardia's own look.
+
+**The file wins.** Ardia never writes `config.json`. At launch, and whenever the file changes, Ardia applies its values. A change you make in Settings stands until the next launch or the next edit to the file. Removing a key stops the file from setting it, and Ardia keeps the current value.
+
+**Mistakes don't break anything.** A bad value is skipped, the rest still applies, and a toast names the problem (for example "config.json has a problem: selectedTabGlow must be full, soft or off"). Run `ardia config check` to see every problem.
+
+:::note{notitle}
+Settings that grant control, send data somewhere or change which engine shows a site can't be set from the file, for example letting programs control Ardia or adding a search engine.
+:::
+
+### Shortcuts
+
+`shortcuts` maps a command id to a shortcut, written like `cmd+shift+t` or in glyphs like `⌘⇧T`. Modifiers are `cmd`, `opt`, `ctrl`, `shift` and `fn`. An empty string `""` removes a command's shortcut. A command you leave out keeps whatever it has. Run `ardia commands` to list the command ids.
+
+### Settings with no row in Settings
+
+A few settings only exist in the file:
+
+| Setting | Values | What it does |
+| --- | --- | --- |
+| `launchActions` | up to 20 command ids, like `["newTab"]` | Runs those commands once per launch, after your tabs are restored |
+| `commandBarStart` | `{"openTabs": {"hidePinned": true, "hideTopApps": true, "limit": 5}}` | What a new tab's command bar lists before you type. `hidePinned` and `hideTopApps` are `true` or `false`; `limit` is a number from 0 to 20, default 8 |
+| `pressMotion` | `"still"` (default) or `"bounce"` | A springy press on tabs, tiles and buttons |
+| `folderStyle` | `"profile"` (default) or `"neutral"` | Folders with no colour of their own take the profile's colour, or stay neutral |
+| `liveFolderIcon` | `"folder"` (default) or `"service"` | Shows a live folder's service icon instead of a folder |
+| `pageScrollBars` | `"thin"` (default) or `"system"` | Slim scroll bars that show while you scroll, even with a mouse, unless macOS is set to always show scroll bars. `"system"` follows macOS. macOS only; on Windows and Linux pages always follow the system |
+
+Launch actions that only open or switch things (`newTab`, `newWindow`, `newLittleArdia`, `focusCommandBar`, `toggleSidebar`, `nextTab`, `previousTab`, `selectTab`, `selectLastTab`) run right away. Any other command waits until you approve it in **Settings › Advanced › Automation rules**.
+
+### Address bar providers
+
+`omniboxProviders` adds your own rows to the address bar:
+
+```json
+"omniboxProviders": [
+  { "keyword": "go", "title": "Linear", "url": "https://linear.app/team/issue/{query}" },
+  { "keyword": "t", "title": "Team", "rows": [{ "title": "Wiki", "url": "https://wiki.example.com" }] },
+  { "keyword": "pkg", "title": "npm", "suggest": "https://example.com/suggest?q={query}", "url": "https://www.npmjs.com/search?q={query}" }
+]
+```
+
+- Type the `keyword`, then <kbd>Space</kbd> or <kbd>Tab</kbd>, to enter the provider. <kbd>Esc</kbd> or <kbd>Delete</kbd> leaves it.
+- `url` is a link template: `{query}` is what you typed after the keyword.
+- `rows` is a fixed list of links, matched against what you type.
+- `suggest` is an `https` endpoint that returns suggestions as you type.
+
+A `suggest` endpoint, or a provider with no keyword, sends what you type somewhere, so it stays off until you approve it in **Settings › Advanced › Automation rules**.
+
+### Edit config from the terminal
+
+```bash
+ardia config init                 # create the folder and config.json
+ardia config list                 # every key, its allowed values and default
+ardia config get tabLayout
+ardia config set tabLayout top
+ardia config unset tabLayout
+ardia config edit                 # open config.json in $EDITOR, then check it
+ardia config check
+```
+
+These read and write the files directly, so Ardia doesn't need to be running.
+
+## Themes
+
+A theme is a file in `themes/`, picked by `theme` in `config.json`. Every key is optional: anything you leave out keeps Ardia's look.
+
+```json
+{
+  "$schema": "../theme.schema.json",
+  "dark": { "accent": "#88C0D0", "panel": "#2E3440", "textPrimary": "#ECEFF4" },
+  "light": { "accent": "#5E81AC" },
+  "type": { "family": "Avenir Next", "scale": 1.05 },
+  "metrics": { "rowHeight": 30, "rowGap": 2, "radius": { "row": 6, "panel": 10 } },
+  "layout": { "hide": ["navButtons", "profile"], "addressField": "bottom", "newTab": "top" },
+  "icons": { "plus": "plus.circle" }
+}
+```
+
+:::accordion
+::item[dark and light: colours]
+Colour roles for each appearance, such as `accent`, `panel` and `textPrimary`. Colours are `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgb(r,g,b)` or `rgba(r,g,b,a)`. The schema lists every role with Ardia's default.
+
+The command bar uses `ntpBarSolid` for its background, or `panel` (laid over the default background, so it stays solid) when `ntpBarSolid` keeps its default. `commandBarSelected` colours the selected row instead of the profile colour, and `commandBarHover` the row under the pointer.
+
+::item[type: fonts and text sizes]
+`family` and `mono` set the interface fonts, `scale` (0.85 to 1.3) multiplies every text size, and `sizes` and `weights` set individual styles. Web pages keep their own fonts.
+
+::item[metrics: sizes and corners]
+`rowHeight` (24 to 56), `rowGap` (0 to 12), `pinnedHeight`, `pinnedGap` (2 to 16), `pinnedToList` (0 to 48), `sidebarWidth` (160 to 400) and corner radii under `radius` (`row`, `pinned`, `tile`, `control`, `toolbar`, `panel`, `sheet`).
+
+::item[layout: what the sidebar shows]
+`hide` takes any of `pinned`, `newTab`, `addressField`, `navButtons`, `sidebarButton`, `downloads` and `profile`. `addressField` is `"top"` or `"bottom"`, and `newTab` puts the New Tab row at the `"top"` or `"bottom"` of the tab list. `spaceTint` set to `"full"` lets a Space's custom color reach full strength. `library` set to `"swipe"` adds a page with your recent downloads before the first Space.
+
+::item[icons: swap symbols]
+Maps an SF Symbol name to the one to draw instead, everywhere in Ardia's interface and menus.
+:::
+
+Saving the active theme restyles every window at once. A file that doesn't parse keeps the last good version.
+
+```bash
+ardia theme new dusk              # a full theme with every default filled in
+ardia theme new dusk --from nord  # start from another theme
+ardia theme use dusk              # or: ardia theme use none
+ardia theme set dark.accent '#88C0D0'
+ardia theme get metrics.rowHeight
+ardia theme list
+ardia theme check
+```
+
+## Hooks
+
+Hooks run a program, run an Ardia command, or answer a question Ardia asks, when something happens in the browser. They live in `hooks.json` in the config folder:
+
+```json
+{
+  "hooks": [
+    { "name": "fresh-tab", "on": "app.launched", "command": "newTab" },
+    { "name": "park", "on": "tab.idle", "idle": "2h", "command": "togglePin" },
+    { "name": "standup", "at": "09:55", "days": ["mon", "tue", "wed", "thu", "fri"], "run": ["~/bin/standup"] },
+    { "name": "sync", "every": "1h", "run": ["~/bin/sync"] },
+    { "name": "old-reddit", "on": "tab.opening", "rewrite": [{ "match": "https://www.reddit.com/*", "to": "https://old.reddit.com{path}{query}" }] },
+    { "name": "no-tiktok", "on": "tab.opening", "match": "https://*.tiktok.com/*", "cancel": true },
+    { "name": "invoices", "on": "download.deciding", "match": "https://billing.example.com/*", "folder": "~/Downloads/Invoices" },
+    { "name": "no-camera", "on": "permission.requested", "kinds": ["camera", "microphone"], "permission": "deny" }
+  ]
+}
+```
+
+Each hook has a unique `name`, one trigger and one action.
+
+- **Triggers**: `on` (one or more [events](./automation.md#react-to-events)), `at` (a time like `"09:55"`, with optional `days` and `timezone`), or `every` (a duration like `"30m"` or `"1h"`, at least `1m`).
+- **Actions**: `run` (a program and its arguments, as a list), `command` (an Ardia command id, run in the event's window), or an answer to a question:
+  - `tab.opening`: `rewrite` the URL or `cancel` it.
+  - `link.opening` (a link from another app): `route` it to a profile, or `drop` it.
+  - `download.deciding`: save to a `folder`.
+  - `permission.requested`: `deny`, `ask` or `allow` it.
+- **Filters**: `match` (URL patterns like `https://*.example.com/*`), `from` (apps, for `link.opening`), `kinds` (for `permission.requested`) and `fullUrls`.
+
+`run` takes a list, not a shell line. When you need a shell, use `["/bin/sh", "-c", "…"]`, and never paste event values into it.
+
+Rules that only answer questions (rewrites, cancels, routes, download folders, permission answers) are applied by Ardia itself. Event, schedule and `run` hooks need a runner (more in [Events and hooks](./cli/events.md)):
+
+```bash
+ardia hooks list        # check the file and list the hooks
+ardia hooks run         # run them in this terminal
+ardia hooks install     # run them at every login
+ardia hooks uninstall
+```
+
+Hook output goes to `~/Library/Logs/Ardia/hooks.log` on macOS and `~/.local/state/ardia/hooks.log` on Linux.
+
+:::warning{notitle}
+Anything that could send your browsing somewhere stays off until you approve it in **Settings › Advanced › Automation rules**: rewrites to another site, link routing, download folders outside `~/Downloads`, and hooks that run a program to decide. Editing an approved rule needs a new approval.
+:::
+
+## Userscripts
+
+Userscripts change how a site looks or behaves every time you visit it. Ardia runs scripts with a standard `// ==UserScript==` header, written in TypeScript or JavaScript. An existing `.user.js` file from Violentmonkey or Tampermonkey works as it is when it uses only the header keys listed below and no `GM_*` functions. For scripts that need `GM_*`, install a userscript manager extension instead.
+
+```bash
+ardia scripts new tidy-news       # creates tidy-news.user.ts here
+ardia scripts test tidy-news.user.ts
+ardia scripts install tidy-news.user.ts
+ardia scripts list
+ardia scripts uninstall tidy-news
+```
+
+`test` runs the script once in a background tab of its own and reports what ran, what it logged and what threw. Ardia reads these header keys: `@name`, `@namespace`, `@version`, `@description`, `@match`, `@exclude-match`, `@include`, `@exclude`, `@run-at`, `@inject-into` and `@noframes`. There are no `GM_*` APIs. Relative imports are bundled into the script.
+
+Installed scripts run while control is on. Where Command Line is installed, that's its switch in **Settings › Plugins**. Where Command Line isn't offered, or isn't installed but control was left on, they run while **Settings › Advanced › Let programs control Ardia** is on, and turning that off stops them.
+
+:::info{notitle}
+Prefer a userscript manager? Install Tampermonkey or Violentmonkey from the Chrome Web Store and turn on **Allow User Scripts** for it. See [Chrome extensions](./plugins.md#chrome-extensions).
+:::
+
+## Site notes
+
+Site notes are short plain-text notes per site, kept for scripts and tools that drive pages with `ardia browse`. When a tool reads a page with `ardia browse snapshot`, that site's notes print first, so you can record where things are, formats and pitfalls once.
+
+```bash
+ardia notes list
+ardia notes get github.com
+ardia notes set github.com "The Save button is under the ⋯ menu."
+ardia notes append github.com "Dates are YYYY-MM-DD."
+ardia notes rm github.com
+```
+
+Notes are kept in Ardia's data folder, at most 8 KB per site.

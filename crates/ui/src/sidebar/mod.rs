@@ -1466,18 +1466,6 @@ fn motion_busy(window_key: &str) -> bool {
         || crate::sidebar::dock_drag::moving(window_key, crate::sidebar::motion_clock::now())
 }
 
-const SLIDE_CAPTURE_MARGIN: f32 = 16_384.0;
-
-fn slide_capture_mask(page: Bounds<Pixels>) -> Bounds<Pixels> {
-    Bounds {
-        origin: page.origin - gpui::point(px(SLIDE_CAPTURE_MARGIN), px(SLIDE_CAPTURE_MARGIN)),
-        size: gpui::size(
-            page.size.width + px(SLIDE_CAPTURE_MARGIN * 2.0),
-            page.size.height + px(SLIDE_CAPTURE_MARGIN * 2.0),
-        ),
-    }
-}
-
 type CachedPageHandle = (
     std::rc::Rc<gpui::SceneSnapshot>,
     Bounds<Pixels>,
@@ -1505,6 +1493,7 @@ struct CachedSlidingPage {
     snap_key: SnapshotKey<PageSnapKey, crate::host::PipTabs>,
     cached: Option<CachedPageHandle>,
     element: Option<AnyElement>,
+    layer: Option<gpui::SlidingLayer>,
 }
 
 impl Element for CachedSlidingPage {
@@ -1567,7 +1556,7 @@ impl Element for CachedSlidingPage {
             element.prepaint_at(bounds.origin, window, cx);
             return Some(SlidingPrepaint::Live(element));
         }
-        let capture_mask = slide_capture_mask(bounds);
+        let capture_mask = page_snapshots::slide_capture_mask(bounds);
         let window_key = self.slot_key.split(':').next().unwrap_or("");
         let settle_before = crate::primitives::virtual_list::settle_generation();
         let (((_, dropped_deferred), debug_bounds), places) = list_motion::capture_places(|| {
@@ -1619,7 +1608,7 @@ impl Element for CachedSlidingPage {
                 mut debug_bounds,
                 cacheable,
             )) => {
-                let capture_mask = slide_capture_mask(bounds);
+                let capture_mask = page_snapshots::slide_capture_mask(bounds);
                 let window_key = self.slot_key.split(':').next().unwrap_or("");
                 let assets_before = window.pending_asset_loads();
                 let ((snapshot, paint_debug_bounds), painted_log) = paint_log::capture(|| {
@@ -1664,13 +1653,15 @@ impl Element for CachedSlidingPage {
                     page_snapshots::drop_slot(&self.slot_key);
                 }
                 paint_log::replay_translated(&painted_log, Point::default(), clip);
-                window.replay_scene_snapshot_translated(&snapshot, Point::default(), clip);
+                let page = (bounds, bounds.origin);
+                pager::layers::paint(self.layer.as_ref(), &snapshot, page, clip, window, cx);
             }
             Some(SlidingPrepaint::Cached) => {
                 if let Some((snapshot, _, _, _, painted_log, captured_at)) = &self.cached {
                     let moved = bounds.origin - *captured_at;
                     paint_log::replay_translated(painted_log, moved, clip);
-                    window.replay_scene_snapshot_translated(snapshot, moved, clip);
+                    let page = (bounds, *captured_at);
+                    pager::layers::paint(self.layer.as_ref(), snapshot, page, clip, window, cx);
                 }
             }
             None => {}
@@ -1855,7 +1846,11 @@ fn pages(
                 )
             });
             let docked = snap_key.content.docked;
+            let layer = slot
+                .filter(|_| window.supports_layer_motion() && !live_player)
+                .map(|slot| pager::layers::layer(c.window.id.as_str(), &profile, slot, width));
             let slide = CachedSlidingPage {
+                layer,
                 slot_key,
                 profile: profile.clone(),
                 snap_key,
@@ -1995,6 +1990,9 @@ pub(crate) fn swipe_handler(
                 }
                 if moving && shifted && phase != Phase::Cancelled {
                     window.begin_material_motion();
+                }
+                if moving {
+                    pager::layers::follow(window_id.as_str(), &order, width, window);
                 }
                 if (moving && shifted) || matches!(phase, Phase::Ended | Phase::Cancelled) {
                     redraw.run(window, cx);

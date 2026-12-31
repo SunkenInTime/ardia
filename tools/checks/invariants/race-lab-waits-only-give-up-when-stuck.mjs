@@ -10,6 +10,7 @@ const giveUp = String.raw`(?:super::)*GIVE_UP\b`;
 const sameOpen = String.raw`(?:(?!\.open\()[^;])*`;
 const writeOnly = String.raw`(?<!\.read\(true\)\s*)\.write\(true\)(?!\s*\.read\(true\))`;
 const fifoProcess = /\bCommand::new\(\s*"mkfifo"/g;
+const fifo = /\bmkfifo\b/g;
 const polledFifos = [
   new RegExp(String.raw`${writeOnly}${sameOpen}\bO_NONBLOCK\b|\bO_NONBLOCK\b${sameOpen}${writeOnly}`, "g"),
   fifoProcess,
@@ -29,7 +30,15 @@ const offenders = (source, patterns = shortWaits) => {
 test("a race lab wait only gives up when the test is stuck, never because the machine is busy (#10507)", () => {
   const found = readdirSync(join(root, lab)).filter((name) => name.endsWith(".rs"))
     .flatMap((name) => offenders(read(`${lab}/${name}`)).map((line) => `${lab}/${name}:${line}`));
-  assert.deepEqual(found, [], "wait with lab.settle_until, lab.settles or GIVE_UP, and hold a read with a FIFO whose write end is opened by a blocking open");
+  assert.deepEqual(found, [], "wait with lab.settle_until, lab.settles or GIVE_UP, and hold the sync key with HeldKey");
+});
+
+test("the race lab never holds a read with a FIFO, whose EOF macOS can lose (#20080)", () => {
+  const sources = readdirSync(join(root, lab)).filter((name) => name.endsWith(".rs"));
+  assert.ok(sources.includes("held_key.rs"), "the held sync key moved: point this check at it");
+  const found = sources.flatMap((name) => offenders(read(`${lab}/${name}`), [fifo]).map((line) => `${lab}/${name}:${line}`));
+  assert.deepEqual(found, [], "hold the sync key with HeldKey, which waits on a channel");
+  assert.deepEqual(offenders("\nunsafe { libc::mkfifo(name.as_ptr(), 0o600) }", [fifo]), [2]);
 });
 
 test("a held read in any app test lasts until its test lets go of it (#18550, #18676)", () => {
@@ -88,6 +97,7 @@ test("slow file tests never wait for a FIFO's EOF or join a blocked peer (#19821
   const peers = [
     picker,
     `${lab}/cold_init.rs`,
+    `${lab}/held_key.rs`,
     `${crate}/tests/integration/held_file.rs`,
     `${crate}/tests/integration/sync_init.rs`,
   ];

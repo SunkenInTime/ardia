@@ -375,6 +375,6 @@ test("Windows releases name, check and publish the symbols archive", () => {
   assert.match(RELEASE_FILES, /"Ardia-\$\(\$stamped\.version\)-windows-\$Cpu-symbols\.zip"/);
   assert.match(RELEASE_FILES, /\[Parameter\(Mandatory = \$true\)\]\[string\]\$VerifierPdb/);
   assert.match(RELEASE_FILES, /app-symbols\.mjs"\) pack \$AppDll \$AppPdb \$VerifierExe \$VerifierPdb \$symbols\nif \(\$LASTEXITCODE -ne 0\)/);
-  assert.match(RELEASE_WORKFLOW, /name: windows\n\s+path: dist\/.*\/windows[\s\S]*for cpu in x64 arm64; do\n\s+file="Ardia-\$VERSION-windows-\$cpu-symbols\.zip"\n\s+test -s "\$file"\n\s+sha256sum -c "\$file\.sha256"[\s\S]*git tag/);
+  assert.match(RELEASE_WORKFLOW, /start windows "dist\/\$VERSION\/windows"[\s\S]*for cpu in x64 arm64; do\n\s+file="Ardia-\$VERSION-windows-\$cpu-symbols\.zip"\n\s+test -s "\$file"\n\s+sha256sum -c "\$file\.sha256"[\s\S]*git tag/);
   assert.match(PUBLISH, /windows_symbols="Ardia-\$version-windows-\$cpu-symbols\.zip"\n\s+if \[ -f "\$windows\/\$windows_symbols" \] && \[ -f "\$windows\/\$windows_symbols\.sha256" \]; then\n\s+windows_assets\+=\("\$windows_symbols"\)/);
 });

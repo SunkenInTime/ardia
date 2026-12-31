@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -56,4 +56,24 @@ test("cpu-cap resolves the repository root from both direct and symlinked entryp
   const compat = await reportedRepo(join(repoRoot, "scripts/agent/cpu-cap"));
   assert.equal(direct, repoRoot);
   assert.equal(compat, repoRoot);
+});
+
+test("a signal that lands just before cpu-cap starts to wait ends it at once", () => {
+  const script = `
+import ctypes, os, runpy, select, signal, sys, time
+from collections import deque
+from functools import partial
+from operator import methodcaller
+kill = partial(ctypes.CDLL(None).kill, os.getpid(), int(signal.SIGTERM))
+def signalled(wait):
+    return lambda *args: deque(map(methodcaller("__call__"), [kill, partial(wait, *args)]), maxlen=0)
+time.sleep, select.select = signalled(time.sleep), signalled(select.select)
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+`;
+  const args = ["-I", "-c", script, join(here, "cpu-cap"), "--during", "__ardia_cpu_cap_test__", "--share", "40", "--every", "60"];
+  const { status, signal, stdout, stderr } = spawnSync("python3", args, { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL" });
+  assert.equal(signal, null, `cpu-cap kept waiting: ${stdout}${stderr}`);
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /exit: resumed 0/);
 });

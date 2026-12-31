@@ -11,6 +11,7 @@ use state::sync_engine::scope::{FileMeta, Listing, Overview, Transport, Transpor
 use state::sync_engine::{IndexMap, Millis};
 
 use crate::host::QUIT_CHECK;
+use crate::vault::access::Access;
 use crate::vault::rejected::Rejected;
 use crate::vault::{ChainStatus, Vault};
 
@@ -34,6 +35,8 @@ pub(crate) struct FolderPatience {
     #[cfg(test)]
     pub(crate) before_access: Mutex<Option<FolderHook>>,
     #[cfg(test)]
+    pub(crate) at_change: Mutex<Option<FolderHook>>,
+    #[cfg(test)]
     pub(crate) accesses: std::sync::atomic::AtomicUsize,
 }
 
@@ -47,6 +50,8 @@ impl FolderPatience {
             rejected: Arc::default(),
             #[cfg(test)]
             before_access: Mutex::default(),
+            #[cfg(test)]
+            at_change: Mutex::default(),
             #[cfg(test)]
             accesses: Default::default(),
         })
@@ -104,16 +109,20 @@ impl SyncFolder {
     }
 
     pub(crate) fn status_unless_quitting(&self) -> Option<ChainStatus> {
-        self.unless_quitting(Vault::status)
+        self.unless_quitting(|vault, _| vault.status())
     }
 
     fn unless_quitting<T: Send + 'static>(
         &self,
-        access: impl FnOnce(&Vault) -> T + Send + 'static,
+        access: impl FnOnce(&Vault, &Access) -> T + Send + 'static,
     ) -> Option<T> {
         if self.patience.is_over() {
             return None;
         }
+        let going = Access::default();
+        #[cfg(test)]
+        let going = going.hooked(self.patience.at_change.lock().clone());
+        let going = Arc::new(going);
         let access = Arc::new(Mutex::new(Some(access)));
         let (tell, told) = sync_channel(1);
         let started = telemetry::counted::utility_under(
@@ -121,6 +130,7 @@ impl SyncFolder {
             telemetry::counts::consent_in_scope(),
             {
                 let access = Arc::clone(&access);
+                let going = Arc::clone(&going);
                 let vault = Arc::clone(&self.vault);
                 #[cfg(test)]
                 let refuses = crate::vault::FAIL_WRITES.with(std::cell::Cell::get);
@@ -135,10 +145,10 @@ impl SyncFolder {
                         let hook = patience.before_access.lock().clone();
                         hook.into_iter().for_each(|hook| hook());
                     }
-                    let taken = access.lock().take();
+                    let taken = access.lock().take().filter(|_| !going.is_left());
                     if let Some(access) = taken {
                         let done = catch_unwind(AssertUnwindSafe(|| {
-                            ::platform::scheduling::drained(|| access(&vault))
+                            ::platform::scheduling::drained(|| access(&vault, &going))
                         }));
                         let _ = tell.send(done);
                     }
@@ -150,15 +160,16 @@ impl SyncFolder {
         if let Err(problem) = started {
             log::warn!("[sync] the sync folder is used without a thread of its own: {problem}");
             let taken = access.lock().take();
-            return taken.map(|access| access(&self.vault));
+            return taken.map(|access| access(&self.vault, &going));
         }
         loop {
             match told.recv_timeout(QUIT_CHECK) {
                 Ok(done) => return Some(done.unwrap_or_else(|crash| resume_unwind(crash))),
                 Err(RecvTimeoutError::Disconnected) => return None,
                 Err(RecvTimeoutError::Timeout) if self.patience.is_over() => {
+                    let changing = going.leave();
                     log::warn!(
-                        "[sync] the sync folder is too slow, so the quit goes on without it"
+                        "[sync] the sync folder is too slow, so the quit goes on without it (a change under way: {changing})"
                     );
                     return None;
                 }
@@ -169,7 +180,7 @@ impl SyncFolder {
 
     fn listed(&self, scope: &str, known: HashSet<String>) -> Result<Listing, TransportError> {
         let scope = scope.to_owned();
-        self.unless_quitting(move |vault| vault.read_scope(&scope, &known))
+        self.unless_quitting(move |vault, _| vault.read_scope(&scope, &known))
             .unwrap_or(Err(TransportError::Cancelled))
     }
 }
@@ -185,7 +196,7 @@ impl Transport for SyncFolder {
 
     fn write(&self, scope: &str, payload: &str) -> Result<String, TransportError> {
         let (scope, payload) = (scope.to_owned(), payload.to_owned());
-        self.unless_quitting(move |vault| vault.write(&scope, &payload))
+        self.unless_quitting(move |vault, access| vault.write_while(access, &scope, &payload))
             .unwrap_or(Err(TransportError::Cancelled))
     }
 
@@ -211,7 +222,7 @@ impl Transport for SyncFolder {
 
     fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
         let (scope, known) = (scope.to_owned(), known.to_vec());
-        self.unless_quitting(move |vault| vault.overview(&scope, &known))
+        self.unless_quitting(move |vault, _| vault.overview(&scope, &known))
             .unwrap_or(Err(TransportError::Cancelled))
     }
 
@@ -230,13 +241,17 @@ impl Transport for SyncFolder {
         ids: &[String],
     ) -> Result<Vec<(String, String)>, TransportError> {
         let (scope, ids) = (scope.to_owned(), ids.to_vec());
-        self.unless_quitting(move |vault| vault.read_files(&scope, &ids))
+        self.unless_quitting(move |vault, _| vault.read_files(&scope, &ids))
             .unwrap_or(Err(TransportError::Cancelled))
     }
 
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
         let (scope, ids) = (scope.to_owned(), ids.to_vec());
-        self.unless_quitting(move |vault| vault.remove_files(&scope, &ids))
+        self.unless_quitting(move |vault, access| vault.remove_while(access, &scope, &ids))
             .unwrap_or(Err(TransportError::Cancelled))
     }
 }
+
+#[cfg(test)]
+#[path = "sync_folder_tests.rs"]
+pub(crate) mod tests;

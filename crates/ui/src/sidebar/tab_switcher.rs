@@ -1371,6 +1371,7 @@ pub(crate) fn highlight_on_move(
             true
         });
         if changed {
+            motion::end_step_run(window_key.as_ref());
             window.refresh();
         }
     }

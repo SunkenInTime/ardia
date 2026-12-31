@@ -24,11 +24,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::{
-    kind_of, unsafe_path, Access, Entry, Opening, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT,
-};
+use super::{kind_of, unsafe_path, Access, Entry, Opening};
 
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const ERROR_DIRECTORY: i32 = 267;
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_PATH_NOT_FOUND: i32 = 3;
@@ -36,6 +35,22 @@ const ERROR_NO_MORE_FILES: i32 = 18;
 const ERROR_CANT_ACCESS_FILE: i32 = 1920;
 const ERROR_STOPPED_ON_SYMLINK: i32 = 681;
 const ERROR_SHARING_VIOLATION: i32 = 32;
+
+pub struct HeldLock {
+    file: File,
+}
+
+impl HeldLock {
+    pub(super) fn new(file: File, _dir: &File, _name: &str) -> io::Result<HeldLock> {
+        Ok(HeldLock { file })
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = delete_when_closed(&self.file);
+    }
+}
 
 fn status_error(status: NTSTATUS) -> io::Error {
     io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)

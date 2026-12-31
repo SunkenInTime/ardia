@@ -1,0 +1,7 @@
+id: sync-all-as-full-fsync-fallback
+valid:
+  - "fn f(file: &File) -> io::Result<()> { file.sync_all() }"
+  - "fn f(file: &File) -> io::Result<()> { if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } != -1 { return Ok(()); } if unsafe { libc::fsync(file.as_raw_fd()) } == -1 { return Err(io::Error::last_os_error()); } Ok(()) }"
+invalid:
+  - "fn f(file: &File) -> io::Result<()> { if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } != -1 { return Ok(()); } file.sync_all() }"
+  - "fn f(file: &File) -> io::Result<()> { match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } { -1 => file.sync_data(), _ => Ok(()) } }"

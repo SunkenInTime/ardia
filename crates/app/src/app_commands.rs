@@ -566,10 +566,7 @@ pub(crate) mod tests {
         has_saved_session: bool,
         restored_url: &str,
         mut config: crate::CoordinatorConfig,
-    ) -> (
-        std::sync::Arc<AppCoordinator>,
-        std::sync::mpsc::Receiver<()>,
-    ) {
+    ) -> std::sync::Arc<AppCoordinator> {
         use std::sync::Arc;
 
         use engine::{BrowserEngine, MockBrowserEngine};
@@ -591,43 +588,17 @@ pub(crate) mod tests {
         config.data_dir = Some(dir.to_path_buf());
         config.release_notes_launch = Some(launch);
         config.app_version = Some(version.to_owned());
-        let app = AppCoordinator::new(store, engine, config);
-        let (tx, rx) = std::sync::mpsc::channel();
-        app.set_waker(move || {
-            let _ = tx.send(());
-        });
-        (app, rx)
+        AppCoordinator::new(store, engine, config)
     }
 
     fn marker(data: &state::DataDir) -> Option<String> {
         state::ntp_extras::load_release_notes(data).map(|doc| doc.last_version)
     }
 
-    fn wait_for_marker(data: &state::DataDir, version: &str) {
-        let tracked = || {
-            state::ntp_extras::load_release_notes(data)
-                .filter(|doc| doc.version_tracked)
-                .map(|doc| doc.last_version)
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while tracked().as_deref() != Some(version) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(tracked().as_deref(), Some(version));
-    }
-
-    fn settle_release_notes(app: &AppCoordinator, wakes: &std::sync::mpsc::Receiver<()>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        app.pump();
-        while app.queued_jobs() > 0 {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(
-                !left.is_zero(),
-                "queued release-notes work did not finish in time"
-            );
-            let _ = wakes.recv_timeout(left.min(std::time::Duration::from_millis(25)));
-            app.pump();
-        }
+    fn assert_tracked_marker(data: &state::DataDir, version: &str) {
+        let doc = state::ntp_extras::load_release_notes(data).expect("release notes marker");
+        assert!(doc.version_tracked);
+        assert_eq!(doc.last_version, version);
     }
 
     fn save_tracked_release_notes(data: &state::DataDir, last_version: &str) {
@@ -648,10 +619,10 @@ pub(crate) mod tests {
         restored_url: &str,
         config: crate::CoordinatorConfig,
     ) -> std::sync::Arc<AppCoordinator> {
-        let (app, wakes) =
+        let app =
             build_release_notes_coordinator(dir, version, has_saved_session, restored_url, config);
         app.start();
-        settle_release_notes(&app, &wakes);
+        app.pump();
         app
     }
 
@@ -697,7 +668,7 @@ pub(crate) mod tests {
                 .and_then(serde_json::Value::as_u64),
             Some(1)
         );
-        wait_for_marker(&data, "0.2.50-nightly.3");
+        assert_tracked_marker(&data, "0.2.50-nightly.3");
 
         let relaunch = coordinator_for_release_notes(
             dir.path(),
@@ -724,7 +695,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let data = state::DataDir::new(dir.path());
         save_tracked_release_notes(&data, "0.2.50-nightly.2");
-        let (app, wakes) = build_release_notes_coordinator(
+        let app = build_release_notes_coordinator(
             dir.path(),
             "0.2.50-nightly.3",
             true,
@@ -743,7 +714,6 @@ pub(crate) mod tests {
         };
         app.take_launch(&["--incognito".to_owned()], Vec::new());
         app.start();
-        settle_release_notes(&app, &wakes);
         app.pump();
         assert!(
             app.holds_windows(),
@@ -752,7 +722,6 @@ pub(crate) mod tests {
         assert_eq!(shown(&app), vec!["https://restored.example/".to_owned()]);
         assert_eq!(marker(&data).as_deref(), Some("0.2.50-nightly.2"));
         app.open_home_window_now(None);
-        settle_release_notes(&app, &wakes);
         app.pump();
         assert!(!app.holds_windows());
         assert_eq!(
@@ -762,7 +731,7 @@ pub(crate) mod tests {
                 "https://ardia.dev/release-notes#0.2.50-nightly.3".to_owned(),
             ]
         );
-        wait_for_marker(&data, "0.2.50-nightly.3");
+        assert_tracked_marker(&data, "0.2.50-nightly.3");
     }
 
     #[test]
@@ -864,7 +833,7 @@ pub(crate) mod tests {
                     .map(|t| t.url.clone()),
                 Some(format!("https://ardia.dev/release-notes#{next_version}"))
             );
-            wait_for_marker(&data, next_version);
+            assert_tracked_marker(&data, next_version);
             assert_eq!(
                 state::ntp_extras::load_release_notes(&data)
                     .map(|doc| (doc.last_version, doc.version_tracked)),
@@ -917,7 +886,7 @@ pub(crate) mod tests {
             .map(|tab| tab.url.clone())
             .collect();
         assert_eq!(urls, vec!["https://restored.example/".to_owned()]);
-        wait_for_marker(&data, "0.2.50-nightly.2");
+        assert_tracked_marker(&data, "0.2.50-nightly.2");
     }
 
     #[test]
@@ -1007,7 +976,7 @@ pub(crate) mod tests {
         let closed_dir = tempfile::tempdir().expect("dir");
         let closed_data = state::DataDir::new(closed_dir.path());
         save_tracked_release_notes(&closed_data, "0.2.50-nightly.2");
-        let (interrupted, interrupted_wakes) = build_release_notes_coordinator(
+        let interrupted = build_release_notes_coordinator(
             closed_dir.path(),
             "0.2.50-nightly.3",
             true,
@@ -1027,7 +996,7 @@ pub(crate) mod tests {
         interrupted
             .dispatch_action(state::Action::CloseWindow { window })
             .expect("closed");
-        settle_release_notes(&interrupted, &interrupted_wakes);
+        interrupted.pump();
         assert!(
             interrupted.store().snapshot().windows.is_empty(),
             "closing the last main window before the launch tail does not reopen a surprise window"
@@ -1193,7 +1162,7 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("https://ardia.dev/release-notes#0.2.50-nightly.3")
         );
-        wait_for_marker(&state::DataDir::new(dir.path()), "0.2.50-nightly.3");
+        assert_tracked_marker(&state::DataDir::new(dir.path()), "0.2.50-nightly.3");
         let second = coordinator_for_release_notes(
             dir.path(),
             "0.2.50-nightly.3",
@@ -1328,7 +1297,7 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("https://mirror.ardia.dev/notes")
         );
-        wait_for_marker(&data, "0.2.50-nightly.3");
+        assert_tracked_marker(&data, "0.2.50-nightly.3");
         let rewritten_counts = telemetry::counts::take(telemetry::consent_now().as_ref());
         assert_eq!(
             rewritten_counts
@@ -1399,7 +1368,7 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("https://ardia.dev/release-notes#0.2.50-nightly.3")
         );
-        wait_for_marker(&data, "0.2.50-nightly.3");
+        assert_tracked_marker(&data, "0.2.50-nightly.3");
 
         let dev_downgrade = coordinator_for_release_notes(
             dir.path(),
@@ -1459,10 +1428,6 @@ pub(crate) mod tests {
                 ..crate::CoordinatorConfig::default()
             },
         );
-        let (tx, wakes) = std::sync::mpsc::channel();
-        app.set_waker(move || {
-            let _ = tx.send(());
-        });
         app.start();
         app.pump();
         let inspected = crate::ntp_extras::inspect_release_notes_for_launch(
@@ -1471,7 +1436,7 @@ pub(crate) mod tests {
             true,
         );
         app.receive_release_notes_launch(inspected);
-        settle_release_notes(&app, &wakes);
+        app.pump();
         let window = app.focused_window().expect("window");
         assert_eq!(
             app.store()
@@ -1481,7 +1446,7 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("https://ardia.dev/release-notes#0.2.50-nightly.3")
         );
-        wait_for_marker(&data, "0.2.50-nightly.3");
+        assert_tracked_marker(&data, "0.2.50-nightly.3");
     }
 
     #[test]
@@ -1540,7 +1505,7 @@ pub(crate) mod tests {
             true,
         );
         assert!(plan.updated && plan.needs_save);
-        let (app, wakes) = build_release_notes_coordinator(
+        let app = build_release_notes_coordinator(
             dir.path(),
             "0.2.50-nightly.2",
             true,
@@ -1551,7 +1516,7 @@ pub(crate) mod tests {
             },
         );
         app.start();
-        settle_release_notes(&app, &wakes);
+        app.pump();
         let pinned_window = app.focused_window().expect("window");
         let pinned_profile = app
             .store()
@@ -1594,7 +1559,7 @@ pub(crate) mod tests {
             "https://ardia.dev/release-notes#0.2.50-nightly.3".into(),
             plan.clone(),
         );
-        settle_release_notes(&app, &wakes);
+        app.pump();
         let work_urls: Vec<String> = app
             .store()
             .snapshot()
@@ -1615,7 +1580,7 @@ pub(crate) mod tests {
             "https://ardia.dev/release-notes#0.2.50-nightly.3".into(),
             plan,
         );
-        settle_release_notes(&app, &wakes);
+        app.pump();
         assert_eq!(marker(&data).as_deref(), Some("0.2.50-nightly.2"));
         let counts = telemetry::counts::take(telemetry::consent_now().as_ref());
         assert_eq!(counts.get("release_notes_opens_after_update"), None);
@@ -1627,7 +1592,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let data = state::DataDir::new(dir.path());
         save_tracked_release_notes(&data, "0.2.50-nightly.2");
-        let (app, wakes) = build_release_notes_coordinator(
+        let app = build_release_notes_coordinator(
             dir.path(),
             "0.2.50-nightly.3",
             true,
@@ -1643,7 +1608,7 @@ pub(crate) mod tests {
             .client
             .set_sharing(true, telemetry::SharingSource::Settings, None);
         let _ = telemetry::counts::take(telemetry::consent_now().as_ref());
-        settle_release_notes(&app, &wakes);
+        app.pump();
         let window = app.focused_window().expect("window");
         assert_eq!(
             app.store()

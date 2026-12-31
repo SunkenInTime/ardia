@@ -35,7 +35,7 @@
 set -eu
 umask 022
 
-repo=ardia-browser/plugins
+repo=ardia-browser/ardia
 version_pattern='^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[a-z]{1,16}\.[0-9]{1,4})?$'
 if [ "$(uname -s)" = Linux ]; then
   os=linux
@@ -175,7 +175,6 @@ in_use() {
   for lease in "$1"/.leases/*; do
     [ -f "$lease" ] || continue
     lease_live "$lease" && return 0
-    rm -f "$lease"
   done
   return 1
 }

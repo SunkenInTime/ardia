@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { readCode, root } from "../../../scripts/lib/gpui-source.mjs";
 
 const SOURCES = "third_party/gpui/gpui_windows/src";
-const STARTS = /\b(?:CoInitializeEx|OleInitialize)\s*\(/g;
-const KEEPS = /keep_factories_loaded\(\);\s*unsafe\s*\{\s*$/;
+const STARTS = /\b(?:CoInitializeEx|OleInitialize|OleApartment::new)\s*\(/g;
+const KEEPS = /keep_factories_loaded\(\);\s*(?:unsafe\s*\{\s*|let \w+ = (?:\w+::)*)$/;
 
 const TEST_MODULE = /#\[cfg\((?:test\b|all\(test\b)[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{/;
 const TEST_FILE = /(?:^|[\\/])(?:\w+_)?tests?(?:\.rs|[\\/])/;
@@ -32,6 +32,9 @@ test("the check tells a kept start from a bare one, whatever the test module is 
     assert.equal(unkept(`${module} { ${bare} }`), 1, module);
     assert.equal(unkept(`${module} { ${kept} }`), 0, module);
   }
+  const guarded = "let _ole = crate::util::OleApartment::new().unwrap();";
+  assert.equal(unkept(`#[cfg(test)] mod tests { fn a() { ${guarded} } }`), 1);
+  assert.equal(unkept(`#[cfg(test)] mod tests { fn a() { crate::fast::winrt_factory::keep_factories_loaded(); ${guarded} } }`), 0);
   assert.equal(unkept(bare), 0);
   for (const name of ["fast/shell_tests.rs", "fast\\shell_tests.rs"]) assert.equal(unkept(bare, name), 1, name);
 });

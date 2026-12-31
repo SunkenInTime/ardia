@@ -14,50 +14,57 @@ struct CustomSiteSearchesPage: View {
   }
 
   var body: some View {
-    Form {
-      if !list.searches.isEmpty {
-        Section {
-          ForEach(list.searches) { search in
-            Button {
-              editing = SiteSearchDraft(editing: search)
+    Form { SavedSearchSections(list: list, editing: $editing) }
+      .settingsChrome(SiteSearchCopy.title)
+      .toolbar {
+        if !list.searches.isEmpty { EditButton() }
+      }
+      .onAppear { list.reload() }
+      .task { await list.follow(core.events()) }
+      .sheet(item: $editing) { SiteSearchEditor(list: list, draft: $0) }
+  }
+}
+
+struct SavedSearchSections: View {
+  let list: SiteSearchList
+  @Binding var editing: SiteSearchDraft?
+
+  var body: some View {
+    if !list.searches.isEmpty {
+      Section {
+        ForEach(list.searches) { search in
+          Button {
+            editing = SiteSearchDraft(editing: search)
+          } label: {
+            LabeledContent {
+              Text(search.keyword)
+                .textRole(.supporting)
+                .foregroundStyle(SemanticColor.supporting.color)
             } label: {
-              LabeledContent {
-                Text(search.keyword)
-                  .textRole(.supporting)
-                  .foregroundStyle(SemanticColor.supporting.color)
-              } label: {
-                TileLabel(title: search.name, systemImage: "globe", tint: SettingsTint.blue, detail: search.host)
-                  .foregroundStyle(SemanticColor.text.color)
-              }
+              TileLabel(title: search.name, systemImage: list.words.systemImage, tint: SettingsTint.blue, detail: search.host)
+                .foregroundStyle(SemanticColor.text.color)
             }
-            .buttonStyle(.ardiaRow)
-            .accessibilityHint(String(localized: "Edits this site search."))
           }
-          .onDelete { list.remove(at: $0) }
-        } footer: {
-          if let failure = list.failure {
-            Text(failure)
-              .textRole(.tiny)
-              .foregroundStyle(SemanticColor.destructive.color)
-          }
+          .buttonStyle(.ardiaRow)
+          .accessibilityHint(list.words.editHint)
+        }
+        .onDelete { list.remove(at: $0) }
+      } header: {
+        if let header = list.words.header { Text(header) }
+      } footer: {
+        if let failure = list.failure {
+          Text(failure)
+            .textRole(.tiny)
+            .foregroundStyle(SemanticColor.destructive.color)
         }
       }
-      Section {
-        SettingsActionRow(title: String(localized: "Add Site Search…"), systemImage: "plus") { editing = SiteSearchDraft() }
-          .disabled(!list.isAvailable)
-      } footer: {
-        Text(list.isAvailable ? SiteSearchCopy.footer : OmniboxSiteSearchCopy.unavailable)
-          .textRole(.tiny)
-      }
     }
-    .settingsChrome(SiteSearchCopy.title)
-    .toolbar {
-      if !list.searches.isEmpty { EditButton() }
-    }
-    .onAppear { list.reload() }
-    .task { await list.follow(core.events()) }
-    .sheet(item: $editing) { draft in
-      SiteSearchEditor(list: list, draft: draft)
+    Section {
+      SettingsActionRow(title: list.words.addRow, systemImage: "plus") { editing = SiteSearchDraft() }
+        .disabled(!list.isAvailable)
+    } footer: {
+      Text(list.isAvailable ? list.words.footer : OmniboxSiteSearchCopy.unavailable)
+        .textRole(.tiny)
     }
   }
 }
@@ -86,18 +93,18 @@ struct SiteSearchEditor: View {
     NavigationStack {
       Form {
         Section {
-          TextField(String(localized: "Name"), text: $draft.name, prompt: Text("YouTube"))
+          TextField(String(localized: "Name"), text: $draft.name, prompt: Text(verbatim: list.words.sample.name))
             .textInputAutocapitalization(.words)
             .submitLabel(.next)
             .focused($focused, equals: .name)
             .onSubmit { focused = .keyword }
-          TextField(String(localized: "Shortcut"), text: $draft.keyword, prompt: Text(verbatim: "yt"))
+          TextField(String(localized: "Shortcut"), text: $draft.keyword, prompt: Text(verbatim: list.words.sample.keyword))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.next)
             .focused($focused, equals: .keyword)
             .onSubmit { focused = .url }
-          TextField(String(localized: "URL"), text: $draft.url, prompt: Text(verbatim: "https://youtube.com/results?search_query=%s"))
+          TextField(String(localized: "URL"), text: $draft.url, prompt: Text(verbatim: list.words.sample.url))
             .keyboardType(.URL)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -116,11 +123,11 @@ struct SiteSearchEditor: View {
         }
         if !draft.isNew {
           Section {
-            SettingsActionRow(title: String(localized: "Delete Site Search"), systemImage: "trash.fill", role: .destructive) { removing = true }
+            SettingsActionRow(title: list.words.delete, systemImage: "trash.fill", role: .destructive) { removing = true }
           }
         }
       }
-      .navigationTitle(draft.isNew ? String(localized: "Add Site Search") : String(localized: "Edit Site Search"))
+      .navigationTitle(draft.isNew ? list.words.add : list.words.edit)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -133,7 +140,7 @@ struct SiteSearchEditor: View {
       }
       .onChange(of: draft) { refusal = nil }
       .asks {
-        $0.confirmationDialog(String(localized: "Delete This Site Search?"), isPresented: $removing, titleVisibility: .visible) {
+        $0.confirmationDialog(list.words.confirmDelete, isPresented: $removing, titleVisibility: .visible) {
           Button(String(localized: "Delete"), role: .destructive, action: remove)
         }
       }
@@ -160,7 +167,7 @@ struct SiteSearchEditor: View {
       dismiss()
     } else {
       haptics?.play(.error)
-      refusal = list.failure ?? SiteSearchCopy.couldNotRemove
+      refusal = list.failure ?? list.words.couldNotRemove
     }
   }
 }

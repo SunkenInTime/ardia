@@ -92,9 +92,10 @@ test("diffRange resolves PR merge commits, three-dot PR fallbacks, push ranges, 
     diffRange({ pull_request: { base: { sha: "a".repeat(40) }, head: { sha: "b".repeat(40) } } }),
     [`${"a".repeat(40)}...${"b".repeat(40)}`],
   );
-  assert.deepEqual(diffRange({ before: "c".repeat(40), forced: false }), ["c".repeat(40), "HEAD"]);
-  assert.equal(diffRange({ before: "0".repeat(40), forced: false }), null);
-  assert.equal(diffRange({ before: "c".repeat(40), forced: true }), null);
+  assert.deepEqual(diffRange({ before: "b".repeat(40) }, { base: "c".repeat(40) }), ["c".repeat(40), "HEAD"]);
+  assert.equal(diffRange({ before: "c".repeat(40) }, { base: "" }), null);
+  assert.equal(diffRange({}, { base: "0".repeat(40) }), null);
+  assert.equal(diffRange({ forced: true }, { base: "c".repeat(40) }), null);
 });
 
 test("every listed keyboard path exists and every keyboard_holder caller is tracked", () => {
@@ -121,11 +122,11 @@ test("macos / test in CI mode is decided on Ubuntu before taking a macos-26 runn
   const macTest = macWorkflow.jobs.test;
   assert.equal(macTest["runs-on"], "${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}");
   assert.match(macTest.strategy.matrix.cpu, /\["arm64", "x64"\].*\|\| '\["arm64"\]'/);
-  assert.match(macTest.if, /inputs\.mode == 'ci' && \(inputs\.mac_keyboard \|\| inputs\.mac_scripts\)/);
+  assert.match(macTest.if, /inputs\.mode == 'ci' && inputs\.mac_keyboard\)/);
+  assert.doesNotMatch(macTest.if, /mac_scripts/);
   assert.match(macTest.if, /inputs\.mode == 'release' && needs\.sign\.result == 'success'/);
-  const scriptStep = macTest.steps.find((step) => step.name === "macOS script tests");
   const keyboardStep = macTest.steps.find((step) => step.env?.ARDIA_REQUIRE_KEYBOARD === "1");
-  assert.equal(scriptStep.if, "inputs.mode == 'ci' && inputs.mac_scripts");
+  assert.equal(macWorkflow.jobs.scripts.if, "inputs.mode == 'ci' && inputs.mac_scripts");
   assert.equal(keyboardStep.if, "inputs.mode == 'ci' && inputs.mac_keyboard");
   assert.ok(maintenanceWorkflow.jobs["warm-appkit-cache"], "daily AppKit cache warm job exists in maintenance.yml");
   assert.equal(maintenanceWorkflow.jobs["warm-appkit-cache"]["runs-on"], "macos-26");

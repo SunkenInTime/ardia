@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::sync::{Arc, Weak};
 
 use state::actions::{Action, NewTab};
+use state::history::History;
 use state::model::TabPin;
 use state::omnibox::url::host_of;
 use state::windows::WindowKind;
@@ -24,6 +26,13 @@ pub(crate) struct TrackedPinEntry {
     pub(crate) dispatch: DispatchedNewTab,
 }
 
+#[derive(Debug)]
+pub(crate) struct SuggestedPins {
+    history: Weak<History>,
+    pinned: HashSet<String>,
+    sites: Vec<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TrackedPin {
     Missing,
@@ -37,6 +46,35 @@ impl OnboardingWindowView {
             .iter()
             .filter(|site| ids.iter().any(|id| id == site.id))
             .collect()
+    }
+
+    pub(super) fn suggested_pins(&self) -> Vec<String> {
+        let pinned = self
+            .target
+            .as_ref()
+            .map(|w| screens::pinned_hosts(&self.state, w))
+            .unwrap_or_default();
+        let state = self.host.store().snapshot();
+        let Some(history) = state.history_of(&self.profile()) else {
+            return Vec::new();
+        };
+        let source = Arc::downgrade(history);
+        if let Some(last) = &*self.last_suggested_pins.borrow()
+            && last.history.ptr_eq(&source)
+            && last.pinned == pinned
+        {
+            return last.sites.clone();
+        }
+        let visits = history
+            .entries()
+            .map(|entry| (entry.url.as_str(), entry.visits));
+        let sites = screens::preselected_sites(visits, &pinned);
+        self.last_suggested_pins.replace(Some(SuggestedPins {
+            history: source,
+            pinned,
+            sites: sites.clone(),
+        }));
+        sites
     }
 
     fn live_pin_target(&self, target: &PinTarget) -> bool {

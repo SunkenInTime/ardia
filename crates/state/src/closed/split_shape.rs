@@ -8,7 +8,10 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SplitShape {
     pub orientation: Orientation,
-    #[serde(deserialize_with = "slot_list", serialize_with = "slot_values")]
+    #[serde(
+        deserialize_with = "slot_list",
+        serialize_with = "crate::splits::serialize_slots"
+    )]
     pub slots: Vec<SplitSlot>,
     #[serde(
         default,
@@ -22,13 +25,6 @@ fn slot_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<SplitSlot
     let value = Value::deserialize(deserializer)?;
     crate::splits::slots_from_disk(Some(&value))
         .ok_or_else(|| serde::de::Error::custom("bad split slots"))
-}
-
-fn slot_values<S: serde::Serializer>(
-    slots: &[SplitSlot],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    Value::Array(slots.iter().map(SplitSlot::to_value).collect()).serialize(serializer)
 }
 
 pub(super) fn split_shapes<'de, D: Deserializer<'de>>(

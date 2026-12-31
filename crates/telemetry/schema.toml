@@ -164,6 +164,10 @@ SafeCount = [
   "input_settings_scroll_count", "input_settings_scroll_late", "input_settings_scroll_over_100ms",
   "input_settings_scroll_under_17ms", "interval_s", "main_busy_count", "main_stall_1_2s",
   "main_stall_250_500ms", "main_stall_2_5s", "main_stall_500ms_1s", "main_stall_5_10s", "main_stall_over_10s",
+  "focus_change_burst", "idle_presents_with_transaction_stuck", "stall_culprit_control_handler",
+  "stall_culprit_engine_reply", "stall_culprit_focus_change_burst", "stall_culprit_frame_present",
+  "stall_culprit_ipc_wait", "stall_culprit_os_event_loop", "stall_culprit_other_work",
+  "stall_culprit_session_save",
   "session_restore_count", "session_save_count", "settings_query_count", "sidebar_drag_frame_count",
   "sync_cycle_count", "sync_save_count", "webkit_reply_count", "window_first_frame_little_count",
   "window_first_frame_main_count", "window_first_frame_onboarding_count", "window_first_frame_settings_count",
@@ -258,6 +262,7 @@ SafeMs = [
   "window_open_settings_p95_ms", "window_open_settings_p99_ms",
 ]
 SafeEnum = [
+  "display_refresh", "interface_style",
   "frame_little_animation_fps_source", "frame_little_click_fps_source", "frame_little_drag_fps_source",
   "frame_little_fps_source", "frame_little_gesture_fps_source", "frame_little_keyboard_fps_source",
   "frame_little_pointer_fps_source", "frame_little_profile_swipe_fps_source",
@@ -279,9 +284,14 @@ SafeEnum = [
 ]
 
 [perf_memory]
+SafeEnum = [
+  "interface", "memory_saver",
+]
 SafeCount = [
-  "browser_cpu_now_pct", "browser_cpu_pct", "browser_mb", "browser_wakeups_per_s", "gpu_cpu_now_pct",
-  "gpu_mb", "helper_cpu_now_pct", "renderer_cpu_now_max_pct", "renderer_cpu_now_pct", "renderer_processes",
+  "awake_tabs", "browser_cpu_now_pct", "browser_cpu_pct", "browser_graphics_mb", "browser_mb",
+  "browser_wakeups_per_s", "gpu_cpu_now_pct", "gpu_mb", "gpu_wakeups_per_s", "helper_cpu_now_pct", "network_mb",
+  "pinned_tabs", "renderer_cpu_now_max_pct", "renderer_cpu_now_pct", "renderer_max_mb", "renderer_mb",
+  "renderer_processes", "sleeping_tabs", "webkit_mb", "windows",
   "renderer_unresponsive", "renderer_unresponsive_30s_2m", "renderer_unresponsive_5_30s",
   "renderer_unresponsive_exited", "renderer_unresponsive_over_2m", "renderer_unresponsive_under_5s",
   "stop_breathing_s", "tabs", "total_mb", "uptime_hours",
@@ -358,6 +368,6 @@ External = [
   "attachments", "bot", "bytes", "cli_version", "clicks", "component", "contact", "control", "created_at",
   "description", "diagnostics", "distinct_id", "event", "feedback_id", "first_timestamp", "fps", "fps_source",
   "frame_gap_us", "has_recording", "has_trace", "ingest_key", "install_id", "issue_error", "issue_number",
-  "issue_url", "last_timestamp", "missed_refreshes", "os_version", "outcome", "page_address",
+  "issue_url", "j3_frame_p50", "j3_frame_p95", "j4_fcp_p50", "j4_fcp_p95", "last_timestamp", "missed_refreshes", "os_version", "outcome", "page_address",
   "pre_draw_wait_us", "target_hz", "title", "uuid", "version", "watch_days", "watch_until", "window_kind", "work_us",
 ]

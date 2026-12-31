@@ -1725,3 +1725,167 @@ fn closing_a_submenu_while_parent_stays_open_evicts_submenu_atlas_tiles(cx: &mut
     assert!(probe_in(cx, parent_id));
     assert!(!probe_in(cx, submenu_id));
 }
+
+struct MenuUnderToast {
+    menu_clicks: Rc<Cell<usize>>,
+    toast_clicks: Rc<Cell<usize>>,
+}
+
+impl Render for MenuUnderToast {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let menu_clicks = self.menu_clicks.clone();
+        let toast_clicks = self.toast_clicks.clone();
+        let menu = div()
+            .id("menu")
+            .size(px(100.))
+            .bg(rgb(MENU))
+            .occlude()
+            .on_click(move |_, _, _| menu_clicks.set(menu_clicks.get() + 1));
+        let toast = div()
+            .id("toast")
+            .w(px(200.))
+            .h(px(60.))
+            .bg(rgb(BACKDROP))
+            .occlude()
+            .on_click(move |_, _, _| toast_clicks.set(toast_clicks.get() + 1));
+        div()
+            .size_full()
+            .child(
+                deferred(anchored().position(point(px(20.), px(20.))).child(menu))
+                    .with_priority(1)
+                    .beyond_window(),
+            )
+            .child(
+                deferred(anchored().position(point(px(20.), px(20.))).child(toast))
+                    .with_priority(2),
+            )
+    }
+}
+
+fn click_menu_under_toast(
+    cx: &mut TestAppContext,
+    beyond: bool,
+    at: crate::Point<Pixels>,
+) -> (usize, usize) {
+    let menu_clicks = Rc::new(Cell::new(0));
+    let toast_clicks = Rc::new(Cell::new(0));
+    let window = cx.add_window({
+        let menu_clicks = menu_clicks.clone();
+        let toast_clicks = toast_clicks.clone();
+        move |window, _| {
+            window.simulate_popup_room(beyond.then(room));
+            MenuUnderToast {
+                menu_clicks,
+                toast_clicks,
+            }
+        }
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.draw(cx);
+        crate::fast::composition::present(window);
+        assert_eq!(
+            with_host(window, |host| host.shown.len()),
+            usize::from(beyond)
+        );
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: at,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(crate::MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                click_count: 1,
+                ..Default::default()
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    (menu_clicks.get(), toast_clicks.get())
+}
+
+#[crate::test]
+fn a_popup_beyond_the_window_is_hit_before_a_layer_of_higher_priority(cx: &mut TestAppContext) {
+    let over_both = point(px(40.), px(40.));
+    let toast_only = point(px(160.), px(40.));
+    assert_eq!(click_menu_under_toast(cx, true, over_both), (1, 0));
+    assert_eq!(click_menu_under_toast(cx, true, toast_only), (0, 1));
+    assert_eq!(click_menu_under_toast(cx, false, over_both), (0, 1));
+}
+
+type LayerMarker = Rc<Cell<Option<crate::HitboxLayer>>>;
+
+struct MarkedLayers {
+    menu: LayerMarker,
+    toast: LayerMarker,
+}
+
+impl Render for MarkedLayers {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let layer = |marker: &LayerMarker, width: f32| {
+            let marker = marker.clone();
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w(px(width))
+                .h(px(60.))
+                .occlude()
+                .child(
+                    canvas(
+                        move |_, window, _| marker.set(Some(window.hitbox_layer())),
+                        |_, _, _, _| {},
+                    )
+                    .size_0(),
+                )
+        };
+        div()
+            .size_full()
+            .child(
+                deferred(layer(&self.menu, 100.))
+                    .with_priority(1)
+                    .beyond_window(),
+            )
+            .child(deferred(layer(&self.toast, 200.)).with_priority(2))
+    }
+}
+
+#[crate::test]
+fn a_popup_beyond_the_window_covers_the_layers_of_the_window(cx: &mut TestAppContext) {
+    for beyond in [true, false] {
+        let (menu, toast) = (LayerMarker::default(), LayerMarker::default());
+        let window = cx.add_window({
+            let (menu, toast) = (menu.clone(), toast.clone());
+            move |window, _| {
+                window.simulate_popup_room(beyond.then(room));
+                MarkedLayers { menu, toast }
+            }
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx);
+            let uncovered = |marker: &LayerMarker, x: f32| {
+                marker
+                    .get()
+                    .expect("the layer was prepainted")
+                    .is_hovered_at(point(px(x), px(30.)), window)
+            };
+            assert_eq!(uncovered(&menu, 40.), beyond);
+            assert_eq!(uncovered(&toast, 40.), !beyond);
+            assert!(uncovered(&toast, 160.));
+        })
+        .unwrap();
+    }
+}

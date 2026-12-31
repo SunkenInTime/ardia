@@ -18,6 +18,7 @@ pub enum Signer {
     Team(String),
     Apple,
     Other,
+    Unchecked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,7 +64,7 @@ impl ControlPeer {
         match &self.signer {
             Signer::Team(team) => identifier.map(|id| format!("team:{team}:{id}")),
             Signer::Apple => identifier.map(|id| format!("apple:{id}")),
-            Signer::Other => match (&self.path, &self.cdhash) {
+            Signer::Other | Signer::Unchecked => match (&self.path, &self.cdhash) {
                 (Some(path), Some(cdhash)) => Some(format!("code:{cdhash}:{path}")),
                 _ => None,
             },
@@ -75,11 +76,7 @@ impl ControlPeer {
             return plain(bundle, NAME_LIMIT);
         }
         if let Some(path) = &self.path {
-            let last = path
-                .rsplit('/')
-                .find(|part| !part.is_empty())
-                .unwrap_or(path);
-            return plain(last, NAME_LIMIT);
+            return plain(file_name(path), NAME_LIMIT);
         }
         if let Some(identifier) = &self.identifier {
             return plain(identifier, NAME_LIMIT);
@@ -97,6 +94,7 @@ impl ControlPeer {
             },
             Signer::Apple => "Part of macOS, signed by Apple".to_owned(),
             Signer::Other => "Not signed by an identified developer".to_owned(),
+            Signer::Unchecked => "Ardia doesn't check who signed programs on Windows".to_owned(),
         }
     }
 
@@ -114,6 +112,21 @@ impl ControlPeer {
             until,
         }
     }
+}
+
+fn windows_path(path: &str) -> bool {
+    path.starts_with(r"\\")
+        || matches!(path.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
+fn separator(path: &str) -> char {
+    if windows_path(path) { '\\' } else { '/' }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(separator(path))
+        .find(|part| !part.is_empty())
+        .unwrap_or(path)
 }
 
 fn is_format(c: char) -> bool {
@@ -290,12 +303,13 @@ fn plain_segment(segment: &str) -> bool {
 }
 
 pub fn installed_program(path: &str) -> Option<InstalledProgram<'_>> {
-    let marker = format!("/{}/", crate::plugins::v3::programs::STORE);
+    let slash = separator(path);
+    let marker = format!("{slash}{}{slash}", crate::plugins::v3::programs::STORE);
     let start = path.rfind(&marker)? + marker.len();
-    let (plugin, rest) = path[start..].split_once('/')?;
-    let (version, inside) = rest.split_once('/')?;
+    let (plugin, rest) = path[start..].split_once(slash)?;
+    let (version, inside) = rest.split_once(slash)?;
     let walks_out = inside
-        .split('/')
+        .split(slash)
         .any(|part| part.is_empty() || part == "." || part == "..");
     (plain_segment(plugin) && plain_segment(version) && !walks_out).then(|| InstalledProgram {
         plugin_store: &path[..start + plugin.len()],
@@ -307,7 +321,7 @@ pub fn installed_program(path: &str) -> Option<InstalledProgram<'_>> {
 fn code_key(key: &str) -> Option<(&str, &str)> {
     key.strip_prefix("code:")?
         .split_once(':')
-        .filter(|(hash, path)| !hash.is_empty() && path.starts_with('/'))
+        .filter(|(hash, path)| !hash.is_empty() && (path.starts_with('/') || windows_path(path)))
 }
 
 pub fn carries_over(stored: &str, peer: &str, installed: &InstalledVersion) -> bool {
@@ -451,6 +465,42 @@ const RELAYS: &[&str] = &[
     "systemd-socket-proxyd",
 ];
 
+const WINDOWS_HOSTS: &[&str] = &[
+    "cmd",
+    "powershell",
+    "powershell_ise",
+    "wsl",
+    "conhost",
+    "openconsole",
+    "py",
+    "pyw",
+    "py_d",
+    "pyw_d",
+    "python_d",
+    "pythonw",
+    "pythonw_d",
+    "javaw",
+    "wscript",
+    "cscript",
+    "mshta",
+    "php-win",
+    "rubyw",
+    "wperl",
+    "rundll32",
+    "regsvr32",
+    "dllhost",
+    "msbuild",
+    "installutil",
+    "regasm",
+    "regsvcs",
+    "cdb",
+    "ntsd",
+    "windbg",
+    "plink",
+];
+
+const WINDOWS_HOST_PREFIX: &str = "autohotkey";
+
 const LOADER_AND_EMULATOR_PREFIXES: &[&str] = &["ld-", "ld.so", "qemu-"];
 
 const ABI_LETTERS: &[char] = &['t', 'd', 'm', 'u'];
@@ -471,7 +521,7 @@ fn is_version_suffix(rest: &str) -> bool {
 }
 
 pub fn acts_for_others(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let name = file_name(path).to_ascii_lowercase();
     if LOADER_AND_EMULATOR_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -479,7 +529,15 @@ pub fn acts_for_others(path: &str) -> bool {
         return true;
     }
     let stem = name.split('.').next().unwrap_or(&name);
-    [SHELLS, INTERPRETERS, CODE_HOSTS, RELAYS]
+    let windows_hosts = if windows_path(path) {
+        if name.starts_with(WINDOWS_HOST_PREFIX) {
+            return true;
+        }
+        WINDOWS_HOSTS
+    } else {
+        &[]
+    };
+    [SHELLS, INTERPRETERS, CODE_HOSTS, RELAYS, windows_hosts]
         .iter()
         .flat_map(|names| names.iter())
         .any(|root| stem.strip_prefix(root).is_some_and(is_version_suffix))
@@ -629,6 +687,68 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_windows_program_is_named_by_its_file_and_a_host_for_other_code_is_never_remembered() {
+        let at = |path: &str| ControlPeer {
+            path: Some(path.into()),
+            cdhash: Some("c0ffee".into()),
+            signer: Signer::Unchecked,
+            ..ControlPeer::unknown(42)
+        };
+        for path in [
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\PowerShell.EXE",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"C:\Program Files\nodejs\node.exe",
+            r"C:\Users\a\AppData\Local\Programs\Python\Python312\python.exe",
+            r"C:\Windows\py.exe",
+            r"C:\Python313\python_d.exe",
+            r"C:\Python313\pythonw.exe",
+            r"C:\Python313\pythonw_d.exe",
+            r"C:\Python313\python3.13t.exe",
+            r"C:\Windows\System32\rundll32.exe",
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+            r"C:\tools\AutoHotkey.exe",
+            r"C:\tools\AutoHotkey32.exe",
+            r"C:\tools\AutoHotkey64.exe",
+            r"C:\tools\AutoHotkeyU64.exe",
+            r"C:\tools\AutoHotkeyU32.exe",
+            r"C:\tools\AutoHotkeyA32.exe",
+            r"C:\tools\AutoHotkey64_UIA.exe",
+            r"C:\tools\AutoHotkeyU64_UIA.exe",
+            r"C:\tools\AutoHotkeyU32_UIA.exe",
+            r"C:\tools\AutoHotkeyA32_UIA.exe",
+            r"C:\php\php-win.exe",
+            r"C:\Ruby33-x64\bin\rubyw.exe",
+            r"C:\Strawberry\perl\bin\wperl.exe",
+            r"\\server\share\wscript.exe",
+        ] {
+            assert_eq!(at(path).approval_key(), None, "{path}");
+        }
+        let agent = at(r"C:\Tools\node.exe\agent.exe");
+        assert_eq!(agent.name(), "agent.exe");
+        assert_eq!(
+            agent.approval_key().as_deref(),
+            Some(r"code:c0ffee:C:\Tools\node.exe\agent.exe")
+        );
+        assert!(!agent.signed_by().contains("Not signed"));
+        assert!(!acts_for_others("/usr/local/bin/cmd"));
+        assert!(!acts_for_others("/usr/local/bin/py"));
+    }
+
+    #[test]
+    fn a_windows_approval_carries_over_only_to_the_same_code_in_the_installed_version() {
+        let at = |hash: &str, version: &str| {
+            format!(r"code:{hash}:C:\Users\a\Ardia\ProgramsV3\cli\{version}\bin\ardia.exe")
+        };
+        let installed = |_: &std::path::Path| Some("0.11.0".to_owned());
+        let carries = |old: String, new: String| carries_over(&old, &new, &installed);
+        assert!(carries(at("c0ffee", "0.9.0"), at("c0ffee", "0.11.0")));
+        assert!(!carries(at("c0ffee", "0.9.0"), at("decade", "0.11.0")));
+        assert!(!carries(at("c0ffee", "0.9.0"), at("c0ffee", "0.12.0")));
+        assert!(!carries(at("c0ffee", "0.9.0"), at("c0ffee", r"0.11.0\..")));
+    }
+
     fn signed(signer: Signer, path: &str, identifier: &str) -> ControlPeer {
         ControlPeer {
             path: Some(path.into()),
@@ -697,7 +817,9 @@ pub(crate) mod tests {
                     program.identifier.as_deref().unwrap_or("")
                 ),
                 Signer::Apple => format!("apple:{}", program.identifier.as_deref().unwrap_or("")),
-                Signer::Other => format!("code:c0ffee:{}", program.path.as_deref().unwrap_or("")),
+                Signer::Other | Signer::Unchecked => {
+                    format!("code:c0ffee:{}", program.path.as_deref().unwrap_or(""))
+                }
             };
             assert_eq!(
                 policy.verdict(&program, &[stored(&old_key, None)], 0.0),

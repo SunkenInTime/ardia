@@ -17,6 +17,8 @@ const TEMPLATE_LIMITS = {
   sidesUboStoreRatio: 1.6,
 };
 
+export const templateLaunchArgs = ({ quick }) => (quick ? ["--component-updater=fast-update"] : []);
+
 const MB = 1048576;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -59,11 +61,11 @@ export async function withNewCopies(make, { attempts = 4, log = () => {} } = {})
   }
 }
 
-export async function waitForStartupComponents({ dataDir, launchedAt, deadlineMs = 150_000, pollMs = 1000, log = () => {} }) {
+export async function waitForStartupComponents({ dataDir, launchedAt, deadlineMs = 150_000, pollMs = 1000, wait = sleep, log = () => {} }) {
   const end = launchedAt + deadlineMs;
   let state = componentsState(dataDir);
   while (!state.settled && Date.now() < end) {
-    await sleep(pollMs);
+    await wait(pollMs);
     state = componentsState(dataDir);
   }
   const shown = Object.entries(state.components).map(([k, c]) => `${k} ${c.version ?? (c.checked ? "answered, not installed" : "missing")}`).join(", ");

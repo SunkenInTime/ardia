@@ -116,6 +116,31 @@ fn shutdown_from_any_reachable_state_stops_within_the_grace_period_and_never_spa
 }
 
 #[kani::proof]
+#[kani::unwind(8)]
+fn a_resting_supervisor_never_sleeps_past_a_moment_it_has_to_act() {
+    let config = small_config();
+    let mut supervisor = Supervisor::new(config);
+    let mut now: u64 = kani::any_where(|now: &u64| *now < 1_000);
+    for _ in 0..5 {
+        now += kani::any_where(|delta: &u64| *delta <= 10);
+        let input = if kani::any() {
+            SupervisorInput::Shutdown
+        } else {
+            any_input(supervisor.epoch())
+        };
+        supervisor.step(now, input);
+    }
+    supervisor.step(now, SupervisorInput::Tick);
+    let rest_ms = supervisor.rest_ms(now);
+    assert!(rest_ms >= 1 && rest_ms <= config.heartbeat_interval_ms);
+    let before = supervisor.state();
+    let early: u64 = kani::any_where(|early: &u64| *early < rest_ms);
+    let action = supervisor.step(now + early, SupervisorInput::Tick);
+    assert_eq!(action, SupervisorAction::None);
+    assert_eq!(supervisor.state(), before);
+}
+
+#[kani::proof]
 fn backoff_never_overflows() {
     let config = SupervisorConfig {
         backoff_base_ms: kani::any(),

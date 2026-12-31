@@ -848,7 +848,11 @@ What it measures:
   display, with how many came late against their target and how many fell under 17 ms, 17–33, 33–50, 50–100 and
   over 100 ms.
 - **Main thread**: every run-loop turn (CFRunLoop observers); a turn of 250 ms or more is a stall, named after the
-  slowest span, frame, command or keyboard action that ran in it (`unattributed` when nothing measured did).
+  slowest span, frame, command or keyboard action that ran in it. When nothing measured did, it is named from the
+  flight recorder's events just before it: `focus_change_burst` (8 or more focus changes, each within 50 ms of the one
+  before), or else the last frame or engine event in the final 50 ms (`frame_present`, `ipc_wait` for a request,
+  `engine_reply` for an answer), or `os_event_loop` when there was none. Those five say what came before the stall, not
+  what caused it.
 - **Spans**: `window.open.*` and `window.first_frame.*` (settings, main, onboarding, Little Ardia), `omnibox.query`,
   `session.restore`, `session.save`, `sync.cycle`, `sync.save`, `engine.reply` (every Chromium request to its reply),
   `webkit.reply`, `control.request` and `control.handler`, `favicon.decode`, `image.decode`, `settings.query`,
@@ -856,8 +860,8 @@ What it measures:
 
 Locally:
 - `ARDIA_PROFILE=1` logs a summary every 10 s (target `ardia::profile`): frames per window with p50/p90/p99 of each
-  phase, input to present per window and input kind, the 10 slowest spans by p99, stalls with what was running, and
-  the slowest actions.
+  phase, input to present per window and input kind, the 10 slowest spans by p99 with the thread each has
+  run on since launch, stalls with what was running, and the slowest actions.
 - `ARDIA_PROFILE=trace` also keeps the last 16,384 spans, frames (with their draw phases and hand-off), input-to-present
   samples and stalls in a ring (640 KB) and writes them every
   5 s and at quit to `<data>/profile-<unix seconds>.json`, a Chrome trace: open it in Perfetto (ui.perfetto.dev) or
@@ -867,9 +871,17 @@ Locally:
 
       printf '%s\n' '{"id":1,"method":"profile"}' | nc -U <data>/ArdiaControl.sock | jq '.result.spans["window.first_frame.settings"]'
 
+  A span's `count`, percentiles, `max_ms` and `total_ms` cover every thread, so a slow span is not a main-thread stall
+  by itself. `thread` says where its samples ran: `main`, `background`, `mixed`, `wait` (how long something took to
+  arrive, such as `engine.reply`; nothing was busy for that time) or `none` (no samples). `main_count`, `main_max_ms`
+  and `main_total_ms` cover only work on the main thread. Stalls are under `main_thread` and `hangs`.
+
 In the field (sharing on only): `perf_gpui` once an hour with each span's and frame phase's count and p50/p95/p99/max
 in ms for that hour, `input_<window>_<scroll|momentum|magnify>_count`, `_late` and the five band counts
-(`_under_17ms`, `_17_33ms`, `_33_50ms`, `_50_100ms`, `_over_100ms`; counts only), and the old app's `main_stall_*` fields; `perf_omnibox` with the old fields (`samples`, `p50_ms`,
+(`_under_17ms`, `_17_33ms`, `_33_50ms`, `_50_100ms`, `_over_100ms`; counts only), and the old app's `main_stall_*` fields, the same stalls by kind of work
+(`stall_culprit_<kind>`), `focus_change_burst`, `idle_presents_with_transaction_stuck` (a window idle for 5 seconds with
+transactional presents on; Mac only), `display_refresh` and `interface_style`
+(`scripts/dev/queries/frame-health.sql` reads them per build); `perf_omnibox` with the old fields (`samples`, `p50_ms`,
 `p95_ms`, `max_ms`); and `app_freeze` for a stall of 0.4 s or more (at most 5 a session) with `freeze_ms`,
 `wait`, `cause`, `uptime` and `activity`, the name of what was running. Nothing from before sharing was turned on is sent.
 

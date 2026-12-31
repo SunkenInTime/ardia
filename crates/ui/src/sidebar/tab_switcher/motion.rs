@@ -16,6 +16,7 @@ pub const SETTLE_VEL_EPS: f32 = 0.005;
 pub const OPEN_START_SCALE: f32 = 0.96;
 pub const OPEN_LIFT_PX: f32 = 5.0;
 pub const FAST_JUMP_THRESHOLD: f32 = 6.0;
+pub const STEP_RUN_GAP: Duration = duration::MEDIUM;
 
 crate::window::forget::window_state! {
     static MOTION_TRACKS: HashMap<String, MotionTrack>;
@@ -114,6 +115,7 @@ pub struct MotionTrack {
     pub scroll: Spring,
     pub last_tick: Instant,
     pub pulse_started: Instant,
+    pub stepped_at: Option<Instant>,
     pub last_index: usize,
     pub initialized_scroll: bool,
 }
@@ -131,6 +133,7 @@ impl MotionTrack {
             scroll: Spring::settled(0.0),
             last_tick: now,
             pulse_started: now,
+            stepped_at: None,
             last_index: initial_index,
             initialized_scroll: false,
         }
@@ -151,9 +154,15 @@ impl MotionTrack {
             .clamp(0.0, MAX_FRAME_DT);
         self.last_tick = now;
 
+        let mut in_run = false;
         if target_index != self.last_index {
+            in_run = self.focus.target == self.last_index as f64
+                && self
+                    .stepped_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < STEP_RUN_GAP);
             self.last_index = target_index;
             self.pulse_started = now;
+            self.stepped_at = Some(now);
         }
 
         let target_focus = f64::from(target_focus);
@@ -174,8 +183,14 @@ impl MotionTrack {
         } else if (target_focus - self.focus.value).abs() > f64::from(FAST_JUMP_THRESHOLD) {
             self.focus.snap(target_focus);
             self.scroll.snap(target_scroll);
-        } else if track_scroll {
-            self.scroll.target = target_scroll;
+        } else {
+            if in_run {
+                self.focus.snap(target_focus);
+                self.scroll.snap(target_scroll);
+            }
+            if track_scroll {
+                self.scroll.target = target_scroll;
+            }
         }
 
         self.open.target = 1.0;
@@ -259,6 +274,14 @@ pub fn sample_frame(
             animating,
         }
     })
+}
+
+pub fn end_step_run(window: &str) {
+    MOTION_TRACKS.with(|tracks| {
+        if let Some(track) = tracks.borrow_mut().get_mut(window) {
+            track.stepped_at = None;
+        }
+    });
 }
 
 pub fn shift_focus(window: &str, by: f32) {
@@ -396,6 +419,115 @@ mod tests {
         let later = now + Duration::from_millis(16);
         assert!(!track.tick(later, 3, 3.0, 0.0, false, true));
         assert_eq!(track.pulse_progress(later), 1.0);
+    }
+
+    fn pick(track: &mut MotionTrack, start: Instant, millis: u64, index: usize) {
+        track.tick(
+            start + Duration::from_millis(millis),
+            index,
+            index as f32,
+            0.0,
+            false,
+            false,
+        );
+    }
+
+    #[test]
+    fn a_step_soon_after_another_lands_at_once() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 1);
+        assert!(track.focus.value > 0.0 && track.focus.value < 1.0);
+        for (millis, index) in [(32, 2), (48, 1), (64, 4)] {
+            pick(&mut track, now, millis, index);
+            assert_eq!(track.focus.value, index as f64);
+        }
+    }
+
+    #[test]
+    fn a_run_of_steps_keeps_the_list_scrolled_to_the_pick() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        let step = |track: &mut MotionTrack, millis, index: usize| {
+            let at = now + Duration::from_millis(millis);
+            track.tick(at, index, index as f32, index as f32 * 40.0, true, false);
+        };
+        step(&mut track, 0, 0);
+        step(&mut track, 16, 1);
+        assert!(track.scroll.value < 40.0);
+        step(&mut track, 48, 2);
+        assert_eq!(track.scroll.value, 80.0);
+    }
+
+    #[test]
+    fn a_step_after_a_pause_glides_again() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 1);
+        pick(&mut track, now, 32, 2);
+        pick(&mut track, now, 432, 2);
+        pick(&mut track, now, 448, 3);
+        assert!(track.focus.value > 2.0 && track.focus.value < 3.0);
+    }
+
+    #[test]
+    fn a_trackpad_scrub_after_a_step_keeps_gliding() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 1);
+        track.focus.snap(1.6);
+        pick(&mut track, now, 32, 2);
+        assert!(track.focus.value > 1.6 && track.focus.value < 2.0);
+    }
+
+    #[test]
+    fn no_press_sequence_leaves_the_deck_sliding_after_the_first_step() {
+        const COUNT: usize = 5;
+        const MOVES: [usize; 4] = [0, 1, COUNT - 1, 2];
+        let now = motion_clock::now();
+        for sequence in 0..MOVES.len().pow(7) {
+            let mut track = MotionTrack::start(now, 0, false);
+            let (mut index, mut rest) = (0, sequence);
+            let mut stepped = false;
+            for frame in 1..=7u64 {
+                let next = (index + MOVES[rest % MOVES.len()]) % COUNT;
+                rest /= MOVES.len();
+                let follows_a_step = stepped && next != index;
+                stepped |= next != index;
+                index = next;
+                pick(&mut track, now, frame * 16, index);
+                assert!(
+                    !follows_a_step || track.focus.value == index as f64,
+                    "sequence {sequence} left the deck sliding at {}",
+                    track.focus.value
+                );
+                assert!((0.0..=(COUNT - 1) as f64).contains(&track.focus.value));
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_from_rest_still_glides_the_whole_way() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 0, false);
+        pick(&mut track, now, 16, 3);
+        assert!(
+            track.focus.value > 0.0 && track.focus.value < 1.0,
+            "the jump started at {}",
+            track.focus.value
+        );
+    }
+
+    #[test]
+    fn a_background_close_shifts_the_deck_without_snapping_it() {
+        let now = motion_clock::now();
+        let mut track = MotionTrack::start(now, 3, false);
+        pick(&mut track, now, 16, 4);
+        let mid_glide = track.focus.value;
+        track.focus.value -= 1.0;
+        track.focus.target -= 1.0;
+        pick(&mut track, now, 32, 3);
+        assert!(track.focus.value > mid_glide - 1.0 && track.focus.value < 3.0);
     }
 
     #[test]

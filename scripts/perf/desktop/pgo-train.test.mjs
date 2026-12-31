@@ -256,24 +256,27 @@ test("a JetStream subtest that throws ends the run with its errors instead of ab
   assert.deepEqual(await run({ errors: [], start: () => Promise.resolve() }), { ok: true, errors: [] });
 });
 
-test("the browsing workload stops at its --timeout deadline instead of waiting out each step", async () => {
+test("the browsing workload stops at its --timeout deadline instead of waiting out each step", async (t) => {
   let now = Date.now() + 1e9;
   const clock = () => now;
   const waited = [];
-  const page = {
-    send: async () => ({}),
-    close() {},
-    evaluate: async (expression, ms = 15000) => {
-      if (!expression.startsWith("__pgoExercise")) return true;
-      waited.push(ms);
-      now += ms;
-      throw new Error("Runtime.evaluate: timeout");
-    },
+  const evaluate = async (expression, ms = 15000) => {
+    if (!expression.startsWith("__pgoExercise")) return true;
+    waited.push(ms);
+    now += ms;
+    throw new Error("Runtime.evaluate: timeout");
+  };
+  const pages = [];
+  const open = async () => {
+    const page = { send: async () => ({}), close: t.mock.fn(), evaluate };
+    pages.push(page);
+    return { page, targetId: String(pages.length) };
   };
   const browser = { send: async () => ({}) };
   await assert.rejects(driveBrowsing({ browser, port: 1, base: "http://x", plan: browsingPlan({ tabs: 2, pages: 2, seed: 1 }),
-    deadline: now + 300, clock, open: async () => ({ page, targetId: "t" }) }), /browsing: past its --timeout deadline/);
+    deadline: now + 300, clock, open }), /browsing: past its --timeout deadline/);
   assert.deepEqual(waited, [300]);
+  assert.deepEqual(pages.map((page) => page.close.mock.callCount()), [1, 1]);
   assert.throws(() => timeLeft(1000, 120000, 1000), /past its --timeout deadline/);
   assert.equal(timeLeft(1000, 120000, 400), 600);
   assert.equal(timeLeft(1e9, 120000, 0), 120000);

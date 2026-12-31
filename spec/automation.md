@@ -66,7 +66,7 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   A question that goes away unanswered refuses the program at once and never counts as a yes, and Ardia doesn't show it
   again. If its window closed, the same 30 s apply. If another question took its place, the program may ask again right
   away, but only once in a row; the next time the 30 s apply. The same waits apply
-  to a program that can only be allowed once. On Linux, where a window draws one question at a time, a program's question isn't shown over
+  to a program that can only be allowed once. On Linux and Windows, where a window draws one question at a time, a program's question isn't shown over
   one that is already open; the program hears that Ardia is asking something else, and the
   rule for a question that lost its place applies. After two Don't Allow answers within a minute for programs
   run by the same tool, such as `python3`, Ardia waits 30 s before it asks about that tool again and says so; an Allow
@@ -111,6 +111,18 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   program, or hands the connected socket to one, is keyed as that program, and one that preloads into or traces an
   allowed program runs inside it. None of that gets further than writing an entry into `ArdiaControlApprovals.json`,
   which the user's processes can already do.
+- **Who the program is (Windows).** The app reads the pipe client's pid and its creation time, so a reused pid can't
+  stand in for it. A client running the file at Ardia's own path is a
+  second launch and is admitted launch-only, as on Linux: it can hand over links and nothing else. Any other program rings the same doorbell,
+  keyed by path + a SHA-256 of the file it runs (`control_peer/windows.rs`): Ardia opens the image sharing reads only,
+  so nobody can change or replace it meanwhile, and hashes that open file. A shell, interpreter or relay (the list
+  above plus `cmd`, `powershell`, `wscript`, `mshta`, `rundll32`, `py` and similar), a renamed copy of one in a `PATH`
+  folder, a program on a network drive and one Ardia can't open can only be allowed once. Ardia doesn't read
+  Authenticode signatures yet (#8065), and the doorbell says so instead of calling a program unsigned. The question is a native
+  dialog whose default button is Don't Allow, so Enter or Escape typed for a page never lets a program in. What it doesn't
+  stop: a renamed shell that was altered (bytes added at its end change its hash) or whose original isn't in a local
+  `PATH` folder is keyed like any program, so allowing it allows what it is given; a pipe handle passed to another process keeps the identity of the one that opened it, and code injected into
+  an allowed program runs as that program.
 - **Test instances keep the old rule.** A test instance (a build not signed for distribution with a scratch
   `ARDIA_DATA_DIR`, `.agents/guides/architecture.md` › Launch variables) admits every process of the user, as before, so agents'
   and tests' clients keep working against hidden instances. `ARDIA_TEST controlDoorbell` gives one the doorbell to
@@ -127,7 +139,10 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
 
 ### Limits
 
-At most 16 connections (more are closed at accept). Per connection: one input line at most 1,048,576 bytes before its
+Ardia accepts up to 32 connections on macOS and Linux and 8 on the Windows named pipe, replying to the next client
+with a refusal at accept time. On the Windows pipe the refusal rides the one spare pipe instance: while it is busy
+refusing a ninth client, a tenth finds every instance in use and gets the pipe-busy error (`ERROR_PIPE_BUSY`) instead
+of a refusal line (Ardia's own launcher waits and retries until its deadline). Per connection: one input line at most 1,048,576 bytes before its
 newline, an incomplete line closes the connection after 30 s, at most 32 requests waiting for a reply, at most 4 MB of
 output buffered. Events beyond 1,000 waiting on one connection, or beyond what fits in the 4 MB, drop the oldest
 waiting events (never a reply, never a partly written line; an event larger than the whole budget is dropped

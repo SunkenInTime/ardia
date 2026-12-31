@@ -23,8 +23,14 @@ test("both Mac architectures build, sign and smoke-test their own release files"
     assert.equal(job.env.DIST, "dist/${{ inputs.version }}${{ matrix.cpu == 'x64' && '-x86_64' || '' }}");
     assert.ok(job.steps.some((step) => step.uses?.startsWith("actions/setup-node@") && step.with["node-version"] === 24));
   }
-  const upload = (job) => job.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@") && !step.if?.includes("inputs.mode == 'ci'"));
-  const download = (job) => job.steps.find((step) => step.uses?.startsWith("actions/download-artifact@"));
+  const releaseArtifact = (job, direction) => {
+    const steps = job.steps.filter((step) => step.uses?.startsWith(`actions/${direction}-artifact@`) &&
+      step.if === (job === jobs.sign ? undefined : "inputs.mode == 'release'"));
+    assert.equal(steps.length, 1, `expected one release ${direction}`);
+    return steps[0];
+  };
+  const upload = (job) => releaseArtifact(job, "upload");
+  const download = (job) => releaseArtifact(job, "download");
   assert.equal(upload(jobs.build).with.name, "unsigned-macos-${{ matrix.cpu }}");
   assert.equal(upload(jobs.build).with.name, download(jobs.sign).with.name);
   assert.equal(upload(jobs.sign).with.name, "macos-${{ matrix.cpu }}");
@@ -45,12 +51,12 @@ test("Intel release smoke runs under Rosetta 2 on Blacksmith macOS 27 while arm6
   const smoke = jobs.test.steps.find((step) => step.run?.includes("launch-check.sh"));
   assert.equal(smoke.if, "inputs.mode == 'release'");
   assert.match(smoke.run, /ARDIA_ARCH" == x86_64[\s\S]*softwareupdate --install-rosetta --agree-to-license[\s\S]*launch-check\.sh/);
-  const invariants = jobs.test.steps.find((step) => step.name === "Navigation and UI invariants");
-  assert.equal(invariants.if, "inputs.mode == 'release' && matrix.cpu == 'arm64'");
+  assert.equal(jobs.ux["runs-on"], "macos-26", "the invariants need a Mac whose screen isn't locked");
+  assert.ok(jobs.ux.steps.some((step) => step.name === "Navigation and UI invariants" && step.if === undefined));
 });
 
 test("only the protected signing job imports credentials and cleanup precedes upload", () => {
-  for (const job of [jobs.build, jobs.test]) assert.doesNotMatch(JSON.stringify(job), /secrets\.|signing\.sh/);
+  for (const job of [jobs.build, jobs.test, jobs.ux]) assert.doesNotMatch(JSON.stringify(job), /secrets\.|signing\.sh/);
   for (const gate of ["inputs.mode == 'release'", "github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'", "github.actor == 'mantrakp04'", "github.triggering_actor == 'mantrakp04'"]) assert.ok(jobs.sign.if.includes(gate));
   const { steps } = jobs.sign;
   const unpack = steps.findIndex((step) => step.run?.includes("scripts/release/unpack-build.py"));
@@ -60,7 +66,7 @@ test("only the protected signing job imports credentials and cleanup precedes up
   const upload = steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@"));
   assert.ok(unpack > 0 && unpack < setup && setup < sign && sign < cleanup && cleanup < upload);
   assert.doesNotMatch(JSON.stringify(steps[unpack]), /secrets\./);
-  assert.equal(steps[sign].env.GPUI_PORT_SHA, "${{ github.sha }}");
+  assert.equal(steps[sign].env.GPUI_PORT_SHA, "${{ inputs.ref }}");
   assert.equal(steps[cleanup].if, "always()");
   assert.equal(steps[setup].env.SPARKLE_ED_PRIVATE_KEY, "${{ secrets.SPARKLE_ED_PRIVATE_KEY }}");
   assert.match(steps[unpack].run, /provenance_line .*"engine key"[\s\S]*ARDIACORE_FRAMEWORK_ENGINE=/);

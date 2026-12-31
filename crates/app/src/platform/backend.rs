@@ -13,7 +13,7 @@ pub(crate) mod control_peer;
 #[path = "../system_contrast/desktop.rs"]
 mod desktop_contrast;
 #[cfg(unix)]
-#[path = "../control_doorbell/unix/platform.rs"]
+#[path = "../control_doorbell/admission/platform.rs"]
 pub(crate) mod doorbell_admission;
 #[path = "../hosted_desktop/platform.rs"]
 pub(crate) mod hosted_desktop;

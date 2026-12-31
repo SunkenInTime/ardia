@@ -32,6 +32,11 @@ test("names the outer bundle", () => {
   assert.deepEqual(fromChain([process(`/${"a".repeat(1030)}.app/Contents/MacOS/x`, [])], () => "Long"), { name: "Long" });
 });
 
+test.skipIf(globalThis.process.platform !== "win32")("names the outer bundle in a Windows path", () => {
+  assert.equal(outerBundle("C:\\Apps\\Outer.app\\Contents\\Inner.app\\Contents\\app.exe"), "C:\\Apps\\Outer.app");
+  assert.equal(bundleName("C:\\Apps\\Example.app"), "Example");
+});
+
 test("cleans names", () => {
   assert.equal(cleanName("  Visual​ Studio\tCode\u0000 "), "Visual Studio Code");
   assert.equal(cleanName("x".repeat(50))?.length, 40);

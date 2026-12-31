@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use serde_json::Value;
 use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::coordinator::AppCoordinator;
 use crate::mouse_gestures::{
-    GestureAction, Point, RELEASE_WATCH_SECONDS, Release, Site, Tracker, coordinator, enabled,
+    COORDINATOR, GestureAction, Point, RELEASE_WATCH_SECONDS, Release, Site, Tracker, enabled,
     tracker,
 };
 use crate::platform::pointer_hook::keys_held;
@@ -65,10 +65,7 @@ fn finish() -> Option<Press> {
 }
 
 fn me() -> Option<Arc<AppCoordinator>> {
-    coordinator()
-        .get()
-        .and_then(Weak::upgrade)
-        .filter(|me| !me.is_shutting_down())
+    COORDINATOR.current().filter(|me| !me.is_shutting_down())
 }
 
 fn page_at(event: &MSG) -> Option<(Site, f64)> {

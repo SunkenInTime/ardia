@@ -331,6 +331,7 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
   };
   async function answer(query, variables) {
     queries.push({ query, variables });
+    if (query.includes("object(expression:")) return { repository: { blob0: { text: "div().rounded_full()" } } };
     if (query.includes("headRefOid baseRefOid files(")) {
       const page = (filePages[variables.number] || {})[variables.after];
       if (!page) throw new Error(`no file page after ${variables.after}`);
@@ -854,7 +855,7 @@ test("the board judges UI surface sign-off as the gate does, caches it per head+
   const firstGithub = fakeGithub({ pages: [[pull1, pull2]], prFiles: { 1: pill, 2: pill } });
   const board1 = await shepherd.run({ github: firstGithub, context, core, now: NOW, appToken: "", dryRun: true });
   assert.equal(board1.prs.find((entry) => entry.number === 1).gate, "failure");
-  assert.match(board1.prs.find((entry) => entry.number === 1).gateReasons.join("\n"), /Needs human UI sign-off \(`ui-approved` label\)/);
+  assert.match(board1.prs.find((entry) => entry.number === 1).gateReasons.join("\n"), /Needs human UI sign-off \(`ui-approved` label or current-head review\)/);
   assert.equal(board1.prs.find((entry) => entry.number === 2).gate, "success");
   assert.deepEqual(firstGithub.calls.filter((call) => call.kind === "listFiles").map((call) => call.params.pull_number), [1]);
   const cacheKey = `1:${pull1.headRefOid}:${pull1.baseRefOid}`;
@@ -864,6 +865,14 @@ test("the board judges UI surface sign-off as the gate does, caches it per head+
   const board2 = await shepherd.run({ github: secondGithub, context, core, now: NOW, appToken: "", dryRun: true });
   assert.equal(board2.prs[0].gate, "failure");
   assert.equal(secondGithub.calls.filter((call) => call.kind === "listFiles").length, 0);
+
+  const review = { state: "APPROVED", commit: { oid: pull1.headRefOid }, author: { __typename: "User", login: "araeyn" } };
+  const reviewed = { ...pull1, latestOpinionatedReviews: { nodes: [review] } };
+  const thirdGithub = fakeGithub({ pages: [[reviewed]], state: boardState(board1.state) });
+  const board3 = await shepherd.run({ github: thirdGithub, context, core, now: NOW, appToken: "", dryRun: true });
+  assert.equal(board3.prs[0].gate, "success");
+  assert.equal(thirdGithub.calls.filter((call) => call.kind === "listFiles").length, 0);
+  assert.ok(thirdGithub.queries.some(({ query }) => query.includes("latestOpinionatedReviews")));
 
   const shown = node({ number: 3 });
   const outside = { ...node({ number: 79, files: ui, bodyHTML: video }), headRefOid: shown.headRefOid };

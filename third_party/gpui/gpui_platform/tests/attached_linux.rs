@@ -614,6 +614,7 @@ mod linux_host {
                 "attached_linux: placement checks skipped, a window manager places windows here"
             );
         } else {
+            openbox_refocusing_a_window_never_blurs_its_page(&host, &platform);
             initial_window_hints_match_the_requested_placement(&platform, &engine);
             a_window_opens_at_the_origin_it_asked_for(&host, &platform, &engine);
             a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
@@ -4033,6 +4034,84 @@ mod linux_host {
         engine.sync().unwrap();
         drop(popup);
         assert_eq!(focus(), nobody, "with that app gone nobody holds the keys");
+    }
+
+    fn openbox_refocusing_a_window_never_blurs_its_page(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+    ) {
+        let (x, _) = x11rb::connect(None).unwrap();
+        let manager = fake_window_manager(&x, b"Openbox");
+        let (window, xid) = open_window(platform, 16723);
+        host.pump_until(|| is_viewable(&x, xid), "the window to map");
+        let page = create_page(&x);
+        let id = NativeViewId::for_test(16723);
+        let view = NonNull::new(page as usize as *mut c_void).unwrap();
+        let attachment = unsafe { window.attach_native_view(id, view) }.unwrap();
+        window.draw(&scene_with_page(id, window.scale_factor()));
+        host.pump_until(|| is_viewable(&x, page), "the page to show");
+        let protocols = atom(&x, b"WM_PROTOCOLS");
+        let take = atom(&x, b"WM_TAKE_FOCUS");
+        let direct = x11rb::properties::WmHints::get(&x, xid)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .and_then(|h| h.input)
+            .unwrap_or(true);
+        let notify = x
+            .get_property(false, xid, protocols, xproto::AtomEnum::ATOM, 0, 32)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .unwrap()
+            .any(|a| a == take);
+        let offer = || {
+            if direct {
+                x.set_input_focus(xproto::InputFocus::POINTER_ROOT, xid, x11rb::CURRENT_TIME)
+                    .unwrap();
+            }
+            if notify {
+                let event = xproto::ClientMessageEvent::new(
+                    32,
+                    xid,
+                    protocols,
+                    [take, x11rb::CURRENT_TIME, 0, 0, 0],
+                );
+                x.send_event(false, xid, xproto::EventMask::NO_EVENT, event)
+                    .unwrap();
+            }
+            x.sync().unwrap();
+        };
+        let focus = || x.get_input_focus().unwrap().reply().unwrap().focus;
+        let other = create_page(&x);
+        x.map_window(other).unwrap();
+        focus_window(host, &x, other);
+        window.set_focused_native_view(Some(id));
+        offer();
+        host.pump_until(
+            || focus() == page,
+            "Openbox activating the page from another window",
+        );
+        while x.poll_for_event().unwrap().is_some() {}
+        for _ in 0..2 {
+            offer();
+            host.pump_for(Duration::from_millis(50));
+            x.sync().unwrap();
+            while let Some(event) = x.poll_for_event().unwrap() {
+                assert!(
+                    !matches!(event, Event::FocusOut(e) if e.event == page),
+                    "even a momentary blur dismisses a select popup"
+                );
+            }
+            assert_eq!(focus(), page);
+        }
+        focus_window(host, &x, x.setup().roots[0].root);
+        drop(attachment);
+        drop(window);
+        x.destroy_window(page).unwrap();
+        x.destroy_window(other).unwrap();
+        remove_fake_window_manager(&x, manager);
     }
 
     fn a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(

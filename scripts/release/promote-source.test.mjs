@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,7 @@ import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import "../lib/scratch-git.mjs";
 import { testFolder } from "../lib/test-folder.mjs";
+import { workflows } from "../ci/workflows.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -120,6 +122,19 @@ test("a passing dry run on an earlier commit of the same version is promoted and
   assert.deepEqual(result.values, { tag_sha: SOURCE });
 });
 
+test("a dry run pinned to an older commit is promoted from the commit it recorded, not the one it was dispatched on", () => {
+  const older = "c".repeat(40);
+  const result = promote({ artifacts: [...artifactsRequired, `release-source-${older}`] });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.values, { tag_sha: older });
+  assert.match(result.calls, new RegExp(`compare/${older}\\.\\.\\.${HEAD}`));
+  assert.match(result.calls, new RegExp(`version\\.env\\?ref=${older}`));
+  assert.match(result.calls, /select\(\.expired == false or \(\.name \| startswith\("release-source-"\)\)\)/);
+  assert.doesNotMatch(result.calls, new RegExp(`(?:compare/|ref=)${SOURCE}`));
+  refused({ artifacts: [...artifactsRequired, `release-source-${older}`, `release-source-${SOURCE}`] }, /didn't record one release commit/);
+  refused({ artifacts: [...artifactsRequired, "release-source-main"] }, /didn't record one release commit/);
+});
+
 test("a dry run on the dispatched commit itself needs no ancestry lookup", () => {
   const result = promote({ head: SOURCE });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -227,19 +242,77 @@ test("only a validated promotion skips the platform builds and uses the source a
   assert.deepEqual(simulate({}, ""), ["generalized-tests"]);
   assert.deepEqual(simulate({ dry_run: true }), ["generalized-tests"]);
   for (const github of [{ actor: "other" }, { triggering_actor: "other" }, { ref: "refs/heads/work" }]) assert.deepEqual(simulate({}, SOURCE, github), []);
-  const plan = jobs["generalized-tests"].steps.find((step) => step.id === "plan");
-  assert.equal(plan.env.FROM_RUN, "${{ inputs.from_run }}");
-  assert.equal(plan.env.SKIP_PERF, "${{ inputs.skip_perf }}");
-  assert.match(plan.run, /scripts\/release\/promote-source\.sh "\$tmp_out"[\s\S]*target_sha=.*"\$tmp_out"[\s\S]*cat "\$tmp_out" >> "\$GITHUB_OUTPUT"/);
-  const downloads = jobs.publish.steps.filter((step) => step.uses?.startsWith("actions/download-artifact@"));
-  assert.deepEqual(downloads.map((step) => step.with.name), artifactsRequired);
-  for (const step of downloads) {
-    assert.equal(step.with["run-id"], "${{ inputs.from_run || github.run_id }}");
-    assert.equal(step.with["github-token"], "${{ github.token }}");
-  }
-  assert.equal(jobs.publish.env.TAG_SHA, "${{ needs.generalized-tests.outputs.tag_sha || github.sha }}");
+  const source = jobs["generalized-tests"].steps.find((step) => step.id === "source");
+  assert.equal(source.env.COMMIT, "${{ inputs.commit }}");
+  assert.equal(source.env.FROM_RUN, "${{ inputs.from_run }}");
+  assert.equal(source.env.SKIP_PERF, "${{ inputs.skip_perf }}");
+  const record = jobs["generalized-tests"].steps.find((step) => step.with?.name?.startsWith("release-source-"));
+  assert.equal(record.with.name, "release-source-${{ steps.source.outputs.source_sha }}");
+  assert.equal(record.if, "inputs.from_run == ''");
+  for (const upload of [workflows["_os-macos"], workflows["_os-linux"], workflows["_os-windows"]].flatMap(({ jobs: built }) => Object.values(built)).flatMap(({ steps }) => steps).filter((step) => artifactsRequired.includes(step.with?.name?.replace("${{ matrix.cpu }}", "arm64")) && step.uses.startsWith("actions/upload-artifact@")))
+    assert.ok(record.with["retention-days"] > upload.with["retention-days"], "the record outlives the files it describes");
+  assert.equal(jobs.publish.env.TAG_SHA, "${{ needs.generalized-tests.outputs.source_sha }}");
   assert.match(workflowText, /git tag "v\$VERSION" "\$TAG_SHA"/);
   assert.match(workflowText, /engine-source\.sh "\$TAG_SHA"/);
+});
+
+const archives = join(sandbox, "archives");
+mkdirSync(archives);
+const ids = Object.fromEntries(artifactsRequired.map((name, index) => [name, index + 11]));
+const packed = spawnSync("python3", ["-I", "-c", "import sys, zipfile\nfor pair in sys.argv[2:]:\n  name, id = pair.split('=')\n  with zipfile.ZipFile(f'{sys.argv[1]}/{id}.zip', 'w') as z: z.writestr(f'{name}.txt', name)", archives, ...Object.entries(ids).map((pair) => pair.join("="))], { encoding: "utf8" });
+assert.equal(packed.status, 0, packed.stderr);
+
+const download = ({ broken = "", listed = {} } = {}) => {
+  const dir = testFolder("publish-download-");
+  const [tools, temp, lists] = ["bin", "temp", "lists"].map((name) => join(dir, name));
+  for (const path of [tools, temp, lists]) mkdirSync(path);
+  for (const [name, id] of Object.entries(ids)) {
+    const digest = createHash("sha256").update(name === broken ? "other" : readFileSync(join(archives, `${id}.zip`))).digest("hex");
+    writeFileSync(join(lists, name), listed[name] ?? `${id} sha256:${digest}\n`);
+  }
+  const stubs = {
+    gh: `echo "$2" >> "$LOG"\ncase "$2" in\n  */artifacts\?name=*) name=\${2#*name=}; cat "$LISTS/\${name%%&*}" ;;\n  */zip) id=\${2%/zip}; cat "$ARCHIVES/\${id##*/}.zip" ;;\n  *) exit 9 ;;\nesac`,
+    sleep: "",
+    timeout: 'shift\nexec "$@"',
+    sha256sum: 'read -r digest file\n[ "$(openssl dgst -sha256 -r "$file" | cut -d " " -f 1)" = "$digest" ]',
+    unzip: 'exec python3 -I -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$3" "$5"',
+  };
+  for (const [name, body] of Object.entries(stubs)) writeFileSync(join(tools, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  const { run } = jobs.publish.steps.find((step) => step.name === "Download the platform artifacts");
+  const result = spawnSync("bash", ["-e", "-c", run], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${tools}:${process.env.PATH}`, LOG: join(dir, "log"), LISTS: lists, ARCHIVES: archives, RUNNER_TEMP: temp, GH_REPO: "ardia-browser/ardia", RUN_ID: "4242", VERSION: "0.2.52" } });
+  return { ...result, dir, calls: readFileSync(join(dir, "log"), "utf8").trim().split("\n") };
+};
+
+test("publish downloads the five artifacts of the promoted run at once, each to its own folder", () => {
+  const step = jobs.publish.steps.find(({ name }) => name === "Download the platform artifacts");
+  assert.deepEqual(step.env, { GH_TOKEN: "${{ github.token }}", RUN_ID: "${{ inputs.from_run || github.run_id }}" });
+  assert.equal(step.if, undefined);
+  assert.equal(step["continue-on-error"], undefined);
+  assert.equal(jobs.publish.env.GH_REPO, "${{ github.repository }}");
+  assert.deepEqual(jobs.publish.steps.filter(({ uses }) => uses?.startsWith("actions/download-artifact@")), []);
+  assert.match(step.run, /fetch "\$@" & pids\+=/, "one download never waits for another");
+
+  const { status, stdout, stderr, dir, calls } = download();
+  assert.equal(status, 0, stdout + stderr);
+  const folders = { "macos-arm64": "", "macos-x64": "-x86_64", "linux-x64": "/linux", "linux-arm64": "/linux-arm64", windows: "/windows" };
+  assert.deepEqual(Object.keys(folders), artifactsRequired);
+  for (const [name, folder] of Object.entries(folders)) assert.equal(readFileSync(join(dir, `dist/0.2.52${folder}`, `${name}.txt`), "utf8"), name);
+  assert.deepEqual(calls.sort(), Object.entries(ids).flatMap(([name, id]) => [
+    `repos/ardia-browser/ardia/actions/artifacts/${id}/zip`,
+    `repos/ardia-browser/ardia/actions/runs/4242/artifacts?name=${name}&per_page=100`,
+  ]).sort());
+});
+
+test("publish stops when any artifact is missing or isn't the file GitHub recorded", () => {
+  for (const name of artifactsRequired) {
+    for (const change of [{ broken: name }, { listed: { [name]: "" } }, { listed: { [name]: "11 null\n" } }]) {
+      const { status, stdout, dir } = download(change);
+      assert.equal(status, 1, `${name} ${JSON.stringify(change)}`);
+      assert.match(stdout, new RegExp(`::error::couldn't download and verify ${name} from run 4242`));
+      assert.equal(stdout.match(/::warning::/g).length, 3);
+      assert.equal(spawnSync("find", [join(dir, "dist"), "-name", `${name}.txt`], { encoding: "utf8" }).stdout, "", "nothing unverified is unpacked");
+    }
+  }
 });
 
 test("fresh builds run every platform and a failed platform or performance check blocks publication", () => {

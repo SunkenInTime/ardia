@@ -1358,9 +1358,18 @@ impl X11Client {
             Event::ClientMessage(event) => {
                 let window = self.get_window(event.window)?;
                 let [atom, arg1, arg2, arg3, arg4] = event.data.as_data32();
-                let delete_window_atom = self.0.borrow().atoms.WM_DELETE_WINDOW;
+                let atoms = self.0.borrow().atoms;
+                if event.type_ == atoms.WM_PROTOCOLS
+                    && event.format == 32
+                    && atom == atoms.WM_TAKE_FOCUS
+                {
+                    if event.window == window.x_window && window.state.borrow().takes_focus {
+                        window.native_views.take_focus(arg1);
+                    }
+                    return Some(());
+                }
 
-                if atom == delete_window_atom {
+                if atom == atoms.WM_DELETE_WINDOW {
                     if window.should_close() {
                         // window "x" button clicked by user
                         // Rest of the close logic is handled in drop_window()

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { constants } from "node:os";
-import { errnoOf, strerror } from "../paths.ts";
+import { win32 } from "node:path";
+import { errnoOf, strerror, WINDOWS, windowsName } from "../paths.ts";
 import { reprText } from "./repr.ts";
 
 const ERRNO = constants.errno as Record<string, number>;
@@ -97,6 +98,7 @@ export function isSymlink(path: string): boolean {
 }
 
 export function parentOf(path: string): string {
+  if (WINDOWS) return win32.dirname(path);
   const trimmed = path.length > 1 ? path.replace(/\/+$/u, "") : path;
   const slash = trimmed.lastIndexOf("/");
   if (slash < 0) return ".";
@@ -105,6 +107,7 @@ export function parentOf(path: string): string {
 }
 
 export function nameOf(path: string): string {
+  if (WINDOWS) return windowsName(path);
   const parts = path.split("/").filter((part) => part !== "" && part !== ".");
   return parts.at(-1) ?? "";
 }

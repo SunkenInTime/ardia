@@ -1135,6 +1135,53 @@ fn each_mouse_wheel_notch_steps_the_deck_by_one_card(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::run_freely();
 }
 
+fn deck_trail_after_ctrl_tab(
+    cx: &mut TestAppContext,
+    browser: &Browser,
+    key: &str,
+    frames: u32,
+) -> f64 {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-tab").expect("keystroke"), cx);
+    });
+    let mut trail = None;
+    for _ in 0..frames {
+        crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(16));
+        browser.redraw(cx);
+        let pick = crate::sidebar::tab_switcher::peek(key).expect("open").index;
+        let drawn = crate::sidebar::tab_switcher::motion::track(key)
+            .expect("motion track")
+            .focus
+            .value;
+        trail.get_or_insert((pick as f64 - drawn).abs());
+    }
+    trail.expect("a frame after the press")
+}
+
+#[gpui::test]
+fn fast_ctrl_tab_presses_land_on_each_pick_without_sliding(cx: &mut TestAppContext) {
+    for (prefix, extra_tabs) in [("deck-fast", 20), ("deck-fast-wrap", 4)] {
+        let (browser, key) = open_deck_by_hand(cx, prefix, extra_tabs);
+        for frames in [2, 5, 9] {
+            let first = deck_trail_after_ctrl_tab(cx, &browser, &key, frames);
+            assert!(first > 0.5, "a single press still glides, {first:.2}");
+            for press in 2..=12 {
+                let trail = deck_trail_after_ctrl_tab(cx, &browser, &key, frames);
+                assert!(
+                    trail < 1e-3,
+                    "{} tabs, press {press}, {} ms apart: the deck was still {trail:.2} cards \
+                     from the pick",
+                    extra_tabs + 1,
+                    frames * 16
+                );
+            }
+            settled_focus(&browser, cx, &key);
+        }
+        crate::sidebar::tab_switcher::cancel(&key);
+        crate::sidebar::motion_clock::run_freely();
+    }
+}
+
 fn card_bounds_of(
     browser: &Browser,
     cx: &mut TestAppContext,
@@ -1197,6 +1244,44 @@ fn hovering_a_shoulder_card_does_not_run_the_deck_away_under_a_still_pointer(
             .index,
         target,
         "a pointer that barely moved keeps the pick while the deck recenters under it"
+    );
+    crate::sidebar::tab_switcher::cancel(&key);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn hovering_right_after_fast_presses_still_glides_the_deck(cx: &mut TestAppContext) {
+    let (browser, key) = open_deck_by_hand(cx, "deck-hover-run", 9);
+    for _ in 0..2 {
+        deck_trail_after_ctrl_tab(cx, &browser, &key, 2);
+    }
+    let target = crate::sidebar::tab_switcher::peek(&key)
+        .expect("open")
+        .index
+        + 1;
+    let shoulder = card_bounds_of(&browser, cx, &key, target);
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_move(
+        point(shoulder.right() - px(18.0), shoulder.center().y),
+        None,
+        gpui::Modifiers::control(),
+    );
+    visual.run_until_parked();
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(16));
+    browser.redraw(cx);
+    assert_eq!(
+        crate::sidebar::tab_switcher::peek(&key)
+            .expect("open")
+            .index,
+        target
+    );
+    let drawn = crate::sidebar::tab_switcher::motion::track(&key)
+        .expect("motion track")
+        .focus
+        .value;
+    assert!(
+        target as f64 - drawn > 0.5,
+        "the deck jumped under the pointer to {drawn} of {target}"
     );
     crate::sidebar::tab_switcher::cancel(&key);
     crate::sidebar::motion_clock::run_freely();

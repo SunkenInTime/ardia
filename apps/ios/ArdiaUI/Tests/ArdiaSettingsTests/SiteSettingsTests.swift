@@ -98,7 +98,7 @@ private final class FailingTrustSettingsServices: SettingsServices {
     set { inner.sitePermissions = newValue }
   }
   var engines: [SearchEngineRow] { inner.engines }
-  var syncedEngine: String? { inner.syncedEngine }
+  var currentEngineID: String { inner.currentEngineID }
   var appIcon: AppIcon { inner.appIcon }
   var appVersion: String { inner.appVersion }
   var isBusy: Set<SettingsBusy> { inner.isBusy }

@@ -3878,6 +3878,9 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::quit_shortcut::run(&action.id, &self.host, &self.window_id) {
+            return;
+        }
         let stroke = match action.id.as_ref() {
             keybindings::SAFE_MODE_COMMAND => crate::keybindings::plugins::safe_mode_stroke(),
             keybindings::PAGE_ESCAPE_COMMAND if self.chrome_recoverable => {
@@ -5539,6 +5542,8 @@ impl BrowserWindowView {
             }
             self.schedule_toasts(&browser.chrome.toasts, cx);
         }
+        let host = self.host.as_ref();
+        crate::popovers::toast::report_shown(&toast_ids, host, &self.window_id, window);
         let toast_motion =
             self.toast_stack
                 .moving(&shown_toasts, toasts_now, still, toasts_sliding);

@@ -82,6 +82,18 @@ impl Carried {
     }
 }
 
+pub fn weak_callback(job: impl Fn()) -> impl Fn() {
+    let owner = Carried::here().0.as_ref().map(Arc::downgrade);
+    move || match &owner {
+        None => Carried::default().run(&job),
+        Some(owner) => {
+            if let Some(scope) = owner.upgrade() {
+                Carried(Some(scope)).run(&job);
+            }
+        }
+    }
+}
+
 #[must_use = "the telemetry scope ends when this guard drops"]
 pub struct Entered {
     previous: Option<Arc<Scope>>,
@@ -132,6 +144,26 @@ pub(crate) fn entered_destroyed_for_test() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weak_callbacks_restore_live_scopes_and_do_not_keep_them_alive() {
+        let calls = std::cell::Cell::new(None);
+        let process = weak_callback(|| assert_eq!(here(Scope::id), 0));
+        let callback = {
+            let _owner = isolated();
+            let id = here(Scope::id);
+            let callback = weak_callback(|| calls.set(Some(here(Scope::id))));
+            let _peer = isolated();
+            let peer = here(Scope::id);
+            process();
+            callback();
+            assert_eq!(calls.take(), Some(id));
+            assert_eq!(here(Scope::id), peer);
+            callback
+        };
+        callback();
+        assert_eq!(calls.get(), None);
+    }
 
     #[test]
     fn each_isolated_scope_has_its_own_period_and_threads_join_only_when_carried() {

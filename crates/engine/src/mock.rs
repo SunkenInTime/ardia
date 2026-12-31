@@ -1426,7 +1426,7 @@ impl BrowserEngine for MockBrowserEngine {
         hosted_tabs: &[EngineTabId],
     ) -> EngineResult<Option<String>> {
         let state = self.state.lock();
-        state.profile(profile)?;
+        state.check_idle_sleep(profile)?;
         let stray = state.tabs.iter().any(|(id, t)| {
             !t.info.closed && t.info.profile == Some(profile) && !hosted_tabs.contains(id)
         });

@@ -2,7 +2,6 @@
 import argparse
 import ast
 import base64
-import concurrent.futures
 import json
 import os
 import pathlib
@@ -52,6 +51,8 @@ reported, since the bug may be what stops it. The screen is 1600x1000. It has no
 pictures a second, so motion timing isn't checked. --dry-run checks the scenario and names the two builds."""
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts/build/linux"))
+import interruptible
 DEADLINE = pathlib.Path(__file__).resolve().parent / "deadline"
 OUT = ROOT / "target/film-gnome"
 REPO = "ardia-browser/ardia"
@@ -484,10 +485,11 @@ def on_runner(options):
     try:
         if SANDBOX_LIMIT.exists():
             output("sudo", "sysctl", "-w", "kernel.apparmor_restrict_unprivileged_userns=0")
-        with concurrent.futures.ThreadPoolExecutor() as pool:
+        with interruptible.Pool(2, children=True) as pool:
             installed = pool.submit(timed, "install GNOME", output, "scripts/build/linux/apt-install.sh", *PACKAGES.split())
-            apps = timed("package both apps", lambda: {side: package(side, *getattr(options, side).split(":"), temp) for side in ("before", "after")})
-            installed.result()
+            packaged = pool.submit(timed, "package both apps", lambda: {side: package(side, *getattr(options, side).split(":"), temp) for side in ("before", "after")})
+            apps = interruptible.result(packaged)
+            interruptible.result(installed)
         result["gnome"] = output("gnome-shell", "--version")
         takes = {}
         for side, app in apps.items():
@@ -583,7 +585,7 @@ def main():
     if not options.on_runner and not (options.scenario and (options.out or options.dry_run)):
         parser.error("--scenario and --out are needed")
     try:
-        return on_runner(options) if options.on_runner else on_this_machine(options)
+        return interruptible.run(lambda: on_runner(options)) if options.on_runner else on_this_machine(options)
     except (Problem, OSError) as problem:
         print(f"film-gnome: {problem}", file=sys.stderr)
         return 2

@@ -544,6 +544,16 @@ mod tests {
         ] {
             assert!(made.contains(step), "a new app window skips {step}");
         }
+        let icon_at = made
+            .find(concat!("window_icon.show(", "hwnd, params.icon)"))
+            .expect("the window icon is applied");
+        let shown_at = made
+            .find(concat!("SetWindowPlacement(", "hwnd, &placement)"))
+            .expect("the window is placed");
+        assert!(
+            icon_at < shown_at,
+            "the window icon must be applied before the window is first shown"
+        );
         let icon = include_str!("window_icon.rs");
         assert!(icon.contains(concat!("taskbar_icon::show(", "hwnd, image.is_some())")));
         let events = include_str!("events.rs");

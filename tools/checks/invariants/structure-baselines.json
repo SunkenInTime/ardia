@@ -289,7 +289,7 @@
     "productionLines": 800
   },
   "crates/engine/src/events.rs": {
-    "productionLines": 1252
+    "productionLines": 1227
   },
   "crates/engine/src/launch.rs": {
     "structBools": {
@@ -460,7 +460,7 @@
     "productionLines": 769
   },
   "crates/state/src/shared_folders.rs": {
-    "productionLines": 2137
+    "productionLines": 2048
   },
   "crates/state/src/shortcuts.rs": {
     "productionLines": 706,

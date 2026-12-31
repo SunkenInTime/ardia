@@ -231,6 +231,47 @@ fn under_reduce_motion_a_pushed_out_toast_goes_at_once(cx: &mut TestAppContext) 
     assert!(lingering.is_none());
 }
 
+#[gpui::test]
+fn a_window_reports_a_toast_only_while_it_is_on_screen(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, WindowVisibility};
+
+    let browser = Browser::open(cx);
+    let host = crate::mock::MockUiHost::fresh();
+    let (little, _) = super::little_ardia_counts::little_ardia(cx, &host, false);
+    cx.run_until_parked();
+    let little_id = host.store().snapshot().focus_order[0].clone();
+    for (host, window, handle) in [
+        (&browser.host, &browser.window, browser.handle.into()),
+        (&host, &little_id, little.into()),
+    ] {
+        let mut drawn = |visibility: WindowVisibility| {
+            cx.simulate_window_visibility_change(handle, visibility);
+            cx.update_window(handle, |_, window, cx| {
+                window.refresh();
+                window.draw(cx);
+            })
+            .expect("an open window");
+            cx.run_until_parked();
+            let mut seen = host.toasts_seen_in(window);
+            seen.dedup();
+            seen
+        };
+        host.dispatch(Action::PushToast {
+            window: window.clone(),
+            toast: Toast {
+                id: 71,
+                ..toast("Toast", ToastKind::Info, None, motion_clock::now_ms())
+            },
+        });
+        assert!(drawn(WindowVisibility::Hidden).is_empty(), "{window}");
+        assert_eq!(
+            drawn(WindowVisibility::Visible),
+            [71],
+            "{window}: a toast first drawn behind the scenes counts once it can be seen"
+        );
+    }
+}
+
 fn spoken(browser: &Browser, cx: &mut TestAppContext, label: &str) -> Option<(NodeId, Node)> {
     browser.update(cx, |_, window, _| window.activate_a11y_for_tests());
     browser.redraw(cx);

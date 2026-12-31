@@ -2,14 +2,12 @@
 set -euo pipefail
 
 root="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-pin="$root/engine/scripts/ubo.sh"
-gpui_pin="$root/crates/app/resources/ubo.sh"
+pin="$root/crates/app/resources/ubo.sh"
+vendor="$root/engine/vendor"
 repo="$(sed -n 's/^UBO_REPO="\(.*\)"$/\1/p' "$pin")"
 repo="${repo:-imputnet/uBlock}"
 current="$(sed -n 's/^UBO_VERSION="\(.*\)"$/\1/p' "$pin")"
-gpui_current="$(sed -n 's/^UBO_VERSION="\(.*\)"$/\1/p' "$gpui_pin")"
 [ -n "$current" ] || { echo "error: no UBO_VERSION in $pin" >&2; exit 1; }
-[ -n "$gpui_current" ] || { echo "error: no UBO_VERSION in $gpui_pin" >&2; exit 1; }
 
 releases="$(curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$repo/releases?per_page=30")"
 read -r latest url digest asset_id < <(python3 -I -c '
@@ -27,16 +25,16 @@ digest = (a.get("digest") or "").removeprefix("sha256:")
 print(r["tag_name"], a["browser_download_url"], digest or "-", a["id"])
 ' <<< "$releases")
 
-if [ "$latest" = "$current" ] && [ "$latest" = "$gpui_current" ]; then
+if [ "$latest" = "$current" ]; then
   echo "uBO $current is the latest release"
-  "$root/engine/scripts/ubo.sh"
+  UBO_VENDOR_DIR="$vendor" "$pin"
   exit 0
 fi
 if ! python3 -I -c '
 import re, sys
 key = lambda v: tuple(int(p) for p in re.split(r"[.-]", v))
-sys.exit(0 if key(sys.argv[3]) >= key(sys.argv[1]) and key(sys.argv[3]) >= key(sys.argv[2]) else 1)
-' "$current" "$gpui_current" "$latest"; then
+sys.exit(0 if key(sys.argv[2]) >= key(sys.argv[1]) else 1)
+' "$current" "$latest"; then
   echo "error: the latest release ($latest) is older than the pinned $current" >&2
   exit 1
 fi
@@ -46,7 +44,7 @@ if [ "${1:-}" = "--check" ]; then
 fi
 [ "$digest" != "-" ] || { echo "error: GitHub gives no digest for $url; not updating" >&2; exit 1; }
 
-ubo="$root/engine/vendor/ubo"
+ubo="$vendor/ubo"
 zip="$ubo/uBlock0_$latest.chromium.zip"
 mkdir -p "$ubo"
 echo "Downloading $url"
@@ -69,15 +67,13 @@ if problems: sys.exit("error: manifest.json: " + "; ".join(problems))
 mv "$zip.part" "$zip"
 
 old_pin="$(cat "$pin")"
-old_gpui_pin="$(cat "$gpui_pin")"
 restore_pin() {
   printf '%s\n' "$old_pin" > "$pin"
-  printf '%s\n' "$old_gpui_pin" > "$gpui_pin"
   echo "error: uBO $latest didn't install; the pin stays at $current" >&2
   exit 1
 }
-sed -i '' "s/^UBO_VERSION=\".*\"$/UBO_VERSION=\"$latest\"/; s/^UBO_ASSET_ID=\".*\"$/UBO_ASSET_ID=\"$asset_id\"/; s/^UBO_SHA256=\".*\"$/UBO_SHA256=\"$sha\"/" "$pin" "$gpui_pin" || restore_pin
-"$root/engine/scripts/ubo.sh" || restore_pin
+sed -i '' "s/^UBO_VERSION=\".*\"$/UBO_VERSION=\"$latest\"/; s/^UBO_ASSET_ID=\".*\"$/UBO_ASSET_ID=\"$asset_id\"/; s/^UBO_SHA256=\".*\"$/UBO_SHA256=\"$sha\"/" "$pin" || restore_pin
+UBO_VENDOR_DIR="$vendor" "$pin" || restore_pin
 [ "$(sed 's/-[^-]*$//' "$ubo/.version")" = "$latest" ] || restore_pin
 echo "uBO $current -> $latest (sha256 $sha)"
-echo "Commit it: git add engine/scripts/ubo.sh crates/app/resources/ubo.sh && git commit -m \"Content blocker: uBlock Origin $latest\""
+echo "Commit it: git add crates/app/resources/ubo.sh && git commit -m \"Content blocker: uBlock Origin $latest\""

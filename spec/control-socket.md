@@ -17,7 +17,7 @@ the owner: the methods below don't vary by client. `usage_counts.cli_socket_door
 `unsaved`) count the doorbells a window really showed and how every ask ended; one that closed unanswered has no count of its own. A program the socket admitted can ask it for the engine's DevTools
 token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `ArdiaControl.json`.
 
-GPUI on Windows uses the same wire format on the local named pipe
+GPUI on Windows uses the same wire format and the same doorbell (`spec/automation.md`) on the local named pipe
 `\\.\pipe\ardia-control-<user SID>-<data-folder key>`. Its profile's `ardia.pipes` file lists up to eight
 additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
 when the primary is busy. Each name has a kernel limit of one server instance.
@@ -795,7 +795,11 @@ generation it was given and asks again when a connection is refused.
   passing, or the control connection closing revokes that token (`ac_cli_token_revoke {grant}`): the engine refuses it
   from then on, checks liveness synchronously on every CDP command and event, and closes every DevTools connection
   opened with it. A granted connection never falls back to `ArdiaControl.json`. The file still holds the server token
-  until #3928 moves it off disk, so a program that reads the file isn't held by this.
+  until #3928 moves it off disk, so a program that reads the file isn't held by this. The control connection takes one
+  of the socket's connection slots (32 on macOS and Linux) for as long as the token is wanted, so a client that is done
+  with its DevTools connection can close this one too and ask again for a fresh token when it reconnects. The
+  `ardia browse` daemon does so when it idles out its DevTools link (Command Line releases after 0.12.1);
+  earlier daemons keep the connection until they exit.
 - **Control off** answers `failed` "Control is off.", when the request arrives and again when the read comes back.
   Turning it off hangs up every program's connection and revokes the tokens those connections were given
   (`retire_control_programs` in `control_doorbell/coordinator.rs`). If the client leaves first, it's `failed` too and

@@ -1355,10 +1355,9 @@ export async function hover(page: Page, element: Element, humanize: boolean, pos
   );
 }
 
-export const TOUCH_PROBE = "() => navigator.maxTouchPoints > 0 && 'ontouchstart' in window";
+export const TOUCH_PROBE = "() => navigator.maxTouchPoints > 0";
 export const TOUCH_OFF =
-  "touch isn't emulated in this tab (navigator.maxTouchPoints is 0), so it got a mouse click: a touch event there would give the page a " +
-  "touch it can't explain. `set device <phone>` turns touch on";
+  "couldn't confirm touch support in this tab, so it got a mouse click. `set device <phone>` turns touch on";
 
 export async function touchEmulated(page: Page, frame: string | null): Promise<boolean> {
   try {

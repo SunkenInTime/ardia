@@ -14,7 +14,7 @@ test("Windows routes only the bundled Hide Element command to its original page"
   const identify = menu.match(/  bool IsHideElement\([^]*?\n  \}/)?.[0];
   assert.ok(identify);
   const extension = read("../../../crates/ui/src/settings/destination.rs").match(/BUNDLED_CONTENT_BLOCKER_ID: &str = "(\w+)"/)[1];
-  const item = read("../../scripts/ubo.sh").match(/ardiaHideElement: \{[^]*?id: '([^']+)'/)[1];
+  const item = read("../../../crates/app/resources/ubo.sh").match(/ardiaHideElement: \{[^]*?id: '([^']+)'/)[1];
   const program = `
 #include <cassert>
 #include <map>

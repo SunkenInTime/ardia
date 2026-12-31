@@ -17,12 +17,16 @@ const macOnly = { skip: process.platform !== "darwin" && "quick-gate.sh unpacks 
 
 const BENCH_STUB = `#!/bin/sh
 case "$*" in
-  *"/quiet-mac.mjs wait"*) echo "waited 60 s until fileproviderd was still"; exit 0 ;;
+  *"/quiet-mac.mjs wait"*) echo "waited \${GATE_STILL_SECONDS:-60} s until fileproviderd was still"; exit 0 ;;
   *"/quiet-mac.mjs round"*) [ -z "$QG_DISTURBED" ] || echo "$QG_DISTURBED"; exit 0 ;;
 esac
 [ -z "$QG_CALLS" ] || printf '%s\\n' "$*" >> "$QG_CALLS"
 case "$1" in
   --input-type=module) exec "$QG_NODE" "$@" ;;
+  */quick-gate-previous.mjs)
+    [ "$2" != "$QG_LOOKUP_FAILS_FOR" ] || exit 1
+    if [ -n "$QG_ONLY_NIGHTLY" ]; then [ "$2" = "$QG_ONLY_NIGHTLY" ] || echo "$QG_ONLY_NIGHTLY"; exit 0; fi
+    echo "\${2%.*}.$((\${2##*.} - 1))"; exit 0 ;;
   */gate-verdict.mjs) printf '%s' "$QG_VERDICT"; exit "\${QG_VERDICT_STATUS:-0}" ;;
   */bench-sweep.mjs) [ -z "$QG_REAL_SWEEP" ] || exec "$QG_NODE" "$@"; exit "\${QG_SWEEP_STATUS:-0}" ;;
 esac
@@ -117,7 +121,7 @@ function copySweep(repo) {
   copyFileSync(join(here, "../../lib/pid.mjs"), join(repo, "scripts/lib/pid.mjs"));
 }
 
-function withGate({ version = "0.2.51-nightly.2", archive = null, args = () => [], env = {}, before = () => {} }, inspect) {
+function withGate({ version = "0.2.51-nightly.2", archive = null, givenControl = true, tools = {}, args = () => [], env = {}, before = () => {} }, inspect) {
   const scratch = mkdtempSync("/tmp/qgh-");
   try {
     const home = join(scratch, "u".repeat(TYPICAL_LONG_HOME_BYTES - realpathSync(scratch).length - 1));
@@ -131,6 +135,7 @@ function withGate({ version = "0.2.51-nightly.2", archive = null, args = () => [
     execFileSync("git", ["init", "-q", repo]);
     const bin = join(scratch, "bin");
     executable(join(bin, "node"), BENCH_STUB);
+    for (const [name, text] of Object.entries(tools)) executable(join(bin, name), text);
     const app = fakeApp(join(scratch, "candidate"), version);
     let candidate = app;
     if (archive?.endsWith(".zip")) {
@@ -144,10 +149,10 @@ function withGate({ version = "0.2.51-nightly.2", archive = null, args = () => [
     const benchArgs = join(scratch, "bench-args");
     const ctx = { scratch, home };
     before(ctx);
-    const run = spawnSync("bash", [script, candidate, "--control", control, ...args(ctx)], {
+    const run = spawnSync("bash", [script, candidate, ...(givenControl ? ["--control", control] : []), ...args(ctx)], {
       encoding: "utf8",
       timeout: 60_000,
-      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, QUICK_GATE_LOCKED: "1", QG_ARGS: benchArgs, QG_NODE: process.execPath, ...env },
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, QUICK_GATE_LOCKED: "1", QG_ARGS: benchArgs, QG_CALLS: join(scratch, "calls"), QG_SCRATCH: scratch, QG_NODE: process.execPath, ...env },
     });
     const prepArgs = existsSync(benchArgs) ? readFileSync(benchArgs, "utf8").split("\0") : null;
     const prep = prepArgs && prepArgs[prepArgs.indexOf("--out") + 1];
@@ -234,7 +239,112 @@ test("an empty verdict fails the gate even when an old verdict.md says it passed
   });
 });
 
-const WAITED = [1, 2].map((r) => `quick-gate: round ${r}: waited 60 s until fileproviderd was still\n`).join("");
+const waited = (seconds) => [1, 2].map((r) => `quick-gate: round ${r}: waited ${seconds} s until fileproviderd was still\n`).join("");
+const WAITED = waited(60);
+
+test("only a GitHub-hosted runner gets the short quiet wait, and every host samples the judged rows the same in two full rounds", macOnly, () => {
+  const bench = readFileSync(join(here, "native-bench.mjs"), "utf8");
+  for (const [option, seconds] of [["quick-settle", 15], ["quick-idle", 20]]) assert.ok(bench.includes(`"${option}": { type: "string", default: "${seconds}" }`), option);
+  const passing = { QG_BENCH_STATUS: "0", QG_VERDICT: "gate: pass (2 rounds)" };
+  for (const [env, seconds] of [
+    [{}, 60],
+    [{ GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" }, 60],
+    [{ GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" }, 10],
+    [{ RUNNER_ENVIRONMENT: "github-hosted", GATE_STILL_SECONDS: "25" }, 25],
+  ]) {
+    withGate({ args: (ctx) => ["--out", verdictOut(ctx)], env: { ...passing, ...env } }, (ctx) => {
+      const label = JSON.stringify(env);
+      assert.equal(ctx.run.status, 0, `${label}: ${ctx.log}`);
+      assert.ok(ctx.run.stdout.includes(waited(seconds).split("\n")[0]), `${label}: ${ctx.log}`);
+      assert.equal(readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8"), `gate: pass (2 rounds)\n${waited(seconds)}`, label);
+      const rounds = readFileSync(join(ctx.scratch, "calls"), "utf8").split("\n").filter((line) => line.includes(" --prepared "));
+      assert.equal(rounds.length, 2, label);
+      for (const round of rounds) {
+        assert.match(round, / --quick /, label);
+        assert.doesNotMatch(round, /--only|--runs|--launch-runs|--quick-settle|--quick-idle/, label);
+      }
+    });
+  }
+});
+
+const DOWNLOAD_TOOLS = {
+  curl: `#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+printf '%s\\n' "$3" >> "$QG_SCRATCH/downloads"
+[ -z "$QG_CURL_FAILS" ] || exit 22
+[ -z "$QG_WRONG" ] || case "$3" in *"$QG_WRONG"*) exec sleep 60 ;; esac
+echo dmg > "$2"
+`,
+  ditto: `#!/bin/sh
+if [ "$1" = -x ]; then
+  tries=0
+  until [ -e "$QG_SCRATCH/downloads" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "the control's download hadn't started" >&2; exit 1; }
+    sleep 0.05
+  done
+fi
+exec /usr/bin/ditto "$@"
+`,
+  hdiutil: `#!/bin/sh
+case "$1" in
+  attach) printf '%s\\n' "$6" >> "$QG_SCRATCH/mounted"; cp -R "$QG_SCRATCH/control/Ardia.app" "$5/Ardia.app" ;;
+  detach) rm -rf "$2/Ardia.app" ;;
+esac
+`,
+};
+const dmgUrl = (v) => `https://github.com/ardia-browser/ardia/releases/download/v${v}/Ardia-${v}.dmg`;
+const listed = (file) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : []);
+
+test("the control downloads while a candidate named after its version unpacks", macOnly, () => {
+  withGate({ archive: "Ardia-0.2.51-nightly.2.zip", givenControl: false, tools: DOWNLOAD_TOOLS, args: (ctx) => ["--out", verdictOut(ctx)] }, ({ run, prep, scratch, log }) => {
+    assert.equal(run.status, 12, log);
+    assert.ok(prep, `the prepare never started: ${log}`);
+    assert.deepEqual(listed(join(scratch, "downloads")), [dmgUrl("0.2.51-nightly.1")]);
+    assert.deepEqual(listed(join(scratch, "mounted")).map((file) => file.split("/").at(-1)), ["Ardia-0.2.51-nightly.1.dmg"]);
+  });
+});
+
+test("a candidate whose name isn't its version is compared with the nightly before its real version", macOnly, () => {
+  withGate({ archive: "Ardia-0.2.51-nightly.9.zip", givenControl: false, tools: DOWNLOAD_TOOLS, env: { QG_WRONG: "nightly.8" }, args: (ctx) => ["--out", verdictOut(ctx)] }, ({ run, scratch, log }) => {
+    assert.equal(run.status, 12, log);
+    assert.deepEqual(listed(join(scratch, "downloads")), [dmgUrl("0.2.51-nightly.8"), dmgUrl("0.2.51-nightly.1")]);
+    assert.deepEqual(listed(join(scratch, "mounted")).map((file) => file.split("/").at(-1)), ["Ardia-0.2.51-nightly.1.dmg"]);
+  });
+});
+
+test("a lookup by file name that finds nothing or fails leaves the choice to the candidate's real version", macOnly, () => {
+  const { curl, hdiutil } = DOWNLOAD_TOOLS;
+  for (const [env, control] of [[{ QG_ONLY_NIGHTLY: "0.2.51-nightly.9" }, "0.2.51-nightly.9"], [{ QG_LOOKUP_FAILS_FOR: "0.2.51-nightly.9" }, "0.2.51-nightly.1"]]) {
+    withGate({ archive: "Ardia-0.2.51-nightly.9.zip", givenControl: false, tools: { curl, hdiutil }, env, args: (ctx) => ["--out", verdictOut(ctx)] }, ({ run, prep, scratch, log }) => {
+      assert.equal(run.status, 12, log);
+      assert.ok(prep, `the prepare never started: ${log}`);
+      assert.deepEqual(listed(join(scratch, "downloads")), [dmgUrl(control)]);
+      assert.deepEqual(listed(join(scratch, "mounted")).map((file) => file.split("/").at(-1)), [`Ardia-${control}.dmg`]);
+    });
+  }
+});
+
+test("a candidate that really is the only published nightly, or whose own lookup fails, still stops the gate", macOnly, () => {
+  const { curl, hdiutil } = DOWNLOAD_TOOLS;
+  for (const [env, why] of [[{ QG_ONLY_NIGHTLY: "0.2.51-nightly.2" }, /no published nightly other than 0\.2\.51-nightly\.2/], [{ QG_LOOKUP_FAILS_FOR: "0.2.51-nightly.2" }, /couldn't list the published nightlies/]]) {
+    withGate({ archive: "Ardia-0.2.51-nightly.2.zip", givenControl: false, tools: { curl, hdiutil }, env, args: (ctx) => ["--out", verdictOut(ctx)] }, ({ run, prep, scratch, log }) => {
+      assert.equal(run.status, 10, log);
+      assert.match(run.stderr, why);
+      assert.equal(prep, null);
+      assert.deepEqual(listed(join(scratch, "downloads")), []);
+    });
+  }
+});
+
+test("a control that can't be downloaded stops the gate and leaves no DMG for the next run to trust", macOnly, () => {
+  withGate({ archive: "Ardia-0.2.51-nightly.2.zip", givenControl: false, tools: DOWNLOAD_TOOLS, env: { QG_CURL_FAILS: "1" }, args: (ctx) => ["--out", verdictOut(ctx)] }, (ctx) => {
+    assert.equal(ctx.run.status, 10, ctx.log);
+    assert.match(ctx.run.stderr, /couldn't download v0\.2\.51-nightly\.1's DMG/);
+    assert.equal(ctx.prep, null);
+    assert.ok(!existsSync(join(verdictOut(ctx), "Ardia-0.2.51-nightly.1.dmg")));
+  });
+});
 
 test("a disturbed round is printed and saved with the verdict, and never changes the result", macOnly, () => {
   const verdict = "gate: pass (2 rounds)";

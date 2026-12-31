@@ -1,0 +1,4 @@
+[
+  { "url": "https://example.com/", "disposition": "peek", "userGesture": true },
+  { "url": "https://example.org/", "disposition": "peek", "userGesture": true }
+]

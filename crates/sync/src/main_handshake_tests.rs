@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 use std::thread::{self, ThreadId};
@@ -18,18 +19,32 @@ use super::store::RealFs;
 use super::tests::{fresh_store, mac, pstr, tmp};
 use super::vault::PlainFolders;
 
+mod load_order_tests;
+
 struct MainQueue {
+    profile_open: bool,
+    history_ready: AtomicBool,
+    bookmarks_read: AtomicBool,
     store: Arc<BrowserStore>,
     thread: ThreadId,
     jobs: Mutex<mpsc::Sender<MainJob>>,
 }
 
+impl MainQueue {
+    fn new(store: Arc<BrowserStore>, jobs: mpsc::Sender<MainJob>, profile_open: bool) -> Arc<Self> {
+        Arc::new(Self {
+            profile_open,
+            history_ready: false.into(),
+            bookmarks_read: true.into(),
+            store,
+            thread: thread::current().id(),
+            jobs: Mutex::new(jobs),
+        })
+    }
+}
+
 pub(crate) fn current_thread(store: Arc<BrowserStore>) -> Arc<dyn MainThread> {
-    Arc::new(MainQueue {
-        store,
-        thread: thread::current().id(),
-        jobs: Mutex::new(mpsc::channel().0),
-    })
+    MainQueue::new(store, mpsc::channel().0, false)
 }
 
 impl MainThread for MainQueue {
@@ -54,15 +69,15 @@ impl MainThread for MainQueue {
     }
 
     fn profile_open(&self, _: &ProfileId) -> bool {
-        false
+        self.profile_open
     }
 
     fn history_ready(&self, _: &ProfileId) -> bool {
-        false
+        self.history_ready.load(Ordering::Relaxed)
     }
 
     fn bookmarks_read(&self, _: &str) -> bool {
-        true
+        self.bookmarks_read.load(Ordering::Relaxed)
     }
 
     fn data_dir(&self) -> Option<std::path::PathBuf> {
@@ -95,11 +110,7 @@ fn a_sync_setting_without_a_thread_never_waits_for_a_cycle_that_waits_for_main()
     let data = tmp();
     let store = fresh_store("Receiver");
     let (post, posted) = mpsc::channel();
-    let main = Arc::new(MainQueue {
-        store: store.clone(),
-        thread: thread::current().id(),
-        jobs: Mutex::new(post),
-    });
+    let main = MainQueue::new(store.clone(), post, false);
     let weak: Weak<dyn MainThread> = {
         let shared: Arc<dyn MainThread> = main.clone();
         Arc::downgrade(&shared)

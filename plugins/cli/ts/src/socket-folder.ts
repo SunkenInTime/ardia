@@ -1,7 +1,8 @@
 import { lstatSync } from "node:fs";
-import { dirname, isAbsolute } from "node:path";
-import { envSet, home, join, LINUX, purePath } from "./paths.ts";
+import { win32, dirname, isAbsolute } from "node:path";
+import { envSet, home, join, LINUX, purePath, realpath, WINDOWS } from "./paths.ts";
 import { SOCKET_FILE } from "./protocol.ts";
+import { windowsFold } from "./windows.ts";
 
 export function webuiDataDir(): string {
   const configHome = envSet("ARDIA_CONFIG_HOME");
@@ -15,9 +16,22 @@ export function gpuiDataDir(): string {
   return join(xdg !== undefined ? purePath(xdg) : join(home(), ".local", "share"), "ardia-gpui");
 }
 
+export function windowsDataDir(local = envSet("LOCALAPPDATA"), userHome = home()): string {
+  return win32.join(local || win32.join(userHome, "AppData", "Local"), "Ardia");
+}
+
 export const CONTROL_FILE = "ArdiaControl.json";
 
-export function controlFilePath(root: string, linux = LINUX, named = false): string {
+export function isWindowsInstall(root: string): boolean {
+  const resolved = (path: string) => windowsFold(win32.resolve(WINDOWS ? realpath(path) : path));
+  return resolved(root) === resolved(windowsDataDir());
+}
+
+export function controlFilePath(root: string, linux = LINUX, named = false, windows = WINDOWS, fromEnv = false): string {
+  if (windows) {
+    const scratch = named && (fromEnv || !isWindowsInstall(root));
+    return win32.join(root, scratch ? "Chromium" : "User Data", CONTROL_FILE);
+  }
   const current = linux && !named && root === webuiDataDir() ? gpuiDataDir() : root;
   const nested = join(current, "Chromium", CONTROL_FILE);
   if (!linux) return nested;
@@ -68,15 +82,17 @@ export function socketOrder(candidates: readonly [string, ...string[]]): readonl
   return [chosen, ...candidates.filter((file) => file !== chosen)];
 }
 
-export async function firstAccepting<T>(order: readonly [string, ...string[]], open: (file: string) => Promise<T>, fallsThrough: (error: unknown) => boolean): Promise<T> {
+export async function firstAccepting<T>(order: readonly [string, ...string[]], open: (file: string) => Promise<T>, fallsThrough: (error: unknown) => boolean, full: (error: unknown) => boolean = () => false): Promise<T> {
   let first: unknown;
+  let busy: unknown;
   for (const file of order) {
     try {
       return await open(file);
     } catch (error) {
       if (!fallsThrough(error)) throw error;
       first ??= error;
+      if (full(error)) busy ??= error;
     }
   }
-  throw first;
+  throw busy ?? first;
 }

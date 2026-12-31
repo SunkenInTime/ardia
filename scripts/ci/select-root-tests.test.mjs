@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { chooseShards, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
+import { chooseShards, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, macTestUnits, macWeight, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import { isAlive } from "../lib/pid.mjs";
 import { STUCK } from "../lib/stuck.mjs";
@@ -14,9 +14,24 @@ import "../lib/scratch-git.mjs";
 const YAML = requirePackage("yaml");
 
 const allGlobs = readRootTestGlobs();
-const fullShards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const fullShards = [1, 2, 3, 4];
 
-test("full runs and unavailable file lists plan ten shards", () => {
+test("test:root reports a worker's exit code or signal even before it reports a test", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "worker-exit-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = JSON.parse(readFileSync("package.json", "utf8")).scripts["test:root"];
+  const flags = script.split(/\s+/).filter((arg) => arg.startsWith("--test"));
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const files = [join(dir, "quit.mjs"), join(dir, "killed.mjs")];
+  writeFileSync(files[0], "process.exitCode = 17;");
+  writeFileSync(files[1], 'process.kill(process.pid, "SIGKILL");');
+  const { status, stdout, stderr } = spawnSync(process.execPath, [...flags, ...files], { env, encoding: "utf8", timeout: STUCK });
+  assert.equal(status, 1, stderr);
+  assert.match(stdout + stderr, /quit\.mjs.*exit 17/);
+  if (process.platform !== "win32") assert.match(stdout + stderr, /killed\.mjs.*SIGKILL/);
+});
+
+test("full runs and unavailable file lists plan every shard", () => {
   for (const input of [
     { eventName: "push" },
     { eventName: "pull_request", fullCi: "true", changedFiles: ["apps/site/index.ts"] },
@@ -47,12 +62,12 @@ test("a scoped PR gets as many shards as its estimated seconds need, whatever it
   const small = Array.from({ length: 40 }, (_, i) => `test-${i}.test.mjs`);
   assert.equal(plan([]), 1);
   assert.equal(plan(small), 1);
-  const slow = ["scripts/ci/workflow-paths.test.mjs", "scripts/dev/agent/run.test.mjs"];
+  const slow = ["scripts/perf/desktop/rival-stop.test.mjs", "scripts/dev/agent/run.test.mjs"];
   assert.equal(plan(slow), 2);
   assert.equal(plan([slow[0]]), 1);
-  assert.equal(plan([slow[0]], shardOnePenalty({ RUN_DOCS: "true" })), 2);
+  assert.equal(plan([slow[0]], shardOnePenalty({ RUN_DOCS: "true", RUN_PIN: "true" })), 2);
   const agentAndRelease = globSync(["scripts/dev/agent/*.test.mjs", "scripts/release/*.test.mjs", "scripts/ci/*.test.mjs"]);
-  assert.ok(plan(agentAndRelease) >= 4, String(plan(agentAndRelease)));
+  assert.ok(plan(agentAndRelease) >= 3, String(plan(agentAndRelease)));
   assert.deepEqual(chooseShards({ full: false, files: globSync(allGlobs) }), fullShards);
 });
 
@@ -80,7 +95,7 @@ test("every root test lands exactly once with balanced work including shard one'
       const fillers = shards.map((bucket, index) => bucket.files.filter(fillsARunner).length + Number(index === 0 && penalty > 12));
       assert.ok(Math.max(...fillers) - Math.min(...fillers) <= 1, `suites that run four scenarios at once share a runner, or join shard one's docs and pin checks, as little as they can: ${fillers.join(", ")}`);
     }
-    assert.deepEqual(partitionFiles(units.toReversed(), 10, penalty), partitionFiles(units, 10, penalty));
+    assert.deepEqual(partitionFiles(units.toReversed(), fullShards.length, penalty), partitionFiles(units, fullShards.length, penalty));
   }
   assert.ok(Math.max(...units.map(fileWeight)) <= 30, "a file longer than a shard's whole budget needs an entry in TEST_PARTS, or no shard count helps");
 });
@@ -150,7 +165,7 @@ function routing(tests, sources) {
 function checksGaps(files) {
   const { on, jobs } = YAML.parse(readFileSync(".github/workflows/ci.yml", "utf8"));
   assert.equal(on.pull_request.paths, undefined);
-  assert.equal(jobs.checks.needs, "gate");
+  assert.equal(jobs["root-tests"].needs, "gate");
   return [];
 }
 
@@ -234,6 +249,12 @@ test("a pull request that changes any PowerShell script runs the check that a pr
   const scripts = trackedFiles().filter((file) => file.endsWith(".ps1"));
   assert.ok(scripts.includes("scripts/build/windows/keep-in-front.ps1") && scripts.some((file) => file.startsWith("scripts/dev/test-lab/")));
   assert.deepEqual([...scripts, "scripts/dev/agent/new.ps1", "tools/new.psm1"].filter((file) => !picksFor(file)("tools/checks/invariants.test.mjs")), []);
+});
+
+test("every shell script picks the invariants, which look for a second copy of it", () => {
+  const scripts = execFileSync("git", ["ls-files", "-z", "--", "*.sh", ":!third_party"], { encoding: "utf8" }).split("\0").filter(Boolean);
+  assert.ok(scripts.includes("packaging/cli/install.sh") && scripts.includes("infra/site/deploy.sh"));
+  assert.deepEqual([...scripts, "new.sh"].filter((file) => !picksFor(file)("tools/checks/invariants.test.mjs")), []);
 });
 
 test("a pull request that changes anything the privacy host scan reads runs it", () => {
@@ -416,14 +437,14 @@ test("the plan counts the tests picked by a changed file's text though its check
     "apps/docs/new.md": "text no scan reads\n",
   });
   assert.deepEqual(picked.ran, [signedIn, python, cargo].sort());
-  assert.deepEqual([picked.plan, picked.planInFull], [planned(3, [1, 2]), planned(3, [1, 2])]);
+  assert.deepEqual([picked.plan, picked.planInFull], [planned(3, [1]), planned(3, [1])]);
   assert.ok(picked.fetched("scripts/build/windows/new.ps1") && !picked.fetched("apps/docs/new.md"), "only a file some scan may read is fetched");
   const plain = plans({ "scripts/build/windows/new.ps1": "Get-Date\n", "infra/docs/new": "#!/bin/sh\n" });
   assert.deepEqual([plain.plan, plain.planInFull, plain.ran], [planned(0, [1]), planned(0, [1]), []]);
   const deleted = plans({ "infra/docs/gone": null, "infra/docs/new": "#!/bin/sh\n" });
   assert.deepEqual([deleted.plan, deleted.planInFull, deleted.ran], [planned(1, [1]), planned(1, [1]), [python]]);
   const linked = plans({ "infra/docs/new": { target: "gone" } });
-  assert.deepEqual([linked.plan, linked.planInFull, linked.ran], [planned(3, [1, 2]), planned(1, [1]), [python]], "a link counts as unreadable, never as the path it holds");
+  assert.deepEqual([linked.plan, linked.planInFull, linked.ran], [planned(3, [1]), planned(1, [1]), [python]], "a link counts as unreadable, never as the path it holds");
   const offline = plans({ "scripts/build/windows/new.ps1": "Get-Date\n" }, { offline: true });
   assert.deepEqual([offline.plan, offline.planInFull], [planned(3, [1]), planned(0, [1])], "a file that can't be read counts as one its scans may fail on");
 });
@@ -515,6 +536,60 @@ test("--run adds the root tests that name a changed path and only those", (t) =>
     ran: ["engine/scripts/op-coverage.test.mjs"],
   });
   assert.deepEqual(run("spec/engine/unread.json").ran, []);
+});
+
+const listUnits = `import { registerHooks } from "node:module";
+registerHooks({ load: (url, context, next) => {
+  const loaded = next(url, context);
+  return url.endsWith("/select-root-tests.mjs") ? { ...loaded, source: String(loaded.source).replaceAll("await runPool(assigned, concurrency)", "assigned.map((name) => (console.log('UNIT ' + name), { name, code: 0, durationMs: 0, output: '' }))") } : loaded;
+} });`;
+const listed = (output) => [...output.matchAll(/^UNIT (.+)$/gm)].map(([, unit]) => unit);
+
+test("a full --run leaves out no file test:root names", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "root-full-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const files = rootTests();
+  for (const file of files) {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), "");
+  }
+  writeFileSync(join(cwd, "package.json"), readFileSync("package.json"));
+  const env = { PATH: process.env.PATH, EVENT_NAME: "pull_request", FULL_CI: "true", SHARDS: String(fullShards.length) };
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(listUnits)}`, resolve("scripts/ci/select-root-tests.mjs"), "--run"];
+  const units = fullShards.flatMap((shard) => {
+    const output = execFileSync(process.execPath, args, { cwd, env: { ...env, SHARD: String(shard) }, encoding: "utf8" });
+    return listed(output);
+  });
+  assert.deepEqual(units.sort(), testUnits(files).sort());
+});
+
+test("the Mac shards together run every part of every Mac-only test exactly once", () => {
+  const { matrix } = YAML.parse(readFileSync(".github/workflows/_os-macos.yml", "utf8")).jobs.scripts.strategy;
+  const asMac = `Object.defineProperty(process, "platform", { value: "darwin" });\n${listUnits}`;
+  const args = ["--import", `data:text/javascript,${encodeURIComponent(asMac)}`, resolve("scripts/ci/select-root-tests.mjs"), "--run-mac"];
+  const run = (SHARD) => spawnSync(process.execPath, args, { env: { PATH: process.env.PATH, FULL_CI: "true", SHARD: String(SHARD), SHARDS: String(matrix.shard.length) }, encoding: "utf8" });
+  const units = matrix.shard.flatMap((shard) => {
+    const { status, stdout, stderr } = run(shard);
+    assert.equal(status, 0, stderr);
+    return listed(stdout);
+  });
+  const files = [...macSources().keys()];
+  assert.ok(files.length > 25);
+  assert.deepEqual(units.sort(), macTestUnits(files).sort());
+  assert.deepEqual([...new Set(units.map((unit) => unit.split("#")[0]))].sort(), files.sort());
+  const beyond = run(matrix.shard.length + 1);
+  assert.equal(beyond.status, 1);
+  assert.match(beyond.stderr, /there is no shard 3 of 2/);
+});
+
+test("the Mac shards carry even work, start their slowest parts first and split every long file", () => {
+  const units = macTestUnits([...macSources().keys()]);
+  const shards = partitionFiles(units, 2, 0, macWeight);
+  const [least, most] = shards.map(({ files }) => files.reduce((sum, unit) => sum + macWeight(unit), 0)).sort((a, b) => a - b);
+  assert.ok(most - least <= 5, `${least} and ${most}`);
+  for (const { files } of shards) assert.deepEqual(files.map(macWeight), files.map(macWeight).toSorted((a, b) => b - a));
+  assert.ok(Math.max(...units.map(macWeight)) <= 40, "a Mac test file over 40 s needs an entry in MAC_PARTS");
+  assert.deepEqual(macTestUnits(["scripts/release/macos-smoke.test.mjs"]).length, 4);
 });
 
 test("--run prints every skipped test, and in CI fails on one that skips for a reason nobody listed", (t) => {
@@ -614,8 +689,16 @@ test("a root test failure with an open issue names that issue", () => {
   assert.deepEqual(knownIssueNotices("Error: something new"), []);
 });
 
-test("a change to the Linux ELF checks official-plugins.py imports runs the official plugins tests", () => {
-  for (const file of ["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py"]) {
+test("Python pool and lock callers run the Ctrl-C regressions", () => {
+  const testFile = "scripts/build/linux/interruptible.test.mjs";
+  const route = routing([testFile], new Map());
+  for (const file of ["scripts/release/swift-shims.py", "engine/scripts/ci/tripwire.py", "scripts/dev/agent/film-gnome", "apps/dashboard/pipeline/ch_sync.py"]) {
+    assert.ok(route(file).includes(testFile), file);
+  }
+});
+
+test("a change to the build helpers official-plugins.py imports runs the official plugins tests", () => {
+  for (const file of ["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py", "scripts/build/linux/interruptible.py"]) {
     assert.ok(selectGlobs({ eventName: "pull_request", allGlobs: [], changedFiles: [file] }).globs.includes("scripts/release/official-plugins.test.mjs"), file);
   }
   assert.ok(!selectGlobs({ eventName: "pull_request", allGlobs: [], changedFiles: ["scripts/build/linux/x11_click.py"] }).globs.includes("scripts/release/official-plugins.test.mjs"));

@@ -55,6 +55,8 @@ the start unless noted. All clocks are epoch ms on the same Mac: JS's `Date.now(
 | | `j3_view` | → the page's view shown (same commit as `j3_frame` for a loaded page) |
 | | `j3_page` | → a page that was hidden: its first new frame |
 | | `j3_total` | the end that applies (**the J3 total**): cold → `j3_page`, warm → `j3_view`, load → its first contentful paint, other → `j3_frame` |
+| | `j3_ready` | `j3_total` of the switches whose page was ready (cold, warm, other): how fast Ardia switches |
+| | `j3_load_fcp` | `j3_total` of the switches that had to load the page (asleep, or not opened since launch): mostly the network and the site |
 | J4 navigate | `j4_request` | Enter (or a click on a suggestion) → the engine asked to load: **our side** |
 | | `j4_start` | → Chrome started the navigation |
 | | `j4_commit` | → the new document committed |
@@ -62,7 +64,9 @@ the start unless noted. All clocks are epoch ms on the same Mac: JS's `Date.now(
 | | `j4_engine` | `request` → first contentful paint: **the engine's and the network's side** |
 
 Each `perf_journeys` step goes as `<step>_p50`, `_p75`, `_p95`, `_max` and `_n` (ms; at most 500 samples per step per
-summary). Counts: `j3_cold` (the page was hidden), `j3_warm` (it was still painting), `j3_load` (it had to load),
+summary). Counts: `j3_cold` (the page was hidden), `j3_warm` (it was still painting), `j3_load` (it had to load:
+the request came before the page was shown; a link followed after that isn't part of the switch), `j3_load_no_paint` (of
+those, no first paint within 20 s, so no total),
 `j3_other` (no page: New Tab), `j2_no_bar`, `j4_no_load` (not a page load: a ardia: page, a download),
 `j4_no_paint` (nothing painted within 30 s), `j4_replaced` (another navigation came first), `j3_native` (a sidebar
 press showed the page from native code before JS switched), `j3_native_dropped` (of those, shown and then not
@@ -144,6 +148,14 @@ new tab's bar, Enter, and ⌘L, an address, Enter. The `$`-context properties ar
   ~16 ms granularity.
 - **`fcp` is the page's own clock** (its time origin plus the entry's time); a page can't move it but can replace the
   observer before the script installs it: values more than 10 minutes off are dropped natively, outliers past 60 s in JS.
+- **`j3_total` isn't comparable between platforms, or across 0.2.53-nightly.2 on the Mac.** Only the Mac's page script
+  sends `fcp` and `shown`, so on Windows and Linux a load has no total at all, and a hidden page ends at `j3_view` or
+  `j3_frame`. Compare platforms on `j3_frame`. Before #12572 (0.2.53-nightly.2), a load that began before its tab was
+  adopted went unheard and counted as an ~11 ms `j3_warm`; hearing it doubled `j3_load` and raised the Mac's
+  `j3_total_p95` from about 2.8 to 3.3 s with `j3_frame` unchanged. Compare versions on `j3_ready` and `j3_load_fcp`,
+  and read the share of loads next to them.
+- **A summary's `_p95` is close to its slowest switch** (half hold six or fewer), so a p95 over summaries' `_p95`
+  reads far above the p95 of switches. Weight the summaries as in the query below.
 - Builds before 0.2.28 send `perf_launch` with `launch_ms` only, at the first window.
 - Only the first window's root can start the launch. Before 0.2.45-nightly.1, a window opened after sharing was turned on (during onboarding, say) started it, timed from process start: those rows have no `launch_ms`, an empty `first_of_version` and minutes in the other fields. The dashboard drops them through its `first_of_version` filter; queries here require `properties['launch_ms'] != ''`.
 

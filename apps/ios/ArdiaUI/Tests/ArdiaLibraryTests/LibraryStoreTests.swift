@@ -1,8 +1,43 @@
+import ArdiaShell
 import Foundation
 import Testing
 @testable import ArdiaLibrary
 
 struct LibraryStoreTests {
+  @Test func `opening a saved pass offers Wallet and respects private downloads`() {
+    let store = LibraryStore(source: PreviewLibrarySource())
+    let file = URL(filePath: "/Downloads/Order 4.pkpasses")
+    var item = DownloadItem(id: "a", fileName: file.lastPathComponent, state: .finished, startedAt: .now, fileURL: file)
+    var previews: [URL] = []
+    func open(showingPrivate: Bool) {
+      store.openDownload(item, showingPrivate: showingPrivate) { previews.append($0) }
+    }
+    open(showingPrivate: false)
+    #expect(previews == [file])
+    var kinds: [WalletPassKind] = []
+    var privacy: [Bool] = []
+    store.openWalletPass = { url, kind, isPrivate in
+      #expect(url == item.fileURL)
+      kinds.append(kind)
+      privacy.append(isPrivate)
+      return true
+    }
+    open(showingPrivate: true)
+    item.isPrivate = true
+    open(showingPrivate: false)
+    item.fileURL = URL(filePath: "/Private/ticket")
+    item.mimeType = "application/vnd.apple.pkpass"
+    open(showingPrivate: true)
+    item.state = .running
+    open(showingPrivate: true)
+    item.state = .finished
+    item.mimeType = "application/pdf"
+    open(showingPrivate: true)
+    #expect(previews == [file, URL(filePath: "/Private/ticket")])
+    #expect(kinds == [.bundle, .single])
+    #expect(privacy == [false, true])
+  }
+
   @Test func `archive interval defaults to never`() {
     #expect(ArchiveInterval.default == .never)
     let store = LibraryStore(source: PreviewLibrarySource())

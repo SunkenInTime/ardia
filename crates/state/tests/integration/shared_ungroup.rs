@@ -836,3 +836,53 @@ fn across_200_generated_layouts_shared_ungroup_and_unpin_keep_every_owner() {
         }
     }
 }
+
+#[test]
+fn releasing_a_split_folder_keeps_distinct_sleeping_pages() {
+    for unpin in [false, true] {
+        for (kept_url, sleeping_url, keep_both) in [
+            (site("one"), site("one"), false),
+            (
+                "https://one.example/path".into(),
+                "https://one.example/path/".into(),
+                false,
+            ),
+            (site("one"), format!("{}#", site("one")), false),
+            (site("one"), format!("{}#section", site("one")), true),
+            (site("one"), site("later"), true),
+            (site("later"), site("one"), true),
+            (site("one"), String::new(), false),
+            (site("one"), state::tabs::BLANK_ADDRESS.to_owned(), false),
+        ] {
+            for (swap, page) in [
+                (false, TabPage::ASLEEP),
+                (false, TabPage::loaded_at(&kept_url)),
+                (true, TabPage::loaded_at(&kept_url)),
+                (true, asleep_with("restore:away")),
+            ] {
+                let (mut w, a, b, key) = split_only_folder(Some("keep"));
+                let away = split_pane_with(&w, &a, |t| t.url == site("one"));
+                let home = split_pane_with(&w, &b, |t| t.url == site("one"));
+                let (pane, other) = if swap { (&away, &home) } else { (&home, &away) };
+                let kept = tab_mut(&mut w, pane);
+                kept.url = kept_url.clone();
+                kept.page = page;
+                let history = kept.history_key();
+                let sleeping = tab_mut(&mut w, other);
+                sleeping.url = sleeping_url.clone();
+                sleeping.page = TabPage::ASLEEP;
+                w.state.refresh_frozen_count();
+                release_in(&mut w, &b, &key, unpin);
+                assert_eq!(w.state.split_of(pane.as_str()).unwrap().window_id, b);
+                assert_eq!(w.state.tabs[pane].url, kept_url);
+                assert_eq!(w.state.tabs[pane].history_key(), history);
+                assert_eq!(w.state.tabs.contains_key(other), keep_both);
+                if keep_both {
+                    assert_eq!(w.state.tabs[other].url, sleeping_url);
+                    assert_ne!(w.state.tabs[other].pin_key(), w.state.tabs[pane].pin_key());
+                }
+                check_invariants(&w.state);
+            }
+        }
+    }
+}

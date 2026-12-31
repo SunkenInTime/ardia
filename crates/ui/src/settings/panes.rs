@@ -2716,6 +2716,21 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 )]
             },
         ),
+        Custom::QuitShortcut => static_choice_popup(
+            view,
+            row,
+            rows::quit_shortcut_value(settings.quit_shortcut()),
+            rows::QUIT_SHORTCUT,
+            160.,
+            false,
+            |value| {
+                vec![patch(
+                    SettingsPatch::new()
+                        .set("warnBeforeQuitting", value != "off")
+                        .set("pressTwiceToQuit", value == "twice"),
+                )]
+            },
+        ),
         Custom::EngineMode => crate::settings::engines::engine_mode_control(view),
         Custom::PageEngine => crate::settings::engines::page_engine_control(view),
         Custom::WebsiteEngines => crate::settings::engines::website_engines_control(view),
@@ -3494,6 +3509,7 @@ pub(super) fn page_plan(
             "general.language"
                 | "general.openAtLogin"
                 | "general.windowsAndTabs"
+                | "general.quitShortcut"
                 | "general.askBefore"
                 | "general.engineMode"
         );

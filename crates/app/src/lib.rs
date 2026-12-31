@@ -170,6 +170,8 @@ pub mod page_icons;
 pub mod page_inert;
 #[cfg(windows)]
 pub mod page_keys;
+#[cfg(windows)]
+pub mod page_mirror;
 pub mod page_notifications;
 pub mod page_overlays;
 mod page_popups;
@@ -208,6 +210,7 @@ pub mod profiling;
 pub mod program_control;
 mod program_control_caller;
 pub mod prompts;
+mod quit_shortcut;
 mod quote_link;
 #[cfg(test)]
 mod race_lab;

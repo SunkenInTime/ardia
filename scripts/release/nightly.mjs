@@ -57,9 +57,12 @@ export function historyWith(text, pin, version) {
 }
 
 export function planScript(workflow) {
-  const block = /\n {6}- id: plan\n[\s\S]*?\n {8}run: \|\n((?: {10}.*\n|\n)+)/.exec(workflow)?.[1];
-  if (!block) throw new Stop("release.yml has no preflight plan step to check with");
-  return block.replace(/^ {10}/gm, "");
+  const step = (id) => {
+    const block = new RegExp(`\\n {6}- id: ${id}\\n[\\s\\S]*?\\n {8}run: \\|\\n((?: {10}.*\\n|\\n)+)`).exec(workflow)?.[1];
+    if (!block) throw new Stop(`release.yml has no ${id} step to check with`);
+    return block.replace(/^ {10}/gm, "");
+  };
+  return `${step("source")}SOURCE_SHA=$(sed -n 's/^source_sha=//p' "$GITHUB_OUTPUT")\n${step("plan")}`;
 }
 
 async function survey(io, wanted, issue, checked) {
@@ -173,9 +176,10 @@ async function survey(io, wanted, issue, checked) {
 
   async function notesAhead() {
     const notes = local("git", "show", `${main}:${NOTES}/${version}.md`);
+    const subjects = local("git", "log", "-r", "--full-history", "--diff-merges=first-parent", "--diff-filter=d", "--no-patch", "--format=%s", main, "--", `${NOTES}/${version}.md`);
     let written = "";
-    for (const [, number] of local("git", "log", "--format=%s", main, "--", `${NOTES}/${version}.md`).matchAll(/\(#(\d+)\)$/gm)) {
-      const [{ body }] = await github(`${API}/pulls/${number}`, "{body}");
+    for (const [, merged, squashed] of subjects.matchAll(/^Merge pull request #(\d+) from |\(#(\d+)\)$/gm)) {
+      const [{ body }] = await github(`${API}/pulls/${merged ?? squashed}`, "{body}");
       written += `${(body ?? "").split("<!--")[0].replace(/^closes #\d+.*$/gim, "")}\n`;
     }
     const named = [...new Set([...written.matchAll(/#(\d+)\b/g), ...notes.matchAll(/\/pull\/(\d+)\b/g)].map((match) => match[1]))];

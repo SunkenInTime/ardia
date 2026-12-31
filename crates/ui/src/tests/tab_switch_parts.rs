@@ -81,6 +81,61 @@ fn switching_tabs_rebuilds_only_the_rows_whose_selection_changed(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn a_changed_page_redraws_the_card_and_address_field_and_keeps_every_row(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tabs = titled_tabs(&browser, cx, 20);
+    browser.activate_tab(cx, &tabs[2]);
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let panes =
+        |cx: &mut TestAppContext| browser.update(cx, |view, _, cx| view.pane_render_counts(cx));
+    let (rows, drawn) = (rows_built(), panes(cx));
+    browser.update(cx, |view, _, cx| view.redraw_page(cx));
+    cx.run_until_parked();
+    let redrawn = panes(cx);
+    assert!(
+        redrawn[1].0 > drawn[1].0,
+        "the card draws the page it now shows"
+    );
+    assert!(
+        redrawn[0].0 > drawn[0].0,
+        "the sidebar draws the address field it can hold"
+    );
+    assert_eq!(rows_built(), rows, "no tab row changed, so none is rebuilt");
+}
+
+#[gpui::test]
+fn a_changed_page_redraws_the_top_address_field(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = super::support::top_strip(cx);
+    browser.update(cx, |_, window, _| window.activate_a11y_for_tests());
+    let tab = browser.new_tab(cx, "https://story.example/");
+    browser.settle_strip(cx);
+    let reader_shown = |cx: &mut TestAppContext| {
+        browser
+            .update(cx, |_, window, _| window.a11y_tree_for_tests())
+            .expect("an accessibility tree")
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("Hide Reader"))
+            })
+    };
+    assert!(!reader_shown(cx));
+    browser.host.set_reader(
+        tab,
+        crate::pages::reader::ReaderStatus {
+            available: true,
+            active: true,
+        },
+    );
+    browser.update(cx, |view, _, cx| view.redraw_page(cx));
+    cx.run_until_parked();
+    assert!(reader_shown(cx));
+}
+
+#[gpui::test]
 fn a_new_window_draws_its_panes_once(cx: &mut TestAppContext) {
     cx.update(bind_global_keybindings);
     let host = MockUiHost::fresh();

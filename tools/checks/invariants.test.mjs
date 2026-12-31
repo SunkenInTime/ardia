@@ -6716,7 +6716,9 @@ test("the freeze watcher counts awake time, never the raw clock", () => {
 });
 
 const rawTimingProblems = (record, frames, cadence) => {
-  const problems = [...production(record).matchAll(/SPANS\[[^\]]+\]\.record\((\w+)\)/g)].filter(([, length]) => length !== "awake").map(([use]) => use);
+  const kept = [...production(record).matchAll(/(?<!fn )\bkeep\([^;]+?,\s*([^,;]+?),?\s*\);/g)];
+  const problems = kept.filter(([, length]) => !["awake", "Duration::from_micros(us)"].includes(length)).map(([use]) => use);
+  if (kept.length < 3) problems.push("record.rs no longer keeps span, key and first-frame timings");
   for (const awake of ["let us = awake_between_ns(ns_at(start), ns_at(end)) / 1_000;", "let us = awake_between_ns(started, end_ns) / 1_000;", "offer_culprit(Culprit::Span(span), awake.as_micros() as u64);"]) {
     if (!production(record).includes(awake)) problems.push(`record.rs no longer has ${awake}`);
   }
@@ -6733,7 +6735,9 @@ test("span, key, command and frame timings leave out the time the machine slept"
     assert.ok(sources[index].includes(from), from);
     return rawTimingProblems(...sources.map((text, at) => (at === index ? text.replace(from, to) : text))).length;
   };
-  assert.equal(broken(0, "SPANS[span as usize].record(awake)", "SPANS[span as usize].record(elapsed)"), 1);
+  assert.equal(broken(0, "keep(span, awake);", "keep(span, elapsed);"), 1);
+  assert.equal(broken(0, "keep(slot.first_frame_span(), awake);", "keep(slot.first_frame_span(), elapsed);"), 1);
+  assert.equal(broken(0, "keep(Span::KeyAction, Duration::from_micros(us));", ""), 1);
   assert.equal(broken(0, "let us = awake_between_ns(started, end_ns) / 1_000;", "let us = end_ns.saturating_sub(started) / 1_000;"), 1);
   assert.equal(broken(1, "slept_ns == 0 && ", ""), 1);
   assert.equal(broken(2, "slept_between_ns(at_ns, stamp) != 0", "false"), 1);
@@ -7022,11 +7026,9 @@ test("every uBlock Origin bridge answers once uBO filters, never only when its s
   const offenders = bridges.filter((path) => waitsOnStartOnly(read(path)));
   assert.deepEqual(offenders.filter((path) => !knownSiblings[path]), [], "a bridge must return on µBlock.readyToFilter before waiting on isReadyPromise, which can stall after uBO already filters");
   assert.deepEqual(Object.keys(knownSiblings).filter((path) => !offenders.includes(path)), [], "remove fixed bridges from knownSiblings");
-  for (const path of ["crates/app/resources/ubo.sh", "engine/scripts/ubo.sh"]) {
-    const ubo = read(path);
-    assert.match(ubo, /"    µb\.readyToFilter = true;\\n"\n\s+"    ardiaFilteringReady\(\);\\n"\)/, `${path} resolves µb.ardiaFilteringReady the moment uBO starts filtering`);
-    assert.match(ubo, /"        return µb\.isReadyPromise\.then\(\( \) => \{\\n",\n\s+"    case 'getLists':\\n"\n\s+"        return µb\.ardiaFilteringReady\.then\(\( \) => \{\\n"\)/, `${path} answers uBO's dashboard getLists once uBO filters, not when its whole start sequence settles`);
-  }
+  const ubo = read("crates/app/resources/ubo.sh");
+  assert.match(ubo, /"    µb\.readyToFilter = true;\\n"\n\s+"    ardiaFilteringReady\(\);\\n"\)/, "ubo.sh resolves µb.ardiaFilteringReady the moment uBO starts filtering");
+  assert.match(ubo, /"        return µb\.isReadyPromise\.then\(\( \) => \{\\n",\n\s+"    case 'getLists':\\n"\n\s+"        return µb\.ardiaFilteringReady\.then\(\( \) => \{\\n"\)/, "ubo.sh answers uBO's dashboard getLists once uBO filters, not when its whole start sequence settles");
 });
 
 test("a desktop engine serves page views exactly when its host answers the nativeView op, so page focus never waits on a view that cannot come", () => {

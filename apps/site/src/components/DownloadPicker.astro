@@ -127,7 +127,7 @@ const downloads = pagePath("downloads");
       render();
       detection.disconnect();
     });
-    if (!root.dataset.arch && (root.dataset.os === "mac" || root.dataset.os === "windows")) {
+    if (!root.dataset.arch && ["mac", "windows", "linux"].includes(root.dataset.os ?? "")) {
       detection.observe(root, { attributes: true, attributeFilter: ["data-arch"] });
     }
     for (const radio of radios) {

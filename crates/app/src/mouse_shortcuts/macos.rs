@@ -2,7 +2,7 @@ use std::sync::Weak;
 
 use crate::coordinator::AppCoordinator;
 use crate::host_window::backend::ns_window_of;
-use crate::mouse_shortcuts::{coordinator, handle, is_settings_window};
+use crate::mouse_shortcuts::{COORDINATOR, handle, is_settings_window};
 
 pub fn window_number_of(window: &gpui::Window) -> Option<isize> {
     let ns_window = ns_window_of(window)?;
@@ -22,7 +22,7 @@ pub fn install(coordinator_ref: Weak<AppCoordinator>) {
 
     use crate::platform::pointer_input::{button_of, keys_of, phase_of};
 
-    if coordinator().set(coordinator_ref).is_err() {
+    if !COORDINATOR.bind_monitor(coordinator_ref) {
         return;
     }
     let handler = RcBlock::new(|event: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {

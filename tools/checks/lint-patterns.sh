@@ -33,7 +33,7 @@ for arg in "$@"; do
 done
 scope=partial
 [ ${#paths[@]} -eq 0 ] && { paths=(crates); scope=full; }
-gpui_rules='^(active-window-from-main-window-alone|clipboard-outside-private-sink|compose-table-read-on-main|gesture-present-anchored-to-delivery|glass-view-outside-constructor|low-qos-gpui-timer|metal-layer-presentation-outside-renderer|no-per-frame-channel-alloc|no-placeholder-macro|no-pointer-address-map-key|no-sync-gpu-wait-on-high-refresh|pasteboard-with-unique-name|phase-match-drops-cancel|unbounded-retained-cache|unsafe-value-before-its-check|vec-remove-zero|x11-sync-on-another-connection)$'
+gpui_rules='^(active-window-from-main-window-alone|apartment-exit-outside-drop|clipboard-outside-private-sink|compose-table-read-on-main|gesture-present-anchored-to-delivery|glass-view-outside-constructor|low-qos-gpui-timer|metal-layer-presentation-outside-renderer|no-per-frame-channel-alloc|no-placeholder-macro|no-pointer-address-map-key|no-sync-gpu-wait-on-high-refresh|pasteboard-with-unique-name|phase-match-drops-cancel|unbounded-retained-cache|unsafe-value-before-its-check|vec-remove-zero|x11-sync-on-another-connection)$'
 
 if ! rule_tests="$(ast-grep test -c .config/sgconfig.yml --skip-snapshot-tests 2>&1)"; then
   grep -v '^PASS ' <<<"$rule_tests" || true

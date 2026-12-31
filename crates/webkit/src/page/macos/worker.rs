@@ -1,6 +1,9 @@
 use super::*;
 
 pub fn hold_worker_window(profile: &str) -> Option<(String, Retained<WKWebView>)> {
+    if pump_closed() {
+        return None;
+    }
     let mtm = MainThreadMarker::new()?;
     let configuration = configuration(mtm, profile, false);
     hold_popup(mtm, &configuration, profile)

@@ -1837,3 +1837,119 @@ fn idle_cycles_and_reobserved_files_never_rewrite_the_sync_folder() {
         );
     }
 }
+
+fn install_sync_snapshots(
+    m: &Mac,
+    profile: &ProfileId,
+    tag: &str,
+) -> (
+    std::sync::Weak<state::history::History>,
+    std::sync::Weak<state::bookmarks::BookmarkTree>,
+) {
+    use state::bookmarks::BookmarkTree;
+    use state::history::History;
+
+    let mut next = (*m.store.snapshot()).clone();
+    let engine = next.engine_profile(profile);
+    let url = format!("https://{tag}.example/");
+    let mut history = History::default();
+    history.record_visit(&url, tag, None, state::store::now_ms());
+    let mut tree = BookmarkTree::from_nodes(&engine, Vec::new(), 0);
+    tree.add_url(
+        &state::IdGen::with_launch(tag),
+        &tree.bar(),
+        None,
+        tag,
+        &url,
+        1,
+    )
+    .unwrap();
+    let history = Arc::new(history);
+    let bookmarks = Arc::new(tree);
+    let weak = (Arc::downgrade(&history), Arc::downgrade(&bookmarks));
+    Arc::make_mut(&mut next.bookmarks).insert(engine.clone(), bookmarks);
+    m.store.replace(next);
+    m.store.commit_histories(|map| map.load(engine, history));
+    weak
+}
+
+#[test]
+fn deleted_profiles_release_snapshots_even_when_retirement_has_to_wait() {
+    for offline in [false, true] {
+        let folder = tmp();
+        let m = mac("retire-snapshots");
+        let work = m
+            .store
+            .dispatch(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        let (history, bookmarks) = install_sync_snapshots(&m, &work, "work");
+        assert!(m.engine.set_type_synced("history", true));
+        assert!(m.engine.set_type_synced("bookmarks", true));
+        m.turn_on_dir(folder.path());
+        let sync_id = m.engine.doc.lock().profiles[work.as_str()].sync_id.clone();
+        let scope = super::profile_scope(&sync_id);
+        assert!(m.engine.inner.lock().scopes.contains_key(&scope));
+        let chain = chain_of(&m, folder.path());
+        let aside = folder.path().join("aside");
+        if offline {
+            fs::rename(&chain, &aside).unwrap();
+        }
+        m.store
+            .dispatch(Action::DeleteProfile {
+                profile: work.clone(),
+            })
+            .unwrap();
+        assert!(m.store.snapshot().history_of(&work).is_none());
+        assert!(m.store.snapshot().bookmarks_of(&work).is_none());
+        assert!(history.upgrade().is_some());
+        assert!(bookmarks.upgrade().is_none());
+        m.cycles(1);
+        assert!(history.upgrade().is_none());
+        if offline {
+            assert_eq!(m.state(), SyncState::Stalled);
+            assert!(m.engine.doc.lock().profiles.contains_key(work.as_str()));
+            assert!(m.engine.inner.lock().scopes.contains_key(&scope));
+            assert!(
+                m.store
+                    .snapshot()
+                    .sync_retired()
+                    .iter()
+                    .any(|id| id == work.as_str())
+            );
+            fs::rename(&aside, &chain).unwrap();
+            m.cycles(1);
+        }
+        assert_eq!(m.state(), SyncState::Updated);
+        assert!(!m.engine.doc.lock().profiles.contains_key(work.as_str()));
+        assert!(!m.engine.inner.lock().scopes.contains_key(&scope));
+    }
+}
+
+#[test]
+fn disabling_bookmarks_or_history_sync_releases_only_that_types_snapshots() {
+    let folder = tmp();
+    let m = mac("type-opt-out");
+    let profile = ProfileId::default_profile();
+    let (history, bookmarks) = install_sync_snapshots(&m, &profile, "first");
+    assert!(m.engine.set_type_synced("history", true));
+    assert!(m.engine.set_type_synced("bookmarks", true));
+    m.turn_on_dir(folder.path());
+
+    let (next_history, next_bookmarks) = install_sync_snapshots(&m, &profile, "second");
+    assert!(bookmarks.upgrade().is_none());
+    assert!(m.engine.set_type_synced("bookmarks", false));
+    assert!(history.upgrade().is_some());
+    assert!(m.engine.set_type_synced("bookmarks", true));
+    m.cycles(2);
+    install_sync_snapshots(&m, &profile, "third");
+    assert!(next_bookmarks.upgrade().is_none());
+    assert!(next_history.upgrade().is_some());
+    assert!(m.engine.set_type_synced("history", false));
+    assert!(next_history.upgrade().is_none());
+}

@@ -4,6 +4,7 @@ pub const CONFIG_FILE: &str = "config.json";
 
 pub const CONFIG_SETTING_KEYS: &[&str] = &[
     "warnBeforeQuitting",
+    "pressTwiceToQuit",
     "warnBeforeClosingWindow",
     "restoreSession",
     "restoreTabsUnloaded",

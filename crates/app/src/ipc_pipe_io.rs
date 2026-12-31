@@ -135,8 +135,11 @@ struct State {
     pending: usize,
 }
 
+type Lease = Box<dyn Fn() -> Option<Duration> + Send + Sync>;
+
 struct Handle {
     file: Arc<OwnedHandle>,
+    lease: OnceLock<Lease>,
     state: Mutex<State>,
     idle: Condvar,
 }
@@ -154,7 +157,7 @@ impl Drop for PendingIo<'_> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Pipe(Arc<Handle>);
+pub struct Pipe(Arc<Handle>);
 
 impl From<OwnedHandle> for Pipe {
     fn from(file: OwnedHandle) -> Self {
@@ -172,6 +175,7 @@ impl Pipe {
     fn with_handle(file: Arc<OwnedHandle>) -> Self {
         Self(Arc::new(Handle {
             file,
+            lease: OnceLock::new(),
             state: Mutex::new(State::default()),
             idle: Condvar::new(),
         }))
@@ -193,6 +197,16 @@ impl Pipe {
 
     pub(crate) fn set_deadline(&self, deadline: Instant) {
         self.0.state.lock().deadline = Some(deadline);
+    }
+
+    pub(super) fn lease(&self, time_left: impl Fn() -> Option<Duration> + Send + Sync + 'static) {
+        let leased = self.0.lease.set(Box::new(time_left)).is_ok();
+        debug_assert!(leased, "a connection has one lease");
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        let set = self.0.state.lock().deadline;
+        set.or_else(|| Some(Instant::now() + self.0.lease.get()?()?))
     }
 
     pub(crate) fn cancel(&self) {
@@ -286,15 +300,13 @@ impl Pipe {
         });
         let overlapped_ptr = overlapped.get();
         let mut transferred = 0;
-        let deadline = {
+        let mut deadline = self.deadline();
+        {
             let mut state = self.0.state.lock();
             if state.closed {
                 return Err(io::Error::from_raw_os_error(ERROR_OPERATION_ABORTED as i32));
             }
-            if state
-                .deadline
-                .is_some_and(|deadline| deadline <= Instant::now())
-            {
+            if passed(deadline) {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             if start(overlapped_ptr, &mut transferred) != 0 {
@@ -305,22 +317,25 @@ impl Pipe {
                 return Err(problem);
             }
             state.pending += 1;
-            state.deadline
-        };
-        let _pending = PendingIo(&self.0);
-        let timeout = deadline.map_or(INFINITE, |deadline| {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(u128::from(INFINITE - 1)) as u32
-        });
-        let handle = self.as_raw_handle();
-        if unsafe { GetOverlappedResultEx(handle, overlapped_ptr, &mut transferred, timeout, 0) }
-            != 0
-        {
-            return Ok(transferred as usize);
         }
-        let problem = io::Error::last_os_error();
+        let _pending = PendingIo(&self.0);
+        let handle = self.as_raw_handle();
+        let problem = loop {
+            let wait = wait_until(deadline);
+            if unsafe { GetOverlappedResultEx(handle, overlapped_ptr, &mut transferred, wait, 0) }
+                != 0
+            {
+                return Ok(transferred as usize);
+            }
+            let problem = io::Error::last_os_error();
+            if !ran_out(&problem) {
+                break problem;
+            }
+            deadline = self.deadline();
+            if passed(deadline) {
+                break problem;
+            }
+        };
         let completed = unsafe {
             CancelIoEx(handle, overlapped_ptr);
             GetOverlappedResult(handle, overlapped_ptr, &mut transferred, 1) != 0
@@ -334,14 +349,31 @@ impl Pipe {
     }
 }
 
+fn passed(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|deadline| deadline <= Instant::now())
+}
+
+fn wait_until(deadline: Option<Instant>) -> u32 {
+    deadline.map_or(INFINITE, |deadline| {
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_micros()
+            .div_ceil(1000)
+            .min(u128::from(INFINITE - 1)) as u32
+    })
+}
+
+fn ran_out(problem: &io::Error) -> bool {
+    problem
+        .raw_os_error()
+        .is_some_and(|code| code == WAIT_TIMEOUT as i32 || code == ERROR_IO_INCOMPLETE as i32)
+}
+
 fn finish_after_cancel(problem: io::Error, completed: Option<u32>) -> io::Result<usize> {
     if let Some(transferred) = completed {
         return Ok(transferred as usize);
     }
-    if problem
-        .raw_os_error()
-        .is_some_and(|code| code == WAIT_TIMEOUT as i32 || code == ERROR_IO_INCOMPLETE as i32)
-    {
+    if ran_out(&problem) {
         Err(io::ErrorKind::TimedOut.into())
     } else {
         Err(problem)

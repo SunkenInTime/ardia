@@ -1,4 +1,4 @@
-use gpui::{TestAppContext, WindowHandle};
+use gpui::{AppContext as _, TestAppContext, WindowHandle};
 use state::commands::Command;
 use state::model::{TabLayout, TabPin};
 use state::settings::SettingsPatch;
@@ -545,4 +545,37 @@ fn a_new_tab_asked_for_from_the_address_field_stays_out_of_the_folder(cx: &mut T
     let new = browser.active();
     assert_ne!(new, current);
     assert!(browser.state().group_of(new.as_str()).is_none());
+}
+
+#[gpui::test]
+fn the_quit_shortcut_tells_the_host_whether_its_key_is_held(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let host = crate::mock::MockUiHost::fresh();
+    let (little, _) = super::little_ardia_counts::little_ardia(cx, &host, false);
+    cx.run_until_parked();
+    let quit = || {
+        Box::new(crate::keybindings::RunReservedCommand::new(
+            Command::Quit.id().to_owned(),
+        ))
+    };
+    for (held, sent) in [(false, "quit:shortcut"), (true, "quit:heldShortcut")] {
+        browser.host.take_calls();
+        host.take_calls();
+        gpui::note_key_repeats(held);
+        browser.update(cx, |_, window, cx| window.dispatch_action(quit(), cx));
+        cx.update_window(little.into(), |_, window, cx| {
+            window.dispatch_action(quit(), cx)
+        })
+        .expect("Little Ardia is open");
+        cx.run_until_parked();
+        gpui::note_key_repeats(false);
+        assert_eq!(app_commands_sent(&browser), [sent]);
+        assert_eq!(app_commands_in(host.take_calls()), [sent], "Little Ardia");
+    }
+    run(&browser, cx, Command::Quit.id());
+    assert_eq!(
+        app_commands_sent(&browser),
+        [Command::Quit.id()],
+        "Quit from a menu or the command bar stays the plain command, which asks with a dialog"
+    );
 }

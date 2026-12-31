@@ -277,6 +277,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
+ "mach2",
  "mio",
  "notify",
  "objc2 0.6.5",

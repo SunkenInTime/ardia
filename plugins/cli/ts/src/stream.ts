@@ -1,10 +1,10 @@
 import { writeSync } from "node:fs";
-import { createConnection, type Socket } from "node:net";
-import { checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, type HelloWait, NOT_REACHABLE, turnedAwayText } from "./control.ts";
+import { connectLocal, PipeSocket, type LocalSocket } from "./windows-pipe.ts";
+import { matchesTarget, targetPid, checkSocket, ControlFailure, HELLO_NOTICE, HELLO_WAIT, type HelloWait, NOT_REACHABLE, turnedAwayText } from "./control.ts";
 import { turnedAway } from "./connection.ts";
 import { dumps, field, type JsonObject, object, parse, same, TooDeep, type Value } from "./json.ts";
 import { peerUid } from "./libc.ts";
-import { hungUp, onceThereIsRoom, saysFull, SOCKET_FULL } from "./full-socket.ts";
+import { hungUp, noRoom, onceThereIsRoom, saysFull, SOCKET_FULL } from "./full-socket.ts";
 import { baseName, errnoOf, LINUX, strerror, uid } from "./paths.ts";
 import { MAX_LINE_BYTES, MIN_APP_PROTOCOL, PROTOCOL } from "./protocol.ts";
 import { firstAccepting } from "./socket-folder.ts";
@@ -112,7 +112,7 @@ export class StreamConnection {
   info: JsonObject = new Map();
 
   constructor(
-    private readonly socket: Socket,
+    private readonly socket: LocalSocket,
     readonly path = "",
   ) {
     socket.on("data", (chunk: Buffer) => this.received(chunk));
@@ -262,7 +262,9 @@ export class StreamConnection {
       if (rest.length === 0) return;
     }
     this.socket.write(rest, (error) => {
-      if (error !== undefined && error !== null) failed(error);
+      if (error === undefined || error === null) return;
+      if (this.greeting && hungUp(error)) this.unheard = true;
+      else failed(error);
     });
   }
 
@@ -316,14 +318,14 @@ export class StreamConnection {
   }
 }
 
-function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Promise<Socket> {
+function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Promise<LocalSocket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
     if (stopped?.aborted) {
       reject(new Stopped());
       return;
     }
-    const socket = createConnection({ path, allowHalfOpen: true });
+    const socket = connectLocal(path, true);
     const settle = () => {
       clearTimeout(timer);
       stopped?.removeEventListener("abort", abandon);
@@ -348,13 +350,14 @@ function connectSocket(path: string, timeout: number, stopped?: AbortSignal): Pr
       settle();
       const errno = errnoOf(error);
       socket.destroy();
-      if (hungUp(error)) reject(new Full());
+      if (noRoom(error)) reject(new Full());
+      else if (socket instanceof PipeSocket) reject(unreachable(error.message));
       else reject(errno === ENOENT || errno === ECONNREFUSED ? unreachable() : unreachable(`${name}: ${strerror(errno)}`));
     });
   });
 }
 
-function socketFd(socket: Socket): number | undefined {
+function socketFd(socket: LocalSocket): number | undefined {
   const fd = (socket as unknown as { _handle?: { fd?: number } })._handle?.fd;
   return typeof fd === "number" ? fd : undefined;
 }
@@ -368,22 +371,37 @@ function checked(path: string, candidates: readonly string[]): void {
   }
 }
 
-export function connectStream(paths: string | readonly [string, ...string[]], caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal): Promise<StreamConnection> {
+export function connectStream(paths: string | readonly [string, ...string[]], caller: Value, timeout = CONNECT_TIMEOUT, wait: HelloWait = HELLO_WAIT, stopped?: AbortSignal, dataDir?: string): Promise<StreamConnection> {
   return onceThereIsRoom(
-    () => connectOnce(paths, caller, timeout, wait, stopped),
+    () => connectOnce(paths, caller, timeout, wait, stopped, dataDir),
     (error) => error instanceof Full,
   );
 }
 
-async function connectOnce(paths: string | readonly [string, ...string[]], caller: Value, timeout: number, wait: HelloWait, stopped: AbortSignal | undefined): Promise<StreamConnection> {
+async function connectOnce(paths: string | readonly [string, ...string[]], caller: Value, timeout: number, wait: HelloWait, stopped: AbortSignal | undefined, dataDir?: string): Promise<StreamConnection> {
   const candidates = typeof paths === "string" ? ([paths] as const) : paths;
+  let pid: number | null = null;
+  if (typeof paths !== "string") {
+    try {
+      pid = await targetPid(dataDir);
+    } catch (error) {
+      if (error instanceof ControlFailure && error.failure.kind === "unreachable") throw new Unreachable(error.failure.message);
+      throw error;
+    }
+  }
   const { path, socket } = await firstAccepting(
     candidates,
     async (path) => {
       checked(path, candidates);
-      return { path, socket: await connectSocket(path, timeout, stopped) };
+      const socket = await connectSocket(path, timeout, stopped);
+      if (!matchesTarget(socket, pid)) {
+        socket.destroy();
+        throw unreachable("another Windows profile answered");
+      }
+      return { path, socket };
     },
     (error) => error instanceof Unreachable && !(error instanceof Stopped),
+    (error) => error instanceof Full,
   );
   const name = baseName(path);
   const fd = socketFd(socket);
@@ -393,7 +411,7 @@ async function connectOnce(paths: string | readonly [string, ...string[]], calle
   } catch {
     peer = undefined;
   }
-  if (peer !== uid()) {
+  if (!(socket instanceof PipeSocket) && peer !== uid()) {
     socket.destroy();
     throw unreachable(`${name} ${peer === undefined ? "couldn't check who serves it" : "is served by another user"}`);
   }

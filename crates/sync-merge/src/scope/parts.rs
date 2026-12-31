@@ -130,12 +130,19 @@ pub(super) struct Merged {
     pub(super) present: HashSet<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Missing {
+    EndsTheRound,
+    IsPending,
+}
+
 pub(super) fn merge_all(
     state: &mut ScopeState,
     clock: &mut Clock,
     transport: &dyn Transport,
     scope: &str,
     overview: Overview,
+    missing: Missing,
 ) -> Result<Merged, TransportError> {
     let Overview {
         listing,
@@ -173,7 +180,11 @@ pub(super) fn merge_all(
         for id in part {
             let payload = files.remove(&id).unwrap_or_default();
             let Some(file) = parse_sync_file(&payload) else {
-                return Err(TransportError::Cancelled);
+                if missing == Missing::EndsTheRound {
+                    return Err(TransportError::Cancelled);
+                }
+                merged.pending.push(id);
+                continue;
             };
             let bytes = utf16_len(&payload);
             drop(payload);

@@ -917,6 +917,10 @@ export async function computerMain(io: CommandIo, argv: readonly string[]): Prom
     io.write(HELP);
     return 0;
   }
+  if (process.platform === "win32") {
+    if (first === "refresh" && argv.length === 1) return 0;
+    return fail(io, "unsupported_platform", ["ardia computer is not supported on Windows."], 2);
+  }
   if (first === "setup") return setup(io, argv.slice(1));
   if (first === "mcp-config") return printMcpConfig(io, argv.slice(1));
   if (first === "display") return display(io, argv.slice(1));

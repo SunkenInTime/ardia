@@ -324,11 +324,7 @@ fn bench_download_progress_timing() {
 
 fn progress_writes(rows: usize, ticks: usize) -> (u64, u64, u64) {
     let dir = tempfile::tempdir().unwrap();
-    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
-    let mut state = (*store.snapshot()).clone();
-    with_downloads(&mut state, rows);
-    store.replace(state);
-    assert!(store.flush(Duration::from_secs(10)));
+    let store = fresh_store(dir.path(), rows);
     let seen = Arc::new(AtomicU64::new(0));
     let heard = Arc::clone(&seen);
     let _listener = store.subscribe(Interest::Topics(Topics::DOWNLOADS), move |_| {

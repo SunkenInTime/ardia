@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { ended } from "../../lib/ended.mjs";
 import "../../lib/scratch-git.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -298,7 +299,7 @@ test("a run with nothing to collect leaves the last recordings alone", (t) => {
   assert.deepEqual([wrong.status, wrong.asked], [2, null]);
 });
 
-test("a command that hangs is stopped with the processes it started, and says what ran and what it wrote last", (t) => {
+test("a command that hangs is stopped with the processes it started, and says what ran and what it wrote last", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "film-android-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const said = python(`try:
@@ -306,8 +307,7 @@ test("a command that hangs is stopped with the processes it started, and says wh
 except RuntimeError as problem:
     print(problem)`);
   assert.match(said, /sh was stopped after 1 seconds with everything it started:\n(.*\n)*.* sleep 600\n(.*\n)*it said last:\ncompiling the app$/);
-  const state = spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, "child"), "utf8").trim()], { encoding: "utf8" }).stdout.trim();
-  assert.ok(!state || state.startsWith("Z"), `the process it started still runs: ${state}`);
+  assert.ok(await ended(Number(readFileSync(join(dir, "child"), "utf8"))), "the process it started still runs");
 });
 
 test("a command that ends leaves its background process alone, reads its input and reports a failure", (t) => {

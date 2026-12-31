@@ -1,6 +1,21 @@
 use std::os::unix::net::UnixStream;
 
 use super::IpcTransport;
+use crate::control_doorbell::Grant;
+
+pub(in crate::control_doorbell) type Stream = UnixStream;
+
+pub(in crate::control_doorbell) fn client(stream: &Stream) -> std::os::fd::RawFd {
+    use std::os::fd::AsRawFd;
+    stream.as_raw_fd()
+}
+
+pub(in crate::control_doorbell) fn same_user_grant(_: &Stream) -> Grant {
+    Grant {
+        instance: true,
+        ..Grant::default()
+    }
+}
 
 pub(in crate::control_doorbell) struct PeerHandle(UnixStream);
 

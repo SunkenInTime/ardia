@@ -32,8 +32,9 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      screenshots. No label waives it. See [Visual proof](#visual-proof) below;
    - a PR that adds or moves visible desktop UI chrome (`div`/`svg`/`img`, `Icon::`, pill/border/shadow shapes) or
      Settings controls/rows in `crates/ui/src/` or `crates/theme/src/` (`.github/land/ui-surface.cjs`)
-     carries the `ui-approved` label regardless of `bug` labels or external PR scope. Pure bug fixes, color/layout
-     tweaks, cross-file helper refactors with net zero additions, and pure removals/reverts pass without `ui-approved`.
+     has the `ui-approved` label or a listed reviewer's approval on the current head regardless of `bug` labels or
+     external PR scope. Pure bug fixes, color/layout tweaks, cross-file helper refactors with net zero additions,
+     and pure removals/reverts pass without UI sign-off.
      That never exempts a change under golden rules 3 to 5, which the gate doesn't check: see `ui-approved` under
      [Opt-in, holds and waivers](#opt-in-holds-and-waivers);
    - Vouch labelled the author `vouch:trusted`;
@@ -104,8 +105,9 @@ or calls a script other than its reviewed entry point.
     when a maintainer tells it to in chat.
 
   A leftover `greptile-waived` label does nothing.
-- `ui-approved` records human sign-off on new or moved desktop UI chrome or Settings controls. After reviewing
-  before/after visual proof, any human contributor or maintainer driving the session can approve the change. They
+- `ui-approved` records human sign-off on new or moved desktop UI chrome or Settings controls. A GitHub approval
+  on the current head from someone in `.github/UI_APPROVERS.td` (@mantrakp04, @shivamhwp, @araeyn) also counts.
+  Review the before/after visual proof first. A human contributor or maintainer driving the session
   can add `ui-approved` or explicitly ask their agent in chat to add it. Agents must never add it on their own. If
   neither has label access, ask a maintainer who does.
   **Exception:** a change under rule 3, 4 or 5 of [The Owner's Golden Rules](../../AGENTS.md#the-owners-golden-rules)

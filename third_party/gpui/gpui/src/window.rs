@@ -89,6 +89,8 @@ mod paint_effects_tests;
 #[cfg(test)]
 mod press_style_tests;
 mod prompts;
+#[allow(missing_docs)]
+mod sliding_layer;
 mod visual_effect;
 
 pub use a11y::A11ySubtreeBuilder;
@@ -105,6 +107,7 @@ pub use native_view::{
     ForeignWindowShade, MAX_NATIVE_VIEW_WARP_GRID, NativeView, NativeViewDevicePlacement,
     NativeViewId, NativeViewUnderlay, NativeViewWarp,
 };
+pub use sliding_layer::{LayerMotion, LayerSettle, SlidingLayer};
 pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
@@ -1110,25 +1113,22 @@ impl HitboxLayer {
             return false;
         }
         let frame = &window.rendered_frame;
-        let Some(marker) = frame
-            .hitboxes
-            .iter()
-            .rposition(|hitbox| hitbox.id == self.marker)
-        else {
-            return false;
-        };
-        let start = marker + 1;
-        !frame.hitboxes[start..]
-            .iter()
-            .enumerate()
-            .any(|(offset, hitbox)| {
-                hitbox.behavior != HitboxBehavior::Normal
-                    && !frame.drag_preview_hitboxes.contains(&(start + offset))
-                    && hitbox
-                        .bounds
-                        .intersect(&hitbox.content_mask.bounds)
-                        .contains(&position)
-            })
+        let mut uncovered = false;
+        frame.for_each_hitbox_front_to_back(|index, hitbox| {
+            uncovered = hitbox.id == self.marker;
+            let covers = hitbox.behavior != HitboxBehavior::Normal
+                && !frame.drag_preview_hitboxes.contains(&index)
+                && hitbox
+                    .bounds
+                    .intersect(&hitbox.content_mask.bounds)
+                    .contains(&position);
+            if uncovered || covers {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        uncovered
     }
 }
 
@@ -2182,25 +2182,44 @@ impl Frame {
         &self,
         mut f: impl FnMut(usize, &Hitbox) -> std::ops::ControlFlow<()>,
     ) {
+        let bands = &self.scene.fast_popups.hitboxes;
+        if bands.is_empty() {
+            let _ = self.try_each_hitbox_last_painted_first(f);
+            return;
+        }
+        for in_popup in [true, false] {
+            let flow = self.try_each_hitbox_last_painted_first(|index, hitbox| {
+                if (bands.band_at(index) != 0) == in_popup {
+                    f(index, hitbox)
+                } else {
+                    std::ops::ControlFlow::Continue(())
+                }
+            });
+            if flow.is_break() {
+                return;
+            }
+        }
+    }
+
+    #[inline]
+    fn try_each_hitbox_last_painted_first(
+        &self,
+        mut f: impl FnMut(usize, &Hitbox) -> std::ops::ControlFlow<()>,
+    ) -> std::ops::ControlFlow<()> {
         if self.hitbox_paint_order.is_empty() {
             for (index, hitbox) in self.hitboxes.iter().enumerate().rev() {
-                if f(index, hitbox).is_break() {
-                    return;
-                }
+                f(index, hitbox)?;
             }
-            return;
+            return std::ops::ControlFlow::Continue(());
         }
         let ordered_len = self.hitbox_paint_order.len();
         for index in (ordered_len..self.hitboxes.len()).rev() {
-            if f(index, &self.hitboxes[index]).is_break() {
-                return;
-            }
+            f(index, &self.hitboxes[index])?;
         }
         for &index in self.hitbox_paint_order.iter().rev() {
-            if f(index, &self.hitboxes[index]).is_break() {
-                return;
-            }
+            f(index, &self.hitboxes[index])?;
         }
+        std::ops::ControlFlow::Continue(())
     }
 
     fn hit_test_direct_uncached(&self, position: Point<Pixels>) -> HitTest {
@@ -2646,6 +2665,7 @@ pub struct Window {
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
+    sliding_layers: FxHashMap<u64, (EntityId, LayerMotion)>,
     next_hitbox_id: HitboxId,
     /// For each element being prepainted, from the outermost, the first
     /// hitbox it inserted, which holds the hitboxes inserted after it.
@@ -3431,7 +3451,7 @@ impl Window {
                 // Native destruction can re-enter while the app is borrowed.
                 // Schedule both operations without borrowing the app here.
                 cx.spawn(async move |cx| {
-                    cx.update(|cx| {
+                    cx.try_update(|cx| {
                         // App-driven closure may already have removed the window.
                         if cx.windows.contains_key(window_id) {
                             handle
@@ -3440,7 +3460,8 @@ impl Window {
                                 .log_err();
                         }
                         SystemWindowTabController::remove_tab(cx, window_id);
-                    });
+                    })
+                    .ok();
                 })
                 .detach();
             }
@@ -4066,6 +4087,7 @@ impl Window {
             focused_text_input: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+            sliding_layers: FxHashMap::default(),
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
             hitbox_owners: HitboxOwners::default(),
@@ -5108,6 +5130,7 @@ impl Window {
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
         let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
         self.rendered_frame.scene.advance_animations(elapsed);
+        self.advance_sliding_layers(sliding_layer::motion_now(cx));
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
@@ -6686,6 +6709,7 @@ impl Window {
                 .set_native_view_input(&self.native_view_input_steps());
         }
         let submitted = crate::fast::composition::present(self);
+        self.resume_sliding_layers();
         self.note_present(submitted);
         if submitted {
             self.note_submitted();
@@ -6719,6 +6743,7 @@ impl Window {
         let submitted = self
             .platform_window
             .draw_first_frame(&self.rendered_frame.scene);
+        self.resume_sliding_layers();
         self.finish_first_presentation(submitted, started_at..Instant::now(), cx);
     }
 

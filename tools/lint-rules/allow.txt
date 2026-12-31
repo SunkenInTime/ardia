@@ -57,7 +57,7 @@ no-raw-spacing-const crates/ui/src/sidebar/footer.rs::FOOTER_BOTTOM_GAP the foot
 no-raw-spacing-const crates/ui/src/primitives/unread.rs::TILE_DOT_INSET the unread dot's position on a tile, not a spacing step
 no-raw-spacing-const crates/ui/src/sidebar/tab_switcher.rs::WINDOW_MARGIN a window-scale margin, beyond the spacing scale
 no-raw-spacing-const crates/ui/src/sidebar/tab_switcher.rs::LIST_LINE_GAP a hairline offset below the spacing scale
-no-raw-spacing-const crates/ui/src/sidebar/mod.rs::SLIDE_CAPTURE_MARGIN an offscreen capture margin, not a spacing step
+no-raw-spacing-const crates/ui/src/sidebar/page_snapshots.rs::SLIDE_CAPTURE_MARGIN an offscreen capture margin, not a spacing step
 no-raw-spacing-const crates/ui/src/sidebar/header.rs::INDICATOR_PAD the sidebar header's measured geometry
 no-raw-spacing-const crates/ui/src/sidebar/header.rs::TOOLS_NAV_GAP a hairline offset below the spacing scale
 no-raw-spacing-const crates/ui/src/sidebar/header.rs::TOOLS_TOGGLE_GAP a hairline offset below the spacing scale

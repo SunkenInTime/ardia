@@ -1,5 +1,3 @@
-node_modules
-nextjs-app
-.next
+out
 .env
 .env.*

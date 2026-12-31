@@ -40,6 +40,7 @@ mod group_unload;
 mod group_window_moves;
 mod groups_placement_io_scale;
 mod hot_path_scale;
+mod large_downloads;
 mod last_profile_tab;
 mod launch_unloaded;
 mod layout_restore;

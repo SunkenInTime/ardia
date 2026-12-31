@@ -201,6 +201,14 @@ test("the session token lives in secrets, sign-in errors are friendly, and sign-
   assert.equal(new VaultApi("http://localhost:3000/", fromFetch(server.fetch)).server, "http://localhost:3000");
 });
 
+test("a paused sign-in says how long to wait", async () => {
+  for (const [retryAfter, wait] of [["900", "15 minutes"], ["61", "2 minutes"], ["30", "a minute"], [undefined, "a minute"]] as const) {
+    const headers: Record<string, string> = retryAfter ? { "retry-after": retryAfter } : {};
+    const api = new VaultApi(SERVER, async () => ({ status: 429, headers, body: "" }));
+    await assert.rejects(api.signIn("s@example.com", "secret"), { message: `too many requests; try again in ${wait}` });
+  }
+});
+
 async function seeded(email: string) {
   const server = new FakeServer();
   const a = await device(server, email, true);

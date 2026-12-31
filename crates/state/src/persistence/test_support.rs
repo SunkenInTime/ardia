@@ -10,6 +10,7 @@ pub(crate) type Trace = Vec<(Step, Folder)>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     Reached,
+    FileOrdered(String),
     FileSynced(String),
     Published(String, String),
     FolderSynced,
@@ -32,14 +33,27 @@ pub(crate) enum PowerCut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flush {
     Folder,
+    OrderThenFolder,
+    OrderThenRefused,
     File,
 }
 
 impl Flush {
+    pub(super) const ALL: [Flush; 4] = [
+        Flush::Folder,
+        Flush::OrderThenFolder,
+        Flush::OrderThenRefused,
+        Flush::File,
+    ];
+
+    pub(super) fn orders(self) -> bool {
+        matches!(self, Flush::OrderThenFolder | Flush::OrderThenRefused)
+    }
+
     pub(super) fn of_names(self) -> NameFlush {
         match self {
-            Flush::Folder => NameFlush::Folder,
             Flush::File => NameFlush::File,
+            _ => NameFlush::Folder,
         }
     }
 }
@@ -96,6 +110,13 @@ pub(super) fn reached() {
     at(Step::Reached);
 }
 
+pub(super) fn staged(path: &Path) -> bool {
+    if flush().is_some_and(Flush::orders) {
+        return at(Step::FileOrdered(name(path)));
+    }
+    file_synced(path)
+}
+
 pub(super) fn file_synced(path: &Path) -> bool {
     at(Step::FileSynced(name(path)))
 }
@@ -104,8 +125,9 @@ pub(super) fn published(from: &Path, to: &Path) {
     at(Step::Published(name(from), name(to)));
 }
 
-pub(super) fn folder_synced() -> bool {
-    at(Step::FolderSynced)
+pub(super) fn folder_flushed() -> Option<bool> {
+    let flushed = flush()? != Flush::OrderThenRefused;
+    Some(flushed && at(Step::FolderSynced))
 }
 
 pub(super) fn flush() -> Option<Flush> {
@@ -140,12 +162,13 @@ pub(crate) fn record<T>(
 
 struct File {
     synced: Option<Vec<u8>>,
+    ordered_before: Option<usize>,
     now: Vec<u8>,
 }
 
 impl File {
-    fn after_a_cut(&self) -> Vec<Vec<u8>> {
-        if self.synced.as_ref() == Some(&self.now) {
+    fn after_a_cut(&self, a_later_name_landed: bool) -> Vec<Vec<u8>> {
+        if a_later_name_landed || self.synced.as_ref() == Some(&self.now) {
             return vec![self.now.clone()];
         }
         let half = self.now[..self.now.len() / 2].to_vec();
@@ -203,10 +226,15 @@ impl Disk {
         }
         for (name, bytes) in seen {
             if let Some(file) = self.shown.get(name) {
-                self.files[*file].now.clone_from(bytes);
+                let file = &mut self.files[*file];
+                if file.now != *bytes {
+                    file.ordered_before = None;
+                    file.now.clone_from(bytes);
+                }
             } else {
                 self.files.push(File {
                     synced: None,
+                    ordered_before: None,
                     now: bytes.clone(),
                 });
                 self.change(vec![(name.clone(), Some(self.files.len() - 1))]);
@@ -214,7 +242,7 @@ impl Disk {
         }
     }
 
-    fn landings(&self, cut: PowerCut) -> Vec<Names> {
+    fn landings(&self, cut: PowerCut) -> Vec<(Names, HashSet<usize>)> {
         let count = self.pending.len();
         let kept: Vec<Vec<bool>> = match cut {
             PowerCut::LosesAnyUnsyncedChange => {
@@ -230,17 +258,24 @@ impl Disk {
         kept.into_iter()
             .map(|kept| {
                 let mut names = self.landed.clone();
-                for (change, _) in self.pending.iter().zip(kept).filter(|(_, kept)| *kept) {
+                let mut whole = HashSet::new();
+                let changes = self.pending.iter().enumerate().zip(kept);
+                for ((at, change), _) in changes.filter(|(_, kept)| *kept) {
                     renamed(&mut names, change);
+                    whole.extend(change.iter().filter_map(|(_, file)| *file).filter(|file| {
+                        self.files[*file]
+                            .ordered_before
+                            .is_some_and(|before| before <= at)
+                    }));
                 }
-                names
+                (names, whole)
             })
             .collect()
     }
 
     fn folders(&self, cut: PowerCut) -> Vec<Folder> {
         let mut found = Vec::new();
-        for names in self.landings(cut) {
+        for (names, whole) in self.landings(cut) {
             let mut folders = vec![(Folder::new(), BTreeMap::new())];
             for (name, file) in &names {
                 folders = folders
@@ -248,7 +283,7 @@ impl Disk {
                     .flat_map(|(folder, chosen): (Folder, BTreeMap<usize, Vec<u8>>)| {
                         let contents = match chosen.get(file) {
                             Some(bytes) => vec![bytes.clone()],
-                            None => self.files[*file].after_a_cut(),
+                            None => self.files[*file].after_a_cut(whole.contains(file)),
                         };
                         contents.into_iter().map(move |bytes| {
                             let (mut folder, mut chosen) = (folder.clone(), chosen.clone());
@@ -278,6 +313,7 @@ fn walk(
             .values()
             .map(|bytes| File {
                 synced: Some(bytes.clone()),
+                ordered_before: None,
                 now: bytes.clone(),
             })
             .collect(),
@@ -296,16 +332,25 @@ fn walk(
         disk.notice(seen);
         look(&disk, format!("at step {index} {step:?}"));
         match step {
+            Step::FileOrdered(name) => {
+                let before = disk.pending.len();
+                disk.files[disk.shown[name]].ordered_before = Some(before);
+            }
             Step::FileSynced(name) => {
                 let file = &mut disk.files[disk.shown[name]];
                 file.synced = Some(file.now.clone());
-                if flush != Flush::Folder && cut == PowerCut::LosesAnyUnsyncedChange {
+                if flush == Flush::File && cut == PowerCut::LosesAnyUnsyncedChange {
                     disk.land_names_of(disk.shown[name]);
                 }
             }
             Step::FolderSynced if cut == PowerCut::LosesAnyUnsyncedChange => {
                 disk.landed = disk.shown.clone();
                 disk.pending.clear();
+                for file in &mut disk.files {
+                    if file.ordered_before.take().is_some() {
+                        file.synced = Some(file.now.clone());
+                    }
+                }
             }
             Step::FolderSynced | Step::Published(..) | Step::Reached => {}
         }

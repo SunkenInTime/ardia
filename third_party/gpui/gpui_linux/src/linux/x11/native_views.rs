@@ -44,8 +44,12 @@ impl NativeViewPlacement {
     pub(crate) fn new(native_view: &PaintNativeView) -> Option<Self> {
         let placement =
             NativeViewDevicePlacement::new(native_view, |view, container| view - container)?;
+        let mut container = placement.container;
+        if native_view.opacity <= 0. {
+            container[0] = -container[2];
+        }
         Some(Self {
-            container: placement.container,
+            container,
             view: placement.view,
             round_visible: native_view.round_visible_clip,
             layout: native_view.layout_size,
@@ -1722,6 +1726,16 @@ impl X11NativeViews {
         }
     }
 
+    pub(crate) fn take_focus(&self, time: xproto::Timestamp) {
+        if crate::fast::x11_focus::needs_focus(
+            self.window,
+            self.window_mapped.get(),
+            &self.input_focus_ancestors(),
+        ) {
+            self.move_focus(self.window, time);
+        }
+    }
+
     pub(crate) fn move_keys_off_window(&self, time: xproto::Timestamp) {
         let leaves_keys = self.leaves_keys_to_pointer.get() && self.focused.get().is_none();
         if leaves_keys || !self.has_views() {
@@ -2287,6 +2301,28 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 16, "every reachable state was walked: {seen:?}");
+    }
+
+    #[test]
+    fn a_page_at_no_opacity_stays_mapped_just_outside_the_window() {
+        let bounds = Bounds::new(
+            gpui::point(ScaledPixels(1100.), ScaledPixels(52.)),
+            gpui::size(ScaledPixels(25.), ScaledPixels(25.)),
+        );
+        let mut view = PaintNativeView::new(
+            NativeViewId::for_test(1),
+            gpui::HitboxId::placeholder(),
+            bounds,
+            gpui::ContentMask { bounds },
+            Hsla::default(),
+        );
+        for (opacity, left) in [(0., -25), (0.1, 1100), (1., 1100), (0., -25)] {
+            view.opacity = opacity;
+            let placed = NativeViewPlacement::new(&view)
+                .expect("a page with no place is unmapped and may never report its size");
+            assert_eq!(placed.container, [left, 52, 25, 25], "at {opacity}");
+            assert_eq!(placed.view, [0, 0, 25, 25], "at {opacity}");
+        }
     }
 
     #[test]

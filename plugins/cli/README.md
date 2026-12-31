@@ -34,13 +34,45 @@ beside it and esbuild in `libexec/`; there is no Python and no Rust in it. The v
 (`ARDIA_PLUGIN_VERSION` overrides it for a local build). It needs Bun 1.4.5 and a C compiler; `scripts/build.sh --help`
 lists the rest.
 
+## Windows
+
+Build on Windows in Git Bash, with Bun 1.4.5, Node.js and npm; no C compiler is needed. The platform must be the host's:
+
+```sh
+ARDIA_PLUGIN_VERSION=<version> ARDIA_CLI_PLATFORM=windows-x64 plugins/cli/build.sh <out dir>
+ARDIA_PLUGIN_VERSION=<version> ARDIA_CLI_PLATFORM=windows-arm64 plugins/cli/build.sh <out dir>
+```
+
+Each writes `cli-plugin-<version>-<platform>.tar.gz` and `ardia-cli-<version>-<platform>.tar.gz` with their `.sha256`, and
+checks the PE headers of `bin/ardia.exe` and `libexec/esbuild.exe` against the platform. `bin/ardia.exe` is the Bun
+executable alone: there's no launcher and no addon, and `ts/src/windows.ts` calls Win32 through `bun:ffi` instead. Set
+`ARDIA_CLI_PLATFORM` on ARM64, where Git Bash can report x64.
+
+To run a build by hand, keep `bin` and `libexec` together and put `bin` on your user PATH. The command keeps its state in
+`%LOCALAPPDATA%\Ardia\CLI`. A data folder given with `--data-dir` must be private to your account. For agents without a
+conversation ID of their own, set a distinct `ARDIA_AGENT_ID` per conversation.
+
+What differs from macOS and Linux:
+
+- The control socket is a named pipe, `\\.\pipe\ardia-control-<SID>-<data dir key>`, plus the slots in `ardia.pipes`. A
+  busy pipe is retried for two seconds, only before anything but `hello` was sent, and wins over a missing one in errors.
+- `spawnGroup` starts a program through `ts/src/windows-main.ts`, which joins a Job Object first and reports over IPC
+  whether the program started. Listeners are attached when that report arrives, and the helper stays until then, so no
+  output is lost. Its start counts toward the caller's timeout.
+- `ardia mcp install` saves the full path of `ardia.exe`, because some MCP clients look for a bare name in the opened
+  project first. It prefers the launcher in the data folder's `bin`, which stays valid after updates
+  (`ts/src/mcp/command.ts`).
+- Site notes escape `:` and reserved names (`aux.example`) in file names (`ts/src/notes-files.ts`).
+- Scripts run without an OS sandbox, `ardia computer` isn't available (`computer refresh` does nothing), and hooks run only
+  while `ardia hooks run` is open.
+
 ## Release
 
 The command has its own version and releases, apart from Ardia's. Bump `version` in `plugin.json`, merge, and push
-`cli-v<version>`: `.github/workflows/cli-release.yml` builds macOS and Linux with Bun, and publishes the release with
-every artifact and its `.sha256` (pull requests run it as a dry run). Ardia then pins it with
-`scripts/release/official-plugins.py pin cli <version>` in ardia-browser/ardia, and its next release bundles, signs
-(Developer ID, hardened runtime) and notarizes it (`docs/cli.md` › Build and release).
+`cli-v<version>`: `.github/workflows/release-plugins.yml` builds macOS and Linux with Bun, signs and notarizes the macOS
+build, and publishes the release in this repo with every artifact, `plugins/cli/install.sh` and a `.sha256` for each.
+Then pin it with `scripts/release/official-plugins.py pin --write-installer packaging/cli/install.sh cli <version>`, and
+the next Ardia release takes it (`docs/cli.md` › Build and release).
 
 ## Test
 
@@ -86,7 +118,7 @@ program as the shell's `$0`: `sh -c 'exec "$0" daemon 3>&1 1>&2' /path/to/ardia-
 
 On macOS a program can finish before Bun starts watching it. Bun then reports its end, and throws away output nobody
 listens to yet, before the promise callbacks after `spawn()` run. So `spawnGroup` (`ts/src/proc/group.ts`) takes its
-listeners as an argument and attaches them in the same step as `spawn()`: never add an output listener after awaiting
+listeners as an argument and attaches them in the same step as `spawn()` (on Windows, see above): never add an output listener after awaiting
 it. Under `bun test`, Bun 1.4.5 reports such an end inside `spawn()` itself for the first program a file starts
 (oven-sh/bun#45483), so `ts/bunfig.toml` preloads `ts/tests/event-loop-turn.ts`, which waits one event-loop turn before
 the hooks and tests; run `bun test` from `ts`, where Bun reads that file. `ts/tests/early-exit.test.ts` holds every

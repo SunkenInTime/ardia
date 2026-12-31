@@ -39,6 +39,7 @@ release_mnt() { hdiutil detach "$mnt" -force >/dev/null 2>&1 || true; }
 hdiutil_retry release_mnt attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null || fail "can't mount $dmg"
 if [ "${REQUIRE_STAPLE:-0}" = 1 ]; then
   xcrun stapler validate "$dmg" || fail "$dmg lacks its ticket"
+  xcrun stapler validate "$mnt/$app_name" || fail "$dmg lacks a stapled app"
 fi
 codesign --verify --deep --strict "$mnt/$app_name" || fail "$dmg's $app_name signature doesn't verify"
 shown="$(ls "$mnt" | sort | tr '\n' ' ')"

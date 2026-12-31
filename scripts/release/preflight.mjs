@@ -5,19 +5,22 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { releaseNote } from "../lib/release-note.mjs";
 import { REPO } from "../lib/repo.mjs";
+import { DEFAULT_PUBLIC_KEY } from "../build/windows/sign-update.mjs";
+import { checkWindowsFeed } from "./windows-feed-check.mjs";
 
 const USAGE = `usage: scripts/release/preflight.mjs <version> [--mode release|dry-run|candidate] [--feed <url|path|none>]
                                      [--feed-out <path>] [--values-out <path>] [--allow-no-feed] [--skip-video-check] [--github]
 
-Checks in a few seconds what would stop the release of <version> later, with one
-network request (the published appcast):
+Checks in a few seconds what would stop the release of <version> later, with three
+network requests (the published appcast and both live Windows update feeds):
   the version fits a channel; apps/site/src/content/release-notes/<version>.md exists, has a body
   and its frontmatter reads; ARDIA_VERSION, ARDIA_BUILD and ARDIA_MIN_MACOS each
   have exactly one value in version.env and ARDIA_VERSION is <version>; the GPUI
   app's Info.plist template takes both from the build;
   official-plugins-history.json matches the pinned plugins for v<version> in
   release and dry-run modes; the build number
-  is above every build in the feed, stable and nightly.
+  is above every build in the feed, stable and nightly, and above both live Windows
+  feeds, whose installed apps ignore a build that isn't higher than their own.
 
   --mode release     everything fails (the default)
   --mode dry-run     everything fails except a nightly that is already released and
@@ -27,7 +30,8 @@ network request (the published appcast):
                      the notes may be missing and ARDIA_VERSION may differ (the
                      candidate then takes the next build number)
   --feed             the published appcast: a URL, a file or none (default
-                     $APPCAST_BASE, else the latest release's appcast.xml)
+                     $APPCAST_BASE, else the latest release's appcast.xml); with a
+                     file or none, the Windows feeds aren't read either
   --feed-out         write the feed it read there (empty when there is none), for
                      release.sh to build the new appcast on
   --values-out       write the checked project values there as key=value lines
@@ -39,7 +43,9 @@ network request (the published appcast):
   --github           also print GitHub Actions ::error:: and ::warning:: lines`;
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const DEFAULT_FEED = `https://github.com/${REPO}/releases/latest/download/appcast.xml`;
+const LATEST_DOWNLOAD = `https://github.com/${REPO}/releases/latest/download/`;
+const DEFAULT_FEED = `${LATEST_DOWNLOAD}appcast.xml`;
+const WINDOWS_CHANNELS = ["stable", "nightly"];
 const MODES = new Set(["release", "dry-run", "candidate"]);
 const FETCH_TIMEOUT_MS = 10_000;
 const FETCH_ATTEMPTS = 3;
@@ -128,10 +134,10 @@ export function feedFacts(xml, version, { parse = parsedItems } = {}) {
   return { newest, newestOther, listed: listedBuilds.length > 0, listedBuilds, latestStable, items: items.length };
 }
 
-async function boundedText(response) {
+async function boundedBytes(response) {
   if (!response.body?.getReader) {
-    const text = await response.text();
-    return Buffer.byteLength(text, "utf8") > MAX_FEED_BYTES ? null : text;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    return bytes.length > MAX_FEED_BYTES ? null : bytes;
   }
   const reader = response.body.getReader();
   const chunks = [];
@@ -146,15 +152,15 @@ async function boundedText(response) {
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
 }
 
 async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
-  if (source === "none") return { xml: "", none: true, note: "no feed (--feed none): this release starts it" };
+  if (source === "none") return { none: true, note: "no feed (--feed none): this release starts it" };
   if (!/^https?:\/\//.test(source)) {
     if (!existsSync(source)) return { error: `no feed file at ${source}` };
     if (statSync(source).size > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
-    return { xml: readFileSync(source, "utf8") };
+    return { bytes: readFileSync(source) };
   }
   const wait = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
   for (let attempt = 1; attempt <= fetchAttempts; attempt++) {
@@ -162,7 +168,7 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
       const response = await fetchImpl(source, { redirect: "follow", signal: AbortSignal.timeout(fetchTimeoutMs) });
       const bytes = Number(response.headers?.get?.("content-length") ?? 0);
       if (!response.ok || bytes > MAX_FEED_BYTES) await response.body?.cancel().catch(() => {});
-      if (response.status === 404 && allowNoFeed) return { xml: "", none: true, note: `${source} answers 404: no feed yet, this release starts it` };
+      if (response.status === 404 && allowNoFeed) return { none: true, note: `${source} answers 404: no feed yet, this release starts it` };
       if (!response.ok) {
         if ((response.status === 429 || response.status >= 500) && attempt < fetchAttempts) {
           await wait(retryDelayMs * attempt);
@@ -171,9 +177,9 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
         return { error: `${source} answered HTTP ${response.status}` };
       }
       if (bytes > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
-      const text = await boundedText(response);
-      if (text === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
-      return { xml: text };
+      const body = await boundedBytes(response);
+      if (body === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
+      return { bytes: body };
     } catch (error) {
       if (attempt < fetchAttempts) {
         await wait(retryDelayMs * attempt);
@@ -184,7 +190,7 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
   }
 }
 
-export async function preflight({ version, mode = "release", feed, feedOut, valuesOut, allowNoFeed = false, checkVideo = true, root = ROOT, fetchImpl = globalThis.fetch, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
+export async function preflight({ version, mode = "release", feed, feedOut, valuesOut, windowsFeeds, windowsKey = readFileSync(DEFAULT_PUBLIC_KEY), allowNoFeed = false, checkVideo = true, root = ROOT, fetchImpl = globalThis.fetch, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
   const results = [];
   const pass = (message) => results.push({ level: "pass", message });
   const fail = (message) => results.push({ level: "fail", message });
@@ -264,17 +270,19 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
 
   let alreadyReleased = "none";
   const source = feed ?? process.env.APPCAST_BASE ?? DEFAULT_FEED;
-  const read = await readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs, fetchAttempts, retryDelayMs });
+  const fetching = { fetchImpl, fetchTimeoutMs, fetchAttempts, retryDelayMs };
+  const read = await readFeed(source, { ...fetching, allowNoFeed });
+  const published = read.bytes?.toString("utf8") ?? "";
   let xml = "";
   if (read.error) {
     if (mode === "candidate") note(`${read.error}: the candidate's appcast starts from nothing`);
     else fail(`${read.error}: every release builds on the published appcast, or earlier versions and the other channel drop out of the feed`);
   } else if (read.none) {
     note(read.note);
-  } else if (!read.xml.trim()) {
+  } else if (!published.trim()) {
     fail(`${source} is empty: only --feed none, or a 404 with --allow-no-feed, means there is no feed yet`);
   } else {
-    xml = read.xml;
+    xml = published;
   }
   if (xml) {
     const facts = feedFacts(xml, version);
@@ -302,6 +310,33 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
         else fail(message);
       }
     }
+  }
+  const windowsSource = windowsFeeds ?? (/^https?:\/\//.test(source) ? LATEST_DOWNLOAD : "none");
+  const windowsReads = windowsSource === "none" ? [] : await Promise.all(WINDOWS_CHANNELS.map(async (name) => {
+    const url = `${windowsSource}windows-update-${name}.feed`;
+    return { name, url, ...(await readFeed(url, { ...fetching, allowNoFeed: true })) };
+  }));
+  if (windowsSource === "none") note("the live Windows feeds aren't read, as the appcast isn't a published one");
+  for (const { name, url, error, none, bytes } of windowsReads) {
+    if (none) {
+      note(`${url} answers 404: there is no live Windows ${name} feed to stay above`);
+      continue;
+    }
+    let live;
+    try {
+      if (error) throw new Error(error);
+      live = checkWindowsFeed(bytes, { publicKey: windowsKey, channel: name });
+    } catch (problem) {
+      const message = `the live Windows ${name} feed can't be compared (${url}: ${problem.message})`;
+      if (mode === "candidate") note(message);
+      else fail(message);
+      continue;
+    }
+    if (releaseBuild === null) continue;
+    const listed = `the live Windows ${name} feed (${live.version}, build ${live.build})`;
+    if (releaseBuild > live.build) pass(`build ${releaseBuild} is above ${listed}`);
+    else if (releaseBuild === live.build && live.version === version) note(`${listed} is this release already`);
+    else fail(`the build number (${releaseBuild}) must be above ${listed}, or installed Windows apps never update to it: raise ARDIA_BUILD in version.env above ${live.build}`);
   }
   if (feedOut) writeFileSync(feedOut, xml);
   const ok = !results.some((result) => result.level === "fail");

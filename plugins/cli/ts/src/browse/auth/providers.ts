@@ -9,10 +9,12 @@ import { run, RunTimedOut, SpawnFailed } from "./run.ts";
 import { originOf } from "./origin.ts";
 import { formatG } from "../../util/numbers.ts";
 import { codePoints } from "../../util/codepoints.ts";
+import { WINDOWS } from "../../paths.ts";
+import { windowsProgram } from "../../proc/program.ts";
 
 export const PROTOCOL = "agent-browser.plugin.v1";
 const TRUSTED_GIT = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
-export const tools = { git: TRUSTED_GIT.find((candidate) => fs.existsSync(candidate)) ?? "/usr/bin/git" };
+export const tools = { git: WINDOWS ? windowsProgram("git") ?? "git" : TRUSTED_GIT.find((candidate) => fs.existsSync(candidate)) ?? "/usr/bin/git" };
 export const REGISTRY = "registry.json";
 export const RUN_TIMEOUT = 60;
 export const MAX_REPLY = 1024 * 1024;

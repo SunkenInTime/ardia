@@ -1,5 +1,5 @@
 use crate::common::{World, check_invariants};
-use state::actions::{Action, PageUpdate};
+use state::actions::Action;
 use state::model::{Orientation, TabPin};
 use state::{TabId, WindowId};
 
@@ -8,13 +8,7 @@ const SECOND: &str = "https://second.test/";
 
 fn goes_to(w: &mut World, tab: &TabId, url: &str) {
     w.act(Action::ActivateTab { tab: tab.clone() });
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
+    w.report_url(tab, url);
 }
 
 fn copy_in(w: &World, window: &WindowId, tab: &TabId) -> TabId {

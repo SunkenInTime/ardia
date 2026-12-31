@@ -13,6 +13,8 @@ public final class InMemoryOnboardingSettings: OnboardingSettings {
   public var selectedPreset: SpacePreset
   public var appearanceScheme: String
   public var searchEngineID: String
+  public var searchEngineName = "Google"
+  public var searchEngineSite: String?
   public var deckGrid: Bool
   public private(set) var values: [OnboardingSettingKey: Bool]
   public private(set) var openedDefaultBrowserSettings = 0

@@ -238,6 +238,15 @@
       "iphone": "desktop-only:desktop-sidebar-and-desktop-tabs",
       "android": "desktop-only:desktop-sidebar-and-desktop-tabs"
     },
+    "sliding-layers": {
+      "title": "Slides the system compositor moves without a window redraw",
+      "core": "platform-native",
+      "macos": "implemented",
+      "windows": "tracked:#18093",
+      "linux": "tracked:#18093",
+      "iphone": "desktop-only:desktop-sidebar-and-desktop-tabs",
+      "android": "desktop-only:desktop-sidebar-and-desktop-tabs"
+    },
     "spaces": {
       "title": "Spaces / Profiles",
       "core": "sync-merge, mobile-store",
@@ -547,15 +556,16 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "tracked:#11986",
-      "android": "tracked:#11986"
+      "iphone": "shared",
+      "android": "tracked:#11986",
+      "mobileKey": "search.customSearchEngines"
     },
     "customSearchUrl": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#11986",
-      "android": "tracked:#11986"
+      "iphone": "desktop-only:desktop-older-single-search-address",
+      "android": "desktop-only:desktop-older-single-search-address"
     },
     "customSiteSearches": {
       "macos": "shared",
@@ -1090,6 +1100,13 @@
       "linux": "implemented",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
       "android": "desktop-only:desktop-pointer-and-keyboard-ux"
+    },
+    "pressTwiceToQuit": {
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
+      "iphone": "desktop-only:desktop-windowing",
+      "android": "desktop-only:desktop-windowing"
     },
     "protectedVideoInWebKit": {
       "macos": "implemented",

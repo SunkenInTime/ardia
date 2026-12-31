@@ -2,11 +2,14 @@
   "source": "crates/app/src/telemetry_events/platform/native.rs",
   "stubs": {
     "chip": "tracked:#12383",
+    "gpu_process_wakeups": "desktop-only:wakeups-are-a-mach-counter",
     "graphics": "tracked:#12383",
+    "main_graphics_bytes": "tracked:#12383",
     "pressure_level": "tracked:#12383",
     "running_image_uuid": "tracked:#12383",
     "thermal_state": "tracked:#12383",
     "update_prewarm": "desktop-only:sparkle-is-the-macos-updater",
-    "wakeups": "tracked:#12383"
+    "wakeups": "tracked:#12383",
+    "webkit_helper_bytes": "desktop-only:webkit-engine-is-macos-only"
   }
 }

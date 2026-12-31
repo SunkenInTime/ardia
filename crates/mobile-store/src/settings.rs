@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 pub use browsing::settings::{
     LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings, StoredSiteSearches,
     adaptive_dark_sites_from, clamp_number, engine_id, format_number, host_list, id_list,
-    keyboard_heights, language_code,
+    keyboard_heights, language_code, stored_search_engines,
 };
 
 use crate::error::StoreResult;

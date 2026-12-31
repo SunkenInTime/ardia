@@ -94,6 +94,7 @@ fn submit(event: &'static str, mut fields: Map<String, Value>, epoch: &str) {
         "perf_omnibox" => fields.extend(crate::telemetry_events::take_search_suggests(Some(
             &gathered,
         ))),
+        "perf_gpui" => crate::telemetry_events::interface_style(&mut fields),
         _ => {}
     }
     telemetry::capture_for(event, fields, Some(&gathered));

@@ -20,6 +20,7 @@ pub(crate) mod popup_height;
 #[cfg(test)]
 mod popup_lifecycle_tests;
 mod popup_lost;
+mod popup_reveal;
 mod side_panel_close;
 
 pub(crate) use icons::TabActions;
@@ -1954,7 +1955,7 @@ impl AppCoordinator {
         height: f64,
         content_scale: Option<f64>,
     ) {
-        let changed = {
+        let (window, shown) = {
             let mut bridge = self.bridge.lock();
             let Some(window) = bridge.popup_tabs.get(&tab).cloned() else {
                 return;
@@ -1965,14 +1966,16 @@ impl AppCoordinator {
                 {
                     entry.size = (width as f32, height as f32);
                     entry.content_scale = content_scale.map(|scale| scale as f32);
-                    entry.sized = true;
-                    true
+                    entry.sized |= !popup_reveal::is_starting_size(entry.size);
+                    (window, entry.sized)
                 }
-                _ => false,
+                _ => return,
             }
         };
-        if changed {
+        if shown {
             self.signal.emit(HostTopics::EXTENSIONS);
+        } else {
+            self.show_popup_after_wait(window, tab);
         }
     }
 }

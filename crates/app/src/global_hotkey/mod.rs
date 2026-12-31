@@ -13,7 +13,7 @@ use std::time::Duration;
 use state::BrowserState;
 use state::shortcuts::{Key, Shortcut};
 use state::windows::WindowKind;
-use state::{Action, WindowId};
+use state::{Action, ProfileId, WindowId};
 
 use crate::coordinator::AppCoordinator;
 
@@ -203,20 +203,40 @@ impl AppCoordinator {
         self.summon_little_ardia(Some(url), "little_ardia_search_result_behind", None);
     }
 
+    pub(crate) fn should_summon_little_ardia(&self) -> bool {
+        !self.config().background && !platform::app_in_front()
+    }
+
+    pub(crate) fn open_little_ardia_here(
+        &self,
+        profile: Option<ProfileId>,
+        url: Option<String>,
+        summon: bool,
+    ) -> Result<Option<WindowId>, String> {
+        let window = self
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::LittleArdia,
+                profile,
+                url,
+                frame: None,
+            })
+            .map_err(|problem| problem.to_string())?
+            .window;
+        if let Some(window) = window.as_ref().filter(|_| summon) {
+            crate::little_handoff::summon_opened(window);
+        }
+        Ok(window)
+    }
+
     pub(crate) fn summon_little_ardia(
         &self,
         url: Option<String>,
         behind: &'static str,
         activation: Option<String>,
     ) {
-        let summon = !self.config().background && !platform::app_in_front();
-        let summoned = match self.dispatch_action(Action::OpenWindow {
-            kind: WindowKind::LittleArdia,
-            profile: None,
-            url,
-            frame: None,
-        }) {
-            Ok(outcome) => outcome.window,
+        let summon = self.should_summon_little_ardia();
+        let summoned = match self.open_little_ardia_here(None, url, summon) {
+            Ok(window) => window,
             Err(problem) => {
                 log::warn!("the Little Ardia shortcut didn't open it: {problem}");
                 return;
@@ -225,9 +245,6 @@ impl AppCoordinator {
         let Some(window) = summoned else {
             return;
         };
-        if summon {
-            crate::little_handoff::summon_opened(&window);
-        }
         if let Some(token) = activation.filter(|_| !self.config().background) {
             self.effect(crate::coordinator::ShellEffect::FocusWindowWithToken {
                 window: window.clone(),

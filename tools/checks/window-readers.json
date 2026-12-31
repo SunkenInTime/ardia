@@ -122,6 +122,7 @@
     "crates/app/src/reconcile.rs": ["open_new_windows", "primary_browser_window"],
     "crates/app/src/reconcile/launch_order.rs": ["launch_order", "opening_order"],
     "crates/app/src/shell/menu.rs": ["menu_sync_key"],
+    "crates/app/src/telemetry_events/memory.rs": ["tab_fields"],
     "crates/app/src/tab_lifecycle.rs": ["recent_tabs_to_reload"]
   }
 }

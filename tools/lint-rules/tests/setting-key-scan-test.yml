@@ -1,0 +1,33 @@
+id: setting-key-scan
+valid:
+  - |
+    fn synced(key: &str) -> bool {
+        Settings::info(key).is_some_and(|info| info.synced)
+    }
+  - |
+    static BY_KEY: LazyLock<HashMap<&str, &SettingInfo>> =
+        LazyLock::new(|| SETTINGS.iter().map(|info| (info.key, info)).collect());
+  - |
+    fn site(host: &str) -> Option<&Site> {
+        SITE_SETTINGS.iter().find(|site| site.host == host)
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn info(key: &str) -> Option<&'static SettingInfo> {
+            SETTINGS.iter().find(|info| info.key == key)
+        }
+    }
+invalid:
+  - |
+    fn info(key: &str) -> Option<&'static SettingInfo> {
+        SETTINGS.iter().find(|s| s.key == key)
+    }
+  - |
+    fn setting_row(key: &str) -> Option<&'static Value> {
+        SETTING_ROWS.iter().find(|row| row["key"] == key)
+    }
+  - |
+    fn known(key: &str) -> bool {
+        state::settings::SETTINGS.iter().any(|info| info.key == key)
+    }

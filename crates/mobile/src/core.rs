@@ -255,6 +255,7 @@ impl Core {
             exit_clear: Mutex::default(),
             legacy_expo_db,
         });
+        inner.reload_engines();
         omnibox.attach(&inner);
         Ok(Arc::new(Self { inner }))
     }

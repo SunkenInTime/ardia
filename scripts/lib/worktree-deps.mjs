@@ -35,10 +35,8 @@ What it does to <worktree>:
   - node_modules (the root and every pnpm workspace project's) becomes a real folder of per-entry links into the
     dependency tree. @ardia/* links point at the worktree's own apps/* and packages/*.
     Dot entries other than .bin stay local, so caches (.cache, .vite) land in the worktree.
-  - A folder with its own workspace and lockfile (${OWN_INSTALLS.join(", ")}) gets a real pnpm install of its own
-    (--frozen-lockfile --prefer-offline under scripts/dev/agent/locked pod, cloned from pnpm's store in seconds), skipped
-    when its installed lockfile already matches. Links can't serve it: React Native's and Expo's pod install resolve
-    packages by real path, so the shared tree's paths would land in Podfile.lock and the Xcode project.
+  - Standalone pnpm projects outside the workspace use separate caches. Run setup on the project directory
+    when needed, e.g. scripts/dev/agent/worktree-setup apps/site. Use --status and --undo on that same directory.
   - The dependency tree is a pnpm install made once per set of install inputs (the lockfile, .npmrc,
     pnpm-workspace.yaml, every workspace package.json, patches/, and the platform, CPU and Node major version)
     under the cache (default ~/ardia-scratch/deps.noindex/<key>, $ARDIA_DEPS_CACHE moves it). It is built, checked,
@@ -82,10 +80,11 @@ What it does to <worktree>:
 
 export function normalizeLockfile(text) {
   const documents = text
+    .replaceAll("\r\n", "\n")
     .split(/^---[ \t]*$/m)
-    .map((document) => document.replace(/^\r?\n/, ""))
+    .map((document) => document.replace(/^\n/, ""))
     .filter((document) => document.trim());
-  return documents.at(-1) ?? "";
+  return (documents.at(-1) ?? "").replace(/\n{3,}(?=\w+:)/g, "\n\n");
 }
 
 export function runtimeOf(process_ = process) {
@@ -494,8 +493,7 @@ export function buildCache({ worktree, cacheRoot, install = pnpmInstall, runtime
     stageInputs(staging, inputs.files);
     install(staging);
     fs.rmSync(path.join(staging, ".npmrc"), { force: true });
-    const installed = readIfExists(path.join(staging, "node_modules", ".pnpm", "lock.yaml"));
-    if (installed === null || normalizeLockfile(installed) !== normalizeLockfile(inputs.lockfile)) throw new Error("the cache install's lockfile doesn't match the worktree's");
+    if (!installedLockfileMatches(staging, inputs.lockfile)) throw new Error("the cache install's lockfile doesn't match the worktree's");
     setWritable(inputs.projects.map((project) => path.join(staging, project, "node_modules")).filter((dir) => fs.existsSync(dir)), false);
     const fingerprint = { key, runtime, files: Object.fromEntries(inputs.files.map(([name, content]) => [name, createHash("sha256").update(content).digest("hex")])) };
     writeJsonAtomic(path.join(staging, CACHE_STAMP), { ...fingerprint, created: new Date().toISOString(), from: worktree });
@@ -508,8 +506,7 @@ export function buildCache({ worktree, cacheRoot, install = pnpmInstall, runtime
   }
 }
 
-function installedLockfileMatches(dir) {
-  const wanted = readIfExists(path.join(dir, "pnpm-lock.yaml"));
+function installedLockfileMatches(dir, wanted = readIfExists(path.join(dir, "pnpm-lock.yaml"))) {
   const installed = readIfExists(path.join(dir, "node_modules", ".pnpm", "lock.yaml"));
   return wanted !== null && installed !== null && normalizeLockfile(installed) === normalizeLockfile(wanted);
 }

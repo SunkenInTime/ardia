@@ -82,7 +82,7 @@ for (const service of ["docs", "dashboard"]) {
     const runtime = stages.at(-1);
     assert.match(runtime, /^ADD app\.tar \.\/$/m);
     assert.doesNotMatch(runtime, /^(?:RUN|COPY)\b/m);
-    assert.equal(runtime.split("\n")[0], stages[0].split("\n")[0].replace(" AS build", ""));
+    assert.equal(runtime.split("\n")[0], stages[0].split("\n")[0].replace(/ AS \w+$/, ""));
   });
 }
 

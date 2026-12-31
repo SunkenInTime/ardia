@@ -619,7 +619,7 @@ impl OpenTabsAdapter {
         let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
         let base_tab = |key: &str| open_tab_value(cx.base(&format!("{OPEN_TAB}{key}")).as_ref());
         let local_depths = super::local_group_depths(&s, &self.profile, false);
-        let recorded = super::recorded_folds(&self.cx, &self.profile, cx.state(), OPEN_GROUP);
+        let recorded = super::recorded_folds(&s, &self.profile, cx.state(), OPEN_GROUP);
         let remote_parent =
             |g: &str| open_group_value(cx.remote(&format!("{OPEN_GROUP}{g}"))).and_then(|v| v.p);
         let mut values: IndexMap<String, Value> = IndexMap::new();
@@ -1002,16 +1002,20 @@ pub(super) fn apply_open_tabs(
                     || *next.groups != *s.groups;
                 let folds = super::folds_of(&next, profile, false, OPEN_GROUP, visible);
                 let wrote = edited.then(|| (s.clone(), next.clone()));
-                (edited.then_some(next), Some((gone, seen, folds, wrote)))
+                let mut kept = if edited { next } else { s.clone() };
+                let folded = super::note_folds(&mut kept, profile, folds);
+                (
+                    (edited || folded).then_some(kept),
+                    Some((gone, seen, wrote)),
+                )
             }
             None => (None, None),
         }
     });
-    let Some(Some((gone, seen, folds, wrote))) = settled else {
+    let Some(Some((gone, seen, wrote))) = settled else {
         return false;
     };
     super::told_pages::forget_pages_sync_wrote(cx, profile, OPEN_TAB, wrote);
-    super::note_folds(cx, profile, folds);
     with_pages(cx, profile, |pages| pages.seen = seen);
     if !gone.is_empty() {
         let _ = cx

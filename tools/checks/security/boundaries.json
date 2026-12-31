@@ -29,7 +29,8 @@
     "phone-legacy": "the Expo iPhone app's browser.db (and its -wal), read once by the native core on first launch",
     "snapshot-files": "the tab snapshot files in Ardia's own data folder, read back at launch, which a crash, a full disk or another program could have cut short or changed",
     "search-engine": "the reply body of the chosen search engine's suggestion endpoint, fetched by the app's URLSession",
-    "engine-process": "the separate Chromium engine process the shell starts, which a compromised or crashing engine could make send anything"
+    "engine-process": "the separate Chromium engine process the shell starts, which a compromised or crashing engine could make send anything",
+    "telemetry-upload": "any client on the internet posting to the telemetry endpoint with the app's public ingest key, which can name any event, field, value, version or system"
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
@@ -89,6 +90,17 @@
       "detected": false
     },
     {
+      "id": "native:windows-window-creation",
+      "source": "native",
+      "guard": "Any program on the desktop can send WM_NCCREATE to a GPUI window with an address of its choosing. The window procedures never read an address from it: a new window's data waits on the thread that creates it, is taken once, and only by a window that has none yet. Any other WM_NCCREATE is refused.",
+      "checks": [
+        "third_party/gpui/gpui_windows/src/fast/creation.rs#only_the_window_being_made_gets_the_context",
+        "third_party/gpui/gpui_windows/src/platform.rs#a_creation_message_from_another_program_is_refused_by_the_platform_window",
+        "third_party/gpui/gpui_windows/src/window.rs#a_creation_message_from_another_program_is_refused_by_a_window"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:ui-response-diagnostics",
       "source": "native",
       "guard": "Native GPUI input and display callbacks produce only fixed activity, control, window and source categories, code line numbers, counts and timings. No event text, control labels, page content, positions or identifiers. Private browser windows count only under the fixed category private (spec/privacy.md: a private window adds to counts, never a URL or a title), and windows the store doesn't know stay unreported. Require the same sharing period to report an outcome. The local reporting CLI independently validates categories and numbers before printing.",
@@ -97,6 +109,16 @@
         "crates/ui/src/press_telemetry/dead_click.rs#private_windows_report_as_private_and_missing_windows_stay_quiet",
         "crates/ui/src/press_telemetry/dead_click.rs#real_clicks_wait_for_delayed_effects_recheck_consent_and_limit_reports",
         "scripts/perf/fps-drops.test.mjs#untrusted labels, misleading numeric strings and terminal escapes cannot reach the reporter"
+      ],
+      "detected": false
+    },
+    {
+      "id": "telemetry-upload:perf-report",
+      "source": "telemetry-upload",
+      "guard": "stats.mjs --perf prints numbers, versions the query matched against the release pattern, and names this repository declares: the three desktop systems, new fields crates/telemetry/schema.toml declares for that event, and the freeze causes and waits on their fixed lists. A row with any other system or field is dropped (only a count of the fields is shown), any other cause or wait reads other, and text values are never printed, in the report and in --json.",
+      "checks": [
+        "scripts/dev/perf-stats.test.mjs#text from a forged upload never reaches the report or --json",
+        "scripts/dev/perf-stats.test.mjs#the freeze causes and waits the app sends are known by name"
       ],
       "detected": false
     },
@@ -642,10 +664,12 @@
     {
       "id": "phone-page:wallet-pass",
       "source": "page",
-      "guard": "A download is offered to Wallet on iPhone only when its type or extension says it is a pass. The reader rejects symbolic links, nonregular files, files over 32 MiB and incomplete reads. PassKit verifies the pass before the person adds or dismisses it in the system sheet.",
+      "guard": "A finished download is offered to Wallet on iPhone only when its type or extension identifies a pass or a pass bundle. Opening a saved pass uses the same private-session queue. The reader rejects symbolic links, nonregular files, files over 32 MiB, incomplete reads and bundles that aren't a complete ZIP archive. PassKit reads the archive and verifies the passes before the person adds or dismisses it in the system sheet.",
       "detected": false,
       "checks": [
         "apps/ios/ArdiaUI/Tests/ArdiaWebTests/WalletPassTests.swift#a finished download is offered to Wallet only when it is a pass",
+        "apps/ios/ArdiaUI/Tests/ArdiaLibraryTests/LibraryStoreTests.swift#opening a saved pass offers Wallet and respects private downloads",
+        "apps/ios/ArdiaUI/Tests/ArdiaWebTests/WalletPassTests.swift#a bundle that is not a complete archive with files is refused",
         "apps/ios/ArdiaUI/Tests/ArdiaWebTests/WalletPassTests.swift#only complete regular files up to 32 MiB are read"
       ]
     },
@@ -1006,7 +1030,7 @@
       "source": "native",
       "guard": "Startup cleanup of saved lines the picker couldn't have written, with a deadline",
       "checks": [
-        "engine/scripts/ubo.sh#ardiaCleanHidingRules"
+        "crates/app/resources/ubo.sh#ardiaCleanHidingRules"
       ],
       "findings": [
         "A2",
@@ -1019,7 +1043,7 @@
     {
       "id": "control-socket:devtools-endpoint",
       "source": "socket",
-      "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop; where the socket has no doorbell (Linux, Windows) the method is unlisted and answers unknown_method. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Legacy desktop tests are archived with their app source. The GPUI app asks the engine (ac_cli_devtools_endpoint) for a token bound to the connection's approval: the server's own token only for Ardia's own code and same-user test instances, a token per saved approval (with its 30-minute deadline) for a doorbell-approved program, and a token per connection for Allow Once and for GPUI Windows named pipes; a granted connection never falls back to ArdiaControl.json. The Windows pipe verifies engine revocation support before requesting a grant and revokes grants when the pipe closes or program control turns off. Removing the approval or closing an Allow Once connection revokes the token in the engine (ac_cli_token_revoke), which refuses it and closes its open DevTools connections; a deadline that passes does the same in the engine (TokenGrants). Tests in crates/app/tests/integration/control_doorbell.rs and engine/chromium/src/chrome/browser/ardia/tests/test_token_grants.py.",
+      "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Legacy desktop tests are archived with their app source. The GPUI app asks the engine (ac_cli_devtools_endpoint) for a token bound to the connection's approval: the server's own token only for Ardia's own code and same-user test instances, a token per saved approval (with its 30-minute deadline) for a doorbell-approved program, and a token per connection for Allow Once and for GPUI Windows named pipes; a granted connection never falls back to ArdiaControl.json. The Windows pipe verifies engine revocation support before requesting a grant and revokes grants when the pipe closes or program control turns off. Removing the approval or closing an Allow Once connection revokes the token in the engine (ac_cli_token_revoke), which refuses it and closes its open DevTools connections; a deadline that passes does the same in the engine (TokenGrants). Tests in crates/app/tests/integration/control_doorbell.rs and engine/chromium/src/chrome/browser/ardia/tests/test_token_grants.py.",
       "checks": [
         "crates/app/src/ipc/devtools.rs#read_devtools_endpoint_for_connection",
         "crates/app/src/ipc/platform/windows.rs#DEVTOOLS_REVOKE_CALL",
@@ -1126,6 +1150,20 @@
         "crates/import-readers/src/csv.rs#fn rows_without_a_url_or_password_are_counted_but_blank_ones_are_not"
       ],
       "detected": false
+    },
+    {
+      "id": "rust-import-reader:app/src/import_run/read/mod.rs#chromium_search_engine",
+      "source": "import",
+      "count": 1,
+      "guard": "Desktop import reads up to 64 MiB from a regular Chromium Preferences file and takes the selected template from Web Data or Preferences. The reader requires a search term placeholder. Before adoption, match_engine resolves a known engine or validates a custom HTTP(S) template whose site stays fixed when the query changes.",
+      "checks": [
+        "crates/import-readers/src/chromium_search_engine.rs#pub fn read(",
+        "crates/import-readers/src/chromium_search_engine.rs#pub fn match_engine(",
+        "crates/omnibox/src/engines.rs#pub fn search_template_error(",
+        "crates/app/src/import_run/search_engine.rs#chromium_search_engine::match_engine",
+        "crates/import-readers/src/chromium_search_engine.rs#fn profile_templates_require_a_search_term_and_a_fixed_web_destination",
+        "crates/import-readers/src/chromium_search_engine.rs#fn an_engine_kept_only_in_web_data_comes_over"
+      ]
     },
     {
       "id": "import:chromium-bookmarks-rust",
@@ -1390,6 +1428,8 @@
         "crates/shell-migration/src/fsafe/root.rs",
         "crates/shell-migration/src/fsafe/unix.rs",
         "crates/shell-migration/src/fsafe/windows.rs",
+        "crates/shell-migration/src/platform/unix.rs",
+        "crates/shell-migration/src/platform/windows.rs",
         "crates/shell-migration/src/migrate.rs",
         "crates/shell-migration/src/migrate/filenames.rs",
         "crates/shell-migration/src/migrate/transfer.rs",
@@ -1856,7 +1896,7 @@
         "crates/app/tests/integration/control_doorbell.rs#a_relay_or_code_host_can_only_be_let_in_once_and_asks_again_next_time",
         "crates/app/src/control_peer/linux.rs#pub(super) fn copies_a_runner(",
         "crates/app/src/control_peer/tests/linux.rs#a_debugger_run_directly_or_as_a_renamed_copy_is_never_remembered",
-        "crates/app/src/control_peer/linux.rs#pub(super) fn within<",
+        "crates/app/src/control_peer/scan.rs#pub(crate) fn within<",
         "crates/app/src/control_peer/tests/linux.rs#a_runner_scan_that_hangs_runs_out_of_time_and_leaves_the_peer_unkeyed",
         "crates/app/src/control_peer/tests/linux.rs#a_runner_scan_answers_whether_a_program_is_keyed",
         "crates/app/src/control_peer/tests/linux.rs#scripts_run_by_a_renamed_copy_of_an_installed_shell_never_share_an_approval",
@@ -1974,6 +2014,20 @@
         "apps/ios/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift#private func serve",
         "apps/ios/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchPageFetcher.swift#func fetch",
         "apps/ios/ArdiaUI/Tests/ArdiaWebTests/ResearchAddressPolicyTests.swift#redirectsToPrivateServicesReturnNoSourceText"
+      ],
+      "detected": false
+    },
+    {
+      "id": "android-file-upload:chosen-files",
+      "source": "phone-other-app",
+      "guard": "A page's file input on Android hands over only what the person picked in Android's file list or took with the camera app Ardia started. PickedFiles.answer keeps content:// addresses only, drops every address of Ardia's own providers except the one file made for this very upload, and needs a read grant for the rest; WebViewPageClients then runs UploadCheck again before the page gets anything. The camera writes to a random name in Ardia's private cache through an unexported provider, an empty or unused file is deleted, and an input that takes one file gets one",
+      "checks": [
+        "mobile/shared/android/src/main/java/com/ardia/browsing/FileCapture.kt#fun answer",
+        "mobile/shared/android/src/main/java/com/ardia/browsing/FileCapture.kt#object UploadChoice",
+        "mobile/shared/android/src/main/java/com/ardia/browser/DownloadRules.kt#object UploadCheck",
+        "apps/android/app/src/main/kotlin/com/ardia/android/browse/FileUploads.kt#PickedFiles.answer(host, chosen, capture)",
+        "mobile/shared/android/src/test/java/com/ardia/browsing/PickedFileRuleTest.kt#fileUrisAndOtherSchemesAreRefusedEvenWhenTheyPointAtOurData",
+        "mobile/shared/android/src/test/java/com/ardia/browsing/FileChooserPlanTest.kt#onlyFilesTheSiteAllowsAreHandedOver"
       ],
       "detected": false
     },
@@ -2317,6 +2371,19 @@
         "third_party/gpui/gpui_linux/src/linux/x11/client.rs#fn xdnd_take_data",
         "third_party/gpui/gpui_linux/src/linux/wayland/client.rs#every_order_of_a_wayland_drag_submits_a_drop_once_and_never_one_that_left",
         "third_party/gpui/gpui_linux/src/linux/platform.rs#a_bounded_read_stops_at_its_limit_and_when_a_writer_dribbles"
+      ],
+      "detected": false
+    },
+    {
+      "id": "other-app-focus:linux-x11",
+      "source": "other-app",
+      "guard": "Only a normal window that advertised WM_TAKE_FOCUS under Openbox accepts a 32-bit WM_PROTOCOLS focus offer addressed to that window. The X server applies the supplied timestamp. An unmapped window, a failed focus query or focus already inside the window leaves the keyboard where it is.",
+      "checks": [
+        "third_party/gpui/gpui_linux/src/fast/x11_focus.rs#fn openbox",
+        "third_party/gpui/gpui_linux/src/fast/x11_focus.rs#only_a_mapped_window_without_the_keys_accepts_a_focus_offer",
+        "third_party/gpui/gpui_linux/src/linux/x11/client.rs#atom == atoms.WM_TAKE_FOCUS",
+        "third_party/gpui/gpui_linux/src/linux/x11/native_views.rs#fn take_focus",
+        "third_party/gpui/gpui_platform/tests/attached_linux.rs#openbox_refocusing_a_window_never_blurs_its_page"
       ],
       "detected": false
     },
@@ -3513,17 +3580,48 @@
       "detected": false
     },
     {
+      "id": "control-pipe:windowsPeerIdentity",
+      "source": "other-app",
+      "guard": "GPUI on Windows: a control-pipe client is identified for the doorbell by the file it runs. Its pid (GetNamedPipeClientProcessId) and creation time make the peer token, checked again after hashing and at every answer, so a reused pid is an unknown program. The image path (QueryFullProcessImageNameW) is opened sharing reads only, so nothing can write, rename or replace that file while it is checked, the open file must really be at that path (GetFinalPathNameByHandleW, so a folder swapped for a junction can't lend its file), and the process must still name the same path once it is open. That open file, at most 512 MiB, is hashed with SHA-256, so the approval key is code:<sha256>:<path>; hashing stops when the client leaves or Ardia quits. A program that acts for others (acts_for_others, with the Windows hosts such as cmd, powershell, wscript, mshta, rundll32 and py), a copy of one found in a PATH folder on a local drive, a program on a network drive (its file is never hashed), and one that can't be opened or read have no hash and can only be allowed once. The PATH scan runs on its own thread for at most 2 s and is left behind as soon as the client leaves or Ardia quits, and a program whose scan didn't finish can only be allowed once. The doorbell says that Ardia doesn't check signatures on Windows, and its default button is Don't Allow, so Enter or Escape meant for a page never lets a program in. Not stopped: Authenticode isn't read (#8065); a renamed copy of a shell or script host that was altered, or whose original isn't in a local PATH folder, is keyed like any program; the pid is the one that opened the pipe, so a handle passed to another process keeps its opener's identity; code injected into an allowed program, or a file changed between mapping and process start, runs as that program; and the user's processes can write ArdiaControlApprovals.json.",
+      "checks": [
+        "crates/app/src/control_peer/windows.rs#pub(crate) fn peer_token(",
+        "crates/app/src/control_peer/windows.rs#pub(super) fn pinned_image(",
+        "crates/app/src/control_peer/windows.rs#pub(super) fn copies_a_runner(",
+        "crates/app/src/control_peer/scan.rs#a_stuck_scan_is_left_behind_and_told_to_stop_as_soon_as_the_program_leaves",
+        "crates/app/src/control_peer/windows.rs#pub(crate) fn resolve(",
+        "crates/app/src/control_peer/mod.rs#a_windows_program_is_named_by_its_file_and_a_host_for_other_code_is_never_remembered",
+        "crates/app/src/control_peer/tests/windows.rs#a_windows_program_is_keyed_by_the_hash_of_the_file_it_runs_and_rings_until_approved",
+        "crates/app/src/control_peer/tests/windows.rs#a_file_put_where_a_running_windows_program_was_never_lends_it_its_identity",
+        "crates/app/src/control_peer/tests/windows.rs#a_file_reached_through_a_swapped_folder_never_stands_in_for_a_program",
+        "crates/app/src/control_peer/tests/windows.rs#a_program_file_cannot_be_moved_or_written_while_it_is_checked",
+        "crates/app/src/control_peer/tests/windows.rs#a_renamed_copy_of_a_windows_shell_can_only_be_allowed_once",
+        "crates/app/src/control_peer/tests/windows.rs#a_windows_program_that_ended_or_whose_pid_was_reused_is_unknown",
+        "crates/app/src/control_doorbell/prompt.rs#the_desktop_prompt_offers_the_mac_choices_and_enter_never_lets_a_program_in",
+        "crates/app/src/control_doorbell/prompt.rs#a_question_that_ended_leaves_the_window_free_for_the_next_one"
+      ],
+      "detected": false
+    },
+    {
       "id": "control-pipe:windows",
       "source": "socket",
-      "guard": "GPUI on Windows serves the control protocol on \\\\.\\pipe\\ardia-control-<user SID>-<data folder key>, created with PIPE_REJECT_REMOTE_CLIENTS and a protected DACL granting only the current user. Each slot uses FILE_FLAG_FIRST_PIPE_INSTANCE and a separate pipe name with a kernel limit of one instance, including during startup. The primary name is stable and the other slots have independently generated IDs. The app publishes those IDs in ardia.pipes only after reserving all the slots, keeps the primary on publication failure, and validates the bounded list before deriving candidate names; each client's token user must equal Ardia's (GetNamedPipeClientProcessId); a client whose executable is Ardia's own (QueryFullProcessImageNameW and filesystem file identity) is Ardia, and any other same-user program is admitted only while program control is on and is disconnected, with its event subscriptions retired, when control turns off (D3); at most 8 connections are served. Lines go through the same wire code as the Unix socket (ipc_wire.rs: 1 MiB per request, the method table's schemas). A second launch verifies the server SID and rereads the data-folder lock owner's PID on each retry before sending links. Capacity refusals and broken-pipe errors while writing before any link acknowledgment retry within the handoff deadline. The launcher does not retry when it wrote a full request and lost the reply. Only an incoming link accepted by the app is acknowledged. Lock takeover queues only links whose requests were not fully written or were rejected at capacity. The client uses identification-only security quality of service and cancels overlapped I/O at the per-link and total deadlines. The server cancels pending I/O when a peer is retired, and a disconnect while waiting for a reply abandons the request and revokes the connection's DevTools grant.",
+      "guard": "GPUI on Windows serves the control protocol on \\\\.\\pipe\\ardia-control-<user SID>-<data folder key>, created with PIPE_REJECT_REMOTE_CLIENTS and a protected DACL granting only the current user. Each slot uses FILE_FLAG_FIRST_PIPE_INSTANCE and a separate pipe name with a kernel limit of one instance, including during startup. The primary name is stable and the other slots have independently generated IDs. The app publishes those IDs in ardia.pipes only after reserving all the slots, keeps the primary on publication failure, and validates the bounded list before deriving candidate names; each client's token user must equal Ardia's (GetNamedPipeClientProcessId); a client whose executable is the file at Ardia's own path (QueryFullProcessImageNameW and filesystem file identity) is a second launch and is admitted launch-only (open_url, open_urls, open_window and open_queued and nothing else), even while program control is off, so a file put at that path gains nothing but opening links; any other same-user program waits unread at the doorbell (admit_control_peer, the same admission as the Unix socket) until the person allows it, only while program control is on, and is disconnected, with its event subscriptions retired, when control turns off (D3) or its approval ends, and no line it sent is run after that; control-pipe:windowsPeerIdentity says how it is identified; a test instance on a scratch data folder still admits every program of the user while control is on; at most 8 connections are served. Lines go through the same wire code as the Unix socket (ipc_wire.rs: 1 MiB per request, the method table's schemas). A second launch verifies the server SID and rereads the data-folder lock owner's PID on each retry before sending links. Capacity refusals and broken-pipe errors while writing before any link acknowledgment retry within the handoff deadline. The launcher does not retry when it wrote a full request and lost the reply. Only an incoming link accepted by the app is acknowledged. Lock takeover queues only links whose requests were not fully written or were rejected at capacity. The client uses identification-only security quality of service and cancels overlapped I/O at the per-link and total deadlines. The server cancels pending I/O when a peer is retired, and a disconnect while waiting for a reply abandons the request and revokes the connection's DevTools grant.",
       "checks": [
         "crates/app/src/ipc_pipe.rs#pub fn client_is",
         "crates/fs/src/windows_identity.rs#pub fn owner_only_sddl",
         "crates/app/src/ipc_pipe.rs#pub fn server_is",
         "crates/app/src/ipc_pipe_io.rs#pub(crate) fn peer_left",
         "crates/app/src/ipc_wire.rs#pub(crate) fn read_line",
-        "crates/app/src/ipc_pipe.rs#pub fn client_is_ardia",
-        "crates/app/src/control_doorbell/transport/windows.rs#pub(crate) fn admit_same_user_peer"
+        "crates/app/src/control_peer/windows.rs#pub(crate) fn launched_from_ardia(",
+        "crates/app/src/ipc_pipe.rs#a_second_launch_can_open_links_and_do_nothing_else",
+        "crates/app/src/ipc_pipe.rs#the_quit_waits_for_every_program_still_being_let_in_or_refused",
+        "crates/app/src/control_doorbell/admission.rs#pub fn admit_control_peer(",
+        "crates/app/src/ipc_pipe_io.rs#pub(super) fn lease(",
+        "crates/app/src/ipc_pipe.rs#another_program_of_this_user_gets_nothing_until_the_doorbell_is_answered",
+        "crates/app/src/ipc_pipe.rs#a_line_that_arrives_after_the_approval_ended_is_not_run",
+        "crates/app/src/ipc_pipe.rs#an_idle_read_ends_with_its_approval_unless_it_was_renewed",
+        "crates/app/src/ipc_pipe.rs#a_reply_in_flight_ends_with_the_approval_unless_it_was_renewed",
+        "crates/app/src/ipc_pipe.rs#a_waiting_program_hears_that_ardia_stopped_and_never_holds_up_the_quit",
+        "crates/app/src/control_doorbell/tests/lifecycle.rs#every_order_of_asking_answering_expiring_and_stopping_only_runs_what_is_allowed_now"
       ],
       "findings": [
         "D3"
@@ -4360,12 +4458,14 @@
     {
       "id": "cloud-vault:service-requests",
       "source": "vault-client",
-      "guard": "The Cloud Vault service trusts only the client address its proxy adds: the configured header (fly-client-ip on Hexclave, else the last x-forwarded-for hop) must parse as an IP, becomes the only x-forwarded-for value before Better Auth sees the request, and keys both the per-address limiter and Better Auth's sign-in limits, so a client that writes its own forwarded hops neither dodges a limit nor lands in a shared bucket; limiter buckets are capped, bodies over 2 MB are refused while streaming, every vault route needs a session (and a verified email when verification is required) and scopes each query to its user id, and prelogin answers an unknown email with stable decoy key settings. Only five Better Auth routes are reachable (sign-up, sign-in, sign-out, verify-email and a per-address rate-limited send-verification-email); every other /api/auth path is 404 even with a valid token. When verification is required, a sign-up for an email whose account is still unverified and holds no vault key deletes that placeholder (its sessions cascade, and its emailed links are bound to the old user id) so nobody can squat an address; a verified or keyed account is never touched. The wrapped vault key and the account kdf are write-once, each user is held to 2000 live items and 16 MiB of ciphertext inside the write transaction, deletes must carry a sealed tombstone, 409 replies keep conflict bodies inside the 2 MiB response budget, and the audit log keeps 500 events per user",
+      "guard": "The Cloud Vault service trusts only the client address its proxy adds: the configured header (fly-client-ip on Hexclave, else the last x-forwarded-for hop) must parse as an IP, becomes the only x-forwarded-for value before Better Auth sees the request, and keys both the per-address limiter and Better Auth's sign-in limits, so a client that writes its own forwarded hops neither dodges a limit nor lands in a shared bucket; one account takes at most 10 sign-in attempts in 15 minutes across all addresses, counted in Postgres under a keyed hash of the email before the password is checked, except from addresses that account has signed in from; limiter buckets are capped, bodies over 2 MB are refused while streaming, every vault route needs a session (and a verified email when verification is required) and scopes each query to its user id, and prelogin answers an unknown email with stable decoy key settings. Only five Better Auth routes are reachable (sign-up, sign-in, sign-out, verify-email and a per-address rate-limited send-verification-email); every other /api/auth path is 404 even with a valid token. When verification is required, a sign-up for an email whose account is still unverified and holds no vault key deletes that placeholder (its sessions cascade, and its emailed links are bound to the old user id) so nobody can squat an address; a verified or keyed account is never touched. The wrapped vault key and the account kdf are write-once, each user is held to 2000 live items and 16 MiB of ciphertext inside the write transaction, deletes must carry a sealed tombstone, 409 replies keep conflict bodies inside the 2 MiB response budget, and the audit log keeps 500 events per user",
       "checks": [
         "apps/vault/src/security.ts#export function clientIp(",
         "apps/vault/src/security.ts#export function forwardedHeaders(",
         "apps/vault/src/security.ts#private makeRoom(",
         "apps/vault/src/security.ts#export async function bounded(",
+        "apps/vault/src/auth.ts#function accountLimit(",
+        "apps/vault/src/repository.ts#export function signInWaitSeconds(",
         "apps/vault/src/routes.ts#decoyKdf(deps.secret, email)",
         "apps/vault/src/app.ts#export function authRouteAllowed(",
         "apps/vault/src/postgres.ts#const RECLAIM_UNVERIFIED",
@@ -4453,6 +4553,18 @@
         "crates/mobile-store/src/hidden_elements.rs#pub fn clean_selector(",
         "crates/mobile-store/src/hidden_elements.rs#pub const MOST_SELECTORS_PER_HOST",
         "crates/mobile-store/src/hidden_elements.rs#fn selectors_that_could_break_out_of_a_rule_are_refused("
+      ],
+      "detected": false
+    },
+    {
+      "id": "omnibox-core:pastedFilePath",
+      "source": "other-app",
+      "guard": "The address bar encodes each path segment of a plain absolute path starting with a single slash. A literal #, ? or % stays in the filename. Explicit file URLs keep their URL syntax and the paste menu keeps its search rules for whitespace.",
+      "checks": [
+        "crates/omnibox/src/url.rs#fn fixup(",
+        "crates/omnibox/src/local_file.rs#fn percent_encode_path_segment(",
+        "crates/omnibox/src/url.rs#fn enter_preserves_literal_file_names_in_absolute_paths(",
+        "crates/omnibox/src/url.rs#fn paste_and_go_keeps_file_names_and_the_existing_search_rules("
       ],
       "detected": false
     },

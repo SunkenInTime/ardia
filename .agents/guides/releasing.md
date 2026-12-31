@@ -17,11 +17,22 @@ Follow `.agents/skills/release/SKILL.md`:
 1. Write release notes (style guide in the release-notes folder).
 2. Bump `version.env`, record the pinned plugins for `v<version>` in `spec/data/official-plugins-history.json`, then commit and push all three files.
 3. Dispatch `.github/workflows/release.yml` with `dry_run=true` to build (`scripts/release/release.sh`), sign, and notarize a release candidate.
+   `main` doesn't have to stand still for it: `commit=<40-character SHA>` builds that commit instead of `main`'s newest one ([Releasing an older commit](#releasing-an-older-commit)).
 4. Check CI's `macos-smoke`, `macos-smoke-rn` and `gpui-update-smoke` jobs on that candidate (`macos-smoke.sh`), and for a stable run `scripts/perf/desktop/stable-gate.sh` on it.
    Before a stable, also run `node scripts/release/quick-profiles.mjs <candidate Ardia.app> <0.2.52 Ardia.app>` by hand on a Mac with Apple silicon (about 3 minutes). It opens and closes new profiles quickly, which left every page blank in 0.2.52 (#13090). 0.2.52 is the control: if it doesn't hang, a clean candidate proves nothing. Release only on `PASSED`.
-5. **Dispatch publish from the gated commit**: for stable releases, push a `release/<version>` branch at the exact commit whose candidate passed the gate and dispatch `release.yml` with `dry_run=false --ref release/<version>` — never `--ref main`, which may have gained untested PRs while the gate ran.
+5. **Publish the gated commit**: dispatch `release.yml` on `main` with `dry_run=false` and `from_run=<dry-run id>`. It ships that dry run's files and tags the commit they were built from, whatever has merged since. The workflow only runs on `main`, so a `release/<version>` branch can't dispatch it.
 6. Keep the perf-gate Mac clear of concurrent builds: the `perflab` lock blocks other timings, not cargo/xcodebuild runs. Check and log `sysctl -n vm.loadavg` every 30 s into the gate output dir so noisy runs are caught.
 7. Point the site at the new version (`scripts/release/site-version.mjs <version>`).
+
+### Releasing an older commit
+
+`scripts/release/release-source.sh` picks the commit at the start of `generalized-tests`, and every later job checks out its `source_sha`:
+
+- `commit` must be a full lowercase SHA already on `main`, with green CI of its own, and can't be combined with `from_run` or `windows_signpath`.
+- The dry run records it as the artifact `release-source-<sha>`. `promote-source.sh` reads that, because GitHub lists the run under the commit it was dispatched on. A dry run without the artifact was built from the dispatched commit.
+- GitHub loads `release.yml` and `_os-*.yml` from the dispatched `main`, while scripts and `.github/actions` come from the release commit. The run stops when the newer workflows call a file that commit doesn't have, and warns when they only differ. Read the warning: a script that exists but takes other arguments isn't caught until it runs.
+- `publish` never runs code from a newer `main`. The release commit's `site-version.mjs` edits the data files in a separate worktree of `main`, with Git hooks off, and only that data is pushed. A field that `main` added to `release.json` after the release commit keeps its old value: run `node scripts/release/site-version.mjs --published` on `main` and open a PR with the result.
+- A new job in `_os-*.yml` needs `ref: ${{ inputs.ref }}` on its checkout, and one in `release.yml` needs `source_sha` (`tools/checks/invariants/release-builds-one-commit.mjs`).
 
 ## Site Deploys, Perf Regressions, and Rollback Controls
 

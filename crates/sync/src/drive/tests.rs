@@ -185,7 +185,7 @@ fn ambiguous_upload_reuses_the_sealed_body_and_confirms_the_exact_file() {
         ],
         || {
             Drive::new(Credentials::for_directory(directory.path(), "account"))
-                .create(name, b"abc")
+                .create(name, b"abc", &Access::default())
                 .unwrap()
         },
     );
@@ -201,6 +201,22 @@ fn ambiguous_upload_reuses_the_sealed_body_and_confirms_the_exact_file() {
     assert!(body.contains(r#""id":"upload""#));
     assert!(body.contains("\r\n\r\nabc\r\n"));
     assert!(requests[5].0.starts_with("GET /drive/v3/files/upload?"));
+}
+
+#[test]
+fn an_upload_nobody_waits_for_any_more_is_never_sent() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut replies = authorized();
+    replies.push((200, br#"{"ids":["upload"]}"#.to_vec()));
+    let requests = server_bytes(replies, || {
+        let access = Access::default();
+        assert!(!access.leave());
+        let drive = Drive::new(Credentials::for_directory(directory.path(), "account"));
+        let name = "ardia-sync-v1.root.aaaaaaaaaaaaaaaaaaaaaaaaaa.chain";
+        let sent = drive.create(name, b"abc", &access);
+        assert!(matches!(sent, Err(Problem::Cancelled)), "{sent:?}");
+    });
+    assert_eq!(requests.len(), 3);
 }
 
 #[test]

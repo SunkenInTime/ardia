@@ -292,7 +292,7 @@ fn warm(coordinator: &AppCoordinator) {
         bridge.sync_init.cold_start = Some(cold_start.clone());
         bridge.sync_init.folder_watch.clone()
     };
-    let scratch = coordinator.config.scratch;
+    let mut keys = super::keys::ColdStartKeys::new(&data_dir, coordinator.config.scratch);
     let store = coordinator.store.clone();
     let me = coordinator.weak();
     let consent = telemetry::counts::consent_in_scope();
@@ -308,10 +308,10 @@ fn warm(coordinator: &AppCoordinator) {
             let started = std::time::Instant::now();
             let engine = SyncEngine::with_parts(
                 &data_dir,
-                !super::keys::uses_keychain(&data_dir, scratch),
+                !super::keys::uses_keychain(&data_dir, keys.scratch),
                 store.clone(),
                 Some(me.clone()),
-                super::keys::store_for(&data_dir, scratch),
+                keys.store(&data_dir),
                 super::vault::ubiquity(),
                 super::device_name(),
                 super::this_device_details(crate::cli::current_app_version()),
@@ -320,7 +320,7 @@ fn warm(coordinator: &AppCoordinator) {
                 engine.prepare();
                 folder_watch.start(&engine);
             });
-            let shared = SharedFolders::new(&data_dir, scratch, store, me.clone());
+            let shared = SharedFolders::new(&data_dir, keys.scratch, store, me.clone());
             telemetry::counts::add_for(
                 consent.as_ref(),
                 "sync_cold_init_ms",

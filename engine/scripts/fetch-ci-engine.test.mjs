@@ -501,6 +501,7 @@ function engineOnStorage(t) {
   list(sha256(zip));
   const out = join(l.dir, "output");
   const copy = join(l.dir, "engine/scripts");
+  cpSync(join(here, "../../scripts/build/linux/interruptible.py"), join(l.dir, "scripts/build/linux/interruptible.py"));
   mkdirSync(join(copy, "ci"), { recursive: true });
   for (const file of ["fetch_ranges.py", "ci/artifact_store.py", "ci/snapshot_index.py", "ci/tree_scan.py"]) cpSync(join(here, file), join(copy, file));
   const start = (server, ...args) => {

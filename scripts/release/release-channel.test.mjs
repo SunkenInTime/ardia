@@ -102,10 +102,11 @@ test("codesign prepares the exact notary submission and packaging waits for both
   stub("scripts/lib/pack-symbols.sh", 'echo packed > "$4"; echo uuid > "$5"');
   stub("scripts/release/notes.sh", 'echo "$*"');
   stub("scripts/release/package.sh", [
-    'test -f "$1/export/Ardia.app.ticket"',
+    '[ "$4" = --dmg-prepare ] || test -f "$1/export/Ardia.app.ticket"',
     'case "$4" in',
     '  --zip-only) echo signed > "$1/Ardia-$2.zip" ;;',
-    '  --dmg-only) echo signed > "$1/Ardia-$2.dmg"; if [ "$FAIL_DMG" = 1 ]; then exit 1; fi ;;',
+    '  --dmg-prepare) touch "$1/prepared" ;;',
+    '  --dmg-finish) test -f "$1/prepared"; echo signed > "$1/Ardia-$2.dmg"; if [ "$FAIL_DMG" = 1 ]; then exit 1; fi ;;',
     'esac',
   ].join("\n"));
   stub("scripts/release/appcast.sh", 'test -s "$1/Ardia-$2.zip"; echo feed > "$1/appcast.xml"');

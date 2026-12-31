@@ -182,3 +182,70 @@ fn no_profile_is_paired_while_files_the_cloud_took_back_are_missing() {
     assert!(pulls(&mut state).unwrap().is_empty());
     assert!(!ready(&state) && state.pending == 20);
 }
+
+struct TimesOut {
+    asked: std::sync::atomic::AtomicUsize,
+    from: usize,
+    times: usize,
+    id: parking_lot::Mutex<Option<String>>,
+}
+
+impl TimesOut {
+    fn stop(&self) {
+        if let Some(id) = self.id.lock().take() {
+            TIMED_OUT_READS.lock().remove(&id);
+        }
+    }
+}
+
+impl Ubiquity for TimesOut {
+    fn downloading(&self, path: &Path) -> bool {
+        let nth = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.stop();
+        if (self.from..self.from + self.times).contains(&nth) {
+            let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+            TIMED_OUT_READS.lock().insert(id.clone());
+            *self.id.lock() = Some(id);
+        }
+        false
+    }
+    fn start_download(&self, _: &Path) {}
+}
+
+#[test]
+fn one_read_that_times_out_does_not_start_a_large_backlog_over() {
+    const FILES: usize = 12;
+    let synced = Synced::new();
+    for seq in 1..=FILES as u64 {
+        synced.add(seq);
+    }
+    let whole = pulled(synced.vault()).0;
+    for from in FILES..2 * FILES {
+        for times in 1..=2 {
+            let cloud = Arc::new(TimesOut {
+                asked: Default::default(),
+                from,
+                times,
+                id: Default::default(),
+            });
+            let vault = Vault::new(synced.dir.path(), synced.keys.clone(), cloud.clone());
+            let folder = SyncFolder::new(
+                vault.with_part_bytes(3 * 1024),
+                &FolderPatience::new(Arc::default()),
+            );
+            let mut state = ScopeState::default();
+            let mut clock = Clock::with_now("ME", None, now);
+            let options = ScopeOptions::default();
+            let pulled = pull(&mut state, &folder, SCOPE, &mut clock, NOW, &options);
+            cloud.stop();
+            let case = format!("{times} from read {from}");
+            if times == 1 {
+                assert!(pulled.is_ok(), "{case}: {pulled:?}");
+                assert_eq!(state, whole, "{case}");
+            } else {
+                assert_eq!(pulled, Err(TransportError::Cancelled), "{case}");
+                assert!(state.records.is_empty(), "{case}");
+            }
+        }
+    }
+}

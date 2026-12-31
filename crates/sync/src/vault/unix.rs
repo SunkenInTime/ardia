@@ -1,8 +1,10 @@
+use super::{Access, ICLOUD_SUFFIX, NewFolderError, Vault, is_dir, missing};
 #[cfg(test)]
 use super::{BEFORE_PLACE, FAIL_WRITES, IN_PLACE_STEP, RENAME_UNSUPPORTED};
-use super::{ICLOUD_SUFFIX, NewFolderError, Vault, is_dir, missing};
+use crate::platform::sync::full_fsync;
 use ::fs::{atomic, beneath::Folder, file_coordination, posix};
 use state::sync_engine::{TransportError, sync_core::vault};
+use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 
@@ -188,12 +190,13 @@ impl Vault {
         scope_tag: &str,
         id: &str,
         sealed: &[u8],
+        access: &Access,
     ) -> Result<(), TransportError> {
         let directory = self.chain_path().join(scope_tag);
         if !self.chain_exists() {
             return Err(TransportError::ChainMissing);
         }
-        match std::fs::create_dir(&directory) {
+        match access.change(|| std::fs::create_dir(&directory)) {
             Ok(()) => {}
             Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) if !self.chain_exists() => return Err(TransportError::ChainMissing),
@@ -215,15 +218,19 @@ impl Vault {
                 }
             });
             let staging = root.join(format!(".ardia-sync-staging-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir(&staging)?;
             let temporary = staging.join(id);
-            let placed = std::fs::write(&temporary, sealed)
-                .and_then(|_| std::fs::File::open(&temporary).and_then(|f| f.sync_all()))
+            let placed = access
+                .change(|| {
+                    std::fs::create_dir(&staging)?;
+                    let mut file = std::fs::File::create(&temporary)?;
+                    file.write_all(sealed)?;
+                    full_fsync(&file)
+                })
                 .and_then(|_| {
                     file_coordination::write(
                         &destination,
                         file_coordination::Writing::Replacing,
-                        || std::fs::rename(&temporary, &destination),
+                        || access.change(|| std::fs::rename(&temporary, &destination)),
                     )
                     .map_err(|problem| std::io::Error::other(problem.to_string()))?
                 });
@@ -242,14 +249,18 @@ impl Vault {
         &self,
         scope_tag: &str,
         ids: &[String],
+        access: &Access,
     ) -> Result<(), TransportError> {
         let directory = self.chain_path().join(scope_tag);
         let mut first: Option<String> = None;
         for id in ids {
+            if access.is_left() {
+                break;
+            }
             let path = directory.join(vault::file_name(id));
             let removed =
                 file_coordination::write(&path, file_coordination::Writing::Deleting, || {
-                    std::fs::remove_file(&path)
+                    access.change(|| std::fs::remove_file(&path))
                 });
             match removed {
                 Ok(Err(problem)) if !missing(&problem) => {
@@ -263,9 +274,8 @@ impl Vault {
                 }
                 _ => {}
             }
-            let _ = std::fs::remove_file(
-                directory.join(format!(".{id}.{}{ICLOUD_SUFFIX}", vault::FILE_EXTENSION)),
-            );
+            let stub = directory.join(format!(".{id}.{}{ICLOUD_SUFFIX}", vault::FILE_EXTENSION));
+            let _ = access.change(|| std::fs::remove_file(stub));
         }
         first.map_or(Ok(()), |problem| Err(TransportError::Failed(problem)))
     }

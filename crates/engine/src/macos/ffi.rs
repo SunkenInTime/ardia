@@ -89,6 +89,9 @@ unsafe extern "C" {
     pub fn ardia_bridge_set_profile_acquired(
         acquired: Option<unsafe extern "C" fn(user_data_dir: *const c_char) -> i32>,
     );
+    pub fn ardia_bridge_set_prepare_for_exit(
+        prepare: Option<unsafe extern "C" fn(ready: extern "C" fn())>,
+    );
     pub fn ardia_bridge_set_will_shut_down(
         will_shut_down: Option<unsafe extern "C" fn(session_ending: bool)>,
     );

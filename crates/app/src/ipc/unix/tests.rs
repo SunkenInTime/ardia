@@ -640,6 +640,94 @@ impl crate::control_doorbell::PeerSource for SwitchablePeer {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Greeting {
+    Silent,
+    Line(Value),
+    Closed,
+}
+
+fn greeting_within(stream: &UnixStream, wait: Duration) -> Greeting {
+    use std::io::BufRead;
+    stream.set_read_timeout(Some(wait)).expect("timeout");
+    let mut line = String::new();
+    match BufReader::new(stream).read_line(&mut line) {
+        Ok(0) => Greeting::Closed,
+        Ok(_) => Greeting::Line(serde_json::from_str(&line).expect("a line of JSON")),
+        Err(problem)
+            if matches!(
+                problem.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            Greeting::Silent
+        }
+        Err(problem) => panic!("the socket could not be read: {problem}"),
+    }
+}
+
+#[test]
+fn thirty_two_programs_stay_connected_and_the_next_one_is_told_the_socket_is_full() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let dir = tempfile::tempdir().expect("dir");
+    let folder = private_folder(&dir, "data");
+    let socket = folder.join("ArdiaControl.sock");
+    let app = control_app(&folder, "ipc-connection-cap");
+    app.set_control_policy(crate::control_peer::Policy {
+        same_user_is_enough: true,
+        ..crate::control_peer::Policy::default()
+    });
+    app.configure_control_socket(folder, Some(socket.clone()));
+    assert!(app.control_socket_healthy());
+
+    let mut programs: Vec<UnixStream> = (0..32)
+        .map(|_| UnixStream::connect(&socket).expect("connect"))
+        .collect();
+    let extra = UnixStream::connect(&socket).expect("connect");
+    let full = crate::control_doorbell::refusal_line(crate::control_doorbell::Outcome::Full);
+    assert_eq!(
+        greeting_within(&extra, Duration::from_secs(10)),
+        Greeting::Line(full.clone()),
+        "the 33rd program is told Ardia has too many programs connected"
+    );
+    for (index, program) in programs.iter().enumerate() {
+        assert_eq!(
+            greeting_within(program, Duration::from_millis(1)),
+            Greeting::Silent,
+            "program {} of 32 was turned away",
+            index + 1
+        );
+    }
+
+    drop(extra);
+    drop(programs.pop());
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let kept = loop {
+        let next = UnixStream::connect(&socket).expect("connect");
+        match greeting_within(&next, Duration::from_millis(200)) {
+            Greeting::Silent => break next,
+            Greeting::Line(line) => assert_eq!(line, full, "a refusal must say the socket is full"),
+            Greeting::Closed => panic!("the socket closed a program without telling it why"),
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a program that left never gave its place back"
+        );
+    };
+    let again = UnixStream::connect(&socket).expect("connect");
+    assert_eq!(
+        greeting_within(&again, Duration::from_secs(10)),
+        Greeting::Line(full),
+        "the freed place is taken again, so the socket is full once more"
+    );
+    assert_eq!(
+        greeting_within(&kept, Duration::from_millis(1)),
+        Greeting::Silent,
+        "the program that took the freed place stays connected"
+    );
+    app.stop_control_socket();
+}
+
 fn command_line(cdhash: &str, path: &str) -> crate::control_peer::ControlPeer {
     crate::control_peer::ControlPeer {
         pid: 4242,

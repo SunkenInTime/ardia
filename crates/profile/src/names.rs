@@ -50,6 +50,17 @@ named!(Span {
     SidebarDragFrame => "sidebar.drag_frame",
 });
 
+named!(StallCulprit {
+    FocusChangeBurst => "focus_change_burst",
+    FramePresent => "frame_present",
+    SessionSave => "session_save",
+    EngineReply => "engine_reply",
+    ControlHandler => "control_handler",
+    IpcWait => "ipc_wait",
+    OsEventLoop => "os_event_loop",
+    OtherWork => "other_work",
+});
+
 named!(FrameSlot {
     Main => "main",
     Settings => "settings",

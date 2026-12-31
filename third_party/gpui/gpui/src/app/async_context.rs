@@ -12,6 +12,12 @@ use std::{future::Future, rc::Weak};
 
 use super::{Context, WeakEntity, poll_while_app_unborrowed};
 
+pub(crate) enum AppAccessError {
+    Released,
+    Quitting,
+    Borrowed,
+}
+
 /// An async-friendly version of [App] with a static lifetime so it can be held across `await` points in async code.
 /// You're provided with an instance when calling [App::spawn], and you can also create one with [App::to_async].
 ///
@@ -32,6 +38,19 @@ impl AsyncApp {
             .expect("app was released before async operation completed")
     }
 
+    #[track_caller]
+    pub(crate) fn try_update<R>(
+        &self,
+        update: impl FnOnce(&mut App) -> R,
+    ) -> Result<R, AppAccessError> {
+        let app = self.app.upgrade().ok_or(AppAccessError::Released)?;
+        if app.quitting.get() {
+            return Err(AppAccessError::Quitting);
+        }
+        let mut lock = app.try_borrow_mut().map_err(|_| AppAccessError::Borrowed)?;
+        Ok(lock.update(update))
+    }
+
     pub(crate) fn peek_window<R>(
         &self,
         window: AnyWindowHandle,
@@ -39,7 +58,7 @@ impl AsyncApp {
     ) -> Option<R> {
         let app = self.app.upgrade()?;
         let lock = app.app.try_borrow().ok()?;
-        if lock.quitting {
+        if lock.quitting.get() {
             return None;
         }
         let window = lock.windows.get(window.id)?.as_deref()?;
@@ -105,7 +124,7 @@ impl AppContext for AsyncApp {
     {
         let app = self.app.upgrade().context("app was released")?;
         let mut lock = app.try_borrow_mut()?;
-        if lock.quitting {
+        if lock.quitting.get() {
             bail!("app is quitting");
         }
         lock.update_window(window, f)
@@ -119,7 +138,7 @@ impl AppContext for AsyncApp {
     ) -> Option<R> {
         let app = self.app.upgrade()?;
         let mut lock = app.try_borrow_mut().ok()?;
-        if lock.quitting {
+        if lock.quitting.get() {
             return None;
         }
         lock.with_window(entity_id, f)
@@ -135,7 +154,7 @@ impl AppContext for AsyncApp {
     {
         let app = self.app.upgrade().context("app was released")?;
         let lock = app.borrow();
-        if lock.quitting {
+        if lock.quitting.get() {
             bail!("app is quitting");
         }
         lock.read_window(window, read)
@@ -220,7 +239,7 @@ impl AsyncApp {
     {
         let app = self.app();
         let mut lock = app.borrow_mut();
-        if lock.quitting {
+        if lock.quitting.get() {
             bail!("app is quitting");
         }
         lock.open_window(options, build_root_view)
@@ -264,7 +283,7 @@ impl AsyncApp {
     pub fn try_read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> Option<R> {
         let app = self.app();
         let app = app.borrow_mut();
-        if app.quitting {
+        if app.quitting.get() {
             return None;
         }
         Some(read(app.try_global()?, &app))
@@ -299,9 +318,22 @@ impl AsyncApp {
         f: Callback,
     ) -> gpui_util::Deferred<impl FnOnce() + use<T, Callback>> {
         let entity = entity.clone();
-        let mut cx = self.clone();
+        let cx = self.clone();
         gpui_util::defer(move || {
-            entity.update(&mut cx, f).ok();
+            let mut callback = Some(f);
+            let result = cx.try_update(|cx| {
+                if let Some(callback) = callback.take() {
+                    entity.update(cx, callback).ok();
+                }
+            });
+            if let Err(AppAccessError::Borrowed) = result
+                && let Some(callback) = callback
+            {
+                cx.spawn(async move |cx| {
+                    cx.try_update(|cx| entity.update(cx, callback).ok()).ok();
+                })
+                .detach();
+            }
         })
     }
 }

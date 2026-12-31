@@ -550,6 +550,7 @@ static napi_value list_at(napi_env env, napi_callback_info info) {
     close(copy);
     return status(env, error);
   }
+  rewinddir(stream);
   if (napi_create_array(env, &names) != napi_ok) {
     finish_listing(stream);
     return status(env, -ENOMEM);

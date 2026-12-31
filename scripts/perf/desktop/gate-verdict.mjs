@@ -207,21 +207,23 @@ export function missingWindowMarks(rounds) {
       (w?.missing ? [`round ${i + 1}, ${side}: ${phase} ${k}, new window ${n} never marked its interface${kept(w)}`] : []))))));
 }
 
-function whyNoPower(run, video) {
+function whyNoPower(run, video, counterAbsent) {
   if (!run) return "the energy phase didn't run";
+  const counted = Number.isFinite((video ? run.video : run.idle)?.total?.milliwatts);
+  if (counterAbsent && !counted) return "no hardware energy counter";
   if (!run.display) return "the screen's state couldn't be read";
   if (run.display.asleep) return "the screen was asleep";
   if (run.display.locked) return "the screen was locked";
   if (video && !run.video) return "no video was opened";
   if (video && !run.videoPlaying) return "the video didn't play";
-  if (!Number.isFinite((video ? run.video : run.idle)?.total?.milliwatts)) return "macOS gave no energy count";
+  if (!counted) return "macOS gave no energy count";
   return null;
 }
 
 export function unmeasuredPower(rounds, runs = 1) {
   const why = (video) => [...new Set(rounds.flatMap((r) => [r.control, r.candidate]).flatMap((side) => {
     const energy = side?.energy ?? [];
-    return Array.from({ length: Math.max(runs, energy.length) }, (_, k) => whyNoPower(energy[k], video)).filter(Boolean);
+    return Array.from({ length: Math.max(runs, energy.length) }, (_, k) => whyNoPower(energy[k], video, side?.meta?.energyCounter === "absent")).filter(Boolean);
   }))].join("; ");
   return { [ENERGY_ROW_NAMES.idlePower]: why(false), [ENERGY_ROW_NAMES.videoPower]: why(true) };
 }

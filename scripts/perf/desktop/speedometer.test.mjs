@@ -543,11 +543,19 @@ test("the harness cleans up and exits 130 on every quit signal, hangup included"
   const harness = new URL("./speedometer.mjs", import.meta.url).href;
   for (const signal of QUIT_SIGNALS) {
     const child = spawn(process.execPath, ["--input-type=module", "-e",
-      `const { quitOnSignal } = await import(${JSON.stringify(harness)}); quitOnSignal(${JSON.stringify(signal)}); console.log("armed"); setInterval(() => {}, 1000);`],
-    { stdio: ["ignore", "pipe", "pipe"] });
-    await new Promise((armed) => child.stdout.once("data", armed));
-    const exited = new Promise((done) => child.once("exit", (code, killedBy) => done({ code, killedBy })));
-    child.kill(signal);
+      `const { quitOnSignal, waitUnlessFailed } = await import(${JSON.stringify(harness)});
+       quitOnSignal(${JSON.stringify(signal)});
+       process.once("beforeExit", () => console.log("drained"));
+       console.log("armed");
+       await waitUnlessFailed(60_000, {}, 60_000).catch(() => {});`],
+    { stdio: ["ignore", "pipe", "pipe"], timeout: 15_000, killSignal: "SIGKILL" });
+    const exited = new Promise((done) => child.once("close", (code, killedBy) => done({ code, killedBy })));
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      if (output === "armed\n") child.kill(signal);
+    });
     assert.deepEqual(await exited, { code: 130, killedBy: null }, signal);
+    assert.equal(output, "armed\ndrained\n");
   }
 });

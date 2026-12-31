@@ -21,8 +21,8 @@ string_enum!(GroupColor {
     NoColor = "none",
 } default NoColor);
 
-fn group_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<GroupColor>, D::Error> {
-    let value = Value::deserialize(deserializer)?;
+pub(crate) fn group_color<'de, D: Deserializer<'de>>(d: D) -> Result<Option<GroupColor>, D::Error> {
+    let value = Value::deserialize(d)?;
     Ok(value.as_str().and_then(GroupColor::from_key))
 }
 

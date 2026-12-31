@@ -18,20 +18,22 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || github.event.label.name == 'land') && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: ci-${{ (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || (github.event.label.name == 'land' && github.event.pull_request.draft)) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci' || github.event.label.name == 'land'
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci' || (github.event.label.name == 'land' && github.event.pull_request.draft)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read
       issues: read
       contents: read
       pull-requests: read
     outputs:
       run: ${{ steps.vouch.outputs.run }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
       macos: ${{ steps.plan.outputs.macos }}
       linux: ${{ steps.plan.outputs.linux }}
       windows: ${{ steps.plan.outputs.windows }}
@@ -68,6 +70,8 @@ jobs:
       - name: Classify changed paths
         if: steps.vouch.outputs.run == 'true'
         id: plan
+        env:
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: node scripts/ci/plan.mjs
       - name: Check whether macOS keyboard tests need a Mac runner
         if: steps.vouch.outputs.run == 'true'
@@ -75,6 +79,7 @@ jobs:
         env:
           MACOS: ${{ steps.plan.outputs.macos }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
         run: |
           if [ "$MACOS" = true ] && [ "$FULL_CI" != true ]; then
             node scripts/ci/mac-keyboard-needed.mjs
@@ -85,6 +90,7 @@ jobs:
         env:
           MACOS: ${{ steps.plan.outputs.macos }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
         run: |
           if [ "$MACOS" = true ] && [ "$FULL_CI" != true ]; then
             node scripts/ci/select-root-tests.mjs --plan-mac
@@ -101,26 +107,202 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true'
     name: checks${{ github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'land') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && ' (draft)' || '' }}
-    runs-on: ${{ needs.gate.outputs.rust == 'true' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
-    timeout-minutes: 60
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - if: needs.gate.outputs.rust == 'true'
-        uses: ./.github/actions/rust-env
+      - uses: ./.github/actions/tune-runner
+        with:
+          eatmydata: "true"
+      - uses: ./.github/actions/checks
+        env:
+          BASE_SHA: ${{ needs.gate.outputs.base_sha }}
+        with:
+          root: "false"
+          rust: "false"
+          windows: ${{ needs.gate.outputs.windows }}
+
+  root-tests:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/tune-runner
+        with:
+          eatmydata: "true"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast" @ast-grep/cli@0.51.3
+          echo "$RUNNER_TEMP/ast/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Keep new network namespaces loopback-only
+        run: sudo sysctl -w net.core.fb_tunnels_only_for_init_net=2
+      - name: Root script tests
+        env:
+          ARDIA_REQUIRE_CRASH_FIXTURES: "1"
+          FULL_CI: "true"
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: node scripts/ci/select-root-tests.mjs --run
+
+  rust-build:
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.rust == 'true'
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 45
+    outputs:
+      crates: ${{ steps.crates.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         id: rust
         with:
           cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
           lock_hash: ${{ hashFiles('Cargo.lock') }}
           components: clippy rustfmt
-      - uses: ./.github/actions/checks
+      - name: Linux packages
+        run: scripts/ci/linux-dev-packages.sh --runtime "$RUNNER_TEMP/apt"
+      - name: List every workspace crate
+        id: crates
+        run: |
+          set -euo pipefail
+          names=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '[.packages[].name] | sort | join(",")')
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: Build and pack the workspace tests, and run the doctests
+        env:
+          CRATES: ${{ steps.crates.outputs.names }}
+        run: python3 -I scripts/ci/test-runner.py linux-build "$RUNNER_TEMP/rust-tests" --crates "$CRATES" --harnesses --visual
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          rust: ${{ needs.gate.outputs.rust }}
-          windows: ${{ needs.gate.outputs.windows }}
+          name: rust-tests
+          path: ${{ runner.temp }}/rust-tests
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 3
       - uses: ./.github/actions/rust-cache-save
-        if: needs.gate.outputs.rust == 'true' && github.event_name == 'push'
+        if: github.event_name == 'push'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  rust-tests:
+    needs: [gate, rust-build]
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.rust == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - name: Start the test deadline clock
+        run: echo "GPUI_TESTS_JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Linux packages
+        run: scripts/ci/linux-dev-packages.sh --runtime "$RUNNER_TEMP/apt"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rust-tests
+          path: ${{ runner.temp }}/rust-tests
+      - name: Workspace tests and harnesses
+        env:
+          CRATES: ${{ needs.rust-build.outputs.crates }}
+          GPUI_TESTS_DEADLINE: 900
+          REPORT: ${{ runner.temp }}/linux-${{ matrix.shard }}.json
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/rust-tests/bin"
+          ln -s "$RUNNER_TEMP/rust-tests/bin" target
+          xvfb-run -n 200 scripts/build/linux/keyring-session python3 -I scripts/ci/test-runner.py linux "$REPORT" --crates "$CRATES" --harnesses --visual --shard "$SHARD" --archive "$RUNNER_TEMP/rust-tests"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/linux-${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+      - name: Upload UI golden diffs on failure
+        if: failure() && matrix.shard == strategy.job-total
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ui-goldens-linux
+          path: ${{ runner.temp }}/ui-goldens
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  rust-verify:
+    needs: [gate, rust-build, rust-tests]
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: rust-report-*
+          path: ${{ runner.temp }}/reports
+          merge-multiple: true
+      - name: Every listed test passed on exactly one shard
+        run: python3 -I scripts/ci/test-runner.py verify-linux "$RUNNER_TEMP"/reports/linux-*.json
+
+  rust-lint:
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.rust == 'true'
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-lint
+          fallback_cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+      - name: Linux packages
+        run: scripts/ci/linux-dev-packages.sh --runtime "$RUNNER_TEMP/apt"
+      - name: Rust formatting, Clippy and library smoke tests
+        run: |
+          GPUI_CHECKS_HERE=1 scripts/check.sh fmt
+          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+          scripts/ci/core-smoke.sh
+      - uses: ./.github/actions/rust-cache-save
+        if: github.event_name == 'push'
         with:
           key_prefix: ${{ steps.rust.outputs.key_prefix }}
           lock: ${{ steps.rust.outputs.lock }}
@@ -136,6 +318,7 @@ jobs:
       arm64: ${{ needs.gate.outputs.arm64 == 'true' }}
       mac_keyboard: ${{ needs.gate.outputs.mac_keyboard == 'true' }}
       mac_scripts: ${{ needs.gate.outputs.mac_scripts == 'true' }}
+      base_sha: ${{ needs.gate.outputs.base_sha }}
 
   linux:
     needs: gate
@@ -190,23 +373,27 @@ jobs:
       - env:
           APP: ${{ matrix.app }}
         run: |-
-          cd "apps/$APP"
-          if [[ -f package-lock.json ]]; then
-            npm ci
-            npm run --if-present check
-            npm run --if-present typecheck
-            npm run --if-present test
-            npm run --if-present build
+          if [[ -f "apps/$APP/bloody.json" ]]; then
+            "infra/$APP/deploy.sh" build
           else
-            install_args=(--frozen-lockfile)
-            if [[ ! -f pnpm-workspace.yaml ]]; then
-              install_args+=(--ignore-workspace)
+            cd "apps/$APP"
+            if [[ -f package-lock.json ]]; then
+              npm ci
+              npm run --if-present check
+              npm run --if-present typecheck
+              npm run --if-present test
+              npm run --if-present build
+            else
+              install_args=(--frozen-lockfile)
+              if [[ ! -f pnpm-workspace.yaml ]]; then
+                install_args+=(--ignore-workspace)
+              fi
+              pnpm install "${install_args[@]}"
+              pnpm --if-present check
+              pnpm --if-present typecheck
+              pnpm --if-present test
+              pnpm --if-present build
             fi
-            pnpm install "${install_args[@]}"
-            pnpm --if-present check
-            pnpm --if-present typecheck
-            pnpm --if-present test
-            pnpm --if-present build
           fi
 
   cli:
@@ -215,14 +402,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - runner: macos-26
+            suite: unit
+          - runner: macos-26
+            suite: live
+          - runner: macos-26
+            suite: parity
+          - runner: ubuntu-24.04
+            suite: unit
+          - runner: ubuntu-24.04
+            suite: live
+          - runner: ubuntu-24.04-arm
+            suite: all
+    runs-on: ${{ matrix.runner == 'macos-26' && 'blacksmith-6vcpu-macos-26' || matrix.runner == 'ubuntu-24.04-arm' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: ./.github/actions/cli
+        with:
+          suite: ${{ matrix.suite }}
 
   deny:
     needs: gate

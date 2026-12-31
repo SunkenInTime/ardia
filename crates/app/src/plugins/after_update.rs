@@ -423,7 +423,7 @@ fn publish_lease(
         let _ = std::fs::remove_file(&fresh);
         return Leased::Failed;
     }
-    if std::fs::rename(&fresh, &path).is_err() {
+    if ::fs::rename_with_retry(&fresh, &path).is_err() {
         let _ = std::fs::remove_file(&fresh);
         return Leased::Unavailable;
     }

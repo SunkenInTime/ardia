@@ -1,9 +1,28 @@
 use super::IpcTransport;
-use crate::control_doorbell::{Grant, Outcome};
-use crate::coordinator::AppCoordinator;
+use crate::control_doorbell::Grant;
 use crate::ipc::socket::{Pipe, hang_up};
 
+pub(in crate::control_doorbell) type Stream = Pipe;
+
+pub(in crate::control_doorbell) fn client(pipe: &Stream) -> &Stream {
+    pipe
+}
+
+pub(in crate::control_doorbell) fn same_user_grant(pipe: &Stream) -> Grant {
+    Grant {
+        instance: crate::control_peer::peer_token(pipe)
+            .is_some_and(|token| crate::control_peer::launched_from_ardia(&token)),
+        ..Grant::default()
+    }
+}
+
 pub(in crate::control_doorbell) struct PeerHandle(Pipe);
+
+impl PeerHandle {
+    pub(in crate::control_doorbell) fn capture(pipe: &Stream) -> std::io::Result<Self> {
+        Ok(Self(pipe.clone()))
+    }
+}
 
 impl IpcTransport for PeerHandle {
     const FULL_CODE: &'static str = "busy";
@@ -25,28 +44,8 @@ impl IpcTransport for PeerHandle {
 
 #[cfg(test)]
 impl PeerHandle {
-    pub(in crate::control_doorbell) fn into_pipe(self) -> Pipe {
-        self.0
-    }
-
     pub(in crate::control_doorbell) fn pair() -> (Self, Self) {
         let (ours, theirs) = crate::ipc::socket::tests::connected_pair();
         (Self(ours), Self(theirs))
-    }
-}
-
-impl AppCoordinator {
-    pub(crate) fn admit_same_user_peer(
-        &self,
-        connection: u64,
-        ardia: bool,
-        pipe: Pipe,
-    ) -> Result<(), Outcome> {
-        let grant = Grant {
-            instance: ardia,
-            ..Grant::default()
-        };
-        self.register_live(&self.control_gate(), connection, grant, PeerHandle(pipe))
-            .map(|_| ())
     }
 }

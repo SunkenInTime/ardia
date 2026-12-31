@@ -1724,6 +1724,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_native_view_warp(&self, _id: crate::NativeViewId, _warp: Option<crate::NativeViewWarp>) {
     }
     #[allow(missing_docs)]
+    fn supports_layer_motion(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn moves_layer(&self, _key: u64, _motion: Option<&crate::LayerMotion>) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
     fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
     #[allow(missing_docs)]
     fn wake_native_view_behind(

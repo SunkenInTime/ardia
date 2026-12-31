@@ -129,7 +129,7 @@ export function checkGlob(glob: string, key: string): void {
 }
 
 export function fileName(filename: string): string {
-  const parts = filename.split("/").filter((part) => part !== "" && part !== ".");
+  const parts = filename.split(process.platform === "win32" ? /[\\/]/u : /\//u).filter((part) => part !== "" && part !== ".");
   return parts[parts.length - 1] ?? "";
 }
 

@@ -4,6 +4,18 @@
       "linux": "Package idle and interrupt wakeups are a Mach counter (rusage_info_v4). Linux has no per-process equivalent; context switches measure something else, so the rate stays empty instead of mixing units on the dashboard.",
       "windows": "Package idle and interrupt wakeups are a Mach counter (rusage_info_v4). Windows has no per-process equivalent, so the rate stays empty instead of mixing units on the dashboard."
     },
+    "perf_memory.browser_graphics_mb": {
+      "linux": "tracked:#12383",
+      "windows": "tracked:#12383"
+    },
+    "perf_memory.gpu_wakeups_per_s": {
+      "linux": "Package idle and interrupt wakeups are a Mach counter (rusage_info_v4). Linux has no per-process equivalent, so the rate stays empty instead of mixing units on the dashboard.",
+      "windows": "Package idle and interrupt wakeups are a Mach counter (rusage_info_v4). Windows has no per-process equivalent, so the rate stays empty instead of mixing units on the dashboard."
+    },
+    "perf_memory.webkit_mb": {
+      "linux": "WebKit pages exist only on macOS.",
+      "windows": "WebKit pages exist only on macOS."
+    },
     "perf_launch.chromium_ms": {
       "linux": "The engine loads the app as a library after Chromium has started (ArdiaAppStart), so there is no moment just before Chromium's run to mark.",
       "windows": "The engine loads the app as a library after Chromium has started (ArdiaAppStart), so there is no moment just before Chromium's run to mark."
@@ -85,6 +97,9 @@
   },
   "adapters": {
     "wakeups": ["perf_memory.browser_wakeups_per_s"],
+    "main_graphics_bytes": ["perf_memory.browser_graphics_mb"],
+    "gpu_process_wakeups": ["perf_memory.gpu_wakeups_per_s"],
+    "webkit_helper_bytes": ["perf_memory.webkit_mb"],
     "chip": ["app_launched.chip"],
     "graphics": ["app_launched.gpu", "app_launched.displays", "app_launched.max_scale"],
     "thermal_state": ["perf_freeze.thermal"],

@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, readlinkSync } from "node:fs";
-import { purePath, uid } from "./paths.ts";
+import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import { win32 } from "node:path";
+import { purePath, uid, WINDOWS } from "./paths.ts";
+import { type NamedProcess, systemProgram, windowsFold, windowsProcessesNamed } from "./windows.ts";
 
 export type BrowserSeen = { running: false } | { running: true; uptime: number | null };
 
@@ -28,11 +30,6 @@ export function youngest(ages: readonly (number | null)[]): BrowserSeen {
 export function ardiaProcesses(listing: string, platform: NodeJS.Platform, executable = (pid: string) => readlinkSync(`/proc/${pid}/exe`)): ArdiaProcess[] {
   const found: ArdiaProcess[] = [];
   for (const line of listing.split(/\r?\n/u)) {
-    if (platform === "win32") {
-      const match = /^"Ardia\.exe","(\d+)",/iu.exec(line);
-      if (match && Number(match[1]) !== process.pid) found.push({ pid: Number(match[1]), uptime: null });
-      continue;
-    }
     const row = /^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/u.exec(line);
     if (!row?.[1] || Number(row[1]) === process.pid || row[2]?.startsWith("Z")) continue;
     const ardia = { pid: Number(row[1]), uptime: elapsedSeconds(row[3] ?? "") };
@@ -67,6 +64,7 @@ export function windowsProcesses(listing: string, self: number = process.pid): A
 const NAMES_DATA_DIR = /(?:^|\s)(?:--data-dir(?:=|\s+)|ARDIA_DATA_DIR=)/gu;
 
 export function comparableDir(text: string): string {
+  if (WINDOWS) return windowsFold(win32.normalize(text).replace(/\\+$/u, ""));
   return purePath(text.replaceAll("\\", "/"));
 }
 
@@ -151,22 +149,37 @@ function launchLine(ardia: ArdiaProcess): Launch | null {
 const WINDOWS_PROCESSES = `Get-CimInstance Win32_Process -Filter "Name='Ardia.exe'" | ForEach-Object { "$($_.ProcessId) $([long]((Get-Date) - $_.CreationDate).TotalSeconds) $($_.CommandLine)" }`;
 
 function windowsListing(): ArdiaProcess[] | null {
-  const listing = quiet("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESSES], 3000);
+  const listing = quiet(systemProgram("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESSES], 3000);
   return listing === null ? null : windowsProcesses(listing);
+}
+
+export function isCommand(path: string, exists: (file: string) => boolean = existsSync, self: string = process.execPath): boolean {
+  if (path === "") return false;
+  const folder = win32.dirname(path);
+  const packaged = win32.join(win32.dirname(folder), "libexec", "esbuild.exe");
+  return path.toLowerCase() === self.toLowerCase() || exists(packaged) || exists(win32.join(folder, "ardia.cmd"));
+}
+
+export function windowsSeen(
+  named: readonly NamedProcess[],
+  target: DataTarget | undefined,
+  youngerThan: number,
+  listing: () => ArdiaProcess[] | null = windowsListing,
+  command: (path: string) => boolean = isCommand,
+): BrowserSeen {
+  const browsers = named.filter(({ pid, path }) => pid !== process.pid && !command(path));
+  if (browsers.every(({ uptime }) => uptime !== null && uptime >= youngerThan)) return youngest(browsers.map(({ uptime }) => uptime));
+  const detailed = listing()?.filter(({ pid }) => browsers.some((browser) => browser.pid === pid)) ?? [];
+  return detailed.length === 0 ? { running: true, uptime: null } : seenFor(detailed, target, youngerThan, launchLine);
 }
 
 export function browserSeen(target?: DataTarget, youngerThan = Number.POSITIVE_INFINITY): BrowserSeen {
   try {
-    const windows = process.platform === "win32";
-    const listing = windows
-      ? quiet("C:\\Windows\\System32\\tasklist.exe", ["/FI", "IMAGENAME eq Ardia.exe", "/FO", "CSV", "/NH"], 500)
-      : quiet("/bin/ps", ["-U", String(uid()), "-o", "pid=,stat=,etime=,comm="], 500);
+    if (process.platform === "win32") return windowsSeen(windowsProcessesNamed("Ardia.exe") ?? [], target, youngerThan);
+    const listing = quiet("/bin/ps", ["-U", String(uid()), "-o", "pid=,stat=,etime=,comm="], 500);
     if (listing === null) return { running: false };
     const found = ardiaProcesses(listing, process.platform);
-    if (found.length === 0) return { running: false };
-    if (!windows) return seenFor(found, target, youngerThan, launchLine);
-    const detailed = windowsListing();
-    return detailed === null || detailed.length === 0 ? { running: true, uptime: null } : seenFor(detailed, target, youngerThan, launchLine);
+    return found.length === 0 ? { running: false } : seenFor(found, target, youngerThan, launchLine);
   } catch {
     return { running: false };
   }

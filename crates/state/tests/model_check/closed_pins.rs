@@ -10,7 +10,8 @@ const PAGES: [&str; 2] = ["https://pin.test/one", "https://pin.test/two"];
 
 fn pin_of<'a>(s: &'a BrowserState, entry: &ClosedTab) -> Option<&'a Arc<Tab>> {
     let tab = s.tabs.get(entry.tab_id.as_ref()?)?;
-    (entry.pinned_tile && tab.pin.is_some()).then_some(tab)
+    (entry.pinned_tile && tab.pin.is_some() && tab.profile_id == entry.tab.profile_id)
+        .then_some(tab)
 }
 
 fn history_key(entry: &ClosedTab) -> Option<&str> {
@@ -248,4 +249,176 @@ fn closed_pins() {
         ],
         Some(6),
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Event {
+    MovePin,
+    MoveFolder,
+    EditProfile,
+    Sweep,
+    RestoreCleaned,
+    ReopenPin,
+}
+
+fn interleave(events: &mut [Event], at: usize, run: &mut impl FnMut(&[Event])) {
+    if at == events.len() {
+        run(events);
+        return;
+    }
+    for next in at..events.len() {
+        if events[next] == Event::RestoreCleaned && events[at..].contains(&Event::Sweep) {
+            continue;
+        }
+        events.swap(at, next);
+        interleave(events, at + 1, run);
+        events.swap(at, next);
+    }
+}
+
+fn restore_once(w: &mut World, entry: &ClosedTab, newest: bool, order: &[Event]) {
+    let window = &entry.window_id;
+    let restore = Action::RestoreClosed {
+        id: entry.id.clone(),
+        window: Some(window.clone()),
+    };
+    let action = if newest {
+        Action::ReopenClosed {
+            window: Some(window.clone()),
+        }
+    } else {
+        restore.clone()
+    };
+    if w.state.profiles.contains_key(&entry.tab.profile_id) {
+        w.act(action);
+        let shown = w.state.active_tab(window.as_str()).unwrap();
+        assert_eq!(shown.profile_id, entry.tab.profile_id, "{order:?}");
+        assert_eq!(shown.url, entry.tab.url, "{order:?}");
+        assert_eq!(shown.page.pending_restore(), history_key(entry));
+    } else {
+        assert!(w.try_act(action).is_err());
+    }
+    assert!(w.try_act(restore).is_err());
+}
+
+#[test]
+fn closed_pin_stays_with_its_profile() {
+    use Event::*;
+    let mut seed = seed(3);
+    let window = seed.state.window_order[0].clone();
+    let home = seed.default_profile();
+    let work = seed.create_profile("Work");
+    let ids = seed.order(&window);
+    let folder = seed.act(group(&ids[..2], true)).group.unwrap();
+    seed.act(split(&ids[..2]));
+    let row = seed.open_tab(&window, HOME);
+    seed.set_pin(&row, Some(TabPin::Row));
+    seed.act(go_to(&row, PAGES[0]));
+    seed.act(close(&row, false));
+    seed.act(Action::ActivateTab {
+        tab: ids[0].clone(),
+    });
+    let entry = &seed.state.closed.tabs[0];
+    assert!(entry.pinned_tile);
+    let mut events = [
+        MovePin,
+        ReopenPin,
+        MoveFolder,
+        EditProfile,
+        Sweep,
+        RestoreCleaned,
+    ];
+    let edits = [
+        Action::UpdateProfile {
+            profile: home.clone(),
+            patch: state::actions::ProfilePatch {
+                name: Some("Renamed".into()),
+                ..Default::default()
+            },
+        },
+        Action::DeleteProfile {
+            profile: work.clone(),
+        },
+        Action::DeleteProfile {
+            profile: home.clone(),
+        },
+        Action::ReorderProfiles {
+            order: vec![work.clone(), home],
+        },
+    ];
+    let mut runs = 0;
+    let mut cleaned_survived = [false; 2];
+    for (edit, newest) in edits.iter().flat_map(|edit| [(edit, false), (edit, true)]) {
+        interleave(&mut events, 0, &mut |order| {
+            let mut w = World {
+                state: seed.state.clone(),
+                ids: IdGen::with_launch("walk"),
+                now: seed.now + 100_000,
+            };
+            let mut archived = None;
+            for event in order {
+                match event {
+                    MovePin | MoveFolder if w.state.profiles.len() == 1 => continue,
+                    MovePin => {
+                        w.act(Action::MoveTabsToProfile {
+                            tabs: vec![row.clone()],
+                            profile: work.clone(),
+                            before: None,
+                            background: true,
+                        });
+                        assert_eq!(w.state.tabs[&row].profile_id, work);
+                    }
+                    MoveFolder => {
+                        w.act(Action::MoveGroupToProfile {
+                            group: folder.clone(),
+                            profile: work.clone(),
+                            background: true,
+                            place: None,
+                        });
+                        assert_eq!(w.state.tabs[&ids[0]].profile_id, work);
+                        assert!(w.state.group_of(ids[0].as_str()).unwrap().pinned);
+                        assert_eq!(
+                            w.state.split_of(ids[0].as_str()).unwrap().tab_ids(),
+                            ids[..2]
+                        );
+                    }
+                    EditProfile => {
+                        w.act(edit.clone());
+                    }
+                    Sweep => {
+                        let tabs =
+                            state::auto_clean_up::window_sweep(&w.state, &window, 50_000, w.now);
+                        assert!(tabs.iter().all(|id| id == &ids[2]));
+                        let count = tabs.len();
+                        w.act(Action::CleanUpTabs { tabs });
+                        assert_eq!(w.state.closed.cleaned_tabs.len(), count);
+                        archived = w.state.closed.cleaned_tabs.first().cloned();
+                    }
+                    RestoreCleaned => {
+                        if let Some(cleaned) = &archived {
+                            let live = w.state.profiles.contains_key(&cleaned.tab.profile_id);
+                            cleaned_survived[usize::from(live)] = true;
+                            restore_once(&mut w, cleaned, false, order);
+                        }
+                    }
+                    ReopenPin => {
+                        let before = w.state.tabs.get(&row).cloned();
+                        restore_once(&mut w, entry, newest, order);
+                        if let Some(pin) = before {
+                            if pin.profile_id == work {
+                                assert_eq!(w.state.tabs[&row].url, pin.url);
+                                assert_eq!(w.state.tabs[&row].page, pin.page);
+                            } else {
+                                assert_eq!(w.active(&window), row);
+                            }
+                        }
+                    }
+                }
+                check_invariants(&w.state);
+            }
+            runs += 1;
+        });
+    }
+    assert_eq!(runs, 2 * 4 * 360);
+    assert_eq!(cleaned_survived, [true, true]);
 }

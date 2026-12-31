@@ -430,24 +430,42 @@ impl Store {
         key: SettingKey,
         change: impl FnOnce(&settings::Settings) -> StoreResult<(Option<SettingValue>, T)>,
     ) -> StoreResult<T> {
-        let out = {
+        self.update_settings(|settings| {
+            let (next, out) = change(settings)?;
+            Ok((next.map(|value| (key, value)).into_iter().collect(), out))
+        })
+    }
+
+    pub fn update_settings<T>(
+        &self,
+        change: impl FnOnce(&settings::Settings) -> StoreResult<(Vec<(SettingKey, SettingValue)>, T)>,
+    ) -> StoreResult<T> {
+        let (keys, out) = {
             let mut settings = self.settings.write();
             let (next, out) = change(&settings)?;
-            let Some(next) = next else {
-                return Ok(out);
-            };
-            let before = settings.get(key);
-            let was_explicit = settings.is_explicit(key);
-            let stored = settings.set(key, &next)?;
-            if settings.get(key) == before && was_explicit == stored.is_some() {
+            let mut changed = settings.clone();
+            let mut writes = Vec::new();
+            for (key, value) in next {
+                let stored = changed.set(key, &value)?;
+                if changed.get(key) != settings.get(key)
+                    || settings.is_explicit(key) != stored.is_some()
+                {
+                    writes.push((key, stored));
+                }
+            }
+            if writes.is_empty() {
                 return Ok(out);
             }
-            self.db
-                .writer()
-                .enqueue(move |tx| settings::write_setting(tx, key, stored.as_deref()))?;
-            out
+            let keys = writes.iter().map(|(key, _)| *key).collect();
+            self.db.writer().enqueue(move |tx| {
+                writes.iter().try_for_each(|(key, stored)| {
+                    settings::write_setting(tx, *key, stored.as_deref())
+                })
+            })?;
+            *settings = changed;
+            (keys, out)
         };
-        self.emit(StoreEvent::SettingsChanged { keys: vec![key] });
+        self.emit(StoreEvent::SettingsChanged { keys });
         Ok(out)
     }
 

@@ -18,6 +18,9 @@ export const CONFLICT_REPLY_RESERVE_BYTES = 1024;
 export const MAX_USER_ITEMS = 2_000;
 export const MAX_USER_BYTES = 16 * 1024 * 1024;
 export const MAX_AUDIT_EVENTS = 500;
+export const SIGN_INS_PER_ACCOUNT = 10;
+export const ACCOUNT_SIGN_IN_WINDOW_MS = 15 * 60_000;
+export const MAX_KNOWN_ADDRESSES = 20;
 
 export type Envelope = {
   id: string;
@@ -47,7 +50,15 @@ export type KeyWrite = { ok: true; keyVersion: 1 } | { ok: false; current: KeyRe
 
 export type AuditEvent = "key.created" | "key.rotated" | "items.synced" | "device.revoked";
 
-export interface VaultRepository {
+export type SignInCount = { attempts: number; windowStartedAt: number };
+
+export interface SignInLedger {
+  countSignIn(accountHash: string, now: number): Promise<SignInCount>;
+  knowsAddress(email: string, address: string): Promise<boolean>;
+  rememberSignIn(userId: string, accountHash: string, address: string | null, now: number): Promise<void>;
+}
+
+export interface VaultRepository extends SignInLedger {
   kdfForEmail(email: string): Promise<string | null>;
   reclaimUnverified(email: string, olderThan: Date): Promise<boolean>;
   getKey(userId: string): Promise<KeyRecord | null>;
@@ -157,6 +168,11 @@ export function withinBudget<T extends Pick<Envelope, "data">>(candidates: T[], 
     kept.push(candidate);
   }
   return kept;
+}
+
+export function signInWaitSeconds(count: SignInCount, now: number): number {
+  if (count.attempts <= SIGN_INS_PER_ACCOUNT) return 0;
+  return Math.max(1, Math.ceil((count.windowStartedAt + ACCOUNT_SIGN_IN_WINDOW_MS - now) / 1000));
 }
 
 export function iso(value: unknown): string {

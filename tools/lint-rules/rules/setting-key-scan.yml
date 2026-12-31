@@ -1,0 +1,22 @@
+id: setting-key-scan
+language: rust
+severity: error
+message: "[ardia perf] this walks every setting to find one by key"
+note: "There are more than 160 settings, so a walk per key makes reading them all quadratic, on the main thread: settings.get took 0.8 ms a call that way. Use Settings::info(key), or setting_row(key) for its schema. To read every setting, take Settings::to_fields() once. Tests are not flagged."
+files:
+  - crates/**/src/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+rule:
+  all:
+    - any:
+        - pattern: $ROWS.iter().find($$$)
+        - pattern: $ROWS.iter().any($$$)
+        - pattern: $ROWS.iter().position($$$)
+    - not:
+        matches: in-test-code
+constraints:
+  ROWS:
+    regex: "(^|::)(SETTINGS|SETTING_ROWS)$"

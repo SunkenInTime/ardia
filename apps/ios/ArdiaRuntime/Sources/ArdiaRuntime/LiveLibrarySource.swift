@@ -286,14 +286,14 @@ public nonisolated final class LiveLibrarySource: LibrarySource {
       return DownloadItem(
         id: item.id.uuidString.lowercased(),
         fileName: shownFileName(name: item.name),
-        mimeType: nil,
+        mimeType: item.walletPass?.rawValue,
         expectedBytes: item.expected,
         receivedBytes: item.received,
         state: state,
         failure: failure,
         startedAt: item.startedDate,
         finishedAt: item.finishedDate,
-        fileURL: downloads.finishedFile(for: item.id)
+        fileURL: downloads.finishedFile(for: item.id), isPrivate: true
       )
     }
   }
@@ -345,6 +345,21 @@ public nonisolated final class LiveLibrarySource: LibrarySource {
     } catch {
       throw failed(error)
     }
+  }
+
+  func savedDownload(id: String) async throws -> DownloadItem? {
+    let client = try await client()
+    var records: [DownloadRecord] = []
+    var cursor: DownloadCursor?
+    repeat {
+      let page = try await client.downloads.page(before: cursor, limit: Self.pageLimit)
+      records += page
+      if page.contains(where: { $0.id == id }) {
+        return Self.items(records, savedIn: downloadsDirectory).first { $0.id == id }
+      }
+      cursor = page.last.map { DownloadCursor(startedMs: $0.startedMs, id: $0.id) }
+    } while cursor != nil
+    return nil
   }
 
   public func removeDownloads(ids: [String]) async throws {

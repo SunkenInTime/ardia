@@ -11,6 +11,8 @@ public protocol OnboardingSettings: AnyObject, Observable {
   var selectedPreset: SpacePreset { get }
   var appearanceScheme: String { get }
   var searchEngineID: String { get }
+  var searchEngineName: String { get }
+  var searchEngineSite: String? { get }
   var deckGrid: Bool { get }
   func value(for key: OnboardingSettingKey) -> Bool
   func set(_ key: OnboardingSettingKey, to value: Bool)
@@ -31,6 +33,8 @@ extension OnboardingSettings {
   public var selectedPreset: SpacePreset { .plum }
   public var appearanceScheme: String { "system" }
   public var searchEngineID: String { "google" }
+  public var searchEngineName: String { "Google" }
+  public var searchEngineSite: String? { nil }
   public var deckGrid: Bool { false }
   public func setPreset(_ preset: SpacePreset) {}
   public func setAppearanceScheme(_ scheme: String) {}

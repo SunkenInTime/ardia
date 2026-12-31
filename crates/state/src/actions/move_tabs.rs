@@ -153,7 +153,7 @@ impl Tx<'_> {
             }
         }
         self.settle_peeks(&gone);
-        self.detach_closed_from_splits(&gone);
+        self.detach_closing_from_splits(&gone, |tab| gone.contains(tab));
         self.set_groups(groups::leave_groups(&self.s.groups, &gone));
         let source = self.require_window(from)?;
         let mut active = source.active_tab_ids.clone();

@@ -1,8 +1,8 @@
 import { userInfo } from "node:os";
 import { dumps, type JsonObject, type Value } from "../json.ts";
-import { home } from "../paths.ts";
+import { home, WINDOWS } from "../paths.ts";
 import { MethodError, Unreachable } from "../stream.ts";
-import { exitStatus, type GroupChild, SpawnFailed, spawnGroup } from "../proc/group.ts";
+import { exitStatus, type GroupChild, RunCancelled, RunTimedOut, SpawnFailed, spawnGroup } from "../proc/group.ts";
 import { strerror } from "../paths.ts";
 import type { Hook } from "./model.ts";
 import type { LogSink } from "./log.ts";
@@ -60,7 +60,7 @@ export function hookEnv(event: JsonObject, base: Record<string, string> = baseEn
 export function programArgv(program: readonly string[]): string[] {
   const [first, ...rest] = program as [string, ...string[]];
   if (!first.startsWith("~")) return [first, ...rest];
-  const slash = first.indexOf("/");
+  const slash = WINDOWS ? first.search(/[\\/]/u) : first.indexOf("/");
   const user = slash < 0 ? first.slice(1) : first.slice(1, slash);
   const tail = slash < 0 ? "" : first.slice(slash);
   let base: string | undefined;
@@ -142,6 +142,7 @@ export class HookRunner {
   process: GroupChild | undefined;
   readonly task: Promise<void>;
   private closing = false;
+  private starting: AbortController | undefined;
   private lastWarning = Number.NEGATIVE_INFINITY;
   private wake: (() => void) | undefined;
   private finished = false;
@@ -202,13 +203,23 @@ export class HookRunner {
     const emit = (line: Buffer, cut: boolean) => this.emit(line, cut);
     let child: GroupChild;
     let pumps: Lines[] = [];
+    const deadline = performance.now() / 1000 + this.hook.timeout;
+    const starting = new AbortController();
+    this.starting = starting;
     try {
-      child = await spawnGroup(argv, { stdin: "pipe", stdout: this.capture ? "pipe" : "inherit", stderr: this.capture ? "pipe" : "inherit", env: hookEnv(event) }, (started) => {
+      child = await spawnGroup(argv, { startWithin: this.hook.timeout, signal: starting.signal, stdin: "pipe", stdout: this.capture ? "pipe" : "inherit", stderr: this.capture ? "pipe" : "inherit", env: hookEnv(event) }, (started) => {
         pumps = [pump(started.child.stdout, emit), pump(started.child.stderr, emit)].filter((entry): entry is Lines => entry !== undefined);
       });
     } catch (error) {
-      const reason = error instanceof SpawnFailed ? strerror(error.errno) : String(error);
-      this.log.write(`hook ${this.hook.name}: can't run ${argv[0]}: ${reason}`);
+      if (error instanceof RunCancelled) return null;
+      if (error instanceof RunTimedOut) this.log.write(this.timeoutNote());
+      else this.log.write(`hook ${this.hook.name}: can't run ${argv[0]}: ${error instanceof SpawnFailed ? strerror(error.errno) : String(error)}`);
+      return null;
+    } finally {
+      this.starting = undefined;
+    }
+    if (starting.signal.aborted) {
+      await child.terminate(this.killGrace);
       return null;
     }
     this.process = child;
@@ -216,12 +227,11 @@ export class HookRunner {
       if (child.child.exitCode !== null || child.child.signalCode !== null) resolve(statusOf(child));
       else child.child.once("exit", () => resolve(statusOf(child)));
     });
-    const deadline = performance.now() / 1000 + this.hook.timeout;
     const left = () => Math.max(deadline - performance.now() / 1000, 0);
     let timedOut = false;
     let status: number | null = null;
     try {
-      const fed = await within(this.feed(child, wellFormedPayload(event)), this.hook.timeout);
+      const fed = await within(this.feed(child, wellFormedPayload(event)), left());
       if (fed === TIMED_OUT) timedOut = true;
       else {
         const waited = await within(exited, left());
@@ -236,9 +246,13 @@ export class HookRunner {
       this.process = undefined;
       if (!timedOut) child.forget();
     }
-    if (timedOut) this.log.write(`hook ${this.hook.name}: stopped after its ${formatG(this.hook.timeout)} s timeout (with anything it left running)`);
+    if (timedOut) this.log.write(this.timeoutNote());
     else if (status !== 0) this.log.write(`hook ${this.hook.name}: ${argv[0]} exited with status ${status === null ? "None" : status}`);
     return status;
+  }
+
+  private timeoutNote(): string {
+    return `hook ${this.hook.name}: stopped after its ${formatG(this.hook.timeout)} s timeout (with anything it left running)`;
   }
 
   private feed(child: GroupChild, payload: Buffer): Promise<void> {
@@ -273,6 +287,7 @@ export class HookRunner {
 
   async stop(grace = 2): Promise<void> {
     this.close();
+    this.starting?.abort();
     const child = this.process;
     if (child === undefined) {
       await within(this.task, grace);

@@ -1,6 +1,7 @@
 ---
 import "../styles/platform-notes.css";
-import { DMG, LINUX_NIGHTLY, LINUX_VERSION, VERSION, WINDOWS_NIGHTLY, WINDOWS_SETUP, WINDOWS_VERSION, type WindowsArch } from "../data/release";
+import type { LinuxArch } from "../data/desktopAssets";
+import { DMG, LINUX_ARM_NIGHTLY, LINUX_ARM_TARBALL, LINUX_ARM_VERSION, LINUX_NIGHTLY, LINUX_TARBALL, LINUX_VERSION, VERSION, WINDOWS_NIGHTLY, WINDOWS_SETUP, WINDOWS_VERSION, type WindowsArch } from "../data/release";
 
 interface Props {
   location: "hero" | "closing";
@@ -16,6 +17,18 @@ const windowsLink = (arch: WindowsArch) => ({
   "data-track-arch": arch,
   "data-track-pick": "other_arch",
 });
+const linuxLink = (arch: LinuxArch) => {
+  const version = arch === "arm64" ? LINUX_ARM_VERSION : LINUX_VERSION;
+  return {
+    ...track,
+    href: arch === "arm64" ? LINUX_ARM_TARBALL : LINUX_TARBALL,
+    "data-track-version": version,
+    "data-track-channel": version.includes("-nightly.") ? "nightly" : undefined,
+    "data-track-platform": "linux",
+    "data-track-arch": arch,
+    "data-track-pick": "other_arch",
+  };
+};
 ---
 
 <div class="platform-note pc-only" data-meadow-keep-out="copy">
@@ -23,14 +36,19 @@ const windowsLink = (arch: WindowsArch) => ({
     {WINDOWS_NIGHTLY ? "This nightly build" : `Ardia ${WINDOWS_VERSION}`} is unsigned. Windows may ask you to confirm with <span class="path">More info › Run anyway</span>. If Smart App Control is on, it can block Ardia with no way to run it anyway.
   </p>
   <p class="linux-only">
-    {LINUX_NIGHTLY ? "Nightly build" : `Ardia ${LINUX_VERSION}`} for x86-64, Wayland or X11. Unpack the archive and run{" "}
-    <code>sudo ardia/install.sh</code>.
+    <span class="x64-only">{LINUX_NIGHTLY ? "Nightly build" : `Ardia ${LINUX_VERSION}`} for x86-64, Wayland or X11.</span>
+    <span class="arm-only">{LINUX_ARM_NIGHTLY ? "Nightly build" : `Ardia ${LINUX_ARM_VERSION}`} for Arm64, Wayland or X11.</span>{" "}
+    Unpack the archive and run <code>sudo ardia/install.sh</code>.
+    <span class="arm-only">{" "}We haven’t tried Ardia on a Raspberry Pi or with Asahi Linux.</span>
   </p>
   <p class="how label bits">
     <span>Updates itself</span>
-    <span class="linux-only">{LINUX_VERSION}</span>
+    <span class="linux-only x64-only">{LINUX_VERSION}</span>
+    <span class="linux-only arm-only">{LINUX_ARM_VERSION}</span>
     <a class="link windows-only x64-only" {...windowsLink("arm64")}>Download for Windows (Arm)</a>
     <a class="link windows-only arm-only" {...windowsLink("x64")}>Download for Windows (x64)</a>
+    <a class="link linux-only x64-only" {...linuxLink("arm64")}>Download for Linux (Arm)</a>
+    <a class="link linux-only arm-only" {...linuxLink("x64")}>Download for Linux (x64)</a>
     <a class="link" {...track} href={DMG} data-track-version={VERSION} data-track-pick="mac">macOS (DMG)</a>
   </p>
 </div>

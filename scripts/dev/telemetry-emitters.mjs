@@ -43,6 +43,8 @@ function gpui(profile, report) {
   const stalls = array(profile("record/hangs"), "STALL_NAMES");
   const stall = required(latency, /fields.insert\(format!\("([^"]+\{name\})"\), stalls/);
   for (const name of stalls) fields.push(stall.replace("{name}", name));
+  const culprit = required(latency, /format!\("([^"]+)", culprit.name\(\)\)/);
+  for (const name of variants("StallCulprit")) fields.push(culprit.replace("{}", name));
   const fpsPrefix = required(perf, /\.write\([^;]*&format!\("([^"]+)"\)/);
   const fpsField = required(cadence, /fields.insert\(format!\("([^"]+)"\), value\)/);
   const activityPrefix = required(cadence, /format!\("([^"]+)", kind.name\(\)\)/);
@@ -104,9 +106,9 @@ export function emittedKeys(read) {
     context: literals(body(telemetry("context/mod"), "context")),
     phone_context: captures(required(phone, /fun context\(([\s\S]+?)\n    \)/), /"\\?([\w$]+)" to FieldValue\./g),
     [required(events, /capture_for\("(perf_launch)"/)]: launchFields,
-    [wire(report, "PERF_EVENT")]: gpui(profile, report),
+    [wire(report, "PERF_EVENT")]: [...gpui(profile, report), ...literals(body(events, "interface_style"))],
     [required(memory, /capture_for\("(perf_memory)"/)]: [
-      ...literals(body(memory, "memory_fields"), body(memory, "memory_event_props"), work, body(app("telemetry_events/process_cpu"), "process_cpu_fields")),
+      ...literals(body(memory, "memory_fields"), body(memory, "memory_event_props"), body(memory, "tab_fields"), body(app("telemetry_events/process_tree"), "process_fields"), work, body(app("telemetry_events/process_cpu"), "process_cpu_fields")),
       ...strings(required(body(memory, "take_hangs"), /for field in \[([^\]]+)\]/)),
     ],
     [wire(report, "OMNIBOX_EVENT")]: [...literals(body(report, "omnibox_event")), ...array(suggest, "SUGGEST_FIELDS"), ...literals(body(suggest, "take_search_suggests"))],

@@ -206,6 +206,9 @@ package job red after almost every merge.
      the pinned `ardia` command). `--fast` compresses every format at its quickest level (`xz -0`, a zstd `-1` `.deb`,
      AppImage and `.rpm`), since CI packages are tested and thrown away; `release.sh` never passes it, so releases keep
      `xz -6`, `dpkg-deb -Zxz`, zstd 19 squashfs and `w9T.zstdio`. package.py prints how long each format took.
+     A release sets `ARDIA_FLATPAK_PARALLEL_XZ=1`, so `flatpak build-bundle` compresses at its usual preset 8 on up to
+     16 threads in 16 MiB blocks (`flatpak-xz.c`). Stock Flatpak then installs the bundle, its commit must match the
+     export, and any failure falls back to the serial bundle. The file is about 2% larger (#20181).
   3. For unversioned CI, separate X11 and Wayland jobs package the same compiled binaries and run
      `scripts/build/linux/smoke.mjs` under Xvfb and headless sway (`--wayland`) respectively. Only X11 builds
      the AppImage, runs `scripts/build/linux/reauth-check.mjs` on the tarball and then the AppImage, one at a time beside the smoke, once the engine loads `libardia_app.so` (see

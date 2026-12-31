@@ -135,23 +135,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rust-env
-        id: rust
-        with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
-          lock_hash: ${{ hashFiles('Cargo.lock') }}
-          components: clippy rustfmt
-          target: aarch64-apple-ios-sim
       - name: Pre-boot iOS Simulator
         run: |
           device="$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")))')"
           echo "SIM_DEVICE=$device" >> "$GITHUB_ENV"
           nohup xcrun simctl boot "$device" >/dev/null 2>&1 </dev/null &
-      - run: |-
-          node --test apps/ios/scripts/*.test.mjs
-          scripts/mobile/build-core.sh --force --sim-only --profile mobile-ci
-          swift test --disable-index-store --package-path apps/ios/ArdiaUI
+      - id: xcode
+        run: scripts/ci/xcode-cache-build.sh
+      - id: mobile-lock
+        run: echo "hash=$(python3 -I scripts/ci/mobile-lock-hash.py)" >> "$GITHUB_OUTPUT"
+      - id: prebuilt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            mobile/core/ArdiaMobileFFI.xcframework
+            mobile/core/Sources/ArdiaMobile/ArdiaMobile.swift
+            mobile/core/.inputs-hash
+          key: mobile-core-xcframework-sim-mobile-ci-v2-${{ steps.xcode.outputs.build }}-${{ steps.mobile-lock.outputs.hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/lib/cargo-path.sh', 'scripts/mobile/build-core.sh', 'Cargo.toml', 'crates/**', 'spec/data/tlds.ts', 'spec/data/bangList.json') }}
+      - id: spm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/spm
+          key: mobile-core-spm-checkouts-v2-${{ steps.xcode.outputs.build }}-${{ hashFiles('apps/ios/**/Package.resolved', 'mobile/core/Package.resolved') }}
+          restore-keys: mobile-core-spm-checkouts-v2-${{ steps.xcode.outputs.build }}-
+      - uses: ./.github/actions/rust-env
+        id: rust
+        if: steps.prebuilt.outputs.cache-hit != 'true'
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          target: aarch64-apple-ios-sim
+      - name: Build the XCFramework
+        if: steps.prebuilt.outputs.cache-hit != 'true'
+        run: scripts/mobile/build-core.sh --force --sim-only --profile mobile-ci
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prebuilt.outputs.cache-hit != 'true'
+        with:
+          path: |
+            mobile/core/ArdiaMobileFFI.xcframework
+            mobile/core/Sources/ArdiaMobile/ArdiaMobile.swift
+            mobile/core/.inputs-hash
+          key: ${{ steps.prebuilt.outputs.cache-primary-key }}
       - name: Simulator tests and app build
+        env:
+          ARDIA_MOBILE_PREBUILT: ${{ steps.prebuilt.outputs.cache-hit == 'true' && '1' || '0' }}
+          SPM_CACHE_HIT: ${{ steps.spm.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           ncpu="$(sysctl -n hw.ncpu)"
@@ -244,10 +273,43 @@ jobs:
           if [ "$rc_sim" != 0 ] || [ "$rc_app" != 0 ]; then
             exit 1
           fi
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.spm.outputs.cache-hit != 'true'
+        with:
+          path: .ci/spm
+          key: ${{ steps.spm.outputs.cache-primary-key }}
       - uses: ./.github/actions/rust-cache-save
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true'
         with:
           key_prefix: ${{ steps.rust.outputs.key_prefix }}
           lock: ${{ steps.rust.outputs.lock }}
           save: ${{ steps.rust.outputs.save }}
           main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  ios-ui:
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    if: inputs.ios
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Script and UI tests
+        run: |
+          set -euo pipefail
+          scripts_log="$RUNNER_TEMP/ios-scripts.log"
+          node --test apps/ios/scripts/*.test.mjs >"$scripts_log" 2>&1 &
+          pid_scripts=$!
+          rc_ui=0
+          swift test --disable-index-store --package-path apps/ios/ArdiaUI || rc_ui=$?
+          rc_scripts=0
+          wait "$pid_scripts" || rc_scripts=$?
+          echo "::group::iOS script tests (exit $rc_scripts)"
+          cat "$scripts_log"
+          echo "::endgroup::"
+          echo "ArdiaUI tests: exit $rc_ui"
+          if [ "$rc_ui" != 0 ] || [ "$rc_scripts" != 0 ]; then
+            exit 1
+          fi

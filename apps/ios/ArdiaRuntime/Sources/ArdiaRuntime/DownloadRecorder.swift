@@ -1,4 +1,5 @@
 import ArdiaCoreKit
+import ArdiaShell
 import ArdiaWeb
 import Foundation
 
@@ -65,12 +66,12 @@ public final class DownloadRecorder: DownloadObserving {
   func record(for item: DownloadCenter.Item) -> DownloadRecord? {
     record(
       id: item.id, name: item.name, isPrivate: item.isPrivate, startedAt: item.startedAt, received: item.received, expected: item.expected,
-      phase: item.phase, source: item.sourceURL)
+      phase: item.phase, source: item.sourceURL, walletPass: item.walletPass)
   }
 
   func record(
     id: UUID, name: String, isPrivate: Bool, startedAt: TimeInterval, received: Int64, expected: Int64?, phase: DownloadCenter.Item.Phase,
-    source: URL?
+    source: URL?, walletPass: WalletPassKind? = nil
   ) -> DownloadRecord? {
     guard !isPrivate, !settled.contains(id) else { return nil }
     let now = uptime()
@@ -102,7 +103,7 @@ public final class DownloadRecorder: DownloadObserving {
       id: id.uuidString.lowercased(),
       sourceUrl: DownloadCenter.retryableURL(source)?.absoluteString ?? "",
       fileName: cleanFileName(name: name),
-      mimeType: nil,
+      mimeType: walletPass?.rawValue,
       expectedBytes: expected,
       receivedBytes: received,
       state: state,

@@ -738,24 +738,35 @@ mod tests {
     }
 
     #[test]
-    fn a_peek_the_desktop_engine_opens_from_a_shift_or_alt_click_shows_over_its_tab() {
+    fn linux_shift_clicks_open_peeks_that_escape_closes_without_adding_tabs() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let live = Live::new("engine-peek");
-        live.engine_asks("peek", "https://example.com/peeked");
-        let state = live.app.store().snapshot();
-        let peek = state
-            .window(live.window.as_str())
-            .and_then(|w| w.chrome.peek.clone())
-            .expect("the engine's peek request opened a peek");
-        assert_eq!(peek.source_tab_id.as_ref(), Some(&live.tab));
-        assert_eq!(
-            state.tab(peek.tab_id.as_str()).map(|t| t.url.as_str()),
-            Some("https://example.com/peeked")
-        );
-        assert_eq!(
-            state.tab(live.tab.as_str()).map(|t| t.url.as_str()),
-            Some("https://source.example/"),
-            "the page itself stays where it was"
-        );
+        let window = live.window.as_str();
+        let engine_window = live.app.engine_window(&live.window).expect("engine window");
+        let before = live.app.store().snapshot();
+        let sidebar = &before.window(window).unwrap().tab_ids;
+        let clicks: [Value; 2] =
+            serde_json::from_str(include_str!("../tests/fixtures/peek-clicks.json")).unwrap();
+        for data in clicks {
+            live.engine_sends(&live.tab, data.clone());
+            let state = live.app.store().snapshot();
+            let peek = state.shown_peek(window).expect("Peek over the source tab");
+            assert_eq!(peek.source_tab_id.as_ref(), Some(&live.tab));
+            assert_eq!(
+                state.shown_page(window).unwrap().url,
+                data["url"].as_str().unwrap()
+            );
+            assert_eq!(&state.window(window).unwrap().tab_ids, sidebar);
+            assert!(live.app.handle_unclaimed_escape(engine_window));
+            live.pump();
+            let closed = live.app.store().snapshot();
+            assert!(closed.window(window).unwrap().chrome.peek.is_none());
+            assert!(closed.tab(peek.tab_id.as_str()).is_none());
+            assert_eq!(&closed.window(window).unwrap().tab_ids, sidebar);
+            let source = closed.shown_page(window).unwrap();
+            assert_eq!(source.id, live.tab);
+            assert_eq!(source.url, "https://source.example/");
+        }
     }
 
     #[test]

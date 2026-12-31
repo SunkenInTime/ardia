@@ -80,7 +80,8 @@ build or a scratch data folder shows "Updates aren't set up for this build". It 
 `windows-update-stable.feed` or `windows-update-nightly.feed`, from `releases/latest/download/`, following redirects only
 over HTTPS to GitHub's release hosts (none for an `ARDIA_UPDATE_FEED` test feed). `update-core` verifies it against
 the pinned key (`WINDOWS_UPDATE_PUBLIC_KEY`, the same key as `windows-update.pem`), and an offer needs both a newer
-build and a newer version. A newer build for this CPU is downloaded (with automatic updates on, or when asked) into
+build and a newer version. The build is `ARDIA_BUILD`, which jumped from 178 to 15000 on purpose: up to 0.2.53
+(build 12919) it was the commit count, and those installs only take a higher one (#20274). A newer build for this CPU is downloaded (with automatic updates on, or when asked) into
 `<data dir>\Updates\Ardia-Setup-<build>.exe` through a uniquely named staging file, capped at the signed size and kept
 only when its size and SHA-256 match. Update reopens it as a single-link plain file, never through a link, read-only
 with only read sharing, holds its `Updates` folder too (no delete sharing, the file its direct child by final path),

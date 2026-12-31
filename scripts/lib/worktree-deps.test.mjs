@@ -43,6 +43,20 @@ test.after(() => removeTree(root));
 const ENV_DOC = "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    packageManagerDependencies:\n      pnpm:\n        version: 12.21.0\n\n";
 const MAIN_DOC = "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: false\n";
 const LOCKFILE = `${ENV_DOC}---\n${MAIN_DOC}`;
+const HOISTED_DOC = `${MAIN_DOC}
+importers:
+
+  .:
+    devDependencies:
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+
+packages:
+
+  yaml@2.9.1: {}
+`;
+const HOISTED_LOCKFILE = `${ENV_DOC}---\n${HOISTED_DOC.replace("packages:", "\npackages:")}`;
 const WORKSPACE = 'packages:\n  - apps/*\n  - packages/*\n  - "!apps/guide"\n\nnodeLinker: hoisted\n';
 const PROJECTS = ["apps/web", "apps/guide", "packages/base", "packages/kit"];
 const RUNTIME = "darwin-arm64-node24";
@@ -112,6 +126,54 @@ const snapshot = (dir) =>
 test("pnpm's installed lockfile reads as the worktree's once the package-manager document is set aside", () => {
   assert.equal(normalizeLockfile(LOCKFILE), MAIN_DOC);
   assert.equal(normalizeLockfile(MAIN_DOC), MAIN_DOC);
+});
+
+test("pnpm 12 normalizes extra space between workspace sections while preserving dependency data", () => {
+  assert.equal(normalizeLockfile(HOISTED_LOCKFILE), HOISTED_DOC);
+  assert.equal(normalizeLockfile(HOISTED_LOCKFILE.replaceAll("\n", "\r\n")), HOISTED_DOC);
+  assert.notEqual(normalizeLockfile(HOISTED_LOCKFILE.replace("version: 2.9.1", "version: 2.9.0")), HOISTED_DOC);
+});
+
+test("pnpm 12 hoisted root verifies the installed document before sharing a read-only cache", () => {
+  const { cacheRoot, setup } = harness();
+  const roots = [makeWorktree(), makeWorktree()];
+  for (const dir of roots) {
+    write(path.join(dir, "pnpm-workspace.yaml"), "packages: []\nnodeLinker: hoisted\n");
+    write(path.join(dir, "pnpm-lock.yaml"), HOISTED_LOCKFILE);
+    write(path.join(dir, "package.json"), '{"devDependencies":{"yaml":"2.9.1"}}');
+  }
+  addOwnWorkspace(roots[0]);
+  const buildWith = (lock) => (options) =>
+    buildCache({
+      ...options,
+      install(staging) {
+        write(path.join(staging, "node_modules", ".pnpm", "lock.yaml"), lock);
+        write(path.join(staging, "node_modules", "yaml", "package.json"), '{"version":"2.9.1"}');
+      },
+    });
+  assert.throws(() => setup(roots[0], { build: buildWith(HOISTED_DOC.replace("yaml@2.9.1", "yaml@2.9.0")) }), /lockfile doesn't match/);
+  assert.deepEqual(fs.readdirSync(cacheRoot).filter((name) => !name.startsWith(".")), []);
+  const first = setup(roots[0], { build: buildWith(HOISTED_DOC) });
+  assert.deepEqual(first.projects, [""]);
+  assert.equal(fs.existsSync(path.join(roots[0], "apps", "guide", "node_modules")), false);
+  const second = setup(roots[1], { build: () => assert.fail("rebuilt the cache") });
+  assert.equal(second.sourceRoot, first.sourceRoot);
+  const pkg = path.join(roots[1], "node_modules", "yaml");
+  assert.equal(fs.realpathSync(pkg), path.join(first.sourceRoot, "node_modules", "yaml"));
+  assert.equal(fs.statSync(pkg).mode & 0o222, 0);
+  assert.deepEqual(worktreeStatus(roots[1], { runtime: RUNTIME }).problems, []);
+});
+
+test("pnpm 12 main install matches a multi-document lockfile until the installed version changes", () => {
+  const { main, worktree } = mainWithWorktree();
+  for (const dir of [main, worktree]) write(path.join(dir, "pnpm-lock.yaml"), HOISTED_LOCKFILE);
+  const installed = path.join(main, "node_modules", ".pnpm", "lock.yaml");
+  write(installed, HOISTED_DOC);
+  const options = { cacheRoot: fresh("cache"), runtime: RUNTIME, log: quiet };
+  assert.equal(linkIfMissing(worktree, options).source, "main");
+  assert.deepEqual(worktreeStatus(worktree, options).problems, []);
+  write(installed, HOISTED_DOC.replace("version: 2.9.1", "version: 2.9.0"));
+  assert.match(worktreeStatus(worktree, options).problems.join("\n"), /no longer matches its lockfile/);
 });
 
 test("the key covers every install input: lockfile, .npmrc, workspace settings, each manifest, patches and runtime", () => {

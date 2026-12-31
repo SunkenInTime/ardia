@@ -361,6 +361,7 @@ LINUX_HARNESS_SECONDS = {
     ("ui", "shots"): 23,
 }
 LINUX_WEIGHT_PER_HARNESS_SECOND = 80
+LINUX_TEST_WEIGHTS = {"sync": 16}
 LIBTEST_SECRET_SERVICE_WEIGHT = 8
 LIBTEST_CHUNK_CHARS = 12000
 LIBTEST_SLOW_SECONDS = 5
@@ -1003,6 +1004,24 @@ def sticky_children(directory):
 def require_incremental(build):
     if not any(sticky_children(target_root() / "debug" / "incremental")):
         raise ValueError(f"{build} left no incremental state to cache; set CARGO_INCREMENTAL=1, because Cargo ignores per-package overrides on CI")
+
+
+def prune_test_programs(profile, keep=()):
+    outputs = [path for path in profile.glob("build/*/*/out") if path.is_dir() and not path.is_symlink()]
+    if not outputs:
+        raise ValueError(f"no build/<package>/<hash>/out folders in {profile}; Cargo's layout changed or nothing was built")
+    removed = size = 0
+    for folder in outputs:
+        unit = folder.parent
+        if unit.parent.name in keep or os.path.lexists(unit / "run"):
+            continue
+        for path in sticky_children(folder):
+            match = HASHED_EXECUTABLE.fullmatch(path.name)
+            if match and match[2] == unit.name and path.is_file() and not path.is_symlink():
+                size += path.stat().st_size
+                removed += 1
+                path.unlink()
+    print(f"==> pruned {removed} test programs ({size / 2**20:.1f} MiB) in {profile}", flush=True)
 
 
 def prune_incremental_sessions(unit):
@@ -3092,7 +3111,11 @@ def unix_libtest_jobs(standard, packages, *, macos, selectors=None, cancelled=No
         ]
         jobs += [LibtestJob(pkg, target, exe, manifest_dir, [name]) for name in singletons]
         size = MACOS_INTEGRATION_CHUNK_TESTS if macos and (pkg, target) == ("app", "integration") else chunk_size
-        jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, size)]
+        each = None if macos else LINUX_TEST_WEIGHTS.get(pkg)
+        jobs += [
+            LibtestJob(pkg, target, exe, manifest_dir, chunk, weight=each and each * len(chunk))
+            for chunk in libtest_chunks(rest, size)
+        ]
     if not expected and not macos:
         raise ValueError(
             f"linux: zero tests listed across {runnable} test binaries of {', '.join(sorted(allowed))}"
@@ -3480,8 +3503,8 @@ def build_linux_tests(
         needed_executables = {pair: executables[pair] for pair in harnesses}
         if ("gpui_linux", "shadow_knockout") in executables and "gpui_linux" in allowed:
             needed_executables[("gpui_linux", "shadow_knockout")] = executables[("gpui_linux", "shadow_knockout")]
-        so_files = {path for path in runtime if path.suffix.lower() == ".so"}
-        files = runtime_files(so_files | {exe for exe, _ in needed_executables.values()} | {entry[3] for entry in standard})
+        launched = {path for path in runtime if path.suffix.lower() == ".so" or path.parent == target_base / "debug"}
+        files = runtime_files(launched | {exe for exe, _ in needed_executables.values()} | {entry[3] for entry in standard})
         archive = out_dir / LINUX_TESTS_ARCHIVE
         doctests = pack_with_doctests(pack, files, archive, target_base, pkg_flags, packages, root, cancel=cancel)
     if prune_stale:
@@ -4884,6 +4907,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("prune-lint")
+    subparsers.add_parser("prune-test-programs").add_argument("--keep", action="append", default=[])
     subparsers.add_parser("stage-macos-incremental")
     subparsers.add_parser("stage-windows-incremental").add_argument("profile")
     sticky_cmd = subparsers.add_parser("prune-sticky")
@@ -4981,6 +5005,8 @@ def dispatch(args):
         prune_stale_artifacts(set(), cutoff=time.time() - 86400)
         require_incremental("Clippy")
         stage_incremental("clippy-incremental", CLIPPY_INCREMENTAL_UNITS)
+    elif args.command == "prune-test-programs":
+        prune_test_programs(target_root() / "debug", args.keep)
     elif args.command == "stage-macos-incremental":
         require_incremental("The macOS test build")
         staged = stage_incremental("macos-incremental", MACOS_INCREMENTAL_UNITS)

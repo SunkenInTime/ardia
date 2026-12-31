@@ -8,6 +8,14 @@ impl MockUiHost {
         self.recorded.lock().window_sight.sight = sight;
     }
 
+    pub fn toasts_seen_in(&self, window: &state::WindowId) -> Vec<u64> {
+        let recorded = self.recorded.lock();
+        let seen = recorded.toasts_shown.iter();
+        seen.filter(|(shown_in, _)| shown_in == window)
+            .map(|(_, toast)| *toast)
+            .collect()
+    }
+
     pub fn window_sights_asked(&self) -> usize {
         self.recorded.lock().window_sights_asked
     }

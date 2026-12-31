@@ -3,7 +3,7 @@ import { base, homeUrl, pagePath } from "../../data/site";
 import "../../styles/guides.css";
 import Base from "../../layouts/Base.astro";
 import Header from "../../components/Header.astro";
-import DownloadButton from "../../components/DownloadButton.astro";
+import DesktopDownload from "../../components/DesktopDownload.astro";
 import Closing from "../../components/Closing.astro";
 import Footer from "../../components/Footer.astro";
 import { BENCH_METHOD } from "../../data/bench";
@@ -45,7 +45,7 @@ const featureRows = [
   { label: "End-to-end encrypted Sync", ardia: "iCloud Drive or a folder you choose", helium: "Local only" },
   { label: "Agent automation", ardia: "Official ardia CLI (ardia browse & ardia computer) for Claude Code & Codex", helium: "Manual DevTools" },
   { label: "Mobile companion apps", ardia: "iPhone & iPad (TestFlight) + Android (signed APK)", helium: "Desktop only" },
-  { label: "Desktop platforms", ardia: "macOS, Windows (x64 & Arm64), Linux (x86-64)", helium: "macOS, Windows, Linux" },
+  { label: "Desktop platforms", ardia: "macOS, Windows (x64 & Arm64), Linux (x86-64 & Arm64)", helium: "macOS, Windows, Linux" },
 ];
 
 const faq = [
@@ -82,7 +82,7 @@ const jsonLd = [
           Both browsers include uBlock Origin and share Helium’s privacy patches. Ardia adds vertical tabs, split views and encrypted sync with your phone. Ardia led in {cmp.wins} of {cmp.total} tests on the same Mac.
         </p>
         <div class="cta">
-          <DownloadButton location="vs_helium" />
+          <DesktopDownload location="vs_helium" />
         </div>
         <ul class="highlights" role="list">
           {

@@ -144,6 +144,29 @@ test("feeds whose paths hold spaces are planned, uploaded and read back whole", 
   assert.deepEqual(readFileSync(join(dirs.releases, "v0.2.52", "windows-update-nightly.feed")), envelope(7600, "0.2.52-nightly.1"));
 });
 
+for (const [channel, name] of [["nightly", "windows-update-nightly.feed"], ["stable", "windows-update-stable.feed"]]) {
+  test(`a ${channel} whose build isn't above the live ${name} stops before anything uploads (#20274)`, (t) => {
+    const dirs = world(t);
+    writeFileSync(join(dirs.releases, "v0.2.51", name), envelope(12919, "0.2.51"));
+    for (const build of [178, 12919]) {
+      assert.throws(
+        () => run(dirs, { channel, build }),
+        (error) => new RegExp(`v0\\.2\\.51's ${name.replaceAll(".", "\\.")} is at build 12919 and 0\\.2\\.52 is build ${build}, so installed Windows apps would never update`).test(String(error.stderr)),
+      );
+    }
+    assert.doesNotMatch(readFileSync(dirs.log, "utf8"), /release\0upload/);
+    assert.match(run(dirs, { channel, build: 15001 }), new RegExp(`serves the ${name.replaceAll(".", "\\.")} just published`));
+  });
+}
+
+test("publishing a nightly again leaves the feed that already offers it", (t) => {
+  const dirs = world(t);
+  writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-nightly.feed"), envelope(7500));
+  const output = run(dirs, { channel: "nightly", build: 7500 });
+  assert.match(output, /note: the live Windows nightly feed already offers 0\.2\.52 \(build 7500\), so it stays/);
+  assert.deepEqual(lines(output, "nightly"), []);
+});
+
 test("a feed that reads back wrong prints a restore command that survives spaces in TMPDIR and RELEASE_DIST", (t) => {
   const dirs = world(t);
   writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-nightly.feed"), envelope(7400, "0.2.52-nightly.1"));

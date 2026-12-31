@@ -80,23 +80,43 @@ impl Starts {
         }
     }
 
+    pub(crate) fn ranges(
+        &self,
+        len: usize,
+    ) -> impl DoubleEndedIterator<Item = (u32, Range<usize>)> + '_ {
+        (0..=self.0.len()).filter_map(move |index| {
+            let (start, band) = match index.checked_sub(1) {
+                Some(switch) => self.0[switch],
+                None => (0, 0),
+            };
+            let end = self.0.get(index).map_or(len, |(next, _)| *next).min(len);
+            (start < end).then_some((band, start..end))
+        })
+    }
+
     /// Each stretch of the first `len` items that a popup's band holds, as
     /// `(band, range)` in order.
     pub(crate) fn popup_ranges(
         &self,
         len: usize,
     ) -> impl Iterator<Item = (u32, Range<usize>)> + '_ {
-        self.0
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, (start, band))| {
-                let end = self
-                    .0
-                    .get(index + 1)
-                    .map_or(len, |(next, _)| *next)
-                    .min(len);
-                (*band != 0 && *start < end).then_some((*band, *start..end))
-            })
+        self.ranges(len).filter(|(band, _)| *band != 0)
+    }
+
+    pub(crate) fn ranges_drawn(
+        &self,
+        len: usize,
+        in_popup: bool,
+    ) -> impl DoubleEndedIterator<Item = Range<usize>> + '_ {
+        self.ranges(len)
+            .filter(move |(band, _)| (*band != 0) == in_popup)
+            .map(|(_, range)| range)
+    }
+
+    pub(crate) fn stacked_indices(&self, len: usize) -> impl Iterator<Item = usize> + '_ {
+        self.ranges_drawn(len, false)
+            .chain(self.ranges_drawn(len, true))
+            .flatten()
     }
 
     /// Takes in the switches `previous` made within `range`, which the frame
@@ -342,7 +362,83 @@ pub(crate) fn restore_tails(scene: &mut Scene, mut tails: Tails) {
 
 #[cfg(test)]
 mod tests {
+    use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
+
     use super::Starts;
+    use crate::{
+        Bounds, ContentMask, Hitbox, HitboxBehavior, HitboxId, key_dispatch::DispatchTree, point,
+        px, size, window::Frame,
+    };
+
+    #[test]
+    fn popups_are_hit_as_if_prepainted_last() {
+        let new_frame = || Frame::new(DispatchTree::new(Default::default(), Default::default()));
+        let mut rng = StdRng::seed_from_u64(0x0bad_cafe);
+        let mut reordered = 0;
+        for case in 0..400 {
+            let (mut frame, mut stacked) = (new_frame(), new_frame());
+            let mut id = HitboxId::placeholder();
+            for _ in 0..rng.random_range(1..8) {
+                let band = rng.random_range(0..3);
+                let starts = &mut frame.scene.fast_popups.hitboxes;
+                starts.switch_to(frame.hitboxes.len(), band);
+                for _ in 0..rng.random_range(0..10) {
+                    id = id.next();
+                    let mut bounds = || Bounds {
+                        origin: point(px(rng.random_range(0..3) as f32), px(0.)),
+                        size: size(px(rng.random_range(1..4) as f32), px(1.)),
+                    };
+                    let (bounds, mask) = (bounds(), bounds());
+                    frame.hitboxes.push(Hitbox {
+                        id,
+                        bounds,
+                        content_mask: ContentMask { bounds: mask },
+                        behavior: match rng.random_range(0..12) {
+                            0 => HitboxBehavior::BlockMouse,
+                            1 => HitboxBehavior::BlockMouseExceptScroll,
+                            _ => HitboxBehavior::Normal,
+                        },
+                        parent: None,
+                    });
+                }
+            }
+            let len = frame.hitboxes.len();
+            let mut order = (0..len).collect::<Vec<_>>();
+            if case % 2 == 1 {
+                let painted = rng.random_range(0..=len);
+                order[..painted].shuffle(&mut rng);
+                frame.hitbox_paint_order = order[..painted].to_vec();
+            }
+            let bands = &frame.scene.fast_popups.hitboxes;
+            for in_popup in [false, true] {
+                stacked.hitboxes.extend(
+                    order
+                        .iter()
+                        .filter(|index| (bands.band_at(**index) != 0) == in_popup)
+                        .map(|index| frame.hitboxes[*index].clone()),
+                );
+            }
+            reordered += usize::from(
+                frame
+                    .hitboxes
+                    .iter()
+                    .zip(&stacked.hitboxes)
+                    .any(|(hitbox, stacked)| hitbox.id != stacked.id),
+            );
+            for x in 0..6 {
+                let position = point(px(x as f32 + 0.5), px(0.5));
+                let expected = stacked.hit_test(position);
+                for hit in [frame.hit_test(position), frame.hit_test(position)] {
+                    assert_eq!(hit.ids, expected.ids, "case {case} x {x}");
+                    assert_eq!(
+                        hit.hover_hitbox_count, expected.hover_hitbox_count,
+                        "case {case} x {x}"
+                    );
+                }
+            }
+        }
+        assert!(reordered > 100, "only {reordered} cases reorder hitboxes");
+    }
 
     #[test]
     fn starts_record_switches_and_collapse_empty_bands() {
@@ -361,6 +457,19 @@ mod tests {
         assert_eq!(starts.band_at(4), 2);
         assert_eq!(starts.band_at(5), 0);
         assert_eq!(starts.popup_ranges(9).collect::<Vec<_>>(), vec![(2, 3..5)]);
+        assert_eq!(
+            starts.ranges(9).collect::<Vec<_>>(),
+            vec![(0, 0..3), (2, 3..5), (0, 5..9)]
+        );
+        assert_eq!(starts.ranges(3).collect::<Vec<_>>(), vec![(0, 0..3)]);
+        assert_eq!(
+            Starts::default().ranges(9).collect::<Vec<_>>(),
+            vec![(0, 0..9)]
+        );
+        assert_eq!(
+            starts.stacked_indices(9).collect::<Vec<_>>(),
+            vec![0, 1, 2, 5, 6, 7, 8, 3, 4]
+        );
     }
 
     #[test]

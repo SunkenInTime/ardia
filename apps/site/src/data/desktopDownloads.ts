@@ -1,6 +1,6 @@
 import { pagePath } from "./site.ts";
 import {
-  DMG, INTEL_DMG, INTEL_VERSION, LINUX_TARBALL, LINUX_VERSION, NIGHTLY, NIGHTLY_INTEL,
+  DMG, INTEL_DMG, INTEL_VERSION, LINUX_ARM_TARBALL, LINUX_ARM_VERSION, LINUX_TARBALL, LINUX_VERSION, NIGHTLY, NIGHTLY_INTEL,
   VERSION, WINDOWS_SETUP, WINDOWS_VERSION,
 } from "./release.ts";
 
@@ -24,15 +24,28 @@ export const builds: Record<DesktopOS, Build[]> = {
     { label: "x64", arch: "x64", href: WINDOWS_SETUP.x64, version: WINDOWS_VERSION },
     { label: "Arm64", arch: "arm64", href: WINDOWS_SETUP.arm64, version: WINDOWS_VERSION },
   ],
-  linux: [{ label: "x64", arch: "x64", href: LINUX_TARBALL, version: LINUX_VERSION }],
+  linux: [
+    { label: "x64", arch: "x64", href: LINUX_TARBALL, version: LINUX_VERSION },
+    { label: "Arm64", arch: "arm64", href: LINUX_ARM_TARBALL, version: LINUX_ARM_VERSION },
+  ],
 };
+
+export function linuxVersions(x64 = LINUX_VERSION, arm64 = LINUX_ARM_VERSION) {
+  const badge = (version: string) => version.includes("-nightly.") ? "Nightly" : `v${version}`;
+  if (x64 === arm64) return { badges: [badge(x64)], details: `x86-64 and Arm64 · Wayland or X11 · ${x64}`, summary: `${x64}, x86-64 & Arm64` };
+  return {
+    badges: [`x64 ${badge(x64)}`, `Arm64 ${badge(arm64)}`],
+    details: `x86-64 ${x64} · Arm64 ${arm64} · Wayland or X11`,
+    summary: `x86-64 ${x64}, Arm64 ${arm64}`,
+  };
+}
 
 export function desktopSelection(os?: string, arch?: string): { platform: DesktopOS; indices: Record<DesktopOS, number> } {
   const platform = os === "windows" || os === "linux" ? os : "mac";
   const indices = {
     mac: os !== "mac" || arch === "arm" ? 0 : arch === "x86" && builds.mac.length > 1 ? 1 : -1,
     windows: Number(os === "windows" && arch === "arm"),
-    linux: 0,
+    linux: Number(os === "linux" && arch === "arm"),
   };
   return { platform, indices };
 }

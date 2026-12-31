@@ -1,0 +1,14 @@
+{
+  "title": "Command Line",
+  "pages": [
+    "index",
+    "browse",
+    "tabs",
+    "data",
+    "call",
+    "events",
+    "scripting",
+    "mcp",
+    "reference"
+  ]
+}

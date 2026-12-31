@@ -13,6 +13,7 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #import "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/browser_process.h"
 #import "chrome/browser/chrome_browser_application_mac.h"
@@ -157,8 +158,14 @@ void StartLifetimeObservers() {
                   object:nil
                    queue:nil
               usingBlock:^(NSNotification*) {
+                if (g_phase == QuitPhase::kExiting) {
+                  return;
+                }
                 g_phase = QuitPhase::kExiting;
-                ReleaseAppKeepAlive();
+                base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+                    FROM_HERE, base::BindOnce(&ReleaseAppKeepAlive),
+                    base::Seconds(2));
+                PrepareForExit(&ReleaseAppKeepAlive);
                 ChromeDevToolsManagerDelegate::AllowBrowserToClose();
               }];
 }

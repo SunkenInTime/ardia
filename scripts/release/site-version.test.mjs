@@ -146,6 +146,16 @@ test("Windows advances as a pair on nightly and stable without moving Linux or r
   assert.equal(site().linux, "0.2.9");
 });
 
+test("the ARM64 Linux download stays on the last release that has its tarball", (t) => {
+  const { run, site } = checkout(t);
+  const tarballs = (version, ...arches) => arches.map((arch) => ({ name: `Ardia-${version}-linux-${arch}.tar.xz`, state: "uploaded", digest }));
+  const [both, x64Only] = ["0.2.10-nightly.10", "0.2.10-nightly.11"];
+  assert.equal(run(both, null, { assets: tarballs(both, "x64", "arm64") }).status, 0);
+  assert.deepEqual([site().linux, site().linuxArm64], [both, both]);
+  assert.equal(run(x64Only, null, { assets: tarballs(x64Only, "x64") }).status, 0);
+  assert.deepEqual([site().linux, site().linuxArm64], [x64Only, both]);
+});
+
 test("site builds pick each platform's latest published assets, skipping pending notes and drafts", (t) => {
   const { cwd, run, site, pin } = checkout(t);
   const notes = join(cwd, "apps/site/src/content/release-notes");

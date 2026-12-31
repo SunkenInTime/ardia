@@ -271,6 +271,12 @@ impl SwipePager {
         self.settle.map(|settle| settle.to)
     }
 
+    pub fn settle_curve(&self) -> Option<(Instant, f32, impl Fn(Duration) -> f32 + '_)> {
+        let settle = self.settle?;
+        let at = move |elapsed| self.motion.sample(settle, settle.start + elapsed).0;
+        Some((settle.start, settle.to, at))
+    }
+
     pub fn settle_velocity(&self, now: Instant) -> f32 {
         self.settle.map_or(0.0, |s| self.motion.sample(s, now).1)
     }

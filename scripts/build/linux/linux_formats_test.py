@@ -69,6 +69,15 @@ class FlatpakExportTest(unittest.TestCase):
                 self.assertIn(['flatpak', 'build-bundle', f'--arch={arch}', f'--runtime-repo={linux_formats.FLATHUB}',
                                repo, str(destination), linux_formats.FLATPAK_ID, 'stable'], commands)
 
+    def test_the_release_flatpak_is_bundled_with_the_parallel_encoder_when_asked(self):
+        with tempfile.TemporaryDirectory() as scratch, \
+                mock.patch.dict(linux_formats.os.environ, {'ARDIA_FLATPAK_PARALLEL_XZ': '1'}), \
+                mock.patch.object(linux_formats, 'build_parallel_bundle') as bundle:
+            destination, builder, commands = self.build(scratch, bundle=True)
+            repo = next(arg for arg in builder if arg.startswith('--repo='))[len('--repo='):]
+            self.assertEqual(bundle.call_args.args[1:4], (pathlib.Path(repo), destination, 'x86_64'))
+            self.assertFalse([command for command in commands if 'build-bundle' in command])
+
     def test_unverified_parallel_bundle_is_removed_before_stock_retry(self):
         with tempfile.TemporaryDirectory() as scratch:
             destination = pathlib.Path(scratch) / 'Ardia.flatpak'

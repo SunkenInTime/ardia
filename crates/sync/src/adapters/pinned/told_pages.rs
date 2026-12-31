@@ -137,13 +137,16 @@ impl HeldPages {
     }
 }
 
+fn in_folder(record: &Value) -> bool {
+    record.get("g").is_some_and(|g| !g.is_null())
+}
+
 fn brings_a_page(was: Option<Value>, (group, url): (&Option<String>, &str)) -> bool {
     let Some(was) = was.filter(|was| !was.is_null()) else {
         return true;
     };
-    let was_in_a_folder = was.get("g").is_some_and(|g| !g.is_null());
     let known = was.get("u").and_then(Value::as_str);
-    was_in_a_folder != group.is_some() || known.is_none_or(|known| !same_address(known, url))
+    in_folder(&was) != group.is_some() || known.is_none_or(|known| !same_address(known, url))
 }
 
 fn held_slot(prefix: &str, profile: &ProfileId) -> String {
@@ -208,9 +211,9 @@ pub(super) fn hold_told_pages(
             };
             let shared = page_of(&was);
             let tab = s.tabs.get(here.0.as_str());
-            let group = value.get("g").filter(|g| !g.is_null());
-            let moved = group != was.get("g").filter(|g| !g.is_null());
-            let home_set = prefix == PIN_TAB && group.is_none() && here.1.url != shared.url;
+            let grouped = in_folder(value);
+            let changes_kind = prefix == PIN_TAB && grouped != in_folder(&was);
+            let home_set = prefix == PIN_TAB && !grouped && here.1.url != shared.url;
             let next = Told::look(told.get_mut(key), &here, &shared, now);
             slot.titles_rest |= next == Next::Rests;
             match next {
@@ -218,7 +221,7 @@ pub(super) fn hold_told_pages(
                     let agreed = Told::after(told.get(key), here, None);
                     told.insert(key.clone(), agreed);
                 }
-                Next::Held if !moved && !home_set => {
+                Next::Held if !changes_kind && !home_set => {
                     value["u"] = Value::String(shared.url);
                     value[title] = Value::String(shared.title);
                 }

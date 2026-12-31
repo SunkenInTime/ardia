@@ -12,14 +12,14 @@ nonisolated final class SiteSearchOmnibox: OmniboxServices {
     var url: String
   }
 
-  private let stored: Mutex<[OmniboxSiteSearch]>
+  private let stored: Mutex<[OmniboxSavedKind: [OmniboxSiteSearch]]>
   private let saves = Mutex<[Saved]>([])
   let failsWrites: Bool
 
-  func replaceStored(_ searches: [OmniboxSiteSearch]) { stored.withLock { $0 = searches } }
+  func replaceStored(_ searches: [OmniboxSiteSearch]) { stored.withLock { $0[.site] = searches } }
 
   init(_ searches: [OmniboxSiteSearch] = [], failsWrites: Bool = false) {
-    stored = Mutex(searches)
+    stored = Mutex([.site: searches])
     self.failsWrites = failsWrites
   }
 
@@ -36,13 +36,15 @@ nonisolated final class SiteSearchOmnibox: OmniboxServices {
   func idle(limit: Int) async -> OmniboxIdle { .empty }
   func forgetSearch(_ query: String) async throws(CoreError) {}
 
-  func siteSearches() -> [OmniboxSiteSearch] { stored.withLock { $0 } }
+  func siteSearches(_ kind: OmniboxSavedKind) -> [OmniboxSiteSearch] { stored.withLock { $0[kind] ?? [] } }
 
-  func saveSiteSearch(id: String?, name: String, keyword: String, url: String, brandColor: String) throws(CoreError) -> OmniboxSiteSearchSave {
+  func saveSiteSearch(_ kind: OmniboxSavedKind, id: String?, name: String, keyword: String, url: String, brandColor: String) throws(CoreError) -> OmniboxSiteSearchSave {
     if failsWrites { throw .storage(code: .busy) }
     saves.withLock { $0.append(Saved(id: id, name: name, keyword: keyword, url: url)) }
     guard url.contains("%s") else { return .refused("Include %s where the search terms go.") }
-    return stored.withLock { sites in
+    return stored.withLock { saved in
+      var sites = saved[kind] ?? []
+      defer { saved[kind] = sites }
       if sites.contains(where: { $0.keyword == keyword && $0.id != id }) { return .refused("“\(keyword)” is already used.") }
       let host = URLComponents(string: url)?.host ?? ""
       if let id {
@@ -56,12 +58,12 @@ nonisolated final class SiteSearchOmnibox: OmniboxServices {
     }
   }
 
-  func removeSiteSearch(id: String) throws(CoreError) -> Bool {
+  func removeSiteSearch(_ kind: OmniboxSavedKind, id: String) throws(CoreError) -> Bool {
     if failsWrites { throw .storage(code: .busy) }
-    return stored.withLock { sites in
-      let before = sites.count
-      sites.removeAll { $0.id == id }
-      return sites.count != before
+    return stored.withLock { saved in
+      let before = saved[kind]?.count
+      saved[kind]?.removeAll { $0.id == id }
+      return saved[kind]?.count != before
     }
   }
 }
@@ -137,6 +139,19 @@ struct SiteSearchListTests {
     #expect(!list.remove(id: "yt"))
     #expect(list.failure == SiteSearchCopy.couldNotRemove)
     #expect(list.searches == [Self.youtube])
+  }
+
+  @Test func `the engine list keeps search engines apart from site searches`() {
+    let omnibox = SiteSearchOmnibox([Self.youtube])
+    let list = SiteSearchList(omnibox: omnibox, words: .engine)
+    #expect(list.searches.isEmpty)
+    #expect(list.save(SiteSearchDraft(name: "Docs", keyword: "d", url: "https://docs.example/?q=%s")) == nil)
+    #expect(list.searches.map(\.name) == ["Docs"])
+    #expect(omnibox.siteSearches(.site) == [Self.youtube])
+    #expect(list.remove(id: "site-1"))
+    #expect(list.searches.isEmpty)
+    let failing = SiteSearchList(omnibox: SiteSearchOmnibox(failsWrites: true), words: .engine)
+    #expect(failing.save(SiteSearchDraft(name: "Docs", keyword: "d", url: "https://docs.example/?q=%s")) == SavedSearchWords.engine.couldNotSave)
   }
 
   @Test func `without an omnibox the page explains site searches are unavailable`() {

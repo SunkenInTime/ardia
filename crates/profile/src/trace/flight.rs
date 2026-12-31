@@ -2,17 +2,23 @@ pub use flight_recorder::{ActionKind, EventKind, FlightEvent};
 use flight_recorder::{FlightRecorder, TAIL};
 use serde_json::{Value, json};
 
+use crate::names::StallCulprit;
+
 pub static RECORDER: FlightRecorder = FlightRecorder::new();
 
 #[inline]
 pub fn note(kind: EventKind, arg0: u16, arg1: u16) {
     if crate::ENABLED {
+        let timestamp_ns = crate::now_ns();
         RECORDER.record(FlightEvent {
-            timestamp_ns: crate::now_ns(),
+            timestamp_ns,
             kind,
             arg0,
             arg1,
         });
+        if kind == EventKind::FocusChange {
+            crate::culprit::focus_changed(timestamp_ns);
+        }
     }
 }
 
@@ -32,6 +38,10 @@ impl Tail {
             events,
             len,
         }
+    }
+
+    pub(crate) fn culprit(&self) -> StallCulprit {
+        StallCulprit::before(self.until_ns, &self.events[..self.len])
     }
 
     fn json(&self) -> Value {

@@ -61,6 +61,8 @@ pub mod page {
     mod platform;
     #[cfg(test)]
     mod stopped_load;
+    #[cfg(test)]
+    mod store_exit;
 
     include!("page/mod.rs");
 }

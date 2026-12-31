@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+mod lookup;
 
 use serde_json::{Map, Value, json};
 use state::BrowserState;
@@ -6,6 +6,8 @@ use state::actions::Action;
 use state::model::TabLayout;
 use state::omnibox::engines::SearchEngine;
 use state::settings::{Settings, SettingsPatch};
+
+use lookup::{is_setting, known_setting_keys, setting_row, value_of};
 
 use super::kit::{bad, didnt, expect, no_window, now, refused, shown};
 use super::schema::{empty, id, ids, obj, text};
@@ -57,26 +59,6 @@ const RULED: &[&str] = &[
 const NO_WEBKIT: &str =
     "WebKit isn't part of Ardia on this platform, so pages always open in Chromium";
 
-static SETTING_ROWS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("setting_schemas.json")).unwrap_or_default()
-});
-
-fn setting_row(key: &str) -> Option<&'static Value> {
-    SETTING_ROWS.iter().find(|row| row["key"] == key)
-}
-
-fn setting_keys() -> impl Iterator<Item = &'static str> {
-    SETTING_ROWS.iter().filter_map(|row| row["key"].as_str())
-}
-
-fn is_setting(key: &str) -> bool {
-    setting_row(key).is_some() && Settings::info(key).is_some()
-}
-
-fn known_setting_keys() -> impl Iterator<Item = &'static str> {
-    setting_keys().filter(|key| Settings::info(key).is_some())
-}
-
 fn why_not(key: &str) -> Option<String> {
     if !is_setting(key) {
         return Some(format!("{key} isn't a setting"));
@@ -90,33 +72,11 @@ fn why_not(key: &str) -> Option<String> {
     })
 }
 
-fn value_of(settings: &Settings, key: &str) -> Value {
-    settings.get(key).unwrap_or(Value::Null)
-}
-
 fn get(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
-    let s = now(c);
-    let keys: Vec<String> = match p.get("keys").and_then(Value::as_array) {
-        Some(list) => list
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
-        None => known_setting_keys().map(str::to_owned).collect(),
-    };
-    let unknown: Vec<&str> = keys
-        .iter()
-        .map(String::as_str)
-        .filter(|k| !is_setting(k))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(bad(format!("Not settings: {}.", unknown.join(", "))));
-    }
-    Ok(Value::Object(
-        keys.iter()
-            .map(|k| (k.clone(), value_of(&s.settings, k)))
-            .collect(),
-    ))
+    lookup::read(
+        &now(c).settings,
+        p.get("keys").and_then(Value::as_array).map(Vec::as_slice),
+    )
 }
 
 fn shortcuts_input() -> Value {
@@ -130,7 +90,8 @@ fn shortcuts_input() -> Value {
 fn schema(_: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> {
     let defaults = Settings::default();
     let rows: Vec<Value> = known_setting_keys()
-        .map(|key| {
+        .iter()
+        .map(|&key| {
             let schema = if key == "shortcuts" {
                 shortcuts_input()
             } else {
@@ -854,6 +815,7 @@ pub const METHODS: &[SocketMethod] = &[
 
 #[cfg(test)]
 mod tests {
+    use super::lookup::setting_keys;
     use super::*;
 
     #[test]

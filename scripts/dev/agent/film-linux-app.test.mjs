@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { ended } from "../../lib/ended.mjs";
 import { requirePackage } from "../../lib/packages.cjs";
 import "../../lib/scratch-git.mjs";
 
@@ -356,7 +357,7 @@ test("the workflow keeps only a before build this run made, and a missing one do
   assert.notEqual(download("7/unsigned-linux-x64"), 0);
 });
 
-test("a build that hangs is stopped with everything it started, says what was running and keeps nothing", (t) => {
+test("a build that hangs is stopped with everything it started, says what was running and keeps nothing", async (t) => {
   const films = lab(t);
   const pid = join(films.dir, "helper.pid");
   writeFileSync(join(films.repo, "scripts/build/linux/build.sh"), `#!/bin/bash\nsleep 600 & echo $! > "${pid}"\nwait\n`, { mode: 0o755 });
@@ -367,8 +368,7 @@ test("a build that hangs is stopped with everything it started, says what was ru
   assert.equal(hung.status, 1, hung.stderr);
   assert.match(hung.stderr, /still running after 2 s[^]*sleep 600/);
   assert.match(hung.stderr, /film-linux-app: scripts\/build\/linux\/build\.sh app-lib --cpu was stopped after 2 seconds/);
-  const state = spawnSync("ps", ["-o", "stat=", "-p", readFileSync(pid, "utf8").trim()], { encoding: "utf8" }).stdout.trim();
-  assert.ok(!state || state.startsWith("Z"), `its helper still runs: ${state}`);
+  assert.ok(await ended(Number(readFileSync(pid, "utf8"))), "its helper still runs");
   assert.equal(existsSync(films.out), false);
 });
 

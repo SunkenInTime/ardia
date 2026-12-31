@@ -1,3 +1,4 @@
+import ArdiaShell
 import Darwin
 import Foundation
 #if os(iOS)
@@ -6,10 +7,6 @@ import PassKit
 
 nonisolated enum WalletPass {
   static let largestFile = 32 * 1024 * 1024
-
-  static func matches(name: String, mimeType: String?) -> Bool {
-    mimeType?.lowercased() == "application/vnd.apple.pkpass" || (name as NSString).pathExtension.lowercased() == "pkpass"
-  }
 
   static func read(_ file: URL) -> Data? {
     let descriptor = file.withUnsafeFileSystemRepresentation { path in
@@ -25,10 +22,39 @@ nonisolated enum WalletPass {
     return data
   }
 
+  static func isArchive(_ data: Data) -> Bool {
+    guard let end = data.range(of: Data([0x50, 0x4B, 0x05, 0x06]), options: .backwards)?.lowerBound, data.endIndex - end >= 22 else { return false }
+    func number(at offset: Int, bytes: Int) -> Int {
+      data[(end + offset)..<(end + offset + bytes)].reversed().reduce(0) { $0 << 8 | Int($1) }
+    }
+    let directory = data.startIndex + number(at: 16, bytes: 4)
+    return number(at: 10, bytes: 2) > 0
+      && data.endIndex - end >= 22 + number(at: 20, bytes: 2)
+      && directory + number(at: 12, bytes: 4) <= end
+      && data[directory..<end].starts(with: [0x50, 0x4B, 0x01, 0x02])
+  }
+
   #if os(iOS)
-  @concurrent static func load(_ file: URL) async -> sending PKPass? {
+  enum Contents {
+    case single(PKPass)
+    case bundle(Data)
+
+    @MainActor func controller() -> PKAddPassesViewController? {
+      switch self {
+      case .single(let pass): return PKAddPassesViewController(pass: pass)
+      case .bundle(let data):
+        if #available(iOS 27, *) { return PKAddPassesViewController(passesArchiveData: data) }
+        return nil
+      }
+    }
+  }
+
+  @concurrent static func load(_ file: URL, kind: WalletPassKind) async -> sending Contents? {
     guard let data = read(file), !Task.isCancelled else { return nil }
-    return try? PKPass(data: data)
+    switch kind {
+    case .single: return try? .single(PKPass(data: data))
+    case .bundle: return isArchive(data) ? .bundle(data) : nil
+    }
   }
   #endif
 }

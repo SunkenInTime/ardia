@@ -2,7 +2,6 @@ pub use crate::platform::scroll_zoom::*;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use engine::recent::{Recent, Ring};
@@ -10,7 +9,8 @@ use serde_json::{Value, json};
 use state::TabId;
 use telemetry::consent::Consent;
 
-use crate::coordinator::AppCoordinator;
+use crate::control_scope::PerScope;
+use crate::coordinator::{AppCoordinator, InputCoordinator};
 
 pub const ZOOM_STEP_DELTA: f64 = 30.0;
 pub const CREDIT_LIFETIME: Duration = Duration::from_millis(500);
@@ -268,15 +268,9 @@ pub fn runs_page_script(url: &str) -> bool {
     lower.starts_with("https:") || lower.starts_with("http:") || lower.starts_with("file:")
 }
 
-fn wheel() -> &'static Mutex<WheelZoom> {
-    static WHEEL: OnceLock<Mutex<WheelZoom>> = OnceLock::new();
-    WHEEL.get_or_init(|| Mutex::new(WheelZoom::default()))
-}
+static WHEEL: PerScope<WheelZoom> = PerScope::new();
 
-pub(crate) fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
-    static COORDINATOR: OnceLock<Weak<AppCoordinator>> = OnceLock::new();
-    &COORDINATOR
-}
+pub(crate) static COORDINATOR: InputCoordinator = InputCoordinator::new();
 
 fn pointer_target(me: &AppCoordinator, pointer: Option<&TabId>) -> Option<(TabId, String)> {
     let state = me.store().snapshot();
@@ -316,23 +310,20 @@ const USER_ZOOMS_KEPT: usize = 32;
 
 type UserZooms = Recent<TabId, (), USER_ZOOMS_KEPT>;
 
-fn user_zooms() -> &'static Mutex<UserZooms> {
-    static USER_ZOOMS: OnceLock<Mutex<UserZooms>> = OnceLock::new();
-    USER_ZOOMS.get_or_init(Mutex::default)
-}
+static USER_ZOOMS: PerScope<UserZooms> = PerScope::new();
 
 fn note_user_zoom(queue: &mut UserZooms, tab: TabId) {
     queue.insert(tab, ());
 }
 
 pub(crate) fn forget_tab(tab: &TabId) {
-    if let Ok(mut wheel) = wheel().lock() {
+    WHEEL.with(|wheel| {
         wheel.armed.remove(tab);
         wheel.credits.remove(tab);
-    }
-    if let Ok(mut queue) = user_zooms().lock() {
+    });
+    USER_ZOOMS.with(|queue| {
         queue.remove(tab);
-    }
+    });
 }
 
 fn take_user_zooms_from(
@@ -355,10 +346,7 @@ fn take_user_zooms_from(
 }
 
 pub fn take_user_zooms(state: &state::BrowserState, window: &state::WindowId) -> Vec<TabId> {
-    let Ok(mut queue) = user_zooms().lock() else {
-        return Vec::new();
-    };
-    take_user_zooms_from(&mut queue, state, window)
+    USER_ZOOMS.with(|queue| take_user_zooms_from(queue, state, window))
 }
 
 fn zoom(me: &AppCoordinator, tab: TabId, steps: i32, merged: bool, consent: Option<&Consent>) {
@@ -382,9 +370,7 @@ fn zoom(me: &AppCoordinator, tab: TabId, steps: i32, merged: bool, consent: Opti
     }
     if changed > 0 {
         telemetry::counts::add_for(consent, "command_scroll_zoom_bubble_asks", 1);
-        if let Ok(mut queue) = user_zooms().lock() {
-            note_user_zoom(&mut queue, tab);
-        }
+        USER_ZOOMS.with(|queue| note_user_zoom(queue, tab));
         me.signal.emit(ui::host_data::HostTopics::PAGE);
     }
 }
@@ -406,19 +392,14 @@ fn disarm_tabs(me: &AppCoordinator, wheel: &mut WheelZoom) {
 }
 
 pub fn note_control(held: bool) {
-    if let Ok(mut wheel) = wheel().lock() {
-        wheel.control = held;
-    }
+    WHEEL.with(|wheel| wheel.control = held);
 }
 
 pub fn arm(command_held: bool, pointer: Option<TabId>) {
-    let Some(me) = coordinator().get().and_then(Weak::upgrade) else {
+    let Some(me) = COORDINATOR.current() else {
         return;
     };
-    let Ok(mut wheel) = wheel().lock() else {
-        return;
-    };
-    arm_on(&me, &mut wheel, command_held, pointer);
+    WHEEL.with(|wheel| arm_on(&me, wheel, command_held, pointer));
 }
 
 fn arm_on(me: &AppCoordinator, wheel: &mut WheelZoom, command_held: bool, pointer: Option<TabId>) {
@@ -449,13 +430,10 @@ fn arm_on(me: &AppCoordinator, wheel: &mut WheelZoom, command_held: bool, pointe
 }
 
 pub fn scrolled(scroll: Scroll, delta: f64, pointer: Option<TabId>) -> bool {
-    let Some(me) = coordinator().get().and_then(Weak::upgrade) else {
+    let Some(me) = COORDINATOR.current() else {
         return false;
     };
-    let Ok(mut wheel) = wheel().lock() else {
-        return false;
-    };
-    scrolled_on(&me, &mut wheel, scroll, delta, pointer)
+    WHEEL.with(|wheel| scrolled_on(&me, wheel, scroll, delta, pointer))
 }
 
 fn scrolled_on(
@@ -509,17 +487,15 @@ impl AppCoordinator {
             return;
         }
         let handled = data.get("handled").and_then(Value::as_bool).unwrap_or(true);
-        let Ok(mut wheel) = wheel().lock() else {
+        let Some((redeemed, steps)) = WHEEL.with(|wheel| {
+            let redeemed = wheel.redeem(&tab, Instant::now())?;
+            (!handled).then(|| {
+                let steps = wheel.steps(redeemed.delta, false);
+                (redeemed, steps)
+            })
+        }) else {
             return;
         };
-        let Some(redeemed) = wheel.redeem(&tab, Instant::now()) else {
-            return;
-        };
-        if handled {
-            return;
-        }
-        let steps = wheel.steps(redeemed.delta, false);
-        drop(wheel);
         zoom(
             self,
             tab,
@@ -542,6 +518,22 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_scopes_cannot_forget_each_others_wheel_credits() {
+        let _outer = crate::control_scope::ControlScope::isolated();
+        let tab = TabId::new("shared-wheel");
+        let now = Instant::now();
+        WHEEL.with(|wheel| wheel.offer(tab.clone(), 42.0, now, None));
+        {
+            let _inner = crate::control_scope::ControlScope::isolated();
+            forget_tab(&tab);
+        }
+        assert_eq!(
+            WHEEL.with(|wheel| wheel.redeem(&tab, now)).unwrap().delta,
+            42.0
+        );
+    }
 
     fn phased(command: bool, trackpad: bool, phase: Phase, momentum: bool) -> Scroll {
         Scroll {

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use engine::{BrowserEngine, MockBrowserEngine};
@@ -81,6 +82,74 @@ fn engine_status(clicks: u64, dom: u64, hit_tests: u64, missed: u64) -> Value {
 }
 
 #[test]
+fn control_scopes_route_reads_to_their_own_engine() {
+    let _sharing = crate::telemetry::test_client::share_without_a_client();
+    let _outer = crate::control_scope::ControlScope::isolated();
+    let (first, _) = crate::coordinator::tests::unstarted_app("read-a");
+    super::watch(&first);
+    let second = {
+        let _inner = crate::control_scope::ControlScope::isolated();
+        let (second, _) = crate::coordinator::tests::unstarted_app("read-b");
+        super::watch(&second);
+        second
+    };
+    let before = [first.queued_jobs(), second.queued_jobs()];
+    super::read_now();
+    assert_eq!(
+        [first.queued_jobs(), second.queued_jobs()],
+        [before[0] + 1, before[1]]
+    );
+}
+
+#[test]
+fn control_scopes_route_late_replies_back_and_ignore_replaced_engines() {
+    let _sharing = crate::telemetry::test_client::share_without_a_client();
+    let _outer = crate::control_scope::ControlScope::isolated();
+    let (app, engine) = crate::coordinator::tests::unstarted_app("before");
+    engine.set_service_handler(super::STATUS_CALL, |_, _| Ok(engine_status(15, 0, 0, 0)));
+    super::watch(&app);
+    super::read_now();
+    crate::control_scope::ControlScope::fresh().run(|| pump(&app));
+    assert_eq!(count(&taken(), "cli_engine_clicks"), 15);
+
+    engine.set_service_handler(super::STATUS_CALL, |_, _| Ok(engine_status(70, 0, 0, 0)));
+    super::read_now();
+    let (replacement, _) = crate::coordinator::tests::unstarted_app("after");
+    super::watch(&replacement);
+    pump(&app);
+    assert_eq!(count(&taken(), "cli_engine_clicks"), 0);
+}
+
+#[test]
+fn control_scopes_keep_independent_engine_totals_in_every_read_order() {
+    let _sharing = crate::telemetry::test_client::share_without_a_client();
+    let token = telemetry::consent_now();
+    for order in 0u8..16 {
+        if order.count_ones() != 2 {
+            continue;
+        }
+        let scopes = [
+            crate::control_scope::ControlScope::fresh(),
+            crate::control_scope::ControlScope::fresh(),
+        ];
+        let mut seen = [false; 2];
+        for shift in 0..4 {
+            let i = usize::from((order >> shift) & 1);
+            let baseline = [10, 100][i];
+            let total = baseline + u64::from(seen[i]);
+            let status = engine_status(total, 0, 0, 0);
+            scopes[i]
+                .run(|| super::SEEN.with(|seen| super::note_status(seen, &status, token.as_ref())));
+            let clicks = count(&taken(), "cli_engine_clicks");
+            if seen[i] {
+                assert_eq!(clicks, 1, "order {order:04b}, scope {i}");
+            }
+            seen[i] = true;
+        }
+    }
+}
+
+#[test]
 fn engine_cli_totals_count_their_growth_between_reads_and_restart_from_the_next_periods_baseline() {
     let started = crate::telemetry::test_client::start(true);
     let _scope = crate::control_scope::ControlScope::isolated();
@@ -118,11 +187,7 @@ fn engine_cli_totals_count_their_growth_between_reads_and_restart_from_the_next_
 
     let before = telemetry::consent_now();
     telemetry::reset_anonymous_id(&started.client);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while telemetry::consent_now() == before || !super::SEEN.lock().stale.iter().all(|s| *s) {
-        assert!(Instant::now() < deadline, "the new consent period");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert_ne!(telemetry::consent_now(), before);
     taken();
     *status.lock() = engine_status(9, 12, 6, 4);
     let new_period = read(&app);

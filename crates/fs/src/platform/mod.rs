@@ -8,3 +8,8 @@ mod backend;
 pub(crate) use backend::{beneath, posix, rename};
 #[path = "../file_coordination/platform.rs"]
 pub(crate) mod file_coordination;
+
+#[cfg(windows)]
+pub fn rename_with_retry(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    crate::retry_windows_rename(|| std::fs::rename(from, to), std::thread::sleep)
+}

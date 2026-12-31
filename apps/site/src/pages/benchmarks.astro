@@ -5,7 +5,7 @@ import Header from "../components/Header.astro";
 import Bench from "../components/Bench.astro";
 import Closing from "../components/Closing.astro";
 import ComputerUse from "../components/ComputerUse.astro";
-import DownloadButton from "../components/DownloadButton.astro";
+import DesktopDownload from "../components/DesktopDownload.astro";
 import Footer from "../components/Footer.astro";
 import { bench, BENCH_METHOD } from "../data/bench";
 import { agentBenchSummary } from "../data/benchCompare";
@@ -73,7 +73,7 @@ const jsonLd = [
     <section class="bench-bar" aria-label="Quick actions">
       <div class="wrap bar-row">
         <div class="bar-cta">
-          <DownloadButton location="benchmarks" />
+          <DesktopDownload location="benchmarks" />
         </div>
         <nav class="bar-links" aria-label="Head-to-head comparisons">
           <a class="link label" href={pagePath("vsHelium")}>Ardia vs Helium →</a>

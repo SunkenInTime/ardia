@@ -2,8 +2,8 @@ import fs from "node:fs";
 import { randomBytes } from "node:crypto";
 import { installedDataDir } from "./control.ts";
 import { dumps, type JsonObject, type Value } from "./json.ts";
-import { envSet, expandUser, home, join, LINUX, purePath, realpath } from "./paths.ts";
 import { gpuiConfigDir, gpuiDataDir, legacyConfigDir } from "./socket-folder.ts";
+import { envSet, expandUser, home, join, LINUX, purePath, realpath, WINDOWS } from "./paths.ts";
 import { PythonError } from "./util/exceptions.ts";
 import { codePoints, hasLoneSurrogate } from "./util/codepoints.ts";
 import { JsonDecodeError, JsonValueError, loadJson, noConstants } from "./util/json-decode.ts";
@@ -80,7 +80,9 @@ export class Places {
 
   show(path: string): string {
     if (path === this.folder) return ".";
-    const prefix = this.folder.endsWith("/") ? this.folder : `${this.folder}/`;
+    const prefix = WINDOWS
+      ? (/[\\/]$/u.test(this.folder) ? this.folder : `${this.folder}\\`)
+      : (this.folder.endsWith("/") ? this.folder : `${this.folder}/`);
     return path.startsWith(prefix) ? path.slice(prefix.length) : path;
   }
 }

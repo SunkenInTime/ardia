@@ -17,6 +17,7 @@ mod bookmarks_page;
 mod browser;
 mod capture;
 mod capture_blocks;
+mod chrome_button_contrast;
 mod chrome_geometry;
 mod close_tab_entry;
 mod closed_tab_page_focus;
@@ -148,6 +149,8 @@ mod press_scale_reduce_motion;
 mod profile_reorder;
 mod profile_swipe;
 mod profile_swipe_backdrop;
+#[cfg(not(windows))]
+mod profile_swipe_layers;
 mod profile_switch_reports;
 mod profile_wheel;
 mod readable_address;

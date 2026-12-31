@@ -36,6 +36,7 @@ const PIPE_DIRECTORY: &str = "ardia.pipes";
 const PIPE_ID_LENGTH: usize = 32;
 const PIPE_BUFFER: u32 = 64 * 1024;
 const RETRY_PAUSE: Duration = Duration::from_millis(50);
+const REFUSAL_CHECK: Duration = Duration::from_millis(10);
 
 #[path = "ipc_pipe_io.rs"]
 mod io_pipe;
@@ -46,6 +47,7 @@ use io_pipe::ReaderWait;
 struct OpenPipes {
     slots: HashMap<usize, Pipe>,
     peers: HashSet<u64>,
+    admitting: HashSet<u64>,
 }
 
 struct PipeServer {
@@ -53,6 +55,7 @@ struct PipeServer {
     alive: AtomicUsize,
     clients: AtomicUsize,
     streams: parking_lot::Mutex<OpenPipes>,
+    settled: parking_lot::Condvar,
     user: Vec<u8>,
     coordinator: Weak<AppCoordinator>,
     reader_wait: ReaderWait,
@@ -134,17 +137,6 @@ pub mod identity {
             return false;
         };
         matches!((file_id(&left), file_id(&right)), (Some(a), Some(b)) if a == b)
-    }
-
-    pub fn client_is_ardia(pipe: &impl AsRawHandle) -> bool {
-        let mut pid = 0u32;
-        if (unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) }) == 0 {
-            return false;
-        }
-        match (process_image(pid), std::env::current_exe()) {
-            (Some(client), Ok(own)) => same_image(&client, &own),
-            _ => false,
-        }
     }
 
     pub fn client_is(pipe: &impl AsRawHandle, user: &[u8]) -> bool {
@@ -357,6 +349,7 @@ impl ControlServer {
                 alive: AtomicUsize::new(0),
                 clients: AtomicUsize::new(0),
                 streams: parking_lot::Mutex::default(),
+                settled: parking_lot::Condvar::new(),
                 user,
                 coordinator: Arc::downgrade(coordinator),
                 reader_wait: ReaderWait::default(),
@@ -404,6 +397,18 @@ impl ControlServer {
         self.shared.stop.store(true, Ordering::Release);
         let streams = self.shared.streams.lock();
         streams.slots.values().for_each(Pipe::cancel_without_a_peer);
+        drop(streams);
+        if let Some(coordinator) = self.shared.coordinator.upgrade() {
+            coordinator.end_control_asks();
+        }
+    }
+
+    fn let_refusals_out(&self) {
+        let stopped = Instant::now();
+        let mut streams = self.shared.streams.lock();
+        while !streams.admitting.is_empty() && !self.shared.reader_wait.over(stopped) {
+            self.shared.settled.wait_for(&mut streams, REFUSAL_CHECK);
+        }
     }
 }
 
@@ -416,6 +421,7 @@ impl Drop for ControlServer {
         crate::control_events::stop_all();
         crate::control_decide::stop_responders();
         crate::control_tabs::release_all_holds();
+        self.let_refusals_out();
         let open = std::mem::take(&mut *self.shared.streams.lock());
         open.slots.values().for_each(Pipe::cancel);
         crate::control_ops::devtools::close_served(&open.peers.into_iter().collect::<Vec<_>>());
@@ -484,25 +490,36 @@ fn serve(pipe: Pipe, shared: &PipeServer) {
     static CONNECTIONS: AtomicU64 = AtomicU64::new(1);
     let connection = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     let closer = pipe.clone();
-    shared.streams.lock().peers.insert(connection);
-    let ardia = identity::client_is_ardia(&pipe);
+    {
+        let mut streams = shared.streams.lock();
+        streams.peers.insert(connection);
+        streams.admitting.insert(connection);
+    }
+    let settled = || {
+        shared.streams.lock().admitting.remove(&connection);
+        shared.settled.notify_all();
+    };
     let admitted = match (
         shared.stop.load(Ordering::Acquire),
         shared.coordinator.upgrade(),
     ) {
-        (false, Some(coordinator)) => coordinator
-            .admit_same_user_peer(connection, ardia, closer.clone())
-            .map_err(Some),
+        (false, Some(coordinator)) => {
+            coordinator.admit_control_peer(connection, &pipe, &shared.stop)
+        }
         _ => Err(None),
     };
-    if let Err(outcome) = admitted {
-        if let Some(outcome) = outcome {
-            log::info!("control: refused pipe connection {connection}: {outcome:?}");
-            write_refusal(pipe, crate::control_doorbell::refusal_line(outcome));
+    if let Err(refused) = admitted {
+        if let Some(refused) = refused {
+            log::info!(
+                "control: refused pipe connection {connection}: {:?}",
+                refused.outcome
+            );
+            write_refusal(pipe, refused.line());
         }
         shared.streams.lock().peers.remove(&connection);
-        return;
+        return settled();
     }
+    settled();
     let owner = crate::control_ops::devtools::owner_of(connection);
     serve_connection(connection, pipe, &shared.coordinator, &shared.stop);
     crate::control_events::closed(connection);
@@ -533,6 +550,13 @@ fn serve_connection(
         })
     };
     crate::control_events::connected_with(connection, writer.clone(), permit.clone());
+    let leased = coordinator.clone();
+    pipe.lease(move || leased.upgrade()?.control_time_left(connection));
+    let may_run = || {
+        coordinator
+            .upgrade()
+            .is_some_and(|coordinator| coordinator.control_may_run(connection))
+    };
     let mut reader = BufReader::new(pipe);
     let mut line = zeroize::Zeroizing::new(Vec::new());
     loop {
@@ -544,6 +568,7 @@ fn serve_connection(
             line.shrink_to(PIPE_BUFFER as usize);
         }
         match read_line(&mut reader, &mut line) {
+            Ok(true) if !may_run() => return,
             Ok(true) => {}
             Ok(false) => return,
             Err(problem) => {
@@ -693,13 +718,309 @@ pub(crate) mod tests {
             from_sync: false,
         })
         .unwrap();
+        app.set_control_policy(crate::control_peer::Policy {
+            same_user_is_enough: true,
+            ..crate::control_peer::Policy::default()
+        });
         (app, engine)
+    }
+
+    fn app_that_asks() -> Arc<AppCoordinator> {
+        let (app, _) = app_with_control();
+        app.set_control_policy(crate::control_peer::Policy::default());
+        app
     }
 
     fn read_json_line(reader: &mut impl io::BufRead) -> Value {
         let mut line = String::new();
         assert_ne!(reader.read_line(&mut line).unwrap(), 0);
         serde_json::from_str(&line).unwrap()
+    }
+
+    fn powershell_client(pipe: &str) -> std::process::Child {
+        let name = pipe.strip_prefix(r"\\.\pipe\").unwrap();
+        let script = format!(
+            "$p = [IO.Pipes.NamedPipeClientStream]::new('.', '{name}', 'InOut'); \
+             $p.Connect(20000); \
+             $w = [IO.StreamWriter]::new($p); \
+             $w.WriteLine('{{\"id\":7,\"method\":\"status\"}}'); $w.Flush(); \
+             [Console]::Out.WriteLine([IO.StreamReader]::new($p).ReadLine())"
+        );
+        let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let mut command = std::process::Command::new(shell);
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdout(std::process::Stdio::piped());
+        crate::spawn::spawn(&mut command).unwrap()
+    }
+
+    fn next_question(app: &AppCoordinator) -> crate::control_doorbell::Question {
+        let mut asked = None;
+        eventually("the program never rang the doorbell", || {
+            app.pump();
+            asked = app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    crate::coordinator::ShellEffect::AskControlPeer { question, .. } => {
+                        Some(question)
+                    }
+                    _ => None,
+                });
+            asked.is_some()
+        });
+        asked.unwrap()
+    }
+
+    #[test]
+    fn another_program_of_this_user_gets_nothing_until_the_doorbell_is_answered() {
+        use crate::control_doorbell::PromptResult;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app_that_asks();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::control_protocol::SOCKET_NAME);
+        let server = ControlServer::start(path, &app).unwrap();
+        for (choice, allowed) in [(1, false), (0, true)] {
+            let client = powershell_client(server.pipe());
+            let question = next_question(&app);
+            assert_eq!(question.name, "powershell.exe");
+            assert!(!question.remember, "a shell is only ever let in once");
+            let waiting: Vec<u64> = server.shared.streams.lock().peers.iter().copied().collect();
+            assert_eq!(waiting.len(), 1);
+            assert!(!app.control_connection_live(waiting[0]));
+            app.answer_control_peer(question.ask, PromptResult::Chose(Some(choice)));
+            let reading = std::thread::spawn(move || client.wait_with_output().unwrap());
+            eventually("the program never got its answer", || {
+                app.pump();
+                reading.is_finished()
+            });
+            let output = reading.join().unwrap().stdout;
+            let answer: Value = serde_json::from_slice(output.trim_ascii()).unwrap();
+            assert_eq!(answer.get("result").is_some(), allowed, "{answer}");
+            assert_eq!(answer["error"]["code"] == "refused", !allowed, "{answer}");
+            eventually("the connection never ended", || {
+                server.shared.streams.lock().peers.is_empty()
+            });
+        }
+    }
+
+    struct Served {
+        app: Arc<AppCoordinator>,
+        client: Pipe,
+        posted: std::sync::mpsc::Receiver<()>,
+        serving: Option<JoinHandle<()>>,
+        _ours: Pipe,
+        _live: Box<dyn std::any::Any>,
+        _scope: crate::control_scope::Entered,
+    }
+
+    impl Served {
+        fn until(until: f64, first: &str) -> Self {
+            let scope = crate::control_scope::ControlScope::isolated();
+            let (app, _) = app_with_control();
+            let gate = app.control_gate();
+            let live = crate::control_doorbell::tests::live_with(&gate, 71, "agent", until);
+            let (ours, mut client) = connected_pair();
+            let kept = ours.clone();
+            client.write_all(first.as_bytes()).unwrap();
+            app.pump();
+            let (post, posted) = std::sync::mpsc::channel();
+            app.set_waker(move || {
+                let _ = post.send(());
+            });
+            while posted.try_recv().is_ok() {}
+            let coordinator = Arc::downgrade(&app);
+            let scoped = crate::control_scope::ControlScope::current();
+            let serving = std::thread::spawn(move || {
+                scoped.run(|| {
+                    serve_connection(71, ours, &coordinator, &AtomicBool::new(false));
+                    crate::control_events::closed(71);
+                });
+            });
+            Self {
+                app,
+                client,
+                posted,
+                serving: Some(serving),
+                _ours: kept,
+                _live: Box::new(live),
+                _scope: scope,
+            }
+        }
+
+        fn ends(&mut self) {
+            let serving = self.serving.take().unwrap();
+            eventually("the connection outlived its approval", || {
+                serving.is_finished()
+            });
+            serving.join().unwrap();
+        }
+    }
+
+    const LINE: &str = "{\"id\":7,\"method\":\"windows\"}\n";
+
+    #[test]
+    fn a_line_that_arrives_after_the_approval_ended_is_not_run() {
+        let now = crate::control_doorbell::now_seconds();
+        let mut late = Served::until(now - 1.0, LINE);
+        late.ends();
+        assert!(late.posted.try_recv().is_err(), "the late line was run");
+        assert_eq!(lines_waiting(&late.client), 0);
+
+        let mut timely = Served::until(now + 600.0, LINE);
+        timely
+            .posted
+            .recv_timeout(PATIENT)
+            .expect("a line sent in time is run");
+        eventually("the line never got its answer", || {
+            timely.app.pump();
+            lines_waiting(&timely.client) == 1
+        });
+        timely.app.retire_control_programs();
+        timely.client.write_all(LINE.as_bytes()).unwrap();
+        timely.ends();
+        assert_eq!(
+            lines_waiting(&timely.client),
+            1,
+            "nothing runs once retired"
+        );
+    }
+
+    fn renewed_on_second_look(
+        renew: impl Fn() + Send + Sync + 'static,
+    ) -> impl Fn() -> Option<Duration> + Send + Sync + 'static {
+        let looks = AtomicUsize::new(0);
+        move || {
+            if looks.fetch_add(1, Ordering::AcqRel) == 0 {
+                return Some(Duration::from_millis(1));
+            }
+            renew();
+            None
+        }
+    }
+
+    fn ends_on_second_look() -> impl Fn() -> Option<Duration> + Send + Sync + 'static {
+        let looks = AtomicUsize::new(0);
+        move || {
+            let first = looks.fetch_add(1, Ordering::AcqRel) == 0;
+            Some(Duration::from_millis(u64::from(first)))
+        }
+    }
+
+    #[test]
+    fn an_idle_read_ends_with_its_approval_unless_it_was_renewed() {
+        let now = crate::control_doorbell::now_seconds();
+        Served::until(now - 1.0, "").ends();
+
+        let mut line = Vec::new();
+        let (ours, _client) = connected_pair();
+        ours.lease(ends_on_second_look());
+        let ended = read_line(&mut BufReader::new(ours), &mut line);
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+        let (ours, client) = connected_pair();
+        ours.lease(renewed_on_second_look(move || {
+            client.clone().write_all(LINE.as_bytes()).unwrap();
+        }));
+        assert!(read_line(&mut BufReader::new(ours), &mut line).unwrap());
+        assert_eq!(line, LINE.as_bytes());
+    }
+
+    #[test]
+    fn a_reply_in_flight_ends_with_the_approval_unless_it_was_renewed() {
+        use std::io::Read as _;
+
+        let reply = vec![b'x'; 8 * PIPE_BUFFER as usize];
+        let (mut ours, _client) = connected_pair();
+        ours.lease(ends_on_second_look());
+        let ended = ours.write(&reply);
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
+
+        let (mut ours, mut client) = connected_pair();
+        let (renew, renewed) = std::sync::mpsc::channel();
+        ours.lease(renewed_on_second_look(move || {
+            let _ = renew.send(());
+        }));
+        let length = reply.len();
+        let reading = std::thread::spawn(move || {
+            renewed.recv_timeout(PATIENT).unwrap();
+            client.set_deadline(Instant::now() + PATIENT);
+            let mut got = vec![0; length];
+            client.read_exact(&mut got).map(|()| got)
+        });
+        ours.write_all(&reply).unwrap();
+        assert!(reading.join().unwrap().unwrap() == reply);
+    }
+
+    #[test]
+    fn a_second_launch_can_open_links_and_do_nothing_else() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app_that_asks();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::control_protocol::SOCKET_NAME);
+        let server = ControlServer::start(path, &app).unwrap();
+        let answer_to = |line: &str| {
+            let mut client = Pipe::open(server.pipe()).unwrap();
+            client.set_deadline(Instant::now() + PATIENT);
+            client.write_all(line.as_bytes()).unwrap();
+            let reading = std::thread::spawn(move || read_json_line(&mut BufReader::new(client)));
+            eventually("the launch never got its answer", || {
+                app.pump();
+                reading.is_finished()
+            });
+            let answer = reading.join().unwrap();
+            eventually("the launch never ended", || {
+                server.shared.streams.lock().peers.is_empty()
+            });
+            answer
+        };
+        for method in ["status", "windows", "control.devtoolsEndpoint", "subscribe"] {
+            let answer = answer_to(&format!("{{\"id\":1,\"method\":\"{method}\"}}\n"));
+            assert_eq!(answer["error"]["code"], "refused", "{method}: {answer}");
+        }
+        let link =
+            "{\"id\":1,\"method\":\"open_url\",\"params\":{\"url\":\"https://example.com/\"}}\n";
+        assert!(answer_to(link).get("result").is_some());
+    }
+
+    #[test]
+    fn the_quit_waits_for_every_program_still_being_let_in_or_refused() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _) = app_with_control();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::control_protocol::SOCKET_NAME);
+        let server = ControlServer::start(path, &app).unwrap();
+        server.shared.reader_wait.set(NEVER, NEVER);
+        server.shared.streams.lock().admitting.insert(71);
+        let shared = server.shared.clone();
+        let left = leave(server);
+        assert!(left.recv_timeout(Duration::from_millis(100)).is_err());
+        shared.streams.lock().admitting.clear();
+        shared.settled.notify_all();
+        left.recv_timeout(PATIENT).expect("the listener stopped");
+    }
+
+    #[test]
+    fn a_waiting_program_hears_that_ardia_stopped_and_never_holds_up_the_quit() {
+        use crate::control_doorbell::{Outcome, refusal};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app_that_asks();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::control_protocol::SOCKET_NAME);
+        let server = ControlServer::start(path, &app).unwrap();
+        server.shared.reader_wait.set(NEVER, PATIENT);
+        let client = powershell_client(server.pipe());
+        let _question = next_question(&app);
+        let left = leave(server);
+        let output = client.wait_with_output().unwrap().stdout;
+        left.recv_timeout(PATIENT).expect("the listener stopped");
+        let answer: Value = serde_json::from_slice(output.trim_ascii()).unwrap();
+        assert_eq!(answer["error"]["message"], refusal(Outcome::Stopped));
+        let (_, open) = crate::control_doorbell::tests::open_questions(&app);
+        assert!(open.is_empty());
     }
 
     #[test]
@@ -1501,6 +1822,7 @@ pub(crate) mod tests {
         assert!(identity::server_is(&client, &user, std::process::id()));
         assert!(!identity::server_is(&client, &user, 0));
         assert!(!identity::client_is(&first, &[1, 2, 3]));
-        assert!(identity::client_is_ardia(&first));
+        let token = crate::control_peer::peer_token(&first).unwrap();
+        assert!(crate::control_peer::launched_from_ardia(&token));
     }
 }

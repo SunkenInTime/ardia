@@ -1,3 +1,4 @@
+import ArdiaShell
 import Foundation
 
 nonisolated public struct ArchivedTab: Identifiable, Hashable, Sendable {
@@ -83,6 +84,12 @@ nonisolated public struct DownloadItem: Identifiable, Hashable, Sendable {
   public var startedAt: Date
   public var finishedAt: Date?
   public var fileURL: URL?
+  public var isPrivate: Bool
+
+  public var walletPass: WalletPassKind? {
+    guard state == .finished, let fileURL else { return nil }
+    return WalletPassKind(name: fileURL.lastPathComponent, mimeType: mimeType)
+  }
 
   public init(
     id: String,
@@ -94,7 +101,8 @@ nonisolated public struct DownloadItem: Identifiable, Hashable, Sendable {
     failure: String? = nil,
     startedAt: Date,
     finishedAt: Date? = nil,
-    fileURL: URL? = nil
+    fileURL: URL? = nil,
+    isPrivate: Bool = false
   ) {
     self.id = id
     self.fileName = fileName
@@ -106,5 +114,6 @@ nonisolated public struct DownloadItem: Identifiable, Hashable, Sendable {
     self.startedAt = startedAt
     self.finishedAt = finishedAt
     self.fileURL = fileURL
+    self.isPrivate = isPrivate
   }
 }

@@ -38,7 +38,6 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     var syncCycle: (@Sendable () async -> Void)?
     var remoteSuggestions = true
     var syncView: SyncView?
-    var syncedEngineName: String?
     var problem: ArdiaShell.StorageCode?
     var settledLegacyData: URL?
     var legacyShares: (system: URL, ledger: URL)?
@@ -354,33 +353,13 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   func setSyncView(_ view: SyncView?) {
     state.withLock { $0.syncView = view }
-    if let client { configureOmnibox(client) }
-  }
-
-  var syncedEngineName: String? { state.withLock { $0.syncedEngineName } }
-
-  private static func customEngines(from search: SyncSearch?) -> [CustomEngine] {
-    guard let search else { return [] }
-    guard let url = search.customUrl, !search.customEngines.contains(where: { $0.id == "custom" }) else { return search.customEngines }
-    return search.customEngines + [CustomEngine(id: "custom", name: "Custom", keyword: "custom", url: url)]
   }
 
   func configureOmnibox(_ client: CoreClient) {
-    let search = syncView?.search
-    let customEngines = Self.customEngines(from: search)
-    var phoneEngine = "google"
-    if case .text(let id) = client.settings.get(key: .searchEngine) { phoneEngine = id }
     if case .bool(let on) = client.settings.get(key: .searchSuggestions) { setRemoteSuggestions(on) }
     var switchToOpenTab = true
     if case .bool(let on) = client.settings.get(key: .switchToOpenTab) { switchToOpenTab = on }
-    let use = { (id: String) -> Bool in
-      let config = SearchConfig(engineId: id, customEngines: customEngines, websiteFirst: false, switchToOpenTab: switchToOpenTab)
-      return (try? client.omnibox.configure(config: config)) != nil
-    }
-    let isSynced = search.map { use($0.engineId) } ?? false
-    if !isSynced, !use(phoneEngine) { _ = use("google") }
-    let name = isSynced ? client.omnibox.currentEngine().name : nil
-    state.withLock { $0.syncedEngineName = name }
+    try? client.omnibox.configure(config: SearchConfig(websiteFirst: false, switchToOpenTab: switchToOpenTab))
   }
 
   public func validateExternalUrl(_ text: String, source: ArdiaShell.UrlSource) throws(ArdiaShell.CoreError) -> ArdiaShell.ValidatedUrl {

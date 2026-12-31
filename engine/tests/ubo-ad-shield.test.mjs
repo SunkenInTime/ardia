@@ -11,11 +11,8 @@ import { CHROMIUM, CHROMIUM_MISSING } from "../../scripts/lib/test-chromium.mjs"
 import { OfflineError, patchedUblock, pinnedUblock } from "../../scripts/lib/ublock-pinned.mjs";
 import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "./headless-dom.mjs";
 
-const SCRIPTS = {
-  ardiacore: new URL("../scripts/ubo.sh", import.meta.url),
-  gpui: new URL("../../crates/app/resources/ubo.sh", import.meta.url),
-};
-const UBO_PATCHES = { ardiacore: "59", gpui: "59" };
+const UBO_SCRIPT = new URL("../../crates/app/resources/ubo.sh", import.meta.url);
+const UBO_PATCH = "59";
 const BAIT_CLASSES = ["advert-sidebar", "adrectangle"];
 const BAIT_STYLE = "display:block;position:absolute;left:-9999px;top:-9999px;width:300px;height:250px;visibility:visible";
 
@@ -71,20 +68,17 @@ setTimeout(() => {
   }
 }
 
-const scripts = Object.fromEntries(Object.entries(SCRIPTS).map(([name, url]) => [name, readFileSync(url, "utf8")]));
+const script = readFileSync(UBO_SCRIPT, "utf8");
 
-test("both ubo.sh copies ship the same list fixes and run them on every compile", () => {
-  assert.equal(listFixesOf(scripts.gpui), listFixesOf(scripts.ardiacore));
-  for (const [name, script] of Object.entries(scripts)) {
-    assert.match(script, /"µb\.compileFilters = function\(rawText, details = \{\}\) \{\\n"\n\s+"    rawText = µb\.ardiaWithListFixes\(rawText, details\.assetKey\);\\n"\)/, name);
-    assert.match(script, /compiledMagic: 177,/, `${name}: cached lists recompile with the fixes`);
-    assert.match(script, /selfieMagic: 177,/, `${name}: the engine selfie is rebuilt with the fixes`);
-    assert.match(script, new RegExp(`^UBO_PATCH="${UBO_PATCHES[name]}"$`, "m"), `${name}: vendored copies get re-patched`);
-  }
+test("ubo.sh ships the list fixes and runs them on every compile", () => {
+  assert.match(script, /"µb\.compileFilters = function\(rawText, details = \{\}\) \{\\n"\n\s+"    rawText = µb\.ardiaWithListFixes\(rawText, details\.assetKey\);\\n"\)/);
+  assert.match(script, /compiledMagic: 177,/, "cached lists recompile with the fixes");
+  assert.match(script, /selfieMagic: 177,/, "the engine selfie is rebuilt with the fixes");
+  assert.match(script, new RegExp(`^UBO_PATCH="${UBO_PATCH}"$`, "m"), "vendored copies get re-patched");
 });
 
 test("only uBlock filters gains the Ad-Shield fixes for gumtree.com", () => {
-  const { withFixes, fixes } = loadListFixes(scripts.gpui);
+  const { withFixes, fixes } = loadListFixes(script);
   const added = [...fixes.get("ublock-filters")];
   assert.ok(added.some((line) => line.startsWith("gumtree.com##html > ins[style*=\"left:-9999px\"][style*=\"top:-9999px\"]:style(")));
   assert.ok(added.some((line) => line.startsWith("gumtree.com##+js(nostif,")));
@@ -110,7 +104,7 @@ test("uBlock Origin's own parser takes every fix, and the bait fix ships as plai
     throw error;
   }
   try {
-    const { fixes } = loadListFixes(scripts.gpui);
+    const { fixes } = loadListFixes(script);
     const parser = new ublock.sfp.AstFilterParser({ trustedSource: true, nativeCssHas: true });
     for (const line of fixes.get("ublock-filters")) {
       parser.parse(line);
@@ -137,7 +131,7 @@ test("Ad-Shield's bait check sees blocking under the generic hides and passes wi
   }
   let css;
   try {
-    const { fixes } = loadListFixes(scripts.gpui);
+    const { fixes } = loadListFixes(script);
     const parser = new ublock.sfp.AstFilterParser({ trustedSource: true, nativeCssHas: true });
     css = fixes
       .get("ublock-filters")
@@ -158,22 +152,18 @@ test("Ad-Shield's bait check sees blocking under the generic hides and passes wi
   assert.deepEqual(after, Object.fromEntries(BAIT_CLASSES.map((name) => [name, false])), "with the fix every bait looks like a shown ad slot");
 });
 
-test("both ubo.sh copies strip the first-run Chromium restart in js/start.js", () => {
-  for (const [name, script] of Object.entries(scripts)) {
-    assert.match(
-      script,
-      /patch\("js\/start\.js",\n\s+"        if \( lastVersionInt === 0 && vAPI\.webextFlavor\.soup\.has\('chromium'\) \) \{\\n"\n\s+"            vAPI\.app\.restart\(\);\\n"\n\s+"            return;\\n"\n\s+"        \}\\n",\n\s+""\)/,
-      `${name}: strips the managed-storage first-run restart that races with webRequest`,
-    );
-  }
+test("ubo.sh strips the first-run Chromium restart in js/start.js", () => {
+  assert.match(
+    script,
+    /patch\("js\/start\.js",\n\s+"        if \( lastVersionInt === 0 && vAPI\.webextFlavor\.soup\.has\('chromium'\) \) \{\\n"\n\s+"            vAPI\.app\.restart\(\);\\n"\n\s+"            return;\\n"\n\s+"        \}\\n",\n\s+""\)/,
+    "strips the managed-storage first-run restart that races with webRequest",
+  );
 });
 
-test("both ubo.sh copies wait out the launch delay before the first update and read the bundled badlists at startup", () => {
-  for (const [name, script] of Object.entries(scripts)) {
-    assert.match(script, /"        let needEmergencyUpdate = false;\\n"[\s\S]*?"            updateDelay: µb\.hiddenSettings\.autoUpdateDelayAfterLaunch \* 1000,\\n"/, `${name}: stale lists no longer cut the launch delay to 2s`);
-    assert.match(script, /"            µb\.scheduleAssetUpdater\(\{ auto: true, updateDelay: 2000, fetchDelay : 1000 \}\);\\n",\n\s+"            µb\.scheduleAssetUpdater\(\{ auto: true, updateDelay: µb\.hiddenSettings\.autoUpdateDelayAfterLaunch \* 1000 \}\);\\n"\)/, `${name}: an overdue alarm at launch waits too`);
-    assert.match(script, /"        this\.badLists\.size === 0 \? io\.get\('ublock-badlists', \{ favorLocal: true \}\) : false,\\n"\)/, `${name}: badlists come from the bundle, not the network`);
-  }
+test("ubo.sh waits out the launch delay before the first update and reads the bundled badlists at startup", () => {
+  assert.match(script, /"        let needEmergencyUpdate = false;\\n"[\s\S]*?"            updateDelay: µb\.hiddenSettings\.autoUpdateDelayAfterLaunch \* 1000,\\n"/, "stale lists no longer cut the launch delay to 2s");
+  assert.match(script, /"            µb\.scheduleAssetUpdater\(\{ auto: true, updateDelay: 2000, fetchDelay : 1000 \}\);\\n",\n\s+"            µb\.scheduleAssetUpdater\(\{ auto: true, updateDelay: µb\.hiddenSettings\.autoUpdateDelayAfterLaunch \* 1000 \}\);\\n"\)/, "an overdue alarm at launch waits too");
+  assert.match(script, /"        this\.badLists\.size === 0 \? io\.get\('ublock-badlists', \{ favorLocal: true \}\) : false,\\n"\)/, "badlists come from the bundle, not the network");
 });
 
 const FILTER_DATA_PAGE_SIZE = 65536;
@@ -187,7 +177,7 @@ const PACKED_PATHS = ["/abcdefg/a", "/abcdefg/b", "/abcdefg/c", "/qqaaa/x", "/rr
 const typedViews = (value) =>
   ArrayBuffer.isView(value) ? [value] : value instanceof Map ? [...value.values()].flatMap(typedViews) : value instanceof Object ? Object.values(value).flatMap(typedViews) : [];
 
-async function assertPackedSelfie(js, name) {
+async function assertPackedSelfie(js) {
   const load = (file) => import(pathToFileURL(join(js, `${file}.js`)).href);
   const { default: engine } = await load("static-net-filtering");
   const { FilteringContext } = await load("filtering-context");
@@ -219,7 +209,7 @@ async function assertPackedSelfie(js, name) {
     });
 
   for (const wasm of [false, true]) {
-    const label = `${name} ${wasm ? "WASM" : "JS"}`;
+    const label = wasm ? "WASM" : "JS";
     if (wasm) assert.ok(await engine.enableWASM((path) => WebAssembly.compile(readFileSync(`${path}.wasm`)), `${js}/wasm/`), label);
     engine.reset();
     add(PACKED_FILTERS);
@@ -272,31 +262,29 @@ async function assertPackedSelfie(js, name) {
   }
 }
 
-test("both ubo.sh copies patch the pinned uBlock Origin into valid scripts", { timeout: 240_000 }, async (t) => {
-  for (const [name, url] of Object.entries(SCRIPTS)) {
-    let built;
-    try {
-      built = await patchedUblock(url);
-    } catch (error) {
-      if (error instanceof OfflineError) return t.skip(error.message);
-      throw error;
+test("ubo.sh patches the pinned uBlock Origin into valid scripts", { timeout: 240_000 }, async (t) => {
+  let built;
+  try {
+    built = await patchedUblock(UBO_SCRIPT);
+  } catch (error) {
+    if (error instanceof OfflineError) return t.skip(error.message);
+    throw error;
+  }
+  try {
+    for (const file of ["start.js", "storage.js", "biditrie.js", "hntrie.js", "static-net-filtering.js", "s14e-serializer.js"]) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(`js/${file}`, built.ext))]);
+    const head = readFileSync(new URL("background.html", built.ext), "utf8").split("</head>")[0];
+    const preloads = [...head.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map(([, href]) => href);
+    for (const module of ["js/start.js", "js/storage.js", "js/static-filtering-parser.js", "lib/csstree/css-tree.js"]) {
+      assert.ok(preloads.includes(module), `preload ${module} before the background script runs`);
     }
-    try {
-      for (const file of ["start.js", "storage.js", "biditrie.js", "hntrie.js", "static-net-filtering.js", "s14e-serializer.js"]) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(`js/${file}`, built.ext))]);
-      const head = readFileSync(new URL("background.html", built.ext), "utf8").split("</head>")[0];
-      const preloads = [...head.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map(([, href]) => href);
-      for (const module of ["js/start.js", "js/storage.js", "js/static-filtering-parser.js", "lib/csstree/css-tree.js"]) {
-        assert.ok(preloads.includes(module), `${name}: preload ${module} before the background script runs`);
-      }
-      assert.ok(!preloads.includes("js/static-dnr-filtering.js"), `${name}: leave the on-demand DNR import lazy`);
-      assert.equal(new Set(preloads).size, preloads.length, `${name}: preload shared dependencies once`);
-      const start = readFileSync(new URL("js/start.js", built.ext), "utf8");
-      assert.ok(!start.includes("needEmergencyUpdate") && !start.includes("updateDelay: 2000") && !start.includes("fetchDelay"), `${name}: no 2s update at launch`);
-      assert.equal(start.split("updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000").length, 3, name);
-      assert.match(readFileSync(new URL("js/storage.js", built.ext), "utf8"), /io\.get\('ublock-badlists', \{ favorLocal: true \}\)/, name);
-      await assertPackedSelfie(fileURLToPath(new URL("js", built.ext)), name);
-    } finally {
-      built.remove();
-    }
+    assert.ok(!preloads.includes("js/static-dnr-filtering.js"), "leave the on-demand DNR import lazy");
+    assert.equal(new Set(preloads).size, preloads.length, "preload shared dependencies once");
+    const start = readFileSync(new URL("js/start.js", built.ext), "utf8");
+    assert.ok(!start.includes("needEmergencyUpdate") && !start.includes("updateDelay: 2000") && !start.includes("fetchDelay"), "no 2s update at launch");
+    assert.equal(start.split("updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000").length, 3);
+    assert.match(readFileSync(new URL("js/storage.js", built.ext), "utf8"), /io\.get\('ublock-badlists', \{ favorLocal: true \}\)/);
+    await assertPackedSelfie(fileURLToPath(new URL("js", built.ext)));
+  } finally {
+    built.remove();
   }
 });

@@ -30,6 +30,7 @@ pub(crate) mod limits;
 pub(crate) mod old_mesa;
 pub(crate) mod pass_state;
 pub(crate) mod pipelines;
+pub(crate) mod present_mode;
 pub(crate) mod rounded_clip;
 pub(crate) mod surface_config;
 pub(crate) mod surface_format;

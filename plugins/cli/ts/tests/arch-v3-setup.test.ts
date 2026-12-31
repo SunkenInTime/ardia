@@ -6,10 +6,13 @@ import { Found } from "../src/browse/args.ts";
 import { BrowseError } from "../src/browse/errors.ts";
 import { agentSalt, autoSessionId, deriveAutoSession, type ProcessRow, worktreeRoot } from "../src/browse/session.ts";
 import { CLAIM_EVERY_MS, mcpArgv, mcpManageArgv, SessionDaemon } from "../src/mcp/index.ts";
-import { type Client, configPaths, editJson, editToml, manage, manageMain, type ManageArgs, parseManage, serverEntry, tomlEntry } from "../src/mcp/install.ts";
+import { type Client, configPaths, editJson, editToml, manage as manageWith, manageMain as manageMainWith, type ManageArgs, parseManage, serverEntry, tomlEntry } from "../src/mcp/install.ts";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "arch-v3-setup-"));
 let counter = 0;
+const asTyped = (given: string | null) => given ?? "ardia";
+const manage = (given: ManageArgs, paths: Record<Client, string>) => manageWith(given, paths, asTyped);
+const manageMain = (given: ManageArgs, write: (text: string) => void, paths: Record<Client, string>) => manageMainWith(given, write, paths, asTyped);
 
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -257,8 +260,10 @@ describe("parallel agents get their own sessions", () => {
       [103, 101, "rtk", "Mon Nov 24 10:00:07 2026"],
       [104, 101, "python3", "Mon Nov 24 10:00:08 2026"],
       [105, 104, "sandbox-exec", "Mon Nov 24 10:00:09 2026"],
+      [106, 100, "powershell", "Mon Nov 24 10:00:10 2026"],
+      [107, 106, "cmd", "Mon Nov 24 10:00:11 2026"],
     ]);
-    const ids = [101, 102, 103, 104, 105].map((parent) => deriveAutoSession(cwd, withWrappers, parent, ""));
+    const ids = [101, 102, 103, 104, 105, 106, 107].map((parent) => deriveAutoSession(cwd, withWrappers, parent, ""));
     expect(new Set(ids).size).toBe(1);
     expect(ids[0]).toMatch(/^a-[0-9a-f]{10}$/u);
   });

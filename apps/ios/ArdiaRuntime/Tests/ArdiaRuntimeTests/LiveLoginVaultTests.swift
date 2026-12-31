@@ -129,7 +129,7 @@ struct LiveLoginVaultTests {
         ViewLoginOwner(owner: "owner-work", logins: [ViewLogin(origin: origin, username: "w@example.com", sealed: "s1")]),
         ViewLoginOwner(owner: "owner-home", logins: [ViewLogin(origin: origin, username: "h@example.com", sealed: "s2")]),
       ],
-      loginsTruncated: false, search: nil, look: nil)
+      loginsTruncated: false, look: nil)
     #expect(LiveLoginVault.logins(in: view, space: "work", origin: origin).map(\.login.username) == ["w@example.com"])
     #expect(LiveLoginVault.logins(in: view, space: nil, origin: origin).map(\.login.username) == ["h@example.com"])
     #expect(LiveLoginVault.logins(in: view, space: "work", origin: "https://other.example").isEmpty)

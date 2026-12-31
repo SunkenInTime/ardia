@@ -13,7 +13,6 @@ mode and bytes are unchanged. --dry-run only lists the paths it would watch.
 """
 
 import argparse
-import concurrent.futures
 import hashlib
 import os
 import pathlib
@@ -21,6 +20,9 @@ import re
 import stat
 import subprocess
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "scripts/build/linux"))
+import interruptible
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 WIN = REPO / "engine" / "windows"
@@ -63,8 +65,8 @@ def snapshot(src, rel):
 
 
 def record(src, paths):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=(os.cpu_count() or 8) * 2) as pool:
-        return {rel: snap for rel, snap in pool.map(lambda r: snapshot(src, r), paths) if snap}
+    with interruptible.Pool((os.cpu_count() or 8) * 2) as pool:
+        return {rel: snap for rel, snap in pool.ordered(lambda r: snapshot(src, r), paths) if snap}
 
 
 def main():
@@ -103,4 +105,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    interruptible.run(main)

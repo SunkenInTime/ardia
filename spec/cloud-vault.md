@@ -226,6 +226,11 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
   Better Auth rate limits sign-in to 5 a minute and sign-up to 5 an hour per client address, stored in Postgres.
   The service rewrites `x-forwarded-for` to the one address its proxy vouches for before Better Auth reads it
   (see §7), so a client that writes its own forwarded hops can't dodge the limit or share a bucket with others.
+- One account also takes at most 10 sign-in attempts in 15 minutes, whatever addresses they come from. Each
+  attempt is counted in Postgres, under a keyed hash of the lowercased email, before the password is checked; a
+  successful sign-in clears the count. Past the limit the answer is `429` with `retry-after`, registered or not,
+  except from the account's last 20 addresses that signed in (`/64` for IPv6), so guessing elsewhere doesn't
+  lock the owner out there. Someone who knows an email can still pause its sign-ins from new addresses.
 
 ## 6. Plugin architecture (Plugins v3, manifest 3)
 
@@ -273,10 +278,11 @@ capture checks the idle deadline too, so a vault whose companion stops ticking s
 allowlist at `/api/auth/*`, served by `srvx` on Node 26 from a pinned, multi-stage Alpine image that runs as `node`.
 
 - Postgres schema: `migrations/0001_auth.sql` (Better Auth tables plus `kdf` and `rateLimit`, checked against
-  Better Auth's own schema diff in tests) and `0002_vault.sql` (`vault_keys`, `vault_cursors`, `vault_items`,
+  Better Auth's own schema diff in tests), `0002_vault.sql` (`vault_keys`, `vault_cursors`, `vault_items`,
   `vault_audit_events`, all `ON DELETE CASCADE` from `user`, with check constraints on kinds, ids, versions,
   envelope sizes and non-null ciphertext for every row, tombstones included, a unique `(user_id, revision)`
-  index, and the write-once `kdf` trigger). Migrations run under an
+  index, and the write-once `kdf` trigger) and `0003_sign_in_limits.sql` (`vault_sign_in_attempts` and
+  `vault_known_addresses`, the latter seeded from existing sessions). Migrations run under an
   advisory lock, so several instances can start at once.
 - Every vault query is scoped by `user_id = $1` (asserted in tests). Envelopes must be base64url, version 1 and
   at least 29 bytes; wrapped keys 40–512 characters. Bodies over 2 MB get `413`; 300 requests a minute per user

@@ -10,6 +10,14 @@ public final class LibraryStore {
     case failed
   }
 
+  public var openWalletPass: (URL, WalletPassKind, Bool) -> Bool = { _, _, _ in false }
+
+  func openDownload(_ item: DownloadItem, showingPrivate: Bool, preview: (URL) -> Void) {
+    guard item.state == .finished, let file = item.fileURL, !item.isPrivate || showingPrivate else { return }
+    if let kind = item.walletPass, openWalletPass(file, kind, item.isPrivate) { return }
+    preview(file)
+  }
+
   public let source: any LibrarySource
   public var now: () -> Date
   public var calendar: Calendar

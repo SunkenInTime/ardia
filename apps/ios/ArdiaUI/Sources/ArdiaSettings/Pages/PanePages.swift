@@ -160,11 +160,12 @@ struct SearchPage: View {
   let services: any SettingsServices
   @Environment(AppModel.self) private var model
   @State private var siteSearchCount = 0
+  @State private var engines: [SearchEngineRow] = []
 
   var body: some View {
     Form {
       Section {
-        SettingsPageLink(page: .searchEngine, value: services.syncedEngine ?? SettingsCopy.searchEngineName(services.text(.searchEngine) ?? "google", engines: services.engines))
+        SettingsPageLink(page: .searchEngine, value: engines.first { $0.id == services.currentEngineID }?.name ?? "")
         SettingToggle(.searchSuggestions, isOn: services.binding(.searchSuggestions))
         SettingsPageLink(page: .siteSearches, value: SiteSearchCopy.summary(siteSearchCount))
       } footer: {
@@ -184,47 +185,59 @@ struct SearchPage: View {
           .textRole(.tiny)
       }
     }
-    .onAppear(perform: countSiteSearches)
+    .onAppear(perform: refresh)
     .task {
-      for await event in model.core.events() where SiteSearchList.reloads(on: event) { countSiteSearches() }
+      for await event in model.core.events() where SiteSearchList.reloads(on: event) { refresh() }
     }
     .settingsChrome(SettingsPage.search.title)
   }
 
-  private func countSiteSearches() {
-    siteSearchCount = model.core.omnibox?.siteSearches().count ?? 0
+  private func refresh() {
+    engines = services.engines
+    siteSearchCount = model.core.omnibox?.siteSearches(.site).count ?? 0
   }
 }
 
 struct SearchEnginePage: View {
   let services: any SettingsServices
+  let core: any CoreServices
+  @State private var list: SiteSearchList
+  @State private var engines: [SearchEngineRow]
+  @State private var editing: SiteSearchDraft?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  init(services: any SettingsServices, core: any CoreServices) {
+    self.services = services
+    self.core = core
+    _list = State(initialValue: SiteSearchList(omnibox: core.omnibox, words: .engine))
+    _engines = State(initialValue: services.engines)
+  }
 
   var body: some View {
     Form {
-      if let synced = services.syncedEngine {
-        Section {
-          LabeledContent {
-            Text(synced)
-          } label: {
-            TileLabel(title: String(localized: "From Your Mac"), systemImage: "macbook", tint: SettingsTint.blue)
+      Section {
+        Picker(SettingsPage.searchEngine.title, selection: Binding(
+          get: { services.currentEngineID },
+          set: { services.set(.searchEngine, to: .text($0)) }
+        )) {
+          ForEach(engines) { engine in
+            SearchEngineLabel(engine: engine).tag(engine.id)
           }
         }
-      } else {
-        Section {
-          Picker(SettingsPage.searchEngine.title, selection: Binding(
-            get: { services.text(.searchEngine) ?? "google" },
-            set: { services.set(.searchEngine, to: .text($0)) }
-          )) {
-            ForEach(services.engines) { engine in
-              SearchEngineLabel(engine: engine).tag(engine.id)
-            }
-          }
-          .pickerStyle(.inline)
-          .labelsHidden()
-        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+      }
+      SavedSearchSections(list: list, editing: $editing)
+    }
+    .animation(reduceMotion ? nil : Motion.layout.animation, value: list.searches)
+    .settingsChrome(SettingsPage.searchEngine.title)
+    .sheet(item: $editing) { SiteSearchEditor(list: list, draft: $0) }
+    .task {
+      for await event in core.events() where SiteSearchList.reloads(on: event) {
+        list.reload()
+        engines = services.engines
       }
     }
-    .settingsChrome(SettingsPage.searchEngine.title)
   }
 }
 

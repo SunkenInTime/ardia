@@ -1,14 +1,20 @@
 import { createHmac } from "node:crypto";
 import { betterAuth } from "better-auth";
 import type { BetterAuthOptions } from "better-auth";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware, getIP } from "better-auth/api";
 import { bearer } from "better-auth/plugins";
+import { signInWaitSeconds } from "./repository.ts";
+import type { SignInLedger } from "./repository.ts";
 
 export const KDF_ALGORITHM = "pbkdf2-sha256";
 export const MIN_KDF_ITERATIONS = 600_000;
 export const MAX_KDF_ITERATIONS = 10_000_000;
 export const DEFAULT_KDF_ITERATIONS = 600_000;
 export const SESSION_DAYS = 30;
+const ACCOUNT_PAUSED = "too many sign-in attempts for this account; try again later";
+
+const SIGN_IN_ENDPOINT = "/sign-in/email";
+const SIGN_UP_ENDPOINT = "/sign-up/email";
 
 export type Kdf = { algorithm: typeof KDF_ALGORITHM; iterations: number; salt: string };
 
@@ -25,6 +31,8 @@ export type AuthOptions = {
   trustedOrigins: string[];
   rateLimit: boolean;
   rateLimitStorage: "memory" | "database";
+  signIns: SignInLedger;
+  now?: () => number;
   sendVerificationEmail?: VerificationSender;
 };
 
@@ -61,6 +69,30 @@ export function parseKdf(raw: unknown): Kdf | null {
 export function decoyKdf(secret: string, email: string): Kdf {
   const salt = createHmac("sha256", secret).update(`prelogin|${email}`).digest().subarray(0, 16).toString("base64url");
   return { algorithm: KDF_ALGORITHM, iterations: DEFAULT_KDF_ITERATIONS, salt };
+}
+
+function accountLimit(options: AuthOptions) {
+  const now = options.now ?? Date.now;
+  const accountHash = (email: string) => createHmac("sha256", options.secret).update(`sign-in|${email}`).digest("base64url");
+  return {
+    before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== SIGN_IN_ENDPOINT || typeof ctx.body?.email !== "string") return;
+      const email = ctx.body.email.toLowerCase();
+      const at = now();
+      const wait = signInWaitSeconds(await options.signIns.countSignIn(accountHash(email), at), at);
+      if (!wait) return;
+      const address = ctx.headers ? getIP(ctx.headers, ctx.context.options) : null;
+      if (address && (await options.signIns.knowsAddress(email, address))) return;
+      throw new APIError("TOO_MANY_REQUESTS", { message: ACCOUNT_PAUSED }, { "retry-after": String(wait) });
+    }),
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== SIGN_IN_ENDPOINT && ctx.path !== SIGN_UP_ENDPOINT) return;
+      const signed = ctx.context.newSession;
+      if (!signed) return;
+      const address = ctx.headers ? getIP(ctx.headers, ctx.context.options) : null;
+      await options.signIns.rememberSignIn(signed.user.id, accountHash(signed.user.email.toLowerCase()), address, now());
+    }),
+  };
 }
 
 export function authConfig(options: AuthOptions) {
@@ -105,6 +137,7 @@ export function authConfig(options: AuthOptions) {
         "/send-verification-email": { window: 600, max: 3 },
       },
     },
+    hooks: accountLimit(options),
     databaseHooks: {
       user: {
         create: {

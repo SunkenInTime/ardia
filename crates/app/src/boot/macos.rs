@@ -258,6 +258,14 @@ fn run(config: LaunchConfig, engine: Arc<MacEngine>, adopts: bool) -> anyhow::Re
                     crate::symbols::warm_from_last_launch(&config.data_dir);
                     crate::native_messaging::sync_at_launch(user_data_dir);
                     crate::content_blocker::migrate_legacy_storage(user_data_dir);
+                    let exiting = Arc::downgrade(&coordinator);
+                    engine_for_profile.on_prepare_for_exit(move |ready| {
+                        crate::boot::arm_shutdown_watchdog(crate::boot::QUIT_DRAIN);
+                        if let Some(exiting) = exiting.upgrade() {
+                            exiting.hold_for_quit();
+                        }
+                        crate::webkit::page::prepare_for_exit(move || ready());
+                    });
                     let drained = coordinator.clone();
                     engine_for_profile.on_shutdown_will_begin(|session_ending| {
                         crate::boot::arm_shutdown_watchdog(crate::boot::drain_budget(

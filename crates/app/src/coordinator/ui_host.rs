@@ -175,14 +175,12 @@ impl UiHost for AppCoordinator {
         self.replace_note_of(tab)
     }
 
+    fn toasts_shown(&self, window: &WindowId, toasts: &[u64]) {
+        self.note_quit_hint_shown(window, toasts);
+    }
+
     fn run_app_command(&self, window: WindowId, command: &str) {
-        let target = Some(window).filter(|w| {
-            w.as_str() != ui::little_search::WINDOW_ID
-                && !ui::window::app_shortcuts::is_utility_window(w.as_str())
-        });
-        if let Err(problem) = self.run_command_at(command, None, target, None) {
-            log::debug!("{command} didn't run: {problem}");
-        }
+        self.run_window_command(window, command);
     }
 
     fn open_in_little_ardia(&self, url: String) {

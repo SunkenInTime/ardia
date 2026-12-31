@@ -1108,7 +1108,7 @@ pub fn install_adopting(
             )?;
             let target = plugin_store.join(&name);
             if std::fs::symlink_metadata(&target).is_ok()
-                || std::fs::rename(&staged, &target).is_err()
+                || ::fs::rename_with_retry(&staged, &target).is_err()
             {
                 discard(&staged);
                 return Err("its programs couldn't be put in place".into());

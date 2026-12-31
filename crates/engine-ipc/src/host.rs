@@ -253,12 +253,13 @@ impl Driver {
     fn run(mut self) -> Teardown {
         self.feed(SupervisorInput::Start);
         while !self.supervisor.state().is_terminal() {
-            if !self.shutdown_requested && self.shared.stop.load(Ordering::Acquire) {
+            if self.stop_is_due() {
                 self.shutdown_requested = true;
                 self.feed(SupervisorInput::Shutdown);
                 continue;
             }
             self.pump_commands();
+            thread::park_timeout(self.rest_for());
             self.observe_generation();
             self.feed(SupervisorInput::Tick);
             self.flush_lifecycle();
@@ -269,6 +270,22 @@ impl Driver {
         self.shared.engine_pid.store(0, Ordering::Release);
         self.old_tree.attempt(&mut self.kill_tree, Duration::ZERO);
         self.old_tree
+    }
+
+    fn stop_is_due(&self) -> bool {
+        !self.shutdown_requested && self.shared.stop.load(Ordering::Acquire)
+    }
+
+    fn rest_for(&self) -> Duration {
+        if self.stop_is_due() {
+            return Duration::ZERO;
+        }
+        let rest = Duration::from_millis(self.supervisor.rest_ms(self.clock.now_ms()));
+        if self.stalled.is_some() {
+            rest.min(self.config.poll_interval)
+        } else {
+            rest
+        }
     }
 
     fn old_tree_is_gone(&mut self) -> io::Result<()> {
@@ -290,7 +307,6 @@ impl Driver {
                 }
             }
         }
-        thread::park_timeout(self.config.poll_interval);
     }
 
     fn engine_takes_commands(&self) -> bool {
@@ -341,18 +357,35 @@ impl Driver {
         let dropped = generation.dropped.swap(0, Ordering::AcqRel);
         let exited = generation.process.has_exited();
         if dropped > 0 {
-            self.emit(epoch, EngineEvent::Overflowed { dropped });
+            self.report_overflow(epoch, dropped);
         }
         if alive {
-            self.feed(SupervisorInput::Alive { epoch });
+            let alive_at_ms = self
+                .supervisor
+                .alive_at_ms(self.clock.now_ms(), last_frame_ms);
+            self.feed_at(alive_at_ms, SupervisorInput::Alive { epoch });
         }
         if exited {
             self.feed(SupervisorInput::Exited { epoch });
         }
     }
 
+    fn report_overflow(&mut self, epoch: EngineEpoch, dropped: u64) {
+        match self.pending_lifecycle.back_mut() {
+            Some(Stamped {
+                epoch: waiting,
+                value: EngineEvent::Overflowed { dropped: total },
+            }) if *waiting == epoch => *total = total.saturating_add(dropped),
+            _ => self.emit(epoch, EngineEvent::Overflowed { dropped }),
+        }
+    }
+
     fn feed(&mut self, input: SupervisorInput) {
-        let action = self.supervisor.step(self.clock.now_ms(), input);
+        self.feed_at(self.clock.now_ms(), input);
+    }
+
+    fn feed_at(&mut self, now_ms: u64, input: SupervisorInput) {
+        let action = self.supervisor.step(now_ms, input);
         self.shared
             .restarts
             .store(self.supervisor.total_restarts(), Ordering::Release);
@@ -467,6 +500,7 @@ impl Driver {
             ledger: Arc::clone(&self.ledger),
             resync_owed: false,
             delivering: true,
+            supervisor: thread::current(),
         };
         let reader_name = format!("ardia-engine-reader-{}", epoch.get());
         let reader = thread::Builder::new().name(reader_name).spawn({

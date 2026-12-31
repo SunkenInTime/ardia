@@ -20,9 +20,14 @@ fn main() {
     };
     use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize};
     use raw_window_handle::RawWindowHandle;
-    use std::sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        sync::{
+            Mutex, OnceLock,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::{Duration, Instant},
     };
 
     if std::env::var_os("CI").is_none() && std::env::var_os("ARDIA_TEST_DESKTOP").is_none() {
@@ -138,6 +143,19 @@ fn main() {
     let asked_when_activated = || {
         ASKED.lock().unwrap().clear();
         window.activate();
+        let activated = Rc::new(Cell::new(false));
+        platform
+            .foreground_executor()
+            .spawn({
+                let activated = activated.clone();
+                async move { activated.set(true) }
+            })
+            .detach();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !activated.get() {
+            assert!(Instant::now() < deadline, "the activation never ran");
+            pump(0.05);
+        }
         pump(0.3);
         std::mem::take(&mut *ASKED.lock().unwrap())
     };

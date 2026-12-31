@@ -110,6 +110,7 @@ public final class LiveServices {
       )
     )
     notifications = LiveNotifications(model: model, downloads: web.downloads)
+    notifications.library = library
     notifications.stateChanged = { [weak settings] state in settings?.notifications = state }
     settings.notifications = notifications.state
     clearOnExit = ClearOnLeaving(

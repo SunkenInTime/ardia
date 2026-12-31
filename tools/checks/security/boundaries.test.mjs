@@ -50,6 +50,7 @@ const CRATES = "crates";
 const RUST_SCRIPT_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*userContentController\s*:\s*didReceiveScriptMessage\s*:/g;
 const RUST_SCHEME_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*webView\s*:\s*startURLSchemeTask\s*:/g;
 const RUST_EXTERNAL_DROP = /\bExternal(?:Paths|Items)\b|\.on_dropped_(?:files|links|items)\b/g;
+const RUST_IMPORT_READER = /\bimport_readers\s*::\s*(\w+)\s*::\s*read\s*\(/g;
 const RUST_TOKEN = /->|=>|::|[A-Za-z_][A-Za-z0-9_]*|'[A-Za-z_][A-Za-z0-9_]*|\S/g;
 
 function rustAdapterImpls(text) {
@@ -92,6 +93,7 @@ function analyzeRustFile(path, text) {
     handlers: count(text, RUST_SCRIPT_HANDLER),
     schemes: count(text, RUST_SCHEME_HANDLER),
     drops: count(text, RUST_EXTERNAL_DROP),
+    readers: matches(text, RUST_IMPORT_READER),
     adapters: text.includes("impl") && text.includes("Adapter") ? rustAdapterImpls(text) : [],
   };
   rustFileAnalyses.set(path, { text, analysis });
@@ -134,11 +136,12 @@ function detectedEntries(read = readFromDisk) {
 
   const rustFiles = rustSources(read);
   for (const f of rustFiles) {
-    const { handlers, schemes, drops, adapters } = analyzeRustFile(f, read(f));
+    const { handlers, schemes, drops, readers, adapters } = analyzeRustFile(f, read(f));
     const file = f.slice(CRATES.length + 1);
     if (handlers) add("rust-webkit-handler", file, { count: handlers });
     if (schemes) add("rust-scheme-handler", file, { count: schemes });
     if (drops) add("rust-external-drop", file, { count: drops });
+    for (const name of unique(readers)) add("rust-import-reader", `${file}#${name}`, { count: readers.filter((r) => r === name).length });
     for (const name of adapters) add("rust-sync-adapter", `${file}#${name}`);
   }
   const tables = rustFiles.filter((f) => f.startsWith(RUST_TABLE_DIR) && RUST_TABLE_FILE.test(read(f)));
@@ -195,10 +198,10 @@ function unlisted(found) {
   };
 }
 
-test("every place page, sync, plugin, socket or other-app data enters the browser is in the boundary table", () => {
+test("every place page, sync, import, plugin, socket or other-app data enters the browser is in the boundary table", () => {
   const { missing, changed, gone, outside } = unlisted(detectedEntries());
   assert.deepEqual(outside, [], "a kind or event name outside the inventory's grammar (letters, digits, _ . : -): rename it, or the table can't hold its row");
-  const advice = "Add or update its row in tools/checks/security/boundaries.json and name the check that guards it (docs/security-testing.md).";
+  const advice = "Add or update its row in tools/checks/security/boundaries.json and name the check that guards it (tools/checks/security/security-testing.md).";
   assert.deepEqual(missing, [], `new entry points with no row. ${advice}`);
   assert.deepEqual(changed, [], `entry points whose call count changed. ${advice}`);
   assert.deepEqual(gone, [], "rows whose entry point is gone: remove them, or mark a hand-kept row detected: false");
@@ -256,6 +259,8 @@ const PROMISED_FORMS = {
     { form: "a link drop that names no type", file: "crates/ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_dropped_links(open_links(c)); }", missing: "rust-external-drop:ui/src/sidebar/footer.rs" },
     { form: "a drop with its own check that names no type", file: "crates/ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_dropped_items(has_web_link, move |items, _, cx| {}); }", missing: "rust-external-drop:ui/src/sidebar/footer.rs" },
     { form: "one more drop in a file with a row", file: "crates/ui/src/window/file_drop.rs", code: "fn fixture(paths: &gpui::ExternalPaths) {}", changed: "rust-external-drop:ui/src/window/file_drop.rs" },
+    { form: "a new profile reader", file: "crates/app/src/import_run/read/mod.rs", code: "crate::import_readers::fixture::read(&path)", missing: "rust-import-reader:app/src/import_run/read/mod.rs#fixture" },
+    { form: "another call to the same reader", file: "crates/app/src/import_run/read/mod.rs", code: "import_readers::chromium_search_engine::read (other)", changed: "rust-import-reader:app/src/import_run/read/mod.rs#chromium_search_engine" },
     { form: "a sync adapter", file: "crates/sync/src/adapters/tabs.rs", code: "impl Adapter for FixtureAdapter {}", missing: "rust-sync-adapter:sync/src/adapters/tabs.rs#FixtureAdapter" },
     { form: "an indented sync adapter inside a module", file: "crates/sync/src/adapters/tabs.rs", code: "mod fixture {\n    impl Adapter for IndentedAdapter {}\n}", missing: "rust-sync-adapter:sync/src/adapters/tabs.rs#IndentedAdapter" },
     { form: "a trait-qualified sync adapter", file: "crates/sync/src/adapters/tabs.rs", code: "impl state::sync_engine::scope::Adapter for QualifiedAdapter {}", missing: "rust-sync-adapter:sync/src/adapters/tabs.rs#QualifiedAdapter" },

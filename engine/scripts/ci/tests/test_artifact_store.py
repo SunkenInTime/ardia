@@ -48,7 +48,7 @@ def slow(*_):
 def interrupt():
     busy.wait(30)
     time.sleep(0.5)
-    signal.raise_signal(signal.SIGINT)
+    signal.raise_signal(stop)
 
 
 def snapshot():
@@ -116,16 +116,21 @@ def unpacking():
 
 
 def clearing():
+    writing = threading.Event()
     aborting = threading.Event()
     wait = store.concurrent.futures.wait
 
     def announced_wait(*args, **kwargs):
-        busy.set()
+        if unpacker.aborted:
+            aborting.set()
+        else:
+            writing.wait(30)
+            busy.set()
         return wait(*args, **kwargs)
 
     def write_late(unpacker):
+        writing.set()
         aborting.wait(60)
-        time.sleep(1)
         (unpacker.root / "late").write_text("late")
         print("worker ended", flush=True)
 
@@ -134,14 +139,17 @@ def clearing():
     try:
         unpacker.finish()
     except KeyboardInterrupt:
-        aborting.set()
         unpacker.abort()
         print("cleared", os.listdir(unpacker.root), flush=True)
         raise
 
 
+stop = signal.Signals[sys.argv[4]] if sys.argv[2] == "run-clearing" else signal.SIGINT
 signal.signal(signal.SIGINT, signal.default_int_handler)
 threading.Thread(target=interrupt, daemon=True).start()
+if sys.argv[2] == "run-clearing":
+    parts = pathlib.Path(sys.argv[3])
+    store.run(clearing)
 with tempfile.TemporaryDirectory() as scratch:
     parts = pathlib.Path(scratch)
     try:
@@ -1715,6 +1723,17 @@ class FetchTreeFallbackTest(ArtifactStoreTestBase):
         process = subprocess.run([sys.executable, "-c", MISSED_INTERRUPT, str(CI), "clearing"],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         self.assertEqual(process.stdout, "worker ended\ncleared []\ninterrupted\n")
+
+    def test_recorded_interrupt_drains_the_unpacker_before_exiting_with_the_signal(self):
+        for stop in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(stop=stop):
+                parts = self.tmp / stop.name
+                parts.mkdir()
+                process = subprocess.run([sys.executable, "-c", MISSED_INTERRUPT, str(CI), "run-clearing", str(parts), stop.name],
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+                self.assertEqual(process.stdout, "worker ended\ncleared []\n")
+                self.assertEqual(process.returncode, 128 + stop if os.name == "nt" else -stop)
+                artifact_store.prepare_unpack_root(parts / "root")
 
     def test_a_worker_that_had_not_started_when_the_unpack_stopped_never_runs(self):
         root = self.tmp / "root"

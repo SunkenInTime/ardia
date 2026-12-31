@@ -36,11 +36,7 @@ pub(super) fn commit(
         let store = places.plugin_store(plugin);
         let path = store.join(BROWSER);
         let changed = std::fs::read_link(&path).ok().as_ref() != Some(&launcher);
-        if changed
-            && !launcher
-                .to_str()
-                .is_some_and(|value| pointer::swap(&store, BROWSER, value))
-        {
+        if changed && !pointer::swap(&store, BROWSER, &launcher) {
             return Err(refusal(
                 format!("{} couldn't be linked", path.display()),
                 Cause::Io,

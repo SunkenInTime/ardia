@@ -14,7 +14,7 @@ pub(crate) mod pointer {
         None
     }
 
-    pub fn swap(folder: &Path, name: &str, target: &str) -> bool {
+    pub fn swap(folder: &Path, name: &str, target: &std::ffi::OsStr) -> bool {
         let _ = (folder, name, target);
         false
     }

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::collections::btree_map::OccupiedEntry;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use engine::{PermissionRequest, PermissionResult};
@@ -13,6 +13,7 @@ use state::{Action, TabId};
 
 use super::services::{self, PageMessage, js_string, url_origin};
 use super::site_answers::{self, NOTIFICATIONS};
+use crate::control_scope::{ControlScope, PerScope};
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::fs_modes::UnixMode as _;
 use crate::notifications::{
@@ -107,7 +108,6 @@ struct Book {
     shown: HashMap<String, Vec<ShownEntry>>,
     posted: HashMap<String, PostSlot>,
     next_post: u64,
-    sequence: u64,
     next_request: u64,
     documents: HashMap<TabId, u64>,
 }
@@ -174,21 +174,16 @@ pub fn forget_asks(tab: &TabId) -> Vec<String> {
     })
 }
 
-static BOOK: Mutex<Option<Book>> = Mutex::new(None);
-static COORDINATOR: Mutex<Option<Weak<AppCoordinator>>> = Mutex::new(None);
+static BOOK: PerScope<Book> = PerScope::new();
+static COORDINATOR: PerScope<Weak<AppCoordinator>> = PerScope::new();
 static LAUNCH: OnceLock<String> = OnceLock::new();
 
 fn with_book<R>(run: impl FnOnce(&mut Book) -> R) -> R {
-    let mut slot = BOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    run(slot.get_or_insert_with(Book::default))
+    BOOK.with(run)
 }
 
 pub(crate) fn coordinator() -> Option<Arc<AppCoordinator>> {
-    COORDINATOR
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_ref()
-        .and_then(Weak::upgrade)
+    COORDINATOR.with(|owner| owner.upgrade())
 }
 
 fn launch() -> &'static str {
@@ -238,10 +233,8 @@ pub fn live_page(wire: &str) -> Option<(TabId, String)> {
 }
 
 fn next_wire() -> String {
-    let next = with_book(|book| {
-        book.sequence += 1;
-        book.sequence
-    });
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
     format!("wk-n{}-{next}", launch())
 }
 
@@ -805,7 +798,9 @@ pub fn worker_notification(
     };
     let profile = note.profile.clone();
     let origin = note.origin.clone();
+    let control = ControlScope::current();
     c.load_webkit_answers(&profile, &origin, move |c| {
+        let _scope = control.enter();
         if site_answers::answer(&note.profile, &note.origin, NOTIFICATIONS) != Some(true) {
             return;
         }
@@ -890,17 +885,17 @@ impl AppCoordinator {
 
     pub(crate) fn install_webkit_notifications(&self) {
         super::host::install();
-        *COORDINATOR
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(self.weak());
+        COORDINATOR.with(|owner| *owner = self.weak());
         super::host::install_notification_responder(|| self.notification_responder());
     }
 
     fn notification_responder(&self) -> Responder {
         let me = self.weak();
+        let control = ControlScope::current();
         Arc::new(move |response| {
             if let Some(c) = me.upgrade() {
                 c.post(move |c| {
+                    let _scope = control.enter();
                     c.handle_notification_response(&response);
                 });
             }
@@ -956,7 +951,9 @@ impl AppCoordinator {
             return;
         };
         let tab = tab.clone();
+        let control = ControlScope::current();
         self.load_webkit_answers(&profile.clone(), &origin.clone(), move |c| {
+            let _scope = control.enter();
             if c.webkit_page_site(&tab).as_deref() != Some(origin.as_str()) {
                 return;
             }
@@ -997,7 +994,9 @@ impl AppCoordinator {
                     return;
                 }
                 let tab = tab.clone();
+                let control = ControlScope::current();
                 self.load_webkit_answers(&profile.clone(), &origin.clone(), move |c| {
+                    let _scope = control.enter();
                     if site_answers::answer(&profile, &origin, NOTIFICATIONS) != Some(true)
                         || c.webkit_page_site(&tab).as_deref() != Some(origin.as_str())
                     {
@@ -1074,7 +1073,9 @@ impl AppCoordinator {
         let profile = profile.to_owned();
         let document = with_book(|book| book.document(&tab));
         let consent = crate::counted::token();
+        let control = ControlScope::current();
         self.load_webkit_answers(&profile.clone(), &origin.clone(), move |c| {
+            let _scope = control.enter();
             if with_book(|book| book.document(&tab)) != document {
                 telemetry::counts::add_for(
                     consent.as_ref(),
@@ -1181,11 +1182,13 @@ impl AppCoordinator {
         if !with_book(|book| book.submitted(&id, post)) {
             return;
         }
+        let control = ControlScope::current();
         let async_failure = {
             let sent = sent.clone();
             let consent = consent.clone();
             let id = id.clone();
             Box::new(move |report: PostReport| {
+                let _scope = control.enter();
                 with_book(|book| book.invalidate_confirmed(&id, post));
                 telemetry::capture_for(
                     WEB_NOTIFICATION_FAILED_EVENT,
@@ -1198,10 +1201,11 @@ impl AppCoordinator {
         self.web_notifier().post_rich_with_failure(
             rich,
             Box::new(move |report| {
+                let _scope = control.enter();
                 icon.settle(&report);
                 let should_withdraw = with_book(|book| book.settle_post(&id, post, report.failed));
                 if should_withdraw && let Some(app) = app.upgrade() {
-                    app.post(move |app| app.withdraw_settled_notification(id));
+                    app.post(move |app| control.run(|| app.withdraw_settled_notification(id)));
                 }
                 if report.failed {
                     telemetry::capture_for(
@@ -1304,6 +1308,7 @@ impl AppCoordinator {
         } else {
             drop(bytes_sent);
         }
+        let control = ControlScope::current();
         let carried = crate::counted::carried();
         let fetched_sent = sent.clone();
         let fetched_consent = consent.clone();
@@ -1337,6 +1342,7 @@ impl AppCoordinator {
                 };
                 {
                     c.post(move |c| {
+                        let _scope = control.enter();
                         if !still_owns(&fetched_rich) {
                             return;
                         }
@@ -1380,6 +1386,7 @@ impl AppCoordinator {
             }
             if let Some(c) = me.upgrade() {
                 c.post(move |c| {
+                    let _scope = control.enter();
                     if still_owns(&rich) {
                         c.post_web(
                             &rich,
@@ -1548,7 +1555,7 @@ pub(crate) mod tests {
     use state::ids::IdGen;
     use state::persistence::session::{LoadOptions, SessionData};
     use state::{BrowserState, BrowserStore};
-    use std::sync::mpsc;
+    use std::sync::{Mutex, mpsc};
 
     pub(crate) fn notes_coordinator(launch: &str, background: bool) -> Arc<AppCoordinator> {
         let state = BrowserState::from_session(
@@ -1562,6 +1569,33 @@ pub(crate) mod tests {
             ..Default::default()
         };
         AppCoordinator::new(store, engine, cfg)
+    }
+
+    #[test]
+    fn control_scopes_route_webkit_requests_to_their_own_coordinator() {
+        let _outer = crate::control_scope::ControlScope::isolated();
+        let first = notes_coordinator("first", true);
+        first.install_webkit_notifications();
+        {
+            let _inner = crate::control_scope::ControlScope::isolated();
+            let second = notes_coordinator("second", true);
+            second.install_webkit_notifications();
+            assert!(Arc::ptr_eq(&coordinator().unwrap(), &second));
+        }
+        assert!(coordinator().is_some_and(|app| Arc::ptr_eq(&app, &first)));
+    }
+
+    #[test]
+    fn control_scopes_keep_same_tab_notification_documents_separate() {
+        let _outer = crate::control_scope::ControlScope::isolated();
+        let tab = TabId::new("scope-document");
+        let before = with_book(|book| book.document(&tab));
+        {
+            let _inner = crate::control_scope::ControlScope::isolated();
+            forget_asks(&tab);
+            assert_eq!(with_book(|book| book.document(&tab)), before + 1);
+        }
+        assert_eq!(with_book(|book| book.document(&tab)), before);
     }
 
     struct NotesApp(Arc<AppCoordinator>, TabId);
@@ -1817,11 +1851,14 @@ pub(crate) mod tests {
             app.0.close_web_notification("sub-pred");
             assert!(removed().is_empty() && posted_entry(&id).unwrap().post == next);
             assert!(!with_book(|b| book_click(b, &id, "sub-pred", first)));
-            report(PostReport {
-                failed,
-                ..Default::default()
+            ControlScope::fresh().run(|| {
+                report(PostReport {
+                    failed,
+                    ..Default::default()
+                });
+                app.0.pump();
+                assert!(posted_entry(&id).is_none());
             });
-            app.0.pump();
             assert_eq!(removed(), if failed { vec![id.clone()] } else { vec![] });
             assert_eq!(posted_entry(&id).map(|e| e.post), (!failed).then_some(next));
             if !failed {

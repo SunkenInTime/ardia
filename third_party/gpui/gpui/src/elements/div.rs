@@ -4974,6 +4974,11 @@ impl Element for Div {
             } else {
                 None
             };
+            if bits & FAST_BIT_HOVER_BG != 0
+                && let Some(hitbox) = hitbox.as_ref()
+            {
+                crate::fast::pointer::follow_hover(None, None, hitbox.id, window);
+            }
             let has_rounded_clip = bits & FAST_BIT_CORNER_RADIUS != 0
                 && self.fast.layout.overflow_x != Overflow::Visible
                 && self.fast.layout.overflow_y != Overflow::Visible;
@@ -6114,34 +6119,16 @@ impl Interactivity {
             })
         }
 
-        let hover_state = self.hover_style.as_ref().and_then(|_| {
-            element_state
+        if self.hover_style.is_some() {
+            let kept = element_state
                 .as_ref()
-                .and_then(|state| state.hover_state.clone())
-        });
-        crate::fast::pointer::note_painted_hover(
-            &hover_state,
-            self.hover_style.as_deref(),
-            false,
-            &hitbox.id,
-            window,
-        );
-        if let Some(hover_state) = hover_state {
-            let hitbox_id = hitbox.id;
-            let current_view = window.current_view();
-            let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
-
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                let hovered = hitbox_id.is_hovered(window);
-                if hovered != hover_state.borrow().element {
-                    hover_state.borrow_mut().element = hovered;
-                    crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
-                    cx.notify(current_view);
-                }
-            });
+                .and_then(|state| state.hover_state.clone());
+            crate::fast::pointer::follow_hover(
+                kept,
+                self.hover_style.as_deref(),
+                hitbox.id,
+                window,
+            );
         }
 
         if let Some(group_hover) = self.group_hover_style.as_ref() {
@@ -8656,6 +8643,80 @@ mod tests {
         assert_eq!(render_count.get(), initial_render_count + 2);
         assert_eq!(anonymous_paint_count.get(), 1);
         assert_eq!(stateful_width.get(), px(10.));
+    }
+
+    struct HoverWithoutIdTestView {
+        only_background: bool,
+        render_count: Rc<Cell<usize>>,
+    }
+
+    impl Render for HoverWithoutIdTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.render_count.set(self.render_count.get() + 1);
+            let only_background = self.only_background;
+            div()
+                .size_full()
+                .child(div().size(px(40.)).hover(move |style| {
+                    let style = style.bg(crate::red());
+                    if only_background {
+                        style
+                    } else {
+                        style.rounded(px(4.))
+                    }
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn hover_background_without_an_id_repaints_only_on_transitions(cx: &mut TestAppContext) {
+        assert_hover_without_an_id_repaints_only_on_transitions(true, cx);
+    }
+
+    #[gpui::test]
+    fn hover_style_without_an_id_repaints_only_on_transitions(cx: &mut TestAppContext) {
+        assert_hover_without_an_id_repaints_only_on_transitions(false, cx);
+    }
+
+    fn assert_hover_without_an_id_repaints_only_on_transitions(
+        only_background: bool,
+        cx: &mut TestAppContext,
+    ) {
+        let render_count = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let render_count = render_count.clone();
+            move |_, _| HoverWithoutIdTestView {
+                only_background,
+                render_count,
+            }
+        });
+        let window = AnyWindowHandle::from(window);
+        cx.update_window(window, |_, window, cx| window.draw(cx))
+            .unwrap();
+        let mut paints_hover_at = |x: f32| {
+            cx.update_window(window, |_, window, cx| {
+                window.simulate_mouse_move(point(px(x), px(10.)), cx)
+            })
+            .unwrap();
+            cx.update_window(window, |_, window, _| {
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background.solid == crate::red())
+            })
+            .unwrap()
+        };
+
+        assert!(!paints_hover_at(100.));
+        let initial_render_count = render_count.get();
+
+        assert!(paints_hover_at(10.));
+        assert_eq!(render_count.get(), initial_render_count + 1);
+
+        assert!(paints_hover_at(20.));
+        assert_eq!(render_count.get(), initial_render_count + 1);
+
+        assert!(!paints_hover_at(100.));
+        assert_eq!(render_count.get(), initial_render_count + 2);
     }
 
     struct HoverListenerLayoutTestView {

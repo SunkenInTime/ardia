@@ -26,7 +26,7 @@ test("the uBlock Origin release and what its packaged lists compile to match the
     for (const key of ["ublock-filters", "easylist", "easyprivacy", "urlhaus-1"]) assert.ok(lists.includes(key), `${key} is compiled`);
     const problem =
       compiled.compiledMagic === RECORDED.compiledMagic
-        ? `UBO_VERSION or what the packaged lists compile to changed, but compiledMagic is still ${RECORDED.compiledMagic}, so existing profiles would keep their old compiled lists. Raise compiledMagic in engine/scripts/ubo.sh and crates/app/resources/ubo.sh, run this test again, and record here the values it reports`
+        ? `UBO_VERSION or what the packaged lists compile to changed, but compiledMagic is still ${RECORDED.compiledMagic}, so existing profiles would keep their old compiled lists. Raise compiledMagic in crates/app/resources/ubo.sh, run this test again, and record here the values it reports`
         : `compiledMagic changed: record ${JSON.stringify(compiled)} here`;
     assert.deepEqual(compiled, RECORDED, problem);
   } finally {

@@ -6,6 +6,8 @@ valid:
   - "#[test]\nfn t() { File::open(p).and_then(|f| f.sync_all()).unwrap(); }"
   - "fn f(p: &Path) -> io::Result<()> { <LogFile>::open(p)?.sync_all() }"
   - "fn f(p: &Path) -> io::Result<()> { Wrapper::<File>::open(p)?.sync_all() }"
+  - "fn sync_folder(folder: &Path) -> io::Result<()> { File::open(folder)?.sync_all() }"
+  - "fn flush_dir(dir: &Path) -> io::Result<()> { File::open(dir).and_then(|d| full_fsync(&d)) }"
 invalid:
   - "fn sync_file(p: &Path) -> io::Result<()> { File::open(p).and_then(|file| file.sync_all()) }"
   - "fn f(p: &Path) -> io::Result<()> { std::fs::File::open(p).and_then(|f| f.sync_all()) }"
@@ -14,3 +16,7 @@ invalid:
   - "fn f(p: &Path) -> io::Result<()> { <File>::open(p)?.sync_all() }"
   - "fn f(p: &Path) -> io::Result<()> { <fs::File>::open(p)?.sync_all() }"
   - "fn f(p: &Path) -> io::Result<()> { <std::fs::File>::open(p).and_then(|f| f.sync_all()) }"
+  - "fn write_local(t: &Path, sealed: &[u8]) -> io::Result<()> { std::fs::write(t, sealed).and_then(|_| std::fs::File::open(t).and_then(|f| f.sync_all())) }"
+  - "#[cfg(unix)]\nfn sync_file(p: &Path) -> io::Result<()> { File::open(p)?.sync_all() }"
+  - "fn save(p: &Path) -> io::Result<()> { File::open(p).and_then(|file| full_fsync(&file)) }"
+  - "fn save(p: &Path) -> io::Result<()> { full_fsync(&std::fs::File::open(p)?) }"

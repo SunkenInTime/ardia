@@ -1,5 +1,5 @@
 import { BrowsingDataError, history, NotRunning, pinned, type Row } from "./browsing.ts";
-import { dataRoot, namedDataRoot } from "./control.ts";
+import { dataTarget } from "./control.ts";
 import type { Said } from "./deliver.ts";
 import type { Value } from "./json.ts";
 import { shown } from "./printable.ts";
@@ -52,15 +52,14 @@ function describeDomain(row: Row): string {
 }
 
 export function runBrowsing(args: BrowsingArgs): Said {
-  const root = dataRoot(args.dataDir);
-  const named = namedDataRoot(args.dataDir) !== undefined;
+  const target = dataTarget(args.dataDir);
   let rows: Row[];
   try {
-    if (args.command === "pinned") rows = pinned(root, named);
+    if (args.command === "pinned") rows = pinned(target);
     else {
       if (args.days <= 0) return { status: 1, out: [], err: ["ardia history: --days must be more than 0"] };
       if (args.limit < 0n) return { status: 1, out: [], err: ["ardia history: --limit can't be negative"] };
-      rows = history(root, { days: args.days, limit: args.limit === 0n ? undefined : Number(args.limit), profile: args.profile, domains: args.domains }, named);
+      rows = history(target, { days: args.days, limit: args.limit === 0n ? undefined : Number(args.limit), profile: args.profile, domains: args.domains });
     }
   } catch (error) {
     if (error instanceof NotRunning) return { status: 2, out: [], err: [`ardia: ${error.message}`] };

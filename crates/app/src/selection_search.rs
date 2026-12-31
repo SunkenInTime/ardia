@@ -5,7 +5,7 @@ use engine::{
     GlobalCommand,
 };
 use serde_json::Value;
-use state::omnibox::engines::all_engines;
+use state::omnibox::engines::{all_engines, declare_utf8};
 use state::{BrowserState, ProfileId};
 use ui::UiHost;
 
@@ -76,7 +76,7 @@ impl AppCoordinator {
         if let Err(error) = engine.global(GlobalCommand::SetDefaultSearchEngine {
             name: provider.name,
             keyword: provider.keyword,
-            url: provider.url,
+            url: declare_utf8(provider.url),
         }) {
             log::debug!("Could not set the page menu search engine: {error}");
             if !matches!(

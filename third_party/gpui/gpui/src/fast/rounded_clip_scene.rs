@@ -26,8 +26,8 @@ pub(crate) fn compile(scene: &mut Scene) {
     if scene.fast_rounded_clip.scopes.is_empty() || scene.fast_rounded_clip.compiled {
         return;
     }
-    let has_effects = !scene.composites_without_effects()
-        || crate::fast::layers::scene::holds_composited_effects(&scene.paint_operations);
+    let has_effects = !scene.composites_only_slides()
+        || crate::fast::layers::scene::holds_effects_beyond_slides(&scene.paint_operations);
     if has_effects && !scene.fast_rounded_clip.has_forced {
         return;
     }

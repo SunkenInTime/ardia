@@ -47,7 +47,6 @@ test("the youngest Ardia main process decides how long Ardia has been up", () =>
   expect(browserProcesses(listing, "darwin")).toEqual({ running: true, uptime: 2 });
   expect(browserProcesses(`${pid} S 00:03 chrome`, "linux", () => "/usr/lib/ardia/chrome")).toEqual({ running: true, uptime: 3 });
   expect(browserProcesses(`${pid} S 00:03 chrome`, "linux", () => "/usr/lib/chromium/chrome")).toEqual({ running: false });
-  expect(browserProcesses(`"Ardia.exe","${pid}","Console"`, "win32")).toEqual({ running: true, uptime: null });
   const windows = windowsProcesses(`${pid} 120 "C:\\Program Files\\Ardia\\Ardia.exe"\r\n${pid + 1} 4\r\n${process.pid} 0`);
   expect(windows).toEqual([
     { pid, uptime: 120, launch: '"C:\\Program Files\\Ardia\\Ardia.exe"' },
@@ -238,9 +237,12 @@ test.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a co
     let stderr = "";
     command.stdout.on("data", (chunk) => (stdout += chunk));
     command.stderr.on("data", (chunk) => (stderr += chunk));
-    const exited = once(command, "exit");
-    await new Promise((settle) => setTimeout(settle, 1000));
-    expect(command.exitCode).toBeNull();
+    const exited = once(command, "close");
+    const deadline = performance.now() + 1000;
+    while (performance.now() < deadline) {
+      await Bun.sleep(50);
+      expect(command.exitCode).toBeNull();
+    }
     fake = await new FakeArdia(path.join(t.data, "ArdiaControl.sock")).start();
     const [code] = await exited;
     expect([code, stderr]).toEqual([0, ""]);

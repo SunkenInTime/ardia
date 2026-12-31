@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { installedDataDir } from "../control.ts";
 import { type JsonObject, type Value } from "../json.ts";
-import { abspath, currentDir, envSet, home, join, LINUX, purePath, xdgDir } from "../paths.ts";
+import { abspath, currentDir, envSet, home, join, LINUX, purePath, WINDOWS, xdgDir } from "../paths.ts";
 import { dumpsXml, type PlistValue } from "../plist.ts";
 import { run, RunTimedOut } from "../proc/group.ts";
 import { cliHome } from "../usage.ts";
@@ -66,6 +66,7 @@ export function definitionPath(paths: AgentPaths): string {
 }
 
 export function logsDir(paths: AgentPaths): string {
+  if (WINDOWS) return join(paths.cliHome, "Logs");
   return paths.linux ? join(paths.stateHome as string, "ardia") : join(paths.home, "Library", "Logs", "Ardia");
 }
 

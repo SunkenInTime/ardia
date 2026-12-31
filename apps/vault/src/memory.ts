@@ -1,5 +1,5 @@
-import { MAX_AUDIT_EVENTS, MAX_RESPONSE_BYTES, checkChanges, conflicted, judge, overQuota, storedKind, withinBudget } from "./repository.ts";
-import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Page, Usage, VaultRepository } from "./repository.ts";
+import { ACCOUNT_SIGN_IN_WINDOW_MS, MAX_AUDIT_EVENTS, MAX_KNOWN_ADDRESSES, MAX_RESPONSE_BYTES, checkChanges, conflicted, judge, overQuota, storedKind, withinBudget } from "./repository.ts";
+import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Page, SignInCount, Usage, VaultRepository } from "./repository.ts";
 
 export type AuthTables = Record<string, Record<string, unknown>[]>;
 
@@ -9,6 +9,8 @@ export class MemoryRepository implements VaultRepository {
   items = new Map<string, Map<string, Envelope>>();
   cursors = new Map<string, number>();
   events: { userId: string; event: AuditEvent; itemCount: number }[] = [];
+  signIns = new Map<string, SignInCount>();
+  knownAddresses = new Map<string, Map<string, number>>();
   queue: Promise<unknown> = Promise.resolve();
   now: () => number;
 
@@ -44,6 +46,7 @@ export class MemoryRepository implements VaultRepository {
       return Number.isFinite(created) && created <= cutoff;
     });
     if (!placeholder) return false;
+    this.knownAddresses.delete(String(placeholder.id));
     for (const [model, rows] of Object.entries(this.tables)) {
       this.tables[model] = rows.filter((row) => row !== placeholder && row.userId !== placeholder.id && (model !== "verification" || row.identifier !== email));
     }
@@ -112,5 +115,27 @@ export class MemoryRepository implements VaultRepository {
 
   async audit(userId: string, event: AuditEvent, itemCount: number): Promise<void> {
     this.record(userId, event, itemCount);
+  }
+
+  async countSignIn(accountHash: string, now: number): Promise<SignInCount> {
+    for (const [known, count] of this.signIns) if (count.windowStartedAt <= now - ACCOUNT_SIGN_IN_WINDOW_MS) this.signIns.delete(known);
+    const current = this.signIns.get(accountHash);
+    const count = current ? { ...current, attempts: current.attempts + 1 } : { attempts: 1, windowStartedAt: now };
+    this.signIns.set(accountHash, count);
+    return { ...count };
+  }
+
+  async knowsAddress(email: string, address: string): Promise<boolean> {
+    const user = this.tables.user?.find((found) => found.email === email);
+    return user ? (this.knownAddresses.get(String(user.id))?.has(address) ?? false) : false;
+  }
+
+  async rememberSignIn(userId: string, accountHash: string, address: string | null, now: number): Promise<void> {
+    this.signIns.delete(accountHash);
+    if (!address) return;
+    const known = this.knownAddresses.get(userId) ?? new Map<string, number>();
+    known.set(address, Math.max(now, known.get(address) ?? now));
+    const newest = [...known].sort((a, b) => b[1] - a[1]).slice(0, MAX_KNOWN_ADDRESSES);
+    this.knownAddresses.set(userId, new Map(newest));
   }
 }

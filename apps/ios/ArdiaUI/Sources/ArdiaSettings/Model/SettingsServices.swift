@@ -19,7 +19,7 @@ public protocol SettingsServices: SettingsStorage {
   func updateSite(_ host: String, _ change: (inout SiteEntry) -> Void)
   func setTrustedHosts(_ hosts: [String]) -> Bool
   var engines: [SearchEngineRow] { get }
-  var syncedEngine: String? { get }
+  var currentEngineID: String { get }
   var appIcon: AppIcon { get }
   var appVersion: String { get }
   var themes: (any ThemeMaker)? { get }

@@ -7,7 +7,9 @@ import { connect as tcpConnect } from "node:net";
 import { loadavg } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { endSoon } from "../../lib/end-soon.mjs";
 import { writeSeed } from "./seed.mjs";
 
 export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and rotated, one fresh hidden instance per run.
@@ -84,7 +86,8 @@ export const RUN_TO_END = `new Promise((resolve) => {
 })`;
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".ico": "image/x-icon", ".txt": "text/plain", ".map": "application/json" };
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stopping = new AbortController();
+const sleep = (ms) => delay(ms, undefined, { signal: stopping.signal });
 const stamp = () => new Date().toISOString().slice(11, 19);
 const log = (...a) => console.error(`[speedometer ${stamp()}]`, ...a);
 
@@ -439,7 +442,9 @@ export function serve(root, port) {
 export async function json(port, path) {
   try {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(2000) });
-    return r.ok ? await r.json() : null;
+    if (r.ok) return await r.json();
+    await r.body?.cancel();
+    return null;
   } catch {
     return null;
   }
@@ -592,7 +597,11 @@ function processRows() {
     .map((l) => l.trim().match(/^(\d+)\s+(.*)$/)).filter(Boolean).map(([, pid, command]) => ({ pid: +pid, command }));
 }
 
-export async function quit(pid, port, app, drainMs = 0) {
+export function stopInstance(instance, signal, drainMs = 0) {
+  return instance.stopped ??= quit(instance.pid, instance.port, instance.app, drainMs, signal);
+}
+
+export async function quit(pid, port, app, drainMs = 0, signal) {
   const version = await json(port, "/json/version");
   const alive = (p) => spawnSync("kill", ["-0", String(p)]).status === 0;
   if (version?.webSocketDebuggerUrl) {
@@ -602,9 +611,9 @@ export async function quit(pid, port, app, drainMs = 0) {
       browser.close();
     } catch {}
   }
-  if (pid > 1) for (let i = 0; i < 100 && alive(pid); i++) await sleep(100);
+  if (pid > 1) for (let i = 0; i < 100 && alive(pid); i++) await delay(100);
   const leftover = () => [...new Set([...(pid > 1 ? treePids(pid) : []), ...bundlePids(processRows(), app)])].filter((p) => p > 1 && alive(p));
-  for (const end = Date.now() + drainMs; Date.now() < end && leftover().length;) await sleep(250);
+  for (const end = Date.now() + drainMs; !signal?.aborted && Date.now() < end && leftover().length;) await delay(250);
   const left = leftover();
   if (left.length) spawnSync("kill", ["-KILL", ...left.map(String)]);
   return left.length;
@@ -636,9 +645,12 @@ export const QUIT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
 export function quitOnSignal(signal) {
   process.once(signal, () => {
+    if (stopping.signal.aborted) return;
+    stopping.abort(signal);
     const running = current;
     log(`${signal}: quitting${running ? ` ${running.pid ? `pid ${running.pid}` : running.app}` : ""}`);
-    (running ? quit(running.pid, running.port, running.app) : Promise.resolve()).finally(() => process.exit(130));
+    const stopped = running ? stopInstance(running, stopping.signal) : Promise.resolve();
+    stopped.then(() => endSoon(130), () => endSoon(130));
   });
 }
 
@@ -671,13 +683,14 @@ async function startEmpty({ name, app, out, port, env, args }) {
   mkdirSync(home, { recursive: true });
   const environment = launchEnv(name, { home, port, extra: env });
   const argv = [...openArgs(), ...Object.entries(environment).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", app, "--args", ...launchArgs(name, { home, port, extra: args })];
+  stopping.signal.throwIfAborted();
   current = { pid: 0, port, app };
   execFileSync("open", argv);
   let pid = 0;
   for (let i = 0; i < 600 && !pid; i++) [pid] = mainPid(executable), pid || (await sleep(50));
-  current = { pid, port, app };
+  current.pid = pid;
   const stop = async () => {
-    await quit(pid, port, app);
+    await stopInstance(current, stopping.signal);
     current = null;
     rmSync(dir, { recursive: true, force: true });
   };
@@ -704,25 +717,27 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
   if (profile) cloneProfile(profile, isArdia(name) ? scratchDataDir(environment, home) : join(home, "udd"), { ardia: isArdia(name) });
   const argv = [...openArgs({ front }), ...Object.entries(environment).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", app, "--args", ...launchArgs(name, { home, port, extra: args })];
   const startedAt = Date.now();
+  stopping.signal.throwIfAborted();
   current = { pid: 0, port, app };
   execFileSync("open", argv);
   let pid = 0;
   for (let i = 0; i < 600 && !pid; i++) [pid] = mainPid(executable), pid || (await sleep(50));
   if (!pid) {
-    await quit(0, port, app);
+    await stopInstance(current, stopping.signal);
     current = null;
     throw new Error(`${name} didn't start`);
   }
   const result = { name, version, round, pid, startedAt: new Date(startedAt).toISOString(), identity, ok: false };
-  current = { pid, port, app };
+  current.pid = pid;
+  let browser, page;
   try {
     let browserUrl = null;
     for (let end = Date.now() + 60000; !browserUrl && Date.now() < end; await sleep(200)) browserUrl = (await json(port, "/json/version"))?.webSocketDebuggerUrl;
     if (!browserUrl) throw new Error(`${name} didn't open DevTools on ${port}`);
     if (profile && isArdia(name)) await refuseOpenDevtools(port, browserUrl);
-    const browser = await connect(browserUrl);
+    browser = await connect(browserUrl);
     const url = `http://127.0.0.1:${pagePort}/?iterationCount=${opt.iterations}${opt.suites ? `&suites=${encodeURIComponent(opt.suites)}` : ""}`;
-    const page = await openTab(browser, port);
+    page = await openTab(browser, port);
     page.on("Inspector.targetCrashed", () => page.failAll("the Speedometer tab's renderer crashed"));
     page.on("Inspector.detached", ({ reason }) => page.failAll(`DevTools detached from the Speedometer tab: ${reason}`));
     await page.send("Inspector.enable");
@@ -759,12 +774,12 @@ async function runOnce({ name, app, round, out, port, pagePort, opt, env, args, 
     if (state.failure) throw state.failure;
     if (!finished.ok) throw new Error(`Speedometer failed: ${finished.error}`);
     Object.assign(result, scoreFromMetrics(finished.metrics), { ok: true, seconds: finished.ms / 1000, cpu, load: [loadBefore, loadavg()[0]] });
-    page.close();
-    browser.close();
   } catch (e) {
     result.error = e.message;
   } finally {
-    const killed = await quit(pid, port, app, opt.drain * 1000);
+    page?.close();
+    browser?.close();
+    const killed = await stopInstance(current, stopping.signal, opt.drain * 1000);
     if (killed && opt.drain) log(`${name}: ${killed} processes outlived the ${opt.drain} s drain and were killed`);
     current = null;
   }
@@ -830,6 +845,7 @@ async function run(opt) {
         log(`round ${round + 1}/${opt.rounds}: ${name}`);
         const result = await runOnce({ name, app, round, out, port: opt.port, pagePort: opt.pagePort, opt, env: env.get(name) ?? [], args: args.get(name) ?? [],
           preload: preloads.get(name), front: front.has(name), tabs: seeds.get(name), profile: profiles.get(name), identity: identities.get(name) });
+        stopping.signal.throwIfAborted();
         appendFileSync(runsFile, JSON.stringify(result) + "\n");
         log(result.ok ? `${name}: ${result.score.toFixed(2)} ± ${result.delta.toFixed(2)} in ${result.seconds.toFixed(1)} s` : `${name} failed: ${result.error}`);
       }
@@ -837,6 +853,7 @@ async function run(opt) {
   } finally {
     clearInterval(loadTimer);
     server.close();
+    server.closeAllConnections();
   }
 }
 
@@ -877,7 +894,7 @@ async function main() {
   const command = positionals[0];
   if (values.help || !["run", "report"].includes(command)) {
     process.stdout.write(USAGE);
-    process.exit(values.help ? 0 : 64);
+    return values.help ? 0 : 64;
   }
   if (!values.out) throw new Error("--out is required");
   for (const key of ["rounds", "iterations", "timeout"]) positiveInteger(key, values[key]);
@@ -895,12 +912,16 @@ async function main() {
   writeFileSync(values.json ?? join(resolve(values.out), "summary.json"), JSON.stringify(summary, null, 2) + "\n");
   if (values.md) writeFileSync(values.md, table + "\n");
   process.stdout.write(table + "\n");
+  return 0;
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  main().then(() => process.exit(0), (e) => {
+  main().then((code) => {
+    if (!stopping.signal.aborted) process.exitCode = code;
+  }, (e) => {
+    if (stopping.signal.aborted) return;
     log(e.message);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
 

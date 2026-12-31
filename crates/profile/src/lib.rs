@@ -1,3 +1,4 @@
+mod culprit;
 pub mod expect;
 mod hist;
 mod names;
@@ -6,6 +7,7 @@ mod parity;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 pub mod report;
+mod spans;
 use platform::{freeze, raw_lock, record, runloop};
 pub mod strict;
 mod stuck_note;
@@ -27,7 +29,7 @@ pub use freeze::{
     Frame, Image, MAX_FRAMES, RAW_FIELDS as FREEZE_RAW_FIELDS, Stack, set_app_active,
 };
 pub use hist::{BUCKETS, Histogram, Snapshot, bucket_of, bucket_range};
-pub use names::{FrameMetric, FrameSlot, InputKind, Span, field_name};
+pub use names::{FrameMetric, FrameSlot, InputKind, Span, StallCulprit, field_name};
 pub use record::{
     ActionRow, CommandGuard, ENABLED, FRAME_BUDGET_US, FrameActivity, FrameCadence, FrameCounts,
     FramePacer, Hang, InputLatency, LATENCY_BAND_NAMES, LATENCY_BANDS_US, Opening, PresentedFrame,
@@ -38,6 +40,7 @@ pub use record::{
     set_action_in_flight, span, static_bytes, window_frame_counts, window_frame_mark,
     window_frames_since, window_opening,
 };
+pub use spans::ThreadWork;
 
 pub const ENV: &str = "ARDIA_PROFILE";
 
@@ -307,28 +310,38 @@ fn report_loop(mode: Mode, started: Instant) {
 }
 
 fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
+    run_report_loop_with_wait(mode, started, interval, wait_report_wake);
+}
+
+fn run_report_loop_with_wait(
+    mode: Mode,
+    started: Instant,
+    interval: Duration,
+    mut wait_for_wake: impl FnMut(Option<Duration>) -> bool,
+) {
     let mut telemetry = report::Telemetry::new(started);
     let mut last_summary: Option<report::Totals> = None;
     let mut written = 0;
-    let mut last_telemetry = Instant::now();
+    let elapsed = |since| record::clock_now().duration_since(since);
+    let mut last_telemetry = record::clock_now();
     let mut last_diagnostic = last_telemetry;
     stuck_note::collect();
-    send_telemetry(&mut telemetry, Instant::now(), interval);
+    send_telemetry(&mut telemetry, record::clock_now(), interval);
     while !STOPPING.load(Ordering::Acquire) {
         let wait = match mode {
-            Mode::On => telemetry.next_due_in(Instant::now(), interval),
+            Mode::On => telemetry.next_due_in(record::clock_now(), interval),
             Mode::Summary | Mode::Trace => {
-                Some(mode.tick().saturating_sub(last_diagnostic.elapsed()))
+                Some(mode.tick().saturating_sub(elapsed(last_diagnostic)))
             }
         };
-        let woken = wait_report_wake(sooner(wait, expect::due_in_ns(now_ns())));
+        let woken = wait_for_wake(sooner(wait, expect::due_in_ns(now_ns())));
         if STOPPING.load(Ordering::Acquire) {
             break;
         }
         send_expectations(now_ns());
-        let diagnostic_due = last_diagnostic.elapsed() >= mode.tick();
+        let diagnostic_due = elapsed(last_diagnostic) >= mode.tick();
         if diagnostic_due {
-            last_diagnostic = Instant::now();
+            last_diagnostic = record::clock_now();
         }
         if diagnostic_due && mode == Mode::Summary {
             let now = report::totals();
@@ -339,9 +352,9 @@ fn run_report_loop(mode: Mode, started: Instant, interval: Duration) {
             written = trace::pushed();
             flush();
         }
-        if mode == Mode::On || woken || last_telemetry.elapsed() >= Duration::from_secs(60) {
-            last_telemetry = Instant::now();
-            send_telemetry(&mut telemetry, Instant::now(), interval);
+        if mode == Mode::On || woken || elapsed(last_telemetry) >= Duration::from_secs(60) {
+            last_telemetry = record::clock_now();
+            send_telemetry(&mut telemetry, record::clock_now(), interval);
         }
     }
     stuck_note::close();
@@ -503,24 +516,6 @@ pub(crate) mod tests {
             .into_iter()
             .find_map(|(n, m)| (n == "perf_gpui").then_some(m))
             .expect("perf")
-    }
-
-    fn run_reporter_until(
-        started: Instant,
-        interval: Duration,
-        trigger: impl FnOnce(),
-        done: impl Fn() -> bool,
-    ) {
-        let handle = std::thread::spawn(move || run_report_loop(Mode::On, started, interval));
-        trigger();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && !done() {
-            std::thread::sleep(ms(10));
-        }
-        STOPPING.store(true, Ordering::Release);
-        wake_reporter();
-        handle.join().expect("report loop exits");
-        reset_telemetry_for_tests();
     }
 
     #[test]
@@ -844,6 +839,63 @@ pub(crate) mod tests {
         .join()
         .unwrap();
         assert_eq!(recent_hangs().len(), 1);
+    }
+
+    #[test]
+    fn every_span_says_whether_it_held_the_main_thread() {
+        let _guard = setup();
+        mark_main_thread();
+        span(S::OmniboxQuery).end_after(ms(30));
+        span(S::FaviconDecode).end_after(ms(4));
+        record_since(S::EngineReply, Instant::now());
+        keystroke_began();
+        keystroke_handled(Some("workspace::NewTab"));
+        busy(5, || ());
+        window_opening(FS::Settings).opened(9);
+        frame(FS::Settings, 9, Instant::now(), [1, 1, 1]);
+        std::thread::spawn(|| {
+            span(S::SessionSave).end_after(ms(570));
+            span(S::FaviconDecode).end_after(ms(90));
+            record_latency_since(S::SettingsQuery, Instant::now());
+        })
+        .join()
+        .unwrap();
+
+        let snap = snapshot_json();
+        for (name, thread, main_count, main_max_ms, main_total_ms) in [
+            ("omnibox.query", "main", 1, 30.0, 30.0),
+            ("session.save", "background", 0, 0.0, 0.0),
+            ("favicon.decode", "mixed", 1, 4.0, 4.0),
+            ("engine.reply", "wait", 0, 0.0, 0.0),
+            ("settings.query", "wait", 0, 0.0, 0.0),
+            ("window.first_frame.settings", "wait", 0, 0.0, 0.0),
+            ("main.busy", "main", 1, 5.0, 5.0),
+            ("sync.cycle", "none", 0, 0.0, 0.0),
+        ] {
+            let row = &snap["spans"][name];
+            assert_eq!(row["thread"], thread, "{name}");
+            assert_eq!(row["main_count"], main_count, "{name}");
+            assert_eq!(row["main_max_ms"], main_max_ms, "{name}");
+            assert_eq!(row["main_total_ms"], main_total_ms, "{name}");
+        }
+        assert_eq!(snap["spans"]["action.key"]["thread"], "main");
+        assert_eq!(snap["spans"]["window.open.settings"]["thread"], "main");
+        assert_eq!(snap["spans"]["session.save"]["max_ms"], 570.0);
+        assert_eq!(snap["spans"]["favicon.decode"]["count"], 2);
+        assert_eq!(snap["main_thread"]["stalls"]["500ms_1s"], 0);
+
+        let before = report::totals();
+        let text = report::summary_text(None, &before, S::COUNT);
+        let labelled = |text: &str, name: &str, thread: &str| {
+            text.lines()
+                .any(|line| line.split_whitespace().take(2).eq([name, thread]))
+        };
+        assert!(labelled(&text, "session.save", "background"), "{text}");
+        assert!(labelled(&text, "omnibox.query", "main"), "{text}");
+        span(S::FaviconDecode).end_after(ms(2));
+        let text = report::summary_text(Some(&before), &report::totals(), S::COUNT);
+        assert!(labelled(&text, "favicon.decode", "mixed"), "{text}");
+        assert!(!text.contains("session.save"), "{text}");
     }
 
     #[test]
@@ -1205,53 +1257,62 @@ pub(crate) mod tests {
     #[test]
     fn report_loop_wakeups_and_delayed_consent() {
         let _guard = setup();
-        reset_telemetry_for_tests();
-        let wire_perf = |epoch: &'static str, slot: &Arc<Mutex<Option<Instant>>>| {
-            let seen = Arc::clone(slot);
-            set_telemetry(
-                Arc::new(move || Some(epoch.into())),
-                Arc::new(move |name, _, _| {
-                    if name == report::PERF_EVENT
-                        && let Ok(mut first) = seen.lock()
-                    {
-                        first.get_or_insert_with(Instant::now);
+        let interval = ms(1_000);
+        let take_wake = || wait_report_wake(Some(Duration::ZERO));
+        for delayed in [false, true] {
+            for wake_after in [ms(800), interval, ms(2_000)] {
+                record::reset_for_tests();
+                expect::reset_for_tests();
+                let clock = record::freeze_clock(1_000_000);
+                let wire = || capture_telemetry(Some("epoch"));
+                let mut sent = (!delayed).then(wire);
+                let mut step = 0;
+                run_report_loop_with_wait(Mode::On, clock.now(), interval, |wait| {
+                    step += 1;
+                    match step {
+                        1 => {
+                            assert_eq!(wait, (!delayed).then_some(interval));
+                            if delayed {
+                                clock.advance(ms(30));
+                                sent = Some(wire());
+                            }
+                            assert!(take_wake(), "setting consent must wake the reporter");
+                            true
+                        }
+                        2 => {
+                            assert_eq!(wait, Some(interval));
+                            clock.advance(wake_after);
+                            wake_reporter();
+                            assert!(take_wake());
+                            true
+                        }
+                        3 if wake_after < interval => {
+                            assert!(sent.as_ref().unwrap().lock().unwrap().is_empty());
+                            let remaining = interval - wake_after;
+                            assert_eq!(wait, Some(remaining));
+                            clock.advance(remaining);
+                            assert!(!take_wake());
+                            false
+                        }
+                        _ => {
+                            assert_eq!(wait, Some(interval));
+                            assert!(!take_wake());
+                            STOPPING.store(true, Ordering::Release);
+                            wake_reporter();
+                            take_wake()
+                        }
                     }
-                }),
-            );
-        };
-
-        let first_perf: Arc<Mutex<Option<Instant>>> = Arc::default();
-        wire_perf("epoch-1", &first_perf);
-        let started = Instant::now();
-        run_reporter_until(
-            started,
-            Duration::from_secs(1),
-            || {
-                std::thread::sleep(ms(800));
-                wake_reporter();
-            },
-            || first_perf.lock().is_ok_and(|f| f.is_some()),
-        );
-        let first = first_perf.lock().unwrap().expect("perf summary");
-        assert!(first.saturating_duration_since(started) < ms(1_600));
-
-        wake_reporter();
-        let before = Instant::now();
-        assert!(wait_report_wake(Some(Duration::from_secs(5))));
-        assert!(before.elapsed() < Duration::from_secs(1));
-
-        let late_perf: Arc<Mutex<Option<Instant>>> = Arc::default();
-        let slot = Arc::clone(&late_perf);
-        run_reporter_until(
-            Instant::now(),
-            ms(60),
-            || {
-                std::thread::sleep(ms(30));
-                wire_perf("epoch-late", &slot);
-            },
-            || late_perf.lock().is_ok_and(|f| f.is_some()),
-        );
-        assert!(late_perf.lock().unwrap().is_some());
+                });
+                let events = sent.unwrap();
+                let events = events.lock().unwrap();
+                assert_eq!(events.len(), 1);
+                let (name, fields, epoch) = &events[0];
+                assert_eq!((*name, epoch.as_str()), (report::PERF_EVENT, "epoch"));
+                assert_eq!(fields["interval_s"], interval.max(wake_after).as_secs());
+            }
+        }
+        reset_telemetry_for_tests();
+        expect::reset_for_tests();
     }
 }
 

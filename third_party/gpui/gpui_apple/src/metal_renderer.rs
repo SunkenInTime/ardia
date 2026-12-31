@@ -2898,7 +2898,10 @@ impl MetalRenderer {
                 DevicePixels(texture.width() as i32),
                 DevicePixels(texture.height() as i32),
             );
-            let pass_origin = [bounds.origin.x.0, bounds.origin.y.0];
+            let slid = group
+                .slide
+                .map_or(0., |slide| (slide.page.origin.x + slide.offset).0);
+            let pass_origin = [bounds.origin.x.0 - slid, bounds.origin.y.0];
             let pipelines = self.pipelines.clone();
             self.encode_pass(
                 &content,
@@ -5321,6 +5324,57 @@ mod tests {
     fn a_faded_group_composites_its_overlapping_children_once() -> Result<()> {
         for deep_color in [false, true] {
             a_faded_group_composites_once_at(deep_color)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_drawn_inline_keeps_its_fractional_offset() -> Result<()> {
+        let canvas = scaled_bounds(0., 48., 8.);
+        let shown = |left: f32, width: f32, background: gpui::Background| gpui::Quad {
+            bounds: scaled_bounds(left, width, 8.),
+            content_mask: ContentMask { bounds: canvas },
+            background,
+            ..Default::default()
+        };
+        let page = gpui::linear_gradient(
+            90.,
+            gpui::linear_color_stop(gpui::black(), 0.),
+            gpui::linear_color_stop(gpui::white(), 1.),
+        );
+        let mut renderer =
+            MetalRenderer::new_headless(Arc::new(Mutex::new(InstanceBufferPool::default())))?;
+        let mut render = |scene: &Scene| {
+            renderer.render_scene_to_image(scene, size(DevicePixels(48), DevicePixels(8)))
+        };
+        for offset in [0., 0.4, 6.7, -12.3] {
+            let mut direct = Scene::default();
+            direct.insert_primitive(shown(0., 48., gpui::red().into()));
+            direct.insert_primitive(shown(8. + offset, 16., page));
+            direct.finish();
+
+            let mut inline = Scene::default();
+            inline.insert_primitive(shown(0., 48., gpui::red().into()));
+            inline.push_group(1.);
+            inline.insert_primitive(shown(0., 16., page));
+            inline.pop_group();
+            inline.finish();
+            let group = &mut inline.groups[0];
+            group.bounds = canvas;
+            group.slide = Some(gpui::LayerSlide {
+                key: 1,
+                clip: canvas,
+                page: scaled_bounds(8., 16., 8.),
+                offset: ScaledPixels(offset),
+                glass: None,
+                layered: false,
+            });
+            let (direct, inline) = (render(&direct)?, render(&inline)?);
+            for x in 0..48 {
+                let (wanted, got) = (direct.get_pixel(x, 4), inline.get_pixel(x, 4));
+                let near = wanted.0.iter().zip(got.0).all(|(a, b)| a.abs_diff(b) <= 2);
+                assert!(near, "offset {offset}, at {x}: {got:?}, not {wanted:?}");
+            }
         }
         Ok(())
     }

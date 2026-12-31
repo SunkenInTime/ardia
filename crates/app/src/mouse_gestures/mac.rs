@@ -5,7 +5,6 @@ use trail::{close_trail, draw};
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
-use std::sync::Weak;
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -17,7 +16,7 @@ use objc2_foundation::NSPoint;
 
 use crate::coordinator::AppCoordinator;
 use crate::mouse_gestures::{
-    Kind, Point, Release, Site, Tracker, Verdict, coordinator, enabled, tracker,
+    COORDINATOR, Kind, Point, Release, Site, Tracker, Verdict, enabled, tracker,
 };
 
 const RIGHT_BUTTON: usize = 1 << 1;
@@ -39,7 +38,7 @@ pub fn driving<R>(run: impl FnOnce() -> R) -> R {
 }
 
 fn me() -> Option<std::sync::Arc<AppCoordinator>> {
-    coordinator().get().and_then(Weak::upgrade)
+    COORDINATOR.current()
 }
 
 pub fn install() {

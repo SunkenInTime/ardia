@@ -3249,6 +3249,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             other => match tab_method(&other) {
                 Some((method, args)) => {
                     let (args, native) = self.tab_call(tab, method, args)?;
+                    if let TabCommand::LoadUrl { url, .. } = &other
+                        && let Some(entry) = self.shared.state.lock().tabs.get_mut(&tab)
+                    {
+                        let shown = entry.info.url.trim_end_matches('/');
+                        entry.reannounce_url |=
+                            shown.eq_ignore_ascii_case(url.trim_end_matches('/'));
+                    }
                     self.fire("tab.call", args, native)
                 }
                 None => self.tab_op_command(tab, other),
@@ -6489,6 +6496,42 @@ mod tests {
         devtools(false);
         report("navigation", page("b.example", 3));
         assert_eq!(shown(), (None, false, Some(false)));
+    }
+
+    #[test]
+    fn loading_the_address_a_tab_already_shows_reports_it_again() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let events = engine.subscribe();
+        let addresses_after = |key: &str, url: &str| {
+            navigate(&host, key, json!({ "url": url }));
+            events
+                .drain()
+                .into_iter()
+                .filter_map(|event| match event {
+                    EngineEvent::UrlChanged { url, .. } => Some(url),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for (shown, asked) in [
+            ("chrome://settings/", "chrome://settings/"),
+            ("https://a.example/", "https://a.example/"),
+            ("https://a.example/", "HTTPS://A.example"),
+        ] {
+            addresses_after(&key, shown);
+            assert_eq!(addresses_after(&key, shown), [""; 0], "nothing was asked");
+            engine.load_url(tab, asked, true).unwrap();
+            assert_eq!(addresses_after(&key, shown), [shown], "{asked}");
+            assert_eq!(addresses_after(&key, shown), [""; 0], "{asked}, once");
+        }
+        engine.load_url(tab, "https://b.example/", true).unwrap();
+        assert_eq!(
+            addresses_after(&key, "https://a.example/"),
+            [""; 0],
+            "a late report of the page being left doesn't answer the next load"
+        );
     }
 
     #[test]

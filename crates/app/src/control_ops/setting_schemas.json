@@ -9,6 +9,15 @@
   "synced": true
  },
  {
+  "key": "pressTwiceToQuit",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "warnBeforeClosingWindow",
   "schema": {
    "type": "boolean"

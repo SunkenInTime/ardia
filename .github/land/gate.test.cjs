@@ -542,7 +542,7 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
   };
 }
 
-function fakeGithub({ pulls = {}, search = {}, queue = [], sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null, pullError = null, filePages = {}, threadPages = {}, threadError = null, prFiles = {}, prFilesError = null, revisions = {}, budget = () => ({ remaining: 5000, resetAt: "2026-12-22T02:00:00Z" }) } = {}) {
+function fakeGithub({ pulls = {}, search = {}, queue = [], sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null, pullError = null, filePages = {}, threadPages = {}, threadError = null, prFiles = {}, prFilesError = null, revisions = {}, uiBlobs = {}, budget = () => ({ remaining: 5000, resetAt: "2026-12-22T02:00:00Z" }) } = {}) {
   const calls = [];
   const sweepQueue = [...sweepPages];
   const listQueue = [...listPages];
@@ -556,6 +556,7 @@ function fakeGithub({ pulls = {}, search = {}, queue = [], sweepPages = [], list
     for (const item of (page && page.nodes) || []) if (item && item.number) knownSweep.set(item.number, item);
   }
   const rest = {
+    repos: { compareCommitsWithBasehead: async () => ({ data: { merge_base_commit: { sha: sha(9) } } }) },
     checks: {
       create: async (params) => calls.push({ kind: "create", params }),
       update: async (params) => calls.push({ kind: "update", params }),
@@ -597,6 +598,7 @@ function fakeGithub({ pulls = {}, search = {}, queue = [], sweepPages = [], list
     graphql: async (query, variables) => ({ rateLimit: budget(), ...(await answer(query, variables)) }),
     answer: async (query, variables) => {
       calls.push({ kind: "graphql", query, variables });
+      if (query.includes("object(expression:")) return { repository: uiBlobs };
       if (query.includes("issueOrPullRequest")) {
         if (issueError) throw issueError;
         const repository = {};
@@ -2026,8 +2028,8 @@ test("a desktop UI PR adding visible chrome fails the gate until it has ui-appro
   await gate.gateHead(blocked, REPO, sha(5), [5], null);
   const [create] = writes(blocked);
   assert.equal(create.params.conclusion, "failure");
-  assert.match(create.params.output.summary, /Needs human UI sign-off \(`ui-approved` label\): adds or moves visible UI chrome or Settings controls in `crates\/ui\/src\/omnibox\/view\.rs` \(new_element, new_chrome_shape\) — a bug-fix issue or label never waives UI design review/);
-  assert.match(create.params.output.summary, /After reviewing before\/after visual proof, any human contributor or maintainer driving this session can approve the change/);
+  assert.match(create.params.output.summary, /Needs human UI sign-off \(`ui-approved` label or current-head review\): adds or moves visible UI chrome or Settings controls in `crates\/ui\/src\/omnibox\/view\.rs` \(new_element, new_chrome_shape\) — a bug-fix issue or label never waives UI design review/);
+  assert.match(create.params.output.summary, /After reviewing before\/after visual proof, a reviewer in \.github\/UI_APPROVERS\.td \(@mantrakp04, @shivamhwp, @araeyn\) can approve the current head on GitHub/);
   assert.match(create.params.output.summary, /add ui-approved or explicitly ask their agent in chat to add it/);
   assert.match(create.params.output.summary, /If neither has label access, ask a maintainer who does/);
   assert.equal(blocked.calls.filter((call) => call.kind === "listFiles").length, 1);
@@ -2113,6 +2115,7 @@ test("unvouched, draft, held or unqueued UI PRs never fetch patches, and cached 
   const cache = {};
   const videoBody = `<p>Closes #12</p><video src="${PRIVATE_VIDEO}"></video>`;
   const first = fakeGithub({
+    uiBlobs: { blob0: { text: "" }, blob1: { text: "div().rounded_full()" } },
     pulls: { 1: graphNode({ files: [UI_FILE], bodyHTML: videoBody }) },
     prFiles: { 1: [{ filename: UI_FILE, patch: PILL_PATCH, changes: 2, additions: 1, deletions: 1 }] },
   });
@@ -2822,4 +2825,135 @@ test("every scripts path named in land hints exists in the repository", () => {
     }
   }
   assert.ok(checked >= 3, `expected at least 3 land script hints, found ${checked}`);
+});
+
+test("only a listed human's current-head approval substitutes for the UI label", () => {
+  assert.match(gate.QUERIES.PULL_QUERY, /latestOpinionatedReviews\(first: 100\)/);
+  assert.match(gate.QUERIES.QUEUE_QUERY, /latestOpinionatedReviews/);
+  for (const login of ["mantrakp04", "ShivamHwp", "araeyn", "someone"]) {
+    for (const state of ["APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED"]) {
+      for (const oid of [sha(1), sha(2)]) {
+        const node = graphNode({ number: 1, files: [UI_FILE] });
+        node.latestOpinionatedReviews = { nodes: [null, { author: { login, __typename: "User" }, state, commit: { oid } }] };
+        const approved = login !== "someone" && oid === sha(1) && state === "APPROVED";
+        assert.equal(gate.uiSurfaceFacts(node).state, approved ? "approved" : "lookup");
+        node.latestOpinionatedReviews.nodes[1].author.__typename = "Bot";
+        assert.equal(gate.uiSurfaceFacts(node).state, "lookup");
+      }
+    }
+  }
+});
+
+test("Land reads blobs only for suspect patches and uses the merge base for old lines", async () => {
+  const filename = "crates/ui/src/window/frozen_page.rs";
+  const patch = "@@ -4,0 +5 @@ fn probe() {\n+    div().rounded_full()";
+  const content = '#[cfg(all(test, unix))]\nmod probes {\n    fn probe() {\n\n    div().rounded_full()\n    }\n}';
+  const beforeContent = content.replace("    div().rounded_full()\n", "");
+  const split = { filename, status: "modified", additions: 1, deletions: 4000, changes: 4001 };
+  const moved = { filename: UI_FILE, status: "added", patch: "+div().rounded_full()" };
+  for (const [files, before, after, expected] of [
+    [[{ filename, patch }], beforeContent, content, "clean"],
+    [[{ filename, patch }], "", "fn draw() {\n\n\n\ndiv().rounded_full()\n}", "needs_approval"],
+    [[split, moved], "div().rounded_full()", "mod parts;", "clean"],
+    [[split, moved], "div().rounded_full()", "mod parts;\nsvg()", "needs_approval"],
+    [[split, moved], null, "mod parts;", "unknown"],
+    [[{ filename, patch: "+div().size_full()" }], "", "", "clean"],
+  ]) {
+    const github = fakeGithub({ pulls: { 1: graphNode({ files: [filename] }) }, prFiles: { 1: files } });
+    github.rest.repos = { ...github.rest.repos, compareCommitsWithBasehead: async () => ({ data: { merge_base_commit: { sha: sha(7) } } }) };
+    const answer = github.graphql;
+    let reads = 0;
+    github.graphql = async (query, variables) => {
+      if (!query.includes("object(expression:")) return answer(query, variables);
+      reads++;
+      const repository = {};
+      for (const [, alias, key] of query.matchAll(/(\w+): object\(expression: \$(\w+)\)/g)) {
+        const expression = variables[key];
+        assert.ok(expression.startsWith(sha(7) + ":") || expression.startsWith(sha(1) + ":"));
+        repository[alias] = { text: expression.endsWith(UI_FILE) ? "div().rounded_full()" : expression.startsWith(sha(7)) ? before : after };
+      }
+      return { repository };
+    };
+    const cache = {};
+    const result = await gate.readPull(github, REPO, 1, undefined, undefined, cache);
+    assert.equal(result.uiSurface.state, expected);
+    assert.equal(reads, files[0].patch === "+div().size_full()" ? 0 : 1);
+    if (expected === "unknown") assert.deepEqual(cache, {});
+  }
+});
+
+test("one bounded blob query prioritizes missing patches and leaves unread splits pending", async () => {
+  const files = Array.from({ length: 20 }, (_, i) => ({
+    filename: `crates/ui/src/settings/pane${i}.rs`, patch: "+let value = 0;", changes: 1, additions: 1, deletions: 0,
+  }));
+  const previous = 'crates/ui/src/settings/old"pane.rs';
+  files.push({ filename: UI_FILE, previous_filename: previous, status: "renamed", changes: 4000, additions: 1, deletions: 3999 });
+  const github = fakeGithub({
+    pulls: { 1: graphNode({ files: files.map((file) => file.filename) }) },
+    prFiles: { 1: files },
+    uiBlobs: { blob0: { text: "svg()", isTruncated: true }, blob1: { text: "" } },
+  });
+  const cache = {};
+  const pull = await gate.readPull(github, REPO, 1, undefined, undefined, cache);
+  const queries = github.calls.filter((call) => call.query?.includes("object(expression:"));
+  assert.equal(queries.length, 1);
+  const [{ query, variables }] = queries;
+  assert.equal(queryCost(query), 1);
+  assert.equal((query.match(/object\(expression:/g) || []).length, 13);
+  assert.equal(query.includes(previous), false);
+  assert.equal(variables.file0, sha(9) + ":" + previous);
+  assert.equal(variables.file1, sha(1) + ":" + UI_FILE);
+  assert.equal(pull.uiSurface.state, "unknown");
+  assert.deepEqual(cache, {});
+});
+
+test("a review clears cached UI findings only on that head and never substitutes for proof", async () => {
+  const node = graphNode({ files: [UI_FILE] });
+  const review = { state: "APPROVED", author: { __typename: "User", login: "shivamhwp" }, commit: { oid: node.headRefOid } };
+  node.latestOpinionatedReviews = { nodes: [review] };
+  const github = fakeGithub({ pulls: { 1: node } });
+  const cache = { [`1:${node.headRefOid}:${node.baseRefOid}`]: { state: "needs_approval", files: [UI_FILE] } };
+  const read = () => gate.readPull(github, REPO, 1, undefined, undefined, cache);
+  const approved = await read();
+  assert.equal(approved.uiSurface.state, "approved");
+  assert.equal(gate.evaluate(approved).state, "failure");
+  review.state = "DISMISSED";
+  assert.equal((await read()).uiSurface.state, "needs_approval");
+  review.state = "APPROVED";
+  review.commit.oid = sha(2);
+  assert.equal((await read()).uiSurface.state, "needs_approval");
+  assert.equal(github.calls.filter((call) => call.kind === "listFiles").length, 0);
+});
+
+test("UI approval follows later review pages before reading the cached verdict", async () => {
+  const node = graphNode({ files: [UI_FILE] });
+  const page = (endCursor, nodes = []) => ({ nodes, pageInfo: { hasNextPage: Boolean(endCursor), endCursor } });
+  node.latestOpinionatedReviews = page("one", Array(100).fill({ state: "COMMENTED" }));
+  const review = { state: "APPROVED", author: { __typename: "User", login: "araeyn" }, commit: { oid: node.headRefOid } };
+  const cache = { [`1:${node.headRefOid}:${node.baseRefOid}`]: { state: "needs_approval", files: [UI_FILE] } };
+  for (const [scenario, expected] of [
+    ["approved", "approved"], ["absent", "needs_approval"], ["moved", "unknown"],
+    ["error", "unknown"], ["loop", "unknown"], ["missing", "unknown"],
+  ]) {
+    const github = fakeGithub({ pulls: { 1: node } });
+    const answer = github.graphql;
+    const cursors = [];
+    github.graphql = async (query, vars) => {
+      if (!query.includes("latestOpinionatedReviews(first: 100, after:")) return answer(query, vars);
+      cursors.push(vars.after);
+      assert.equal(queryCost(query), 1);
+      if (scenario === "error") throw new Error("reviews unavailable");
+      const next = vars.after === "one" ? page(scenario === "loop" ? "one" : "two")
+        : page("three", [review]);
+      if (scenario === "absent" && vars.after === "two") return { repository: { pullRequest: { ...node, latestOpinionatedReviews: page(null) } } };
+      return { repository: { pullRequest: {
+        headRefOid: scenario === "moved" ? sha(2) : node.headRefOid,
+        latestOpinionatedReviews: scenario === "missing" ? null : next,
+      } } };
+    };
+    const result = await gate.readPull(github, REPO, 1, undefined, undefined, cache);
+    assert.equal(result.uiSurface.state, expected, scenario);
+    assert.deepEqual(cursors, ["approved", "absent"].includes(scenario) ? ["one", "two"] : ["one"]);
+  }
+  assert.match(gate.QUERIES.PULL_QUERY, /latestOpinionatedReviews\(first: 100\)\s*\{\s*pageInfo/);
 });

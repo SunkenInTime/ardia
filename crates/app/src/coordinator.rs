@@ -142,6 +142,28 @@ pub const PLUGIN_START_MS: &str = "plugin_start_ms";
 pub const QUITS_HELD_FOR_REJECTED_UPDATE: &str = "quits_held_for_rejected_update";
 pub const QUIT_HOLDS_FOR_UPDATES_TIMED_OUT: &str = "quit_holds_for_rejected_update_timed_out";
 
+pub(crate) struct InputCoordinator(crate::control_scope::PerScope<OnceLock<Weak<AppCoordinator>>>);
+
+impl InputCoordinator {
+    pub(crate) const fn new() -> Self {
+        Self(crate::control_scope::PerScope::new())
+    }
+
+    pub(crate) fn bind(&self, owner: Weak<AppCoordinator>) -> bool {
+        self.0.with(|slot| slot.set(owner).is_ok())
+    }
+
+    pub(crate) fn bind_monitor(&self, owner: Weak<AppCoordinator>) -> bool {
+        self.bind(owner)
+            && crate::control_scope::ControlScope::current()
+                == crate::control_scope::ControlScope::PROCESS
+    }
+
+    pub(crate) fn current(&self) -> Option<Arc<AppCoordinator>> {
+        self.0.with(|slot| slot.get().and_then(Weak::upgrade))
+    }
+}
+
 pub struct AppCoordinator {
     me: Weak<AppCoordinator>,
     pub(crate) store: Arc<BrowserStore>,
@@ -152,6 +174,7 @@ pub struct AppCoordinator {
     pub(crate) web_notifier: OnceLock<Arc<dyn crate::notifications::Notifier>>,
     pub(crate) side: MainThread<RefCell<EngineSide>>,
     pub(crate) bridge: profile::strict::Mutex<Bridge>,
+    pub(crate) swipes: Mutex<crate::page_swipe::PageSwipes>,
     pub(crate) engine_windows: crate::maps::RightIndex<WindowId, EngineWindowId>,
     pub(crate) engine_tabs: crate::maps::RightIndex<state::TabId, engine::EngineTabId>,
     pub(crate) engine_profiles: crate::maps::ProfileReader,
@@ -170,7 +193,7 @@ pub struct AppCoordinator {
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
     waker: Mutex<Option<Waker>>,
-    touched: Mutex<HashMap<WindowId, bool>>,
+    touched: Mutex<HashMap<WindowId, pump::Touch>>,
     icon_changes: Mutex<Vec<ui::primitives::favicon::readers::IconKey>>,
     spare_renderer_due: Mutex<Option<EngineProfileId>>,
     pub(crate) launch_spare_after_present: Mutex<Option<WindowId>>,
@@ -192,6 +215,7 @@ pub struct AppCoordinator {
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) session_ending: AtomicBool,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
+    pub(crate) quit_presses: Mutex<crate::quit_shortcut::QuitPresses>,
     extras_stop: crate::quit_stops::OneStopAtATime,
     download_quit_holds: Mutex<HashMap<u64, DownloadQuitHold>>,
     pub(crate) system_quit: Mutex<crate::system_quit::SystemQuit>,
@@ -302,6 +326,7 @@ impl AppCoordinator {
             focused_link_frames: bridge.focused_link_frames.clone(),
             closing_engine_windows: bridge.closing_windows.clone(),
             bridge: profile::strict::Mutex::new(bridge),
+            swipes: Mutex::default(),
             linux_page_holds: Mutex::default(),
             pointer_holds: Mutex::default(),
             capture_possible: AtomicBool::new(false),
@@ -333,6 +358,7 @@ impl AppCoordinator {
             shutting_down,
             session_ending: AtomicBool::new(false),
             quit_attempt: Mutex::new(None),
+            quit_presses: Mutex::new(crate::quit_shortcut::QuitPresses::default()),
             extras_stop: crate::quit_stops::OneStopAtATime::default(),
             download_quit_holds: Mutex::new(HashMap::new()),
             system_quit: Mutex::new(crate::system_quit::SystemQuit::default()),

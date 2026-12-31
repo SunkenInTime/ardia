@@ -649,6 +649,19 @@ pub(crate) fn holds_composited_effects(operations: &[PaintOperation]) -> bool {
     operations.iter().any(is_effect)
 }
 
+pub(crate) fn holds_effects_beyond_slides(operations: &[PaintOperation]) -> bool {
+    let mut slides = Vec::new();
+    operations.iter().any(|operation| match operation {
+        PaintOperation::StartGroup(style) => {
+            slides.push(style.slide.is_some());
+            style.slide.is_none()
+        }
+        PaintOperation::EndGroup => !slides.pop().unwrap_or(false),
+        PaintOperation::Primitive(Primitive::Group(group)) => group.slide.is_none(),
+        other => is_effect(other),
+    })
+}
+
 fn is_effect(operation: &PaintOperation) -> bool {
     matches!(
         operation,

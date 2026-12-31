@@ -62,11 +62,16 @@ function parsed(body: string): unknown {
   }
 }
 
-function messageOf(status: number, body: unknown): string {
+function waitText(retryAfter: string | undefined): string {
+  const seconds = Number(retryAfter);
+  return seconds > 60 ? `${Math.ceil(seconds / 60)} minutes` : "a minute";
+}
+
+function messageOf(status: number, body: unknown, headers: Record<string, string>): string {
   const fields = (body ?? {}) as { message?: unknown; error?: unknown };
   const said = typeof fields.message === "string" ? fields.message : typeof fields.error === "string" ? fields.error : "";
   if (status === 401) return "your session ended; sign in again";
-  if (status === 429) return "too many requests; try again in a minute";
+  if (status === 429) return `too many requests; try again in ${waitText(headers["retry-after"])}`;
   return said ? said.slice(0, 200) : `the vault server answered ${status}`;
 }
 
@@ -94,7 +99,7 @@ export class VaultApi {
     const response = await this.http(`${this.server}${path}`, init);
     const answer = parsed(response.body);
     if (response.status === 409) throw new ConflictError(answer);
-    if (response.status < 200 || response.status >= 300) throw new ApiError(response.status, messageOf(response.status, answer), answer);
+    if (response.status < 200 || response.status >= 300) throw new ApiError(response.status, messageOf(response.status, answer, response.headers), answer);
     return { body: answer, headers: response.headers };
   }
 

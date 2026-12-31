@@ -124,12 +124,22 @@ pub struct Frames {
     pub last_ns: u64,
 }
 
+pub const IDLE_TRANSACTION_STUCK_NS: u64 = 5_000_000_000;
+
+#[derive(Clone, Copy, Debug)]
+struct IdleTransaction {
+    since_ns: u64,
+    frames: u64,
+    found: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Row {
     window: u64,
     category: Option<Category>,
     health: Health,
     frames: Frames,
+    idle_transaction: Option<IdleTransaction>,
 }
 
 #[derive(Clone)]
@@ -165,6 +175,7 @@ impl Table {
                     category: Some(category),
                     health: Health::default(),
                     frames: Frames::default(),
+                    idle_transaction: None,
                 });
                 false
             }
@@ -185,6 +196,28 @@ impl Table {
         }
     }
 
+    pub fn idle_transaction_stuck(&mut self, window: u64, now_ns: u64) -> Option<u64> {
+        let row = self.row(window)?;
+        let idle = row.health.presenting.renderer.is_some_and(|renderer| {
+            renderer.presentation == "idle_detached" && renderer.path.presents_with_transaction
+        });
+        let frames = row.frames.count;
+        let kept = row.idle_transaction.filter(|held| held.frames == frames);
+        row.idle_transaction = idle.then(|| {
+            kept.unwrap_or(IdleTransaction {
+                since_ns: now_ns,
+                frames,
+                found: false,
+            })
+        });
+        let held = row.idle_transaction.as_mut()?;
+        if held.found || now_ns.saturating_sub(held.since_ns) < IDLE_TRANSACTION_STUCK_NS {
+            return None;
+        }
+        held.found = true;
+        Some(held.since_ns)
+    }
+
     pub fn set_focused(&mut self, focused: Option<u64>) {
         for row in &mut self.rows {
             row.health.focus.ardia_focused = Some(row.window) == focused;
@@ -198,6 +231,7 @@ impl Table {
                 category: None,
                 health: Health::default(),
                 frames: Frames::default(),
+                idle_transaction: None,
             });
         }
         if let Some(row) = self.row(window).filter(|row| at_ns > row.frames.last_ns) {

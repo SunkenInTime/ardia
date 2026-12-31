@@ -31,7 +31,7 @@ if [ "$step" != deploy ]; then
   SITE_URL=https://ardia.dev pnpm -C "$site" exec astro build
   rm -rf "$here/dist"
   mkdir -p "$here/dist/html"
-  rsync -a --delete --exclude 'release-videos/*.mp4' --exclude 'demo/*.wasm' "$site/dist/" "$here/dist/html/"
+  rsync -a --delete --exclude 'release-videos/*.mp4' --exclude 'demo/*.wasm' --exclude 'feature-clips/*.mp4' --exclude 'feature-clips/*.webp' "$site/dist/" "$here/dist/html/"
   check_package_size
 fi
 if [ "$step" != build ]; then

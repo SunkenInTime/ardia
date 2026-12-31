@@ -8,10 +8,10 @@ import { envelopeGone } from "../cdp/raw.ts";
 import { BrowseError, CdpError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import { announce, type Caller, pairedSocket, sameCaller } from "../daemon/announce.ts";
 import { release as releaseClaims } from "../daemon/claims.ts";
-import { type Endpoint, unreachableMessage } from "../endpoint.ts";
+import { DEVTOOLS_ENDPOINT_METHOD, type Endpoint, unreachableMessage } from "../endpoint.ts";
 import { clock, flag, spent } from "../metrics.ts";
 import { wallSeconds } from "../tokens.ts";
-import { APP_TAB, appActiveTarget, appTabError, appTabMap, type AppTabMeta, appTabTarget } from "./apptabs.ts";
+import { APP_TAB, appActiveTarget, appTabError, appTabMap, type AppTabMeta, appTabTarget, releaseControlGrant } from "./apptabs.ts";
 import { detachedError, type Element, Page, quiet, WORLD_NAME } from "./page.ts";
 import * as pierce from "./pierce.ts";
 import { type Json, record } from "./records.ts";
@@ -201,10 +201,12 @@ async function gate<T>(work: (() => Promise<T>)[], width: number): Promise<T[]> 
 }
 
 export function processStart(pid: number): string {
-  if (process.platform === "darwin" && libcLoaded()) {
+  if (process.platform === "win32" || (process.platform === "darwin" && libcLoaded())) {
     try {
       return processBasicInfo(pid)?.started ?? "";
-    } catch {}
+    } catch {
+      if (process.platform === "win32") return "";
+    }
   }
   try {
     const found = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C" } });
@@ -431,7 +433,7 @@ export class State extends Refs implements temptabs.TempTabState {
     try {
       await browser.open();
     } catch (error) {
-      await shield(() => browser.close());
+      await shield(() => this.closeLink(browser, endpoint));
       throw error;
     } finally {
       await announcing;
@@ -450,7 +452,7 @@ export class State extends Refs implements temptabs.TempTabState {
         this.browser = null;
         for (const page of this.pages.values()) page.detach();
         this.sessions.clear();
-        await shield(() => browser.close());
+        await shield(() => this.closeLink(browser, endpoint));
       }
       throw error;
     } finally {
@@ -480,7 +482,16 @@ export class State extends Refs implements temptabs.TempTabState {
     this.browser = null;
     for (const page of this.pages.values()) page.detach();
     this.sessions.clear();
-    if (browser !== null) await browser.close();
+    if (browser !== null) await this.closeLink(browser, this.endpoint);
+  }
+
+  private async closeLink(browser: Browser, endpoint: Endpoint | null): Promise<void> {
+    try {
+      await browser.close();
+    } finally {
+      const control = endpoint?.control;
+      if (typeof control === "string") releaseControlGrant(control, null, DEVTOOLS_ENDPOINT_METHOD);
+    }
   }
 
   async refreshTargets(timeout?: number): Promise<Json[]> {

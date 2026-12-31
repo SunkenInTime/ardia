@@ -554,6 +554,19 @@ pub(crate) const NEXT_RESIZE_WAIT_CAP: std::time::Duration = std::time::Duration
 
 pub(crate) type PlacedPages = Vec<(NativeViewId, NativeViewFrame, Hsla)>;
 
+fn unseen_pages_beneath_the_others(placed: PlacedPages, unseen: &[NativeViewId]) -> PlacedPages {
+    let (mut pages, seen): (PlacedPages, PlacedPages) = placed
+        .into_iter()
+        .partition(|(id, _, _)| unseen.contains(id));
+    if let Some((_, _, backdrop)) = seen.first() {
+        for (_, _, background) in &mut pages {
+            *background = *backdrop;
+        }
+    }
+    pages.extend(seen);
+    pages
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ResizeWait {
     held: Option<HeldSize>,
@@ -820,6 +833,7 @@ impl WaylandNativeViews {
         self.settle_notices();
         let scale = self.scale.get();
         let mut placed = PlacedPages::new();
+        let mut unseen = Vec::new();
         {
             let Ok(views) = self.views.try_borrow() else {
                 return placed;
@@ -832,6 +846,9 @@ impl WaylandNativeViews {
                 }
                 if let Some(placement) = native_view_frame(native_view, scale) {
                     placed.push((native_view.id, placement, native_view.background));
+                    if native_view.opacity <= 0. {
+                        unseen.push(native_view.id);
+                    }
                 }
             }
         }
@@ -850,7 +867,7 @@ impl WaylandNativeViews {
             });
             *placement = NativeViewFrame { radii, ..cropped };
         }
-        placed
+        unseen_pages_beneath_the_others(placed, &unseen)
     }
 
     pub(crate) fn set_page_committed(&self, committed: PageCommitted) {
@@ -3600,6 +3617,59 @@ mod tests {
         assert!(requests_sent(&mut window.server).is_empty());
         assert_eq!(window.views.frame_shown(id), Some(false));
         assert!(host.tasks.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_page_at_no_opacity_waits_beneath_the_page_it_would_cover() {
+        let mut window = RecordedWindow::with_pages(2);
+        let [tab, popup] = [0, 1].map(|index| window.pages[index]);
+        let (red, green) = (gpui::red(), gpui::green());
+        let mut draw = |opacity: f32| {
+            let mut scene = Scene::default();
+            for (id, bounds, background, opacity) in [
+                (tab.0, bounds(0., 40., 1200., 800.), red, 1.),
+                (popup.0, bounds(1100., 52., 25., 25.), green, opacity),
+            ] {
+                let mut view = PaintNativeView::new(
+                    id,
+                    gpui::HitboxId::placeholder(),
+                    bounds,
+                    gpui::ContentMask { bounds },
+                    background,
+                );
+                view.opacity = opacity;
+                scene.insert_primitive(view);
+            }
+            scene.finish();
+            let placed = window.views.page_placements(&scene);
+            assert_eq!(
+                placed.len(),
+                2,
+                "both pages stay mapped so they keep drawing"
+            );
+            assert_eq!(placed[0].2, red, "the backdrop keeps the tab's color");
+            window.views.place_pages(placed);
+            let pages: Vec<u32> = window
+                .tree()
+                .stack
+                .into_iter()
+                .filter(|surface| [tab.1, popup.1].contains(surface))
+                .collect();
+            pages
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                draw(0.),
+                [popup.1, tab.1],
+                "the tab covers a popup not shown yet"
+            );
+            assert_eq!(
+                draw(0.1),
+                [tab.1, popup.1],
+                "a popup that fades in is on top"
+            );
+            assert_eq!(draw(1.), [tab.1, popup.1]);
+        }
     }
 
     #[test]

@@ -1,9 +1,11 @@
+import ArdiaShell
 import Foundation
 
 struct WalletQueue: Hashable {
   struct Offer: Hashable {
     var file: URL
     var isPrivate: Bool
+    var kind: WalletPassKind = .single
   }
 
   enum Step: Equatable {
@@ -20,6 +22,7 @@ struct WalletQueue: Hashable {
   }
 
   mutating func add(_ offer: Offer) {
+    guard current != offer, !waiting.contains(offer) else { return }
     waiting.append(offer)
   }
 

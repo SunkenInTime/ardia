@@ -402,21 +402,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn resume_media_after_discard(&self, tab: &TabId) -> bool {
-        {
-            let mut bridge = self.bridge.lock();
-            if !bridge.media.waiting_for_wake.remove(tab) {
-                return false;
-            }
-            if let Some(applied) = bridge
-                .tab_runtime
-                .get_mut(tab)
-                .and_then(|runtime| runtime.engine.applied.as_mut())
-            {
-                applied.asleep = false;
-            }
-        }
+        let mut bridge = self.bridge.lock();
+        let woke = bridge.clear_applied_sleep(tab);
+        let waiting = bridge.media.waiting_for_wake.remove(tab);
+        drop(bridge);
         self.mark_woken_page(tab);
-        true
+        if woke || waiting {
+            self.mark_dirty();
+        }
+        waiting
     }
 
     fn set_now_playing(&self, tab: &TabId, report: Option<NowPlaying>) {

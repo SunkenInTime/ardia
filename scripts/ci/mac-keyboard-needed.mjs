@@ -34,7 +34,7 @@ const KEYBOARD = /keyboard|makeKey|keyWindow|KeyWindow|modalWindow|orderFront|ac
 const MOVES_KEYBOARD = /keyboard_holder::\w|ardia_keyboard::\w|makeKey(?:AndOrderFront|Window)|\bactivation_is_redundant\(|_keyboard\(/;
 const FUNCTION_STARTS = String.raw`^(\[|[-+] ?\(|[[:alpha:]_].*[({])|^[[:space:]]*((pub(\([^)]*\))?|async|const|unsafe|extern( "[^"]*")?)[[:space:]]+)*fn[[:space:]]`;
 
-export function diffRange(event, { cwd } = {}) {
+export function diffRange(event, { cwd, base } = {}) {
   const git = (...args) => spawnSync("git", args, {
     cwd,
     encoding: "utf8",
@@ -50,14 +50,8 @@ export function diffRange(event, { cwd } = {}) {
     if (base && prHead) return [`${base}...${prHead}`];
     return null;
   }
-  if (event && !event.forced) {
-    const before = event.before;
-    if (/^[0-9a-f]{40}$/.test(before ?? "") && !/^0+$/.test(before)) {
-      return [before, "HEAD"];
-    }
-    return null;
-  }
-  return null;
+  if (!event || event.forced || !/^[0-9a-f]{40}$/.test(base) || /^0+$/.test(base)) return null;
+  return [base, "HEAD"];
 }
 
 export function changedFunctions(from, to, { cwd, paths = PATHS } = {}) {
@@ -84,7 +78,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     let range = ["HEAD^1", "HEAD"];
     if (process.env.GITHUB_EVENT_PATH && existsSync(process.env.GITHUB_EVENT_PATH)) {
       const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-      range = diffRange(event);
+      range = diffRange(event, { base: process.env.BASE_SHA });
     }
     mac = range ? needsMac(changedFunctions(...range)) : true;
   }

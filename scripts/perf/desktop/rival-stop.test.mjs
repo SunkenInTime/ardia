@@ -189,11 +189,23 @@ const launching = `
 `;
 
 const reapers = new Map();
+const benchesIn = new Map();
+
+async function endBench(bench) {
+  bench.kill("SIGKILL");
+  const table = () => spawnSync("ps", ["-A", "-ww", "-o", "pgid=,stat=,args="], { encoding: "utf8" }).stdout
+    .split("\n").filter((line) => !/^\s*\d+\s+Z/.test(line));
+  const groupOf = (line) => Number(line.trim().split(/\s+/)[0]);
+  const groups = new Set(table().filter((line) => line.includes(` ${bench.pid} ${LOCKED} `)).map(groupOf));
+  assert.ok(await until(() => !groups.size || !table().some((line) => groups.has(groupOf(line)))), "a lock call outlived its bench");
+}
 
 function scratch(t, prefix) {
-  const cwd = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  t.after(async () => {
     reapers.get(cwd)?.kill("SIGKILL");
+    for (const bench of benchesIn.get(cwd) ?? []) await endBench(bench);
+    benchesIn.delete(cwd);
     for (const file of ["pid", "grandchild", "starter", "browser", "helper", "open"]) {
       const path = join(cwd, file);
       if (existsSync(path) && isAlive(Number(readFileSync(path)))) process.kill(Number(readFileSync(path)), "SIGKILL");
@@ -307,7 +319,7 @@ for (const [name, signal, code] of [
     const env = { ...process.env, AC_LOCK_ROOT: join(cwd, "lock") };
     const lock = heldElsewhere(env);
     const args = [ENERGY, "run", "--out", join(cwd, "out"), "--browsers", "ardia", "--rounds", "1", "--launches", "hidden",
-      "--port", String(await freePort()), "--page-port", String(await freePort())];
+      "--port", String(await freePort()), "--page-port", "0"];
     const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "ignore", "pipe"], detached: true });
     t.after(() => child.kill("SIGKILL"));
     let said = "";
@@ -415,7 +427,7 @@ chmod +x "$4"
 };
 
 async function fakeBench(t, prefix, { open, ps, swiftc, locker }) {
-  const cwd = realpathSync(scratch(t, prefix));
+  const cwd = scratch(t, prefix);
   const app = join(cwd, "Dia.app");
   for (const dir of [join(app, "Contents"), join(cwd, "bin"), join(cwd, "lock"), join(cwd, "Library/Preferences")]) mkdirSync(dir, { recursive: true });
   writeFileSync(join(cwd, "Library/Preferences/company.dia.plist"), "");
@@ -439,16 +451,24 @@ ${open}
     chmodSync(join(cwd, "bin", name), 0o755);
   }
   const env = { ...process.env, HOME: cwd, AC_LOCK_ROOT: join(cwd, "lock"), PATH: `${join(cwd, "bin")}:${process.env.PATH}` };
-  const ports = ["--port", String(await freePort()), "--page-port", String(await freePort())];
+  const ports = ["--port", String(await freePort()), "--page-port", "0"];
   const start = (bench, args) => {
     const child = spawn(process.execPath, [bench, ...args, "--out", join(cwd, "out"), ...ports], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    t.after(() => child.kill("SIGKILL"));
+    benchesIn.set(cwd, [...(benchesIn.get(cwd) ?? []), child]);
     const output = { stdout: "", stderr: "" };
     for (const name of ["stdout", "stderr"]) child[name].on("data", (data) => (output[name] += data));
     return { child, output, exited: once(child, "close", { signal: t.signal }) };
   };
   const energy = () => start(ENERGY, ["run", "--browsers", "dia", "--app", `dia=${app}`, "--rounds", "1", "--launches", "hidden", "--max-load", "1000"]);
-  return { cwd, app, start, energy };
+  const takenBy = ({ pid }) => {
+    try {
+      return readFileSync(join(cwd, "lock", "ac-perflab.holder"), "utf8").split(" ")[2] === `energy-${pid}`;
+    } catch (error) {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    }
+  };
+  return { cwd, app, start, energy, takenBy };
 }
 
 async function holdKernelLock(t, dir) {
@@ -466,16 +486,31 @@ async function holdKernelLock(t, dir) {
   return { pid: held.pid, release };
 }
 
-test("a bench that can't renew its take gives it back", { timeout: 40_000 }, async (t) => {
-  const bench = await fakeBench(t, "rival-renew-", { open: `fs.writeFileSync("open", ""); process.exit(1);` });
-  const holder = join(bench.cwd, "lock", "ac-perflab.holder");
+const recordsTakes = `#!/bin/sh
+PATH=\${PATH#*:}
+case " $* " in *" --release "*) kill -s KILL -- "-$(cat "$HOME/keeper")" 2>/dev/null ;; esac
+"\${0##*/}" "$@"
+status=$?
+case " $* " in
+  *" --take "*) echo "take $status" >> "$HOME/calls" ;;
+  *" --release "*) echo "release $status" >> "$HOME/calls" ;;
+esac
+exit $status
+`;
+
+test("a bench that can't renew its take gives it back", { timeout: 90_000 }, async (t) => {
+  const bench = await fakeBench(t, "rival-renew-", {
+    open: `fs.writeFileSync("open", ""); setInterval(() => fs.existsSync("go") && process.exit(1), 20);`,
+    locker: recordsTakes,
+  });
   const { child, output, exited } = bench.start(ENERGY, ["run", "--browsers", "dia", "--app", `dia=${bench.app}`, "--rounds", "1", "--launches", "hidden,visible", "--max-load", "1000"]);
-  assert.ok(await until(() => existsSync(join(bench.cwd, "open"))), output.stderr);
+  assert.ok(await until(() => existsSync(join(bench.cwd, "open")), 20_000), output.stderr);
   const kernel = await holdKernelLock(t, join(bench.cwd, "lock"));
-  assert.ok(await until(() => takeOf(child.pid, "perflab --release"), 20_000), `the bench kept a take it could not renew: ${output.stderr}`);
-  kernel.release();
-  assert.ok(await until(() => output.stderr.includes("perflab is busy")), output.stderr);
-  assert.equal(existsSync(holder), false, "the bench waits for perflab while it still holds it");
+  writeFileSync(join(bench.cwd, "keeper"), String(kernel.pid));
+  writeFileSync(join(bench.cwd, "go"), "");
+  assert.ok(await until(() => output.stderr.includes("perflab is busy"), 40_000), output.stderr);
+  const calls = readFileSync(join(bench.cwd, "calls"), "utf8");
+  assert.match(calls, /^take 0\n(?:take 75\n)+release 0\n/, "the bench waits for perflab while it still holds it");
   child.kill("SIGTERM");
   assert.equal((await exited)[0], 143, output.stderr);
 });
@@ -516,7 +551,7 @@ test("a take the bench couldn't give back is given back when the run ends", { ti
   }, 45_000);
   kernel.release();
   assert.equal((await exited)[0], 75, output.stderr);
-  assert.equal(existsSync(join(bench.cwd, "lock", "ac-perflab.holder")), false, `the run ended and left its take behind: ${output.stderr}`);
+  assert.equal(bench.takenBy(child), false, `the run ended and left its take behind: ${output.stderr}`);
 });
 
 test("a cancel while another command holds perflab doesn't wait for it", { timeout: 30_000 }, async (t) => {

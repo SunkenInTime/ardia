@@ -36,14 +36,9 @@ fn is_entry_of_pin(entry: &crate::closed::ClosedTab, tab: &Tab) -> bool {
         && entry.tab.url == tab.url
 }
 
-fn reopens_in_its_pin(s: &BrowserState, entry: &crate::closed::ClosedTab) -> bool {
-    let pin = entry.tab_id.as_ref().and_then(|id| s.tabs.get(id));
-    entry.pinned_tile && pin.is_some_and(|t| t.is_pinned())
-}
-
 fn is_listed(s: &BrowserState, tab: &Tab, now: Millis) -> bool {
     let mut entries = s.closed.tabs.iter().filter(|c| is_entry_of_pin(c, tab));
-    entries.any(|c| c.closed_at == now || !reopens_in_its_pin(s, c))
+    entries.any(|c| c.closed_at == now || c.pin_to_reopen(s).is_none())
 }
 
 pub(in crate::actions) fn was_opened(tab: &Tab) -> bool {

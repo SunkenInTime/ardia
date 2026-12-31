@@ -7,6 +7,7 @@ export const homeUrl = (site: URL | undefined) => new URL(`${base}/`, site).href
 export const PAGES = {
   home: "",
   try: "try/",
+  features: "features/",
   cli: "cli/",
   benchmarks: "benchmarks/",
   agentBench: "benchmarks/agents/",

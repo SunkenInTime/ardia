@@ -310,29 +310,41 @@ impl AppCoordinator {
             let bridge = self.bridge.lock();
             !bridge.downloads_relist_pending.is_empty()
                 || state.profile_order.iter().any(|profile| {
+                    let engine_profile = bridge.profiles.engine_of(profile);
+                    let dir = bridge.profile_paths.get(profile);
                     !profile.is_incognito()
-                        && bridge.profiles.engine_of(profile).is_some()
-                        && bridge
-                            .profile_paths
-                            .get(profile)
-                            .is_none_or(|dir| !bridge.downloads_watched.contains(dir))
+                        && engine_profile.is_some()
+                        && dir
+                            .and_then(|dir| bridge.downloads_watched.get(dir))
+                            .copied()
+                            != engine_profile
                 })
         };
         if !needs_check {
             return;
         }
         for profile in state.profile_order.iter() {
-            if profile.is_incognito() || self.engine_profile(profile).is_none() {
+            if profile.is_incognito() {
                 continue;
             }
-            let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(profile))
-            else {
+            let (Some(engine), Some(dir), Some(engine_profile)) = (
+                self.engine(),
+                self.service_profile_dir(profile),
+                self.engine_profile(profile),
+            ) else {
                 continue;
             };
             let retry = self.bridge.lock().downloads_relist_pending.remove(&dir);
             if let Some(retry) = retry {
                 retry.run(|()| self.list_engine_downloads(engine, dir, false));
-            } else if self.bridge.lock().downloads_watched.insert(dir.clone()) {
+                continue;
+            }
+            let heard = self
+                .bridge
+                .lock()
+                .downloads_watched
+                .insert(dir.clone(), engine_profile);
+            if heard != Some(engine_profile) {
                 self.list_engine_downloads(engine, dir, true);
             }
         }
@@ -362,10 +374,10 @@ impl AppCoordinator {
         let watched = bridge.downloads_watched.clone();
         bridge
             .downloads_relist_pending
-            .extend(watched.into_iter().map(|dir| (dir, Counted::new(()))));
+            .extend(watched.into_keys().map(|dir| (dir, Counted::new(()))));
     }
 
-    fn list_engine_downloads(
+    pub(crate) fn list_engine_downloads(
         &self,
         engine: std::sync::Arc<dyn engine::BrowserEngine>,
         dir: String,
@@ -458,7 +470,7 @@ impl AppCoordinator {
                     let mut bridge = me.bridge.lock();
                     if first {
                         bridge.downloads_watched.remove(&dir);
-                    } else {
+                    } else if bridge.downloads_watched.contains_key(&dir) {
                         bridge
                             .downloads_relist_pending
                             .entry(dir)
@@ -467,6 +479,32 @@ impl AppCoordinator {
                 }
             }
         });
+    }
+}
+
+impl crate::coordinator::Bridge {
+    pub(crate) fn forget_unused_download_folders(&mut self) {
+        let used: std::collections::HashSet<_> = (self.profile_paths.iter())
+            .filter(|(profile, _)| !profile.is_incognito())
+            .map(|(_, dir)| dir)
+            .collect();
+        self.downloads_watched.retain(|dir, _| used.contains(dir));
+        self.downloads_relist_pending
+            .retain(|dir, _| used.contains(dir));
+    }
+
+    pub(crate) fn relist_downloads_for_first_page(&mut self, page: engine::EngineProfileId) {
+        let Some(profile) = crate::content_blocker::regular_profile(self, page)
+            .filter(|profile| !crate::content_blocker::profile_has_page(self, *profile))
+        else {
+            return;
+        };
+        for (dir, watched) in &self.downloads_watched {
+            if *watched == profile {
+                self.downloads_relist_pending
+                    .insert(dir.clone(), Counted::new(()));
+            }
+        }
     }
 }
 
@@ -1125,7 +1163,7 @@ mod tests {
             let app = AppCoordinator::new(std::sync::Arc::new(store), engine.clone(), config);
             app.start();
             while app.pump().rounds > 0 {}
-            let dir = app.bridge.lock().downloads_watched.iter().next().cloned();
+            let dir = app.bridge.lock().downloads_watched.keys().next().cloned();
             let dir = dir.expect("a watched profile");
             Listing {
                 app,
@@ -1193,6 +1231,30 @@ mod tests {
                 },
             ));
         }
+    }
+
+    #[test]
+    fn a_folder_that_moves_to_a_new_engine_profile_is_listed_once_more() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let l = Listing::new();
+        let old = engine::EngineProfileId::from_raw(u64::MAX).unwrap();
+        l.app
+            .bridge
+            .lock()
+            .downloads_watched
+            .insert(l.dir.clone(), old);
+        let watch_lists = || {
+            let listed = std::sync::Arc::new(AtomicBool::new(false));
+            let heard = listed.clone();
+            *l.while_listing.lock() = Some(Box::new(move || heard.store(true, Ordering::SeqCst)));
+            l.app.watch_engine_downloads();
+            while l.app.pump().rounds > 0 {}
+            listed.load(Ordering::SeqCst)
+        };
+        assert!(watch_lists());
+        assert!(!watch_lists());
+        l.app.forget_engine_profile(old);
+        assert!(!watch_lists());
     }
 
     fn listed_row(id: &str, at: f64, state: &str) -> Value {

@@ -8,7 +8,7 @@ import vm from "node:vm";
 import { CHROMIUM, CHROMIUM_MISSING } from "../../scripts/lib/test-chromium.mjs";
 import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "./headless-dom.mjs";
 
-const script = readFileSync(new URL("../scripts/ubo.sh", import.meta.url), "utf8");
+const script = readFileSync(new URL("../../crates/app/resources/ubo.sh", import.meta.url), "utf8");
 const cleanup = /^hiding_cleanup = r'''\n([\s\S]*?)^'''$/m.exec(script)?.[1];
 
 

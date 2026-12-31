@@ -7,6 +7,7 @@ use super::gates::Gates;
 use super::registry::{Began, COOLDOWN_NS, Registry, SESSION_CAP, SLOTS};
 use super::*;
 
+mod focus;
 mod walk;
 
 const MS: u64 = 1_000_000;

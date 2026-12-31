@@ -1,9 +1,12 @@
+import { resolve as resolvePath } from "node:path";
 import { buildStamp } from "../version.ts";
 import { builtinCrash } from "./errors.ts";
 import { createHash } from "node:crypto";
 import { fstatSync } from "node:fs";
 import { dataRoot, installedDataDir } from "../control.ts";
-import { LINUX } from "../paths.ts";
+import { LINUX, realpath, WINDOWS } from "../paths.ts";
+import { windowsFold } from "../windows.ts";
+import { isWindowsInstall } from "../socket-folder.ts";
 import { EndpointError, type EnvEndpoint, envEndpoint } from "./endpoint.ts";
 import type { JsonObject, Value } from "../json.ts";
 import { checkName, type Found, pythonInt, truthy, Usage } from "./args.ts";
@@ -143,7 +146,8 @@ export function endpointChoice(found: Found): Endpoint {
     number = parsed.value;
   }
   if (!ws && number === undefined) checkEnvEndpoint(process.env);
-  return { ws, port: number, dataDir: found.value("data_dir") };
+  const dataDir = found.value("data_dir");
+  return { ws, port: number, dataDir: process.platform === "win32" && dataDir ? resolvePath(dataRoot(dataDir)) : dataDir };
 }
 
 export function checkEnvEndpoint(environment: NodeJS.ProcessEnv): void {
@@ -184,7 +188,8 @@ export function urlsWithSecrets(ws: string | undefined): string[] {
 }
 
 export function rootOf(endpoint: Endpoint): string {
-  return dataRoot(endpoint.dataDir);
+  const root = dataRoot(endpoint.dataDir);
+  return process.platform === "win32" ? resolvePath(root) : root;
 }
 
 export function wsKey(url: string): string {
@@ -204,11 +209,15 @@ export function endpointKey(endpoint: Endpoint, root: string, environment: NodeJ
     if (!(error instanceof EndpointError)) throw error;
     return `port:${environment["ARDIA_PORT"]}`;
   }
-  if (found === null) return namesInstalledFolder(endpoint, root, environment) ? `token-named:${root}` : `token:${root}`;
+  if (found === null) {
+    const key = WINDOWS ? windowsFold(realpath(root)) : root;
+    return namesInstalledFolder(endpoint, root, environment) ? `token-named:${key}` : `token:${key}`;
+  }
   return found.kind === "ws" ? wsKey(found.url) : `port:${found.port}`;
 }
 
 function namesInstalledFolder(endpoint: Endpoint, root: string, environment: NodeJS.ProcessEnv): boolean {
+  if (WINDOWS) return !endpoint.dataDir && Boolean(environment["ARDIA_DATA_DIR"]) && isWindowsInstall(root);
   return LINUX && Boolean(endpoint.dataDir || environment["ARDIA_DATA_DIR"]) && root === installedDataDir();
 }
 

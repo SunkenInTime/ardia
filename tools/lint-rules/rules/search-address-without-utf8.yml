@@ -1,0 +1,29 @@
+id: search-address-without-utf8
+language: rust
+severity: error
+message: "A search template filled without naming UTF-8 to the engine; use omnibox::url::search_url_for, or pass the filled address through omnibox::engines::declare_utf8"
+note: "Google reads q by its ie parameter, so without it a Japanese search can reach the results page garbled (#10700). Yahoo is told the same by ei."
+files:
+  - crates/**/src/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - third_party/**
+rule:
+  all:
+    - pattern: $TEMPLATE.replace($SLOT, &$WORDS)
+    - not:
+        inside:
+          kind: arguments
+          stopBy: end
+          inside:
+            kind: call_expression
+            has:
+              field: function
+              regex: (^|::)declare_utf8$
+    - not:
+        matches: in-test-code
+constraints:
+  SLOT:
+    regex: ^("%s"|"\{query\}"|"\{searchTerms\}"|QUERY_SLOT)$

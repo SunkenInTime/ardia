@@ -38,6 +38,7 @@ impl crate::coordinator::Bridge {
         self.profiles.forget(profile);
         self.profile_keys.remove(profile);
         self.profile_paths.remove(profile);
+        self.forget_unused_download_folders();
         self.history_loaded.remove(profile);
         self.forget_extension_load(profile);
     }
@@ -483,15 +484,11 @@ impl AppCoordinator {
             self.bridge.lock().lifecycle.history_pages.unload(tab);
             unloaded_tabs.push(tab.clone());
         }
-        self.close_blocker_for_profile(engine_profile);
-        let status = engine
-            .unload_idle_profile(engine_profile)
-            .unwrap_or_else(|_| "busy".into());
+        let closed = self.close_orphaned_engine_profile(engine_profile, engine.as_ref());
         self.apply_profile_unload(&unloaded_tabs);
-        if status == "busy" {
+        if !closed {
             return UnloadOutcome::Busy("engine".into());
         }
-        self.forget_engine_profile(engine_profile);
         for (profile, other_id) in &ids {
             if *other_id != engine_profile {
                 self.forget_profile_binding(profile);
@@ -772,35 +769,65 @@ impl AppCoordinator {
                     all_released = false;
                     continue;
                 }
-                if orphaned == Some(engine_profile) {
-                    let closed =
-                        self.close_orphaned_engine_profile(engine_profile, engine.as_ref());
-                    all_released &=
-                        closed || self.bridge.lock().lifecycle.profiles.unload_unsupported;
+                if self.close_orphaned_engine_profile(engine_profile, engine.as_ref()) {
                     continue;
                 }
-                self.close_blocker_for_profile(engine_profile);
-                match engine.release_profile(engine_profile) {
-                    Ok(()) => {
-                        self.forget_engine_profile(engine_profile);
-                    }
-                    Err(problem) if problem.is_gone() => {
-                        self.forget_engine_profile(engine_profile);
-                    }
-                    Err(problem) => {
-                        all_released = false;
-                        log::debug!("{engine_profile} stayed loaded: {problem}");
-                    }
+                if orphaned == Some(engine_profile)
+                    || !self.bridge.lock().lifecycle.profiles.unload_unsupported
+                    || !self.can_release_unused_profile(engine_profile, engine.as_ref())
+                {
+                    all_released = false;
+                    continue;
                 }
+                if let Err(problem) = engine.release_profile(engine_profile)
+                    && !problem.is_gone()
+                {
+                    all_released = false;
+                    log::debug!("{engine_profile} stayed loaded: {problem}");
+                    continue;
+                }
+                self.forget_engine_profile(engine_profile);
             }
-            if all_released {
-                self.bridge
-                    .lock()
-                    .lifecycle
-                    .profiles
-                    .had_pages
-                    .remove(&folder);
+            let deleted = orphaned.is_some()
+                && self.bridge.lock().lifecycle.profiles.unload_unsupported
+                && !state.profiles.keys().any(|profile| {
+                    crate::reconcile::canonical_profile_folder(state, profile) == folder
+                });
+            if all_released || deleted {
+                let profiles = &mut self.bridge.lock().lifecycle.profiles;
+                profiles.had_pages.remove(&folder);
             }
+        }
+    }
+
+    fn no_profile_tabs_in_tracked_windows(
+        &self,
+        profile: EngineProfileId,
+        engine: &dyn engine::BrowserEngine,
+    ) -> bool {
+        let bridge = self.bridge.lock();
+        let mut windows: HashSet<_> = bridge.windows.iter().map(|(_, id)| *id).collect();
+        windows.extend(bridge.closing_windows.keys());
+        drop(bridge);
+        windows
+            .into_iter()
+            .all(|w| match engine.tabs_for_profile(w, profile) {
+                Ok(tabs) => tabs.is_empty(),
+                Err(problem) => matches!(problem, EngineError::UnknownWindow(_)),
+            })
+    }
+
+    fn can_release_unused_profile(
+        &self,
+        profile: EngineProfileId,
+        engine: &dyn engine::BrowserEngine,
+    ) -> bool {
+        match engine.sleep_idle_profile(profile, &[]) {
+            Ok(held_by) => held_by.is_none(),
+            Err(EngineError::Unsupported(_)) => {
+                self.no_profile_tabs_in_tracked_windows(profile, engine)
+            }
+            Err(problem) => problem.is_gone(),
         }
     }
 
@@ -839,12 +866,8 @@ impl AppCoordinator {
             return self.sweep_later(folder, engine_profile);
         }
         if self.close_orphaned_engine_profile(engine_profile, engine) {
-            self.bridge
-                .lock()
-                .lifecycle
-                .profiles
-                .had_pages
-                .remove(folder);
+            let profiles = &mut self.bridge.lock().lifecycle.profiles;
+            profiles.had_pages.remove(folder);
         } else {
             self.leave_to_idle_sweep(folder.to_owned(), engine_profile);
         }
@@ -855,14 +878,13 @@ impl AppCoordinator {
         engine_profile: EngineProfileId,
         engine: &dyn engine::BrowserEngine,
     ) -> bool {
-        self.close_blocker_for_profile(engine_profile);
-        self.release_hidden_of_profile(engine_profile);
         if self.bridge.lock().lifecycle.profiles.unload_unsupported {
             return false;
         }
+        self.release_hidden_of_profile(engine_profile);
         let answer = engine.unload_idle_profile(engine_profile);
         let closed = match &answer {
-            Ok(status) => status != "busy",
+            Ok(status) => matches!(status.as_str(), "released" | "pending"),
             Err(problem) => problem.is_gone(),
         };
         if closed {
@@ -1501,6 +1523,146 @@ mod tests {
     }
 
     #[test]
+    fn every_reloaded_profile_lists_its_downloads_again() {
+        const STEPS: usize = 6;
+        const LONGEST: u32 = 4;
+        let (mut reloads, mut replaced) = (0, 0);
+        for order in 0..STEPS.pow(LONGEST) {
+            let h = Harness::new(0);
+            let personal = ProfileId::default_profile();
+            let (work, side) = (h.create_profile("Work"), h.create_profile("Side"));
+            h.share_quietly(&side, &work);
+            let lists: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+            let asked = lists.clone();
+            h.world
+                .engine
+                .set_service_handler("ac_downloads_list", move |dir, _| {
+                    asked.lock().push(dir.to_owned());
+                    Ok(json!({ "downloads": [], "historyLoaded": true }))
+                });
+            let mut loaded: HashSet<EngineProfileId> = h.ep(&personal).into_iter().collect();
+            let mut loads: HashMap<String, usize> = HashMap::new();
+            let steps: Vec<usize> = (0..LONGEST)
+                .map(|at| order / STEPS.pow(at) % STEPS)
+                .collect();
+            for step in &steps {
+                match step {
+                    0 if h.snap().profiles.contains_key(&work) => {
+                        h.app().resolve_profile(&work);
+                    }
+                    0 => {}
+                    1 => _ = h.app().resolve_profile(&side),
+                    2 => h.share_quietly(&work, &personal),
+                    3 => {
+                        h.app().dispatch_quietly(Action::DeleteProfile {
+                            profile: work.clone(),
+                        });
+                    }
+                    4 => h.release_unused(),
+                    _ => {
+                        let orphans: Vec<_> = {
+                            let bridge = h.app().bridge.lock();
+                            let orphaned = &bridge.lifecycle.profiles.orphaned;
+                            orphaned.values().copied().collect()
+                        };
+                        for orphan in orphans {
+                            h.world.engine.close_profile(orphan);
+                            replaced += 1;
+                        }
+                    }
+                }
+                h.pump();
+                h.app().watch_engine_downloads();
+                h.pump();
+                loaded.retain(|engine_profile| h.alive(*engine_profile));
+                for engine_profile in [&work, &side].into_iter().filter_map(|p| h.ep(p)) {
+                    if !h.alive(engine_profile) || !loaded.insert(engine_profile) {
+                        continue;
+                    }
+                    let path = h.world.engine.profile_info(engine_profile).unwrap().path;
+                    let load = loads.entry(path.clone()).or_default();
+                    *load += 1;
+                    reloads += usize::from(*load > 1);
+                    let listed = lists.lock().iter().filter(|dir| **dir == path).count();
+                    assert!(
+                        listed >= *load,
+                        "{steps:?}: load {load} of {path} was never listed"
+                    );
+                }
+            }
+        }
+        assert!(reloads > 0 && replaced > 0);
+    }
+
+    #[test]
+    fn a_profile_lists_its_downloads_again_when_its_pages_come_back() {
+        let h = Harness::new(0);
+        let work = h.create_profile("Work");
+        let lists = h.count_service(
+            "ac_downloads_list",
+            json!({ "downloads": [], "historyLoaded": true }),
+        );
+        let newly_listed = || {
+            h.app().watch_engine_downloads();
+            h.pump();
+            lists.swap(0, Ordering::SeqCst)
+        };
+        let first = h.new_tab(&work, "https://first.example/", None);
+        let ep = h.ep(&work);
+        assert!(newly_listed() > 0);
+        let second = h.new_tab(&work, "https://second.example/", None);
+        h.close_tabs(vec![first]);
+        assert_eq!(newly_listed(), 0);
+        h.close_tabs(vec![second]);
+        h.new_tab(&work, "https://third.example/", None);
+        assert_eq!(newly_listed(), 1);
+        h.new_tab(&work, "https://fourth.example/", None);
+        assert_eq!(newly_listed(), 0);
+        assert_eq!(h.ep(&work), ep);
+    }
+
+    #[test]
+    fn a_failed_relist_is_retried_only_while_a_profile_still_uses_its_folder() {
+        for (deleted, unloaded) in [(0, false), (1, false), (2, false), (0, true)] {
+            let h = Harness::new(0);
+            let (work, side) = (h.create_profile("Work"), h.create_profile("Side"));
+            h.share_quietly(&side, &work);
+            for profile in [&work, &side] {
+                h.app().resolve_profile(profile);
+                h.pump();
+            }
+            h.app().watch_engine_downloads();
+            h.pump();
+            let dir = h.app().service_profile_dir(&side).unwrap();
+            assert_eq!(h.app().service_profile_dir(&work).as_ref(), Some(&dir));
+            assert!(h.app().bridge.lock().downloads_watched.contains_key(&dir));
+            let app = h.app().weak();
+            let engine_profile = h.ep(&side).unwrap();
+            let closing: Vec<_> = [work, side].into_iter().take(deleted).collect();
+            h.world
+                .engine
+                .set_service_handler("ac_downloads_list", move |_, _| {
+                    let app = app.upgrade().unwrap();
+                    for profile in &closing {
+                        app.dispatch_quietly(Action::DeleteProfile {
+                            profile: profile.clone(),
+                        });
+                    }
+                    if unloaded {
+                        app.forget_engine_profile(engine_profile);
+                    }
+                    Err(engine::EngineError::Failed("the profile is closing".into()))
+                });
+            h.app()
+                .list_engine_downloads(h.world.engine.clone(), dir.clone(), false);
+            let bridge = h.app().bridge.lock();
+            let used = deleted < 2 && !unloaded;
+            assert_eq!(bridge.downloads_watched.contains_key(&dir), used);
+            assert_eq!(bridge.downloads_relist_pending.contains_key(&dir), used);
+        }
+    }
+
+    #[test]
     fn hidden_windows_guard_idle_unload_periodic_release_and_orphaned_spaces() {
         let _scope = ControlScope::isolated();
         let busy_hidden = UnloadOutcome::Busy("hidden".into());
@@ -1589,6 +1751,174 @@ mod tests {
         drop(held);
         h.finish_close(hidden);
         assert_eq!(h.app().hidden_state(hidden), None);
+    }
+
+    #[test]
+    fn refusing_idle_unload_preserves_the_blocker_for_the_next_page() {
+        for error in [
+            None,
+            Some(EngineError::Cancelled),
+            Some(EngineError::Unsupported("idle unload")),
+        ] {
+            let h = Harness::new(1);
+            let work = h.create_profile("Work");
+            let tab = &h.world.hidden[0];
+            h.move_tab(tab, &work);
+            let profile = h.ep(&work).unwrap();
+            h.app().unbind_tab(tab);
+            h.app()
+                .set_content_blocker_extension(Some("blocker-fixture".into()));
+            h.app().lose_blocker(profile, true);
+            h.world.engine.set_idle_unload_error(error);
+            h.release_unused();
+            assert!(h.app().blocker_ready_for_page(&work));
+            assert!(h.world.engine.holds_navigations(profile));
+        }
+    }
+
+    #[test]
+    fn an_unsupported_orphan_remains_available_to_its_profile() {
+        let h = Harness::new(0);
+        let work = h.create_profile("Work");
+        let folder = h.canonical(&work);
+        let profile = h.app().resolve_profile(&work).unwrap();
+        h.app().forget_profile_binding(&work);
+        h.app().leave_to_idle_sweep(folder.clone(), profile);
+        h.world
+            .engine
+            .set_idle_unload_error(Some(EngineError::Unsupported("idle unload")));
+        h.release_unused();
+        {
+            let profiles = &h.app().bridge.lock().lifecycle.profiles;
+            assert_eq!(profiles.orphaned.get(&folder), Some(&profile));
+            assert!(profiles.had_pages.contains(&folder));
+        }
+        assert!(h.alive(profile));
+        assert_eq!(h.app().resolve_profile(&work), Some(profile));
+    }
+
+    #[test]
+    fn an_unused_profile_stays_bound_until_the_engine_can_unload_it() {
+        for unsupported in [false, true] {
+            let h = Harness::new(1);
+            let work = h.create_profile("Work");
+            let tab = &h.world.hidden[0];
+            h.move_tab(tab, &work);
+            let profile = h.ep(&work).unwrap();
+            let page = h.et(tab).unwrap();
+            h.app().unbind_tab(tab);
+            if unsupported {
+                h.world
+                    .engine
+                    .set_idle_unload_error(Some(EngineError::Unsupported("idle unload")));
+            }
+            h.release_unused();
+            assert_eq!(
+                h.app().bridge.lock().lifecycle.profiles.unload_unsupported,
+                unsupported
+            );
+            assert_eq!(h.ep(&work), Some(profile));
+            assert!(h.alive(profile));
+            h.release_unused();
+            assert_eq!(h.ep(&work), Some(profile));
+
+            h.world.engine.close_now(page).unwrap();
+            h.release_unused();
+            assert_eq!(h.ep(&work), None);
+            assert!(!h.alive(profile));
+        }
+    }
+
+    #[test]
+    fn a_closing_window_with_a_live_tab_still_blocks_fallback_profile_release() {
+        let h = Harness::new(1);
+        let work = h.create_profile("Work");
+        let tab = &h.world.hidden[0];
+        h.move_tab(tab, &work);
+        let profile = h.ep(&work).unwrap();
+        let page = h.et(tab).unwrap();
+        let engine_window = *h.app().bridge.lock().windows.by_left(&h.window).unwrap();
+
+        h.app().unbind_tab(tab);
+        {
+            let mut bridge = h.app().bridge.lock();
+            bridge.windows.remove_left(&h.window);
+            bridge
+                .closing_windows
+                .insert(engine_window, crate::counted::token());
+        }
+
+        assert!(
+            !h.app()
+                .no_profile_tabs_in_tracked_windows(profile, h.world.engine.as_ref()),
+            "closing window still holding a live tab must keep the profile from releasing"
+        );
+
+        h.world.engine.close_now(page).unwrap();
+        assert!(
+            h.app()
+                .no_profile_tabs_in_tracked_windows(profile, h.world.engine.as_ref()),
+            "closing window with no remaining tabs for the profile allows release"
+        );
+
+        h.world.engine.fail_tab_listing(engine_window, true);
+        assert!(
+            !h.app()
+                .no_profile_tabs_in_tracked_windows(profile, h.world.engine.as_ref()),
+            "a window the engine can't list keeps the profile"
+        );
+    }
+
+    #[test]
+    fn a_lost_close_report_never_keeps_an_unused_profile_or_releases_a_used_one() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Close,
+            LoseEvents,
+            Resync,
+            Sweep,
+        }
+        use Step::*;
+        for order in 0..64 {
+            let h = Harness::new(1);
+            let work = h.create_profile("Work");
+            let tab = &h.world.hidden[0];
+            h.move_tab(tab, &work);
+            let profile = h.ep(&work).unwrap();
+            let page = h.et(tab).unwrap();
+            h.world
+                .engine
+                .set_idle_unload_error(Some(EngineError::Unsupported("idle unload")));
+            h.app().unbind_tab(tab);
+            let window = {
+                let mut bridge = h.app().bridge.lock();
+                let window = *bridge.windows.by_left(&h.window).unwrap();
+                bridge.windows.remove_left(&h.window);
+                bridge
+                    .closing_windows
+                    .insert(window, crate::counted::token());
+                window
+            };
+            let mut open = true;
+            let steps = [order % 4, order / 4 % 4, order / 16]
+                .map(|step| [Close, LoseEvents, Resync, Sweep][step]);
+            for step in steps.into_iter().chain([Close, LoseEvents, Resync, Sweep]) {
+                match step {
+                    Close if open => {
+                        h.world.engine.close_now(page).unwrap();
+                        h.world.engine.close_window(window).unwrap();
+                        open = false;
+                    }
+                    Close => {}
+                    LoseEvents => drop(h.app().feed.take()),
+                    Resync => h.app().resync(),
+                    Sweep => h.release_unused(),
+                }
+                assert!(!open || h.ep(&work) == Some(profile), "{steps:?}");
+                assert!(!open || h.alive(profile), "{steps:?}");
+            }
+            assert_eq!(h.ep(&work), None, "{steps:?}");
+        }
     }
 
     #[test]

@@ -23,7 +23,17 @@ function Install-Compiler([string]$installed, [string]$scratch) {
   Invoke-WebRequest -UseBasicParsing -Uri $compiler.Url -OutFile $setup
   $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($hash -ne $compiler.Sha256) { throw "Inno Setup $($compiler.Version) has SHA-256 $hash, not $($compiler.Sha256)" }
-  $run = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/NOICONS", "/PORTABLE=1", "/DIR=`"$installed`"" -Wait -PassThru
+  $turn = [System.Threading.Mutex]::new($false, "ArdiaInnoSetupInstall")
+  try {
+    try { $null = $turn.WaitOne() } catch [System.Threading.AbandonedMutexException] { Write-Host "make-installer: another Inno Setup install was stopped" }
+    try {
+      $run = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/NOICONS", "/PORTABLE=1", "/DIR=`"$installed`"" -Wait -PassThru
+    } finally {
+      $turn.ReleaseMutex()
+    }
+  } finally {
+    $turn.Dispose()
+  }
   if ($run.ExitCode -ne 0) { throw "Inno Setup's installer exited with $($run.ExitCode)" }
 }
 

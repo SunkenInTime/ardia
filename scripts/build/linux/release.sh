@@ -330,6 +330,17 @@ if [ "${#formats[@]}" -gt 0 ]; then
   start_bg "$out/package-build.log" "${pack[@]}" "${formats[@]}"
   pkg_pid="$bg_pid"
 fi
+symbols_pid=""
+symbols_dropped=""
+if builds_lane tar; then
+  if [ -f "$app_lib.debug" ]; then
+    start_bg "$stage_dir/symbols-build.log" python3 -I scripts/build/linux/app_symbols.py pack "$out/$symbols_name" "$app_lib"
+    symbols_pid="$bg_pid"
+  else
+    symbols_dropped="no $app_lib.debug beside the app library (scripts/build/linux/build.sh writes it)"
+    warn "$symbols_name is left out: $symbols_dropped"
+  fi
+fi
 rpm_dropped=""
 drop_rpm() {
   rpm_dropped=$1
@@ -415,20 +426,19 @@ if [ -n "$flatpak_pid" ]; then
     warn "building the Flatpak failed ($out/flatpak-build.log): the release goes without it"
   fi
 fi
+symbols_rc=0
+if [ -n "$symbols_pid" ]; then
+  wait "$symbols_pid" || symbols_rc=$?
+  clear_bg "$symbols_pid"
+fi
+if [ "$symbols_rc" != 0 ]; then
+  cat "$stage_dir/symbols-build.log" >&2
+  die "packing the app library's symbols into $symbols_name failed (above)"
+fi
 rm -rf "$stage_dir"
 stage_dir=""
 [ ${#cli_args[@]} -eq 0 ] || built_names+=("$cli_name")
-symbols_dropped=""
-if builds_lane tar; then
-  if [ -f "$app_lib.debug" ]; then
-    python3 -I scripts/build/linux/app_symbols.py pack "$out/$symbols_name" "$app_lib" >/dev/null \
-      || die "packing the app library's symbols into $symbols_name failed (above)"
-    built_names+=("$symbols_name")
-  else
-    symbols_dropped="no $app_lib.debug beside the app library (scripts/build/linux/build.sh writes it)"
-    warn "$symbols_name is left out: $symbols_dropped"
-  fi
-fi
+[ -z "$symbols_pid" ] || built_names+=("$symbols_name")
 if builds_lane rpm && [ -z "$rpm_dropped" ]; then built_names+=("$rpm_name"); fi
 [ "$flatpak_built" = 0 ] || [ -n "$defer_flatpak_repo" ] || built_names+=("$flatpak_name")
 for built in "${built_names[@]}"; do

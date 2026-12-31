@@ -44,7 +44,7 @@
       { "release": "v0.2.53-nightly.9", "version": "0.11.0", "artifact": "8d9a15df77539fc7eb9d76d266f27c5472f2c057622872f11d6d94c2e5f87124" },
       { "release": "v0.2.53-nightly.10", "version": "0.11.0", "artifact": "8d9a15df77539fc7eb9d76d266f27c5472f2c057622872f11d6d94c2e5f87124" },
       { "release": "v0.2.53", "version": "0.11.0", "artifact": "8d9a15df77539fc7eb9d76d266f27c5472f2c057622872f11d6d94c2e5f87124" },
-      { "release": "v0.2.54-nightly.1", "version": "0.11.0", "artifact": "8d9a15df77539fc7eb9d76d266f27c5472f2c057622872f11d6d94c2e5f87124" }
+      { "release": "v0.2.54-nightly.1", "version": "0.12.3", "artifact": "f469cbd7279e6cdb00e2087c6b8eac52787cbc85739be7274c8321d3d0a55d7f" }
     ]
   }
 }

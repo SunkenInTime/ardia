@@ -28,6 +28,14 @@ impl MockState {
         self.idle_unload_error.clone().map_or(Ok(()), Err)
     }
 
+    pub(super) fn check_idle_sleep(&self, profile: EngineProfileId) -> EngineResult<()> {
+        self.profile(profile)?;
+        match &self.idle_unload_error {
+            Some(error @ EngineError::Unsupported(_)) => Err(error.clone()),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn soft_keeps_when_asked(&self, tab: EngineTabId, seconds: f64) -> Vec<i32> {
         let mut codes = self.soft_keeps.get(&tab).cloned().unwrap_or_default();
         let hidden = self.hidden_seconds.get(&tab);

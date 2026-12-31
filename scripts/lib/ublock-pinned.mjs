@@ -7,7 +7,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const uboScript = readFileSync(join(ROOT, "engine/scripts/ubo.sh"), "utf8");
+const uboScript = readFileSync(join(ROOT, "crates/app/resources/ubo.sh"), "utf8");
 
 const UBLOCK_REPO = /^UBO_REPO="([^"]+)"/m.exec(uboScript)?.[1] ?? "imputnet/uBlock";
 const UBLOCK_VERSION = /^UBO_VERSION="([^"]+)"/m.exec(uboScript)[1];

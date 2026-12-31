@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LINUX_SCRIPTS = ROOT / "scripts/build/linux"
+sys.path.insert(0, str(LINUX_SCRIPTS))
 PIN = ROOT / "spec/data/official-plugins.json"
 HISTORY = ROOT / "spec/data/official-plugins-history.json"
 FETCHED_ERA_MARKER = "packages/shell/ios/PluginCore/OfficialInstaller.swift"
@@ -26,6 +27,7 @@ VERSION = re.compile(r"^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[a-z]{1,16}\.[0-9]{1
 SHA = re.compile(r"^[0-9a-f]{64}$")
 FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 RELEASE = re.compile(r"^https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/releases/download/[A-Za-z0-9._-]+$")
+RELEASES = "https://github.com/ardia-browser/ardia/releases/download"
 ARTIFACTS = {
     "macos-arm64": "the plugin folder Ardia fetches on Install on macOS",
     "macos-arm64-standalone": "the macOS arm64 standalone command",
@@ -369,8 +371,6 @@ def layout_problem(plugin, key, path):
 
 
 def linux_runtime_files():
-    if str(LINUX_SCRIPTS) not in sys.path:
-        sys.path.insert(0, str(LINUX_SCRIPTS))
     try:
         import runtime_files
     except ImportError as error:
@@ -396,8 +396,10 @@ def page_size_problem(key, path):
 
 def windows_program_problem(top, declared, files):
     contributes = declared.get("contributes")
-    programs = contributes.get("programs") if isinstance(contributes, dict) else None
-    for program in programs if isinstance(programs, list) else []:
+    programs = contributes.get("programs", []) if isinstance(contributes, dict) else []
+    if not isinstance(programs, list):
+        return f"has a contributes.programs in {top}/plugin.json that isn't a list, which Ardia refuses"
+    for program in programs:
         path = program.get("path") if isinstance(program, dict) else None
         if not isinstance(path, str) or not path.lower().endswith(WINDOWS_RUNNABLE):
             return f"declares the program {path!r} in {top}/plugin.json, which Windows can't run: it must end in {', '.join(WINDOWS_RUNNABLE)}"
@@ -575,6 +577,7 @@ def check(pin):
 
 
 def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=DEFAULT_PIN_JOBS):
+    import interruptible
     import concurrent.futures
     import urllib.error
     import urllib.request
@@ -584,7 +587,7 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
     pin = load(path)
     plugin = plugin_of(pin, name)
     plugin["version"] = version
-    plugin["release"] = re.sub(r"/[^/]+$", f"/{name}-v{version}", plugin["release"])
+    plugin["release"] = f"{RELEASES}/{name}-v{version}"
     artifacts = plugin["artifacts"]
     candidates = {key: dict(artifact) for key, artifact in artifacts.items()}
     if name == "cli":
@@ -643,14 +646,14 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
         results = {}
         first_error = None
         worker_count = max(1, min(jobs, len(plan)))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+        with interruptible.Pool(worker_count) as pool:
             future_to_item = {pool.submit(pin_one, item): item for item in plan}
-            for future in concurrent.futures.as_completed(future_to_item):
+            for future in interruptible.completed(future_to_item):
                 key, filename, _source, _required = future_to_item[future]
                 if future.cancelled():
                     continue
                 try:
-                    digest = future.result()
+                    digest = future.result(timeout=0)
                 except concurrent.futures.CancelledError:
                     continue
                 except Exception as error:
@@ -709,6 +712,7 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
                     installer_target.unlink(missing_ok=True)
             raise
     finally:
+        cancel.set()
         page_checked.cleanup()
         if staged_installer is not None:
             staged_installer.unlink(missing_ok=True)
@@ -756,7 +760,8 @@ def main():
     if args.command == "pin":
         if not VERSION.match(args.version):
             fail(f"bad version: {args.version}")
-        return write_pin(args.name, args.version, args.origin, args.pin, args.write_installer, args.jobs)
+        import interruptible
+        return interruptible.run(lambda: write_pin(args.name, args.version, args.origin, args.pin, args.write_installer, args.jobs))
     pin = load(args.pin)
     if args.command == "check":
         return check(pin)

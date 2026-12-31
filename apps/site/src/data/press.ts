@@ -16,7 +16,7 @@ export const FACTS: { term: string; value: string; href?: string }[] = [
   { term: "Name", value: "Ardia" },
   { term: "What", value: "A free, open-source browser with a collapsible sidebar" },
   { term: "Engine", value: "Chromium, with Helium’s privacy patches and built-in uBlock Origin" },
-  { term: "Platforms", value: `macOS (${MIN_MACOS}+, Apple Silicon), Windows 10/11 (x64 & Arm64), Linux (x86-64), iOS (TestFlight), Android (APK)` },
+  { term: "Platforms", value: `macOS (${MIN_MACOS}+, Apple Silicon), Windows 10/11 (x64 & Arm64), Linux (x86-64 & Arm64), iOS (TestFlight), Android (APK)` },
   { term: "AI & Agents", value: "The desktop browser has no built-in AI. The optional CLI works with Claude Code and Codex." },
   { term: "Sync", value: "End-to-end encrypted through your own iCloud Drive or local folder" },
   { term: "Price", value: "Free" },

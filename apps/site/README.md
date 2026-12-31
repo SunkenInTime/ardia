@@ -77,7 +77,7 @@ repeatedly. The links still point to their real destinations.
 | --- | --- |
 | Controls | Button, CopyCommand, SegmentedControl, Tooltip, SiteHints |
 | Shell and documents | Header, Footer, Legal, NotesBody |
-| Downloads | DesktopIcon, Device, DownloadButton, DownloadLabel, DownloadPicker, InstallCommands, MacOnlyNote, PcNote, ProcessorMarks, SendToMac |
+| Downloads | DesktopDownload, DesktopIcon, Device, DownloadButton, DownloadLabel, DownloadPicker, InstallCommands, MacOnlyNote, PcNote, ProcessorMarks, SendToMac |
 | Artwork | Hero, Plate, SeasonBackdrop, Shot |
 | Sections | Bench, Closing, ComputerUse, Contributors, Donate, Faq, Showcase, Sponsors, UsedBy, Voices |
 

@@ -13,7 +13,6 @@ It prints how many entries were already right, restored, patched and changed.
 """
 
 import argparse
-import concurrent.futures
 import gzip
 import hashlib
 import json
@@ -22,6 +21,9 @@ import pathlib
 import subprocess
 import sys
 import threading
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "scripts/build/linux"))
+import interruptible
 
 FILE, SYMLINK = 1, 3
 
@@ -89,8 +91,8 @@ def mtimes_match(record, state):
                 continue
         return True
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        return all(pool.map(check_chunk, chunks))
+    with interruptible.Pool(workers) as pool:
+        return all(pool.ordered(check_chunk, chunks))
 
 
 def main():
@@ -134,8 +136,8 @@ def main():
         return
     counts = {"right": 0, "restore": 0, "patch": 0, "changed": 0, "missing": 0}
     patched = False
-    with concurrent.futures.ThreadPoolExecutor(max_workers=(os.cpu_count() or 8) * 2) as pool:
-        for verdict, entry in pool.map(lambda e: judge(e, writable), state["entries"], chunksize=256):
+    with interruptible.Pool((os.cpu_count() or 8) * 2) as pool:
+        for verdict, entry in pool.ordered(lambda e: judge(e, writable), state["entries"]):
             counts[verdict] += 1
             if a.dry_run or verdict not in ("restore", "patch"):
                 continue
@@ -155,4 +157,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    interruptible.run(main)

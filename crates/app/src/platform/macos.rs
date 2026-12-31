@@ -66,7 +66,7 @@ mod dia_tabs_mac;
 mod dia_tabs_shared;
 #[path = "../library_actions/dialogs/macos.rs"]
 pub(crate) mod dialogs;
-#[path = "../control_doorbell/unix/platform.rs"]
+#[path = "../control_doorbell/admission/platform.rs"]
 pub(crate) mod doorbell_admission;
 #[path = "../control_doorbell/macos.rs"]
 pub(crate) mod doorbell_prompt;

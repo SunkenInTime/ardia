@@ -248,11 +248,11 @@ struct SearchScopeTests {
     #expect(query.scope == nil)
     #expect(query.offeredScope == nil)
     let preview = PreviewOmnibox()
-    #expect(preview.siteSearches().isEmpty)
+    #expect(preview.siteSearches(.site).isEmpty)
     #expect(preview.keywordScope("yt") == nil)
     #expect(preview.offeredScope(typed: "yt", completion: "") == nil)
     #expect(preview.scopedSearchURL(Self.youtube, query: "cats") == nil)
-    #expect(try preview.saveSiteSearch(id: nil, name: "YouTube", keyword: "yt", url: Self.youtube.url, brandColor: "") == .refused(OmniboxSiteSearchCopy.unavailable))
-    #expect(try !preview.removeSiteSearch(id: "yt-1"))
+    #expect(try preview.saveSiteSearch(.site, id: nil, name: "YouTube", keyword: "yt", url: Self.youtube.url, brandColor: "") == .refused(OmniboxSiteSearchCopy.unavailable))
+    #expect(try !preview.removeSiteSearch(.site, id: "yt-1"))
   }
 }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowHandle, px, size};
 use state::TabId;
-use state::windows::WindowKind;
+use state::windows::{Popover, WindowKind};
 use theme::layout::panel::POPOVER_MARGIN;
 
 use super::support::OpenWindow;
@@ -10,8 +10,8 @@ use crate::host_data::{ExtensionInstallView, HostTopics};
 use crate::little_ardia::LittleArdiaWindowView;
 use crate::mock::{HostCall, MockUiHost};
 use crate::site::model::{
-    AutofillAsk, DeviceAsk, DeviceOptionView, EngineOfferAsk, ExternalAppAsk, PasswordAsk,
-    PermissionAsk, VerificationAsk,
+    AutofillAsk, BlockedPopupItem, DeviceAsk, DeviceOptionView, EngineOfferAsk, ExternalAppAsk,
+    PasswordAsk, PermissionAsk, PopupsAnswer, VerificationAsk,
 };
 use crate::site::{PAGE_MARGIN, SiteAnswer, SitePage};
 use crate::tests::support::{Browser, CLICK_REACH};
@@ -126,6 +126,19 @@ fn devices(count: usize) -> SitePage {
     }
 }
 
+fn blocked_popups(count: usize) -> SitePage {
+    SitePage {
+        popups: (0..count)
+            .map(|n| BlockedPopupItem {
+                id: format!("pop-{n}"),
+                url: format!("https://login.example/{n}"),
+                origin: "https://news.example".into(),
+            })
+            .collect(),
+        ..SitePage::default()
+    }
+}
+
 struct Little {
     host: Arc<MockUiHost>,
     handle: WindowHandle<LittleArdiaWindowView>,
@@ -169,6 +182,37 @@ impl Little {
         self.host.set_site_page(self.tab.clone(), Some(page));
         self.host.signal().emit(HostTopics::SITE);
         cx.run_until_parked();
+    }
+
+    fn block_popups(&self, cx: &mut TestAppContext, count: usize) {
+        self.ask(cx, blocked_popups(count));
+        let window = self.window(cx);
+        self.host.dispatch(state::Action::SetPopover {
+            window,
+            popover: Some(Popover::BlockedPopups),
+        });
+        cx.run_until_parked();
+    }
+
+    fn window(&self, cx: &mut TestAppContext) -> state::WindowId {
+        self.handle
+            .with_view(cx, |view, _, _| view.window_id().clone())
+    }
+
+    fn popover(&self, cx: &mut TestAppContext) -> Option<Popover> {
+        let window = self.window(cx);
+        self.host
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .and_then(|little| little.chrome.popover.clone())
+    }
+
+    fn asked_to_close(&self) -> bool {
+        self.host
+            .calls()
+            .iter()
+            .any(|call| matches!(call, HostCall::CloseWindow(_)))
     }
 
     fn settle_motion(&self, cx: &mut TestAppContext) {
@@ -647,4 +691,100 @@ fn little_ardia_asks_before_adding_an_extension_and_stays_open(cx: &mut TestAppC
             "the question takes Escape, Little Ardia stays open"
         );
     }
+}
+
+#[gpui::test]
+fn little_ardia_shows_blocked_popups_below_its_bar_and_answers_them(cx: &mut TestAppContext) {
+    let little = Little::open(cx);
+    for (button, answer) in [
+        ("popups-deny", PopupsAnswer::AlwaysDeny),
+        ("popups-once", PopupsAnswer::OnlyOnce),
+        ("popups-allow", PopupsAnswer::AlwaysAllow),
+    ] {
+        little.host.take_calls();
+        little.block_popups(cx, 1);
+        let list = little.drawn(cx, "site-blocked-popups");
+        let card = little.drawn(cx, "little-ardia-card");
+        assert!(
+            list.top() >= card.top() && list.left() >= card.left() && list.right() <= card.right(),
+            "the list sits below the bar, inside the page: {list:?} in {card:?}"
+        );
+        little.click(cx, button);
+        assert!(
+            little.host.calls().contains(&HostCall::SiteAnswer(
+                little.tab.clone(),
+                SiteAnswer::Popups(answer)
+            )),
+            "{button} answers"
+        );
+        assert_eq!(little.popover(cx), None, "{button} closes the list");
+        assert!(little.bounds(cx, "site-blocked-popups").is_none());
+    }
+}
+
+#[gpui::test]
+fn escape_and_a_press_outside_close_only_the_blocked_popups(cx: &mut TestAppContext) {
+    let little = Little::open(cx);
+    little.block_popups(cx, 1);
+    cx.simulate_keystrokes(little.handle.into(), "escape");
+    cx.run_until_parked();
+    assert_eq!(little.popover(cx), None);
+    assert!(little.bounds(cx, "site-blocked-popups").is_none());
+    assert!(!little.asked_to_close(), "Little Ardia stays open");
+
+    little.block_popups(cx, 1);
+    let card = little.drawn(cx, "little-ardia-card");
+    cx.executor().advance_clock(CLICK_REACH);
+    let mut visual = little.visual(cx);
+    let corner = card.bottom_right() - gpui::point(px(20.), px(20.));
+    visual.simulate_click(corner, gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(little.popover(cx), None);
+    assert!(!little.asked_to_close());
+
+    cx.simulate_keystrokes(little.handle.into(), "escape");
+    cx.run_until_parked();
+    assert!(
+        little.asked_to_close(),
+        "with the list gone, Escape closes Little Ardia"
+    );
+}
+
+#[gpui::test]
+fn blocked_popups_close_once_the_page_has_none_left(cx: &mut TestAppContext) {
+    let little = Little::open(cx);
+    little.block_popups(cx, 1);
+    assert!(little.bounds(cx, "site-blocked-popups").is_some());
+    little.ask(cx, SitePage::default());
+    assert_eq!(little.popover(cx), None);
+    assert!(little.bounds(cx, "site-blocked-popups").is_none());
+}
+
+#[gpui::test]
+fn a_long_blocked_popups_list_fits_the_smallest_little_ardia(cx: &mut TestAppContext) {
+    let little = Little::open(cx);
+    let [width, height] = theme::layout::LITTLE_ARDIA_MIN_SIZE;
+    let visual = little.visual(cx);
+    visual.simulate_resize(size(px(width), px(height)));
+    visual.run_until_parked();
+    little.block_popups(cx, 8);
+    for button in ["popups-deny", "popups-once", "popups-allow"] {
+        let bounds = little.drawn(cx, button);
+        assert!(
+            bounds.bottom() <= px(height) && bounds.right() <= px(width),
+            "{button} is reachable without scrolling: {bounds:?}"
+        );
+    }
+    little.host.dispatch(state::Action::UpdateSettings {
+        patch: state::settings::SettingsPatch::new()
+            .set("interfaceScale", state::settings::INTERFACE_SCALE_MAX),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    let list = little.drawn(cx, "site-blocked-popups");
+    let card = little.drawn(cx, "little-ardia-card");
+    assert!(
+        list.left() >= card.left() && list.right() <= card.right() && list.bottom() <= px(height),
+        "the list stays inside the page at the largest interface scale: {list:?}"
+    );
 }

@@ -24,6 +24,7 @@ void OnEngineStarted();
 int OnProfileAcquired();
 void OnEngineShuttingDown();
 void OnSessionEnding();
+void PrepareForExit(void (*ready)());
 void ReleaseAppKeepAlive();
 
 }

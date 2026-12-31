@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, test } from "bun:test";
 import "./libc-loaded.ts";
+import { writeSome } from "../src/libc.ts";
 import { CommandIo } from "../src/cmdio.ts";
 import { APP_BINARY, APP_NAME, BUNDLE_ID, tools, VERSION } from "../src/computer/driver.ts";
 import { computerMain } from "../src/computer/cli.ts";
@@ -138,11 +140,6 @@ function listenOnceOpened(b: Box): void {
     void listen(b.socket);
   }, 20);
   timers.push(timer);
-}
-
-function fifoReader(fifo: string): ReturnType<typeof spawn> {
-  execFileSync("/usr/bin/mkfifo", [fifo], { timeout: 20_000 });
-  return spawn("/bin/sh", ["-c", `exec sleep 30 < ${quoted(fifo)}`], { stdio: "ignore" });
 }
 
 async function run(b: Box, argv: string[], closedStdout = false, stuckStderr?: () => void): Promise<number> {
@@ -503,7 +500,7 @@ macOnly("tool output on stdout that reads like a diagnostic never picks the code
 
 const PROBE = path.join(import.meta.dir, "supervise-probe.ts");
 
-type Wrapped = { result: { status: number; signal: string | null; stdoutClosed: boolean }; ms: number };
+type Wrapped = { status: number; signal: string | null; stdoutClosed: boolean };
 
 function probeFiles(script: string): { root: string; ready: string; result: string; file: string } {
   counter += 1;
@@ -511,48 +508,86 @@ function probeFiles(script: string): { root: string; ready: string; result: stri
   fs.mkdirSync(root);
   const ready = path.join(root, "ready");
   const file = path.join(root, "child.sh");
-  fs.writeFileSync(file, script.replaceAll("READY", ready));
+  fs.writeFileSync(file, script);
   return { root, ready, result: path.join(root, "result.json"), file };
 }
 
-async function wrapped(script: string, signal: NodeJS.Signals, readStdout: boolean): Promise<Wrapped> {
-  counter += 1;
-  const root = path.join(scratch, `w${counter}`);
-  fs.mkdirSync(root);
-  const ready = path.join(root, "ready");
-  const result = path.join(root, "result.json");
-  const file = path.join(root, "child.sh");
-  fs.writeFileSync(file, script.replaceAll("READY", ready));
-  const wrapper = spawn(process.execPath, [PROBE, file, result], { stdio: ["ignore", "pipe", "inherit"] });
-  if (readStdout) wrapper.stdout?.resume();
-  const exited = new Promise<void>((resolve) => wrapper.on("exit", () => resolve()));
+function signalTarget(ready: string, catchInterrupt = false): string {
+  const handler = catchInterrupt ? 'process.on("SIGINT", () => process.exit(7));' : "";
+  return `exec ${quoted(process.execPath)} -e 'const fs = require("node:fs"); ${handler} fs.writeFileSync(process.argv[1], "1"); setTimeout(() => {}, 30000);' ${quoted(ready)}\n`;
+}
+
+async function waitForReady(file: string, child: ReturnType<typeof spawn>, result: string): Promise<void> {
   const deadline = performance.now() + 10_000;
-  while (!fs.existsSync(ready)) {
-    assert.ok(performance.now() < deadline, "the child never got ready");
+  while (!fs.existsSync(file) && performance.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      assert.fail(fs.existsSync(result) ? fs.readFileSync(result, "utf8") : `probe exited with ${child.signalCode ?? child.exitCode}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  const sent = performance.now();
+  if (!fs.existsSync(file)) {
+    child.kill("SIGTERM");
+    assert.fail("the signal target never got ready");
+  }
+}
+
+function fillFifo(fifo: string): void {
+  const writer = fs.openSync(fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+  try {
+    let filled = 0;
+    for (const bytes of [Buffer.alloc(4096), Buffer.alloc(1)]) {
+      assert.throws(() => {
+        while (filled < 64 * 1024 * 1024) filled += writeSome(writer, bytes);
+      }, { errno: -os.constants.errno.EAGAIN });
+    }
+  } finally {
+    fs.closeSync(writer);
+  }
+}
+
+function blockedProbe(files: ReturnType<typeof probeFiles>, closeOnExit: boolean) {
+  const fifo = path.join(files.root, "out.fifo");
+  execFileSync("/usr/bin/mkfifo", [fifo], { timeout: 20_000 });
+  const reader = fs.openSync(fifo, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  let out: number | undefined;
+  try {
+    out = fs.openSync(fifo, "w");
+    fillFifo(fifo);
+    const args = [PROBE, files.file, files.result, files.ready, closeOnExit ? "close" : "hold"];
+    return spawn(process.execPath, args, { stdio: ["ignore", out, "inherit", reader] });
+  } finally {
+    if (out !== undefined) fs.closeSync(out);
+    fs.closeSync(reader);
+  }
+}
+
+async function wrapped(script: string, signal: NodeJS.Signals, stdout: "read" | "blocked" | "closeOnExit"): Promise<Wrapped> {
+  const files = probeFiles(script);
+  const wrapper = stdout === "read"
+    ? spawn(process.execPath, [PROBE, files.file, files.result, files.ready], { stdio: ["ignore", "pipe", "inherit"] })
+    : blockedProbe(files, stdout === "closeOnExit");
+  wrapper.stdout?.resume();
+  const exited = new Promise<void>((resolve) => wrapper.on("exit", () => resolve()));
+  await waitForReady(files.ready, wrapper, files.result);
   process.kill(wrapper.pid as number, signal);
   const stopped = await Promise.race([exited.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000))]);
   if (!stopped) wrapper.kill("SIGKILL");
   assert.ok(stopped, `the wrapper didn't exit after ${signal}`);
-  return { result: JSON.parse(fs.readFileSync(result, "utf8")), ms: performance.now() - sent };
+  assert.equal(wrapper.exitCode, 0);
+  return JSON.parse(fs.readFileSync(files.result, "utf8"));
 }
 
 macOnly("SIGTERM and SIGINT sent to the wrapper alone reach the driver", async () => {
   for (const [signal, status] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
-    const { result } = await wrapped("touch READY\nexec sleep 30\n", signal, true);
+    const result = await wrapped("printf x\nexec sleep 30\n", signal, "read");
     assert.deepEqual(result, { status, signal, stdoutClosed: false });
   }
 });
 
-macOnly("a stdout nobody reads doesn't stop the wrapper from relaying a signal", async () => {
-  const { result, ms } = await wrapped("touch READY\nhead -c 8000000 /dev/zero\nexec sleep 30\n", "SIGTERM", false);
-  assert.equal(result.signal, "SIGTERM");
-  assert.equal(result.status, 143);
-  assert.ok(ms < 10_000, `took ${ms} ms`);
-});
+test("a stdout nobody reads doesn't stop the wrapper from relaying a signal", async () => {
+  const result = await wrapped("head -c 8000000 /dev/zero\nexec sleep 30\n", "SIGTERM", "blocked");
+  assert.deepEqual(result, { status: 143, signal: "SIGTERM", stdoutClosed: false });
+}, PROCESS_TEST_MS);
 
 const BIG = 128 * 1024;
 
@@ -636,26 +671,10 @@ macOnly("Ctrl-C while a long argument error is still being written stops at once
   assert.ok(!fs.existsSync(path.join(b.root, "opened")));
 });
 
-macOnly("a signal with stdout blocked still reports the closed reader as stdout_closed", async () => {
-  const files = probeFiles("head -c 65536 /dev/zero\ntouch READY\nexec sleep 30\n");
-  const fifo = path.join(files.root, "out.fifo");
-  const reader = fifoReader(fifo);
-  const out = fs.openSync(fifo, "w");
-  const wrapper = spawn(process.execPath, [PROBE, files.file, files.result], { stdio: ["ignore", out, "inherit"] });
-  fs.closeSync(out);
-  const exited = new Promise<void>((resolve) => wrapper.on("exit", () => resolve()));
-  const deadline = performance.now() + 20_000;
-  while (!fs.existsSync(files.ready)) {
-    assert.ok(performance.now() < deadline, "the child never got ready");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  process.kill(wrapper.pid as number, "SIGTERM");
-  await new Promise((resolve) => setTimeout(resolve, 90));
-  reader.kill("SIGKILL");
-  await exited;
-  assert.deepEqual(JSON.parse(fs.readFileSync(files.result, "utf8")), { status: 143, signal: "SIGTERM", stdoutClosed: true });
-});
+test("a signal with stdout blocked still reports the closed reader as stdout_closed", async () => {
+  const result = await wrapped("printf x\nexec sleep 30\n", "SIGTERM", "closeOnExit");
+  assert.deepEqual(result, { status: 143, signal: "SIGTERM", stdoutClosed: true });
+}, PROCESS_TEST_MS);
 
 macOnly("guidance into a stderr nobody drains still stops on a signal", async () => {
   const startFailed = box({ open: "fails" });
@@ -740,17 +759,15 @@ macOnly("SIGINT during supervision keeps the driver exit and driver_signal with 
     await listen(b.socket);
     const ready = path.join(b.root, "ready");
     const result = path.join(b.root, "result.json");
+    const driver = path.join(b.root, "driver");
+    fs.unlinkSync(path.join(b.app, APP_BINARY));
+    fs.symlinkSync(driver, path.join(b.app, APP_BINARY));
     fs.writeFileSync(
-      path.join(b.app, APP_BINARY),
-      mode === "catch7"
-        ? `#!/bin/sh\nif [ "$1 $2 $3" = "permissions status --json" ]; then printf '{"accessibility":true,"screen_recording":true}\\n'; exit 0; fi\nif [ "$#" -ne 2 ]; then printf 'Cua Driver daemon is not running\\n' >&2; exit 1; fi\nexec ${quoted(process.execPath)} -e 'const fs = require("node:fs"); process.on("SIGINT", () => process.exit(7)); fs.writeFileSync(process.argv[1], "1"); setInterval(() => {}, 1000);' ${quoted(ready)}\n`
-        : `#!/bin/sh\nif [ "$1 $2 $3" = "permissions status --json" ]; then printf '{"accessibility":true,"screen_recording":true}\\n'; exit 0; fi\nif [ "$#" -ne 2 ]; then printf 'Cua Driver daemon is not running\\n' >&2; exit 1; fi\ntouch ${quoted(ready)}\nexec sleep 30\n`,
+      driver,
+      `#!/bin/sh\nif [ "$1 $2 $3" = "permissions status --json" ]; then printf '{"accessibility":true,"screen_recording":true}\\n'; exit 0; fi\nif [ "$#" -ne 2 ]; then printf 'Cua Driver daemon is not running\\n' >&2; exit 1; fi\n${signalTarget(ready, mode === "catch7")}`,
       { mode: 0o755 },
     );
-    const runner = path.join(b.root, "run.ts");
-    fs.writeFileSync(
-      runner,
-      `import fs from "node:fs";
+    const runner = `import fs from "node:fs";
 import ${JSON.stringify(path.join(cliDir, "tests/libc-loaded.ts"))};
 import { catchInterrupts } from ${JSON.stringify(path.join(cliDir, "src/control.ts"))};
 import { CommandIo } from ${JSON.stringify(path.join(cliDir, "src/cmdio.ts"))};
@@ -766,16 +783,10 @@ const io = new CommandIo(false, () => {});
 const status = await computerMain(io, ["call", "list_apps"]);
 fs.writeFileSync(${JSON.stringify(result)}, JSON.stringify({ status, errorCode: io.errorCode ?? null }));
 process.exit(0);
-`,
-    );
-    const child = spawn(process.execPath, [runner], { stdio: ["ignore", "inherit", "inherit"], env: process.env });
+`;
+    const child = spawn(process.execPath, ["-e", runner], { stdio: ["ignore", "inherit", "inherit"], env: process.env });
     const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
-    const deadline = performance.now() + 10_000;
-    while (!fs.existsSync(ready)) {
-      assert.ok(performance.now() < deadline, "the driver never got ready");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await waitForReady(ready, child, result);
     process.kill(child.pid as number, "SIGINT");
     await exited;
     const got = JSON.parse(fs.readFileSync(result, "utf8")) as { status: number; errorCode: string | null };

@@ -1,23 +1,24 @@
-FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
+FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS bloody
+ARG BLOODY_VERSION=0.3.2
+ARG BLOODY_SHA256=e8ee56607049bf48bf3a49a1379af4e756d2dda7494cc89405b24c4eacb3d2a8
+WORKDIR /tmp
+RUN wget -qO bloody.tar.gz "https://github.com/madster456/bloody/releases/download/v$BLOODY_VERSION/bloody-$BLOODY_VERSION-linux-x64.tar.gz" \
+  && echo "$BLOODY_SHA256  bloody.tar.gz" | sha256sum -c \
+  && tar -xzf bloody.tar.gz \
+  && mv "bloody-$BLOODY_VERSION-linux-x64/bloody" /usr/local/bin/
 WORKDIR /src
-ENV NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_SITE_URL=https://ardia.dev/docs
-COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+
+FROM bloody AS build
 COPY . ./
-RUN npx doccupine build && node scripts/prepare-subpath.mjs /docs
-WORKDIR /src/nextjs-app
-RUN npm install --no-audit --no-fund && npm run build
+RUN bloody check && bloody build
 
 FROM scratch AS app
-COPY --from=build /src/nextjs-app/.next/standalone/ /
-COPY --from=build /src/nextjs-app/.next/static/ /.next/static/
-COPY --from=build /src/nextjs-app/public/ /public/
-COPY --from=build /src/nextjs-app/services/mcp/docs-content.json /src/nextjs-app/services/mcp/docs-index.json /services/mcp/
+COPY --from=build /usr/local/bin/bloody /bloody
+COPY --from=build /src/out/ /out/
 
 FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 WORKDIR /app
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
 ADD app.tar ./
 USER node
 EXPOSE 3000
-CMD ["node", "server.js"]
+CMD ["./bloody", "serve", "out", "--port", "3000", "--host", "0.0.0.0"]

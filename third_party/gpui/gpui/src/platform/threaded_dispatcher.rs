@@ -465,7 +465,7 @@ impl PlatformDispatcher for ThreadedDispatcher {
         let seq = state.next_seq;
         state.next_seq += 1;
         state.heap.push(TimerEntry {
-            due: Instant::now() + duration,
+            due: Instant::now() + duration.min(crate::executor::MAX_DELAY),
             seq,
             runnable,
         });
@@ -490,6 +490,8 @@ impl PlatformDispatcher for ThreadedDispatcher {
 mod tests {
     use std::future::Future;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use futures::FutureExt as _;
 
     use super::*;
     use crate::{BackgroundExecutor, ForegroundExecutor};
@@ -518,6 +520,24 @@ mod tests {
         dispatcher.cancel_pending_timers();
         dispatcher.run_until_idle();
         assert!(dispatcher.is_idle());
+    }
+
+    #[test]
+    fn delays_too_long_for_the_clock_do_not_panic() {
+        let dispatcher = Arc::new(ThreadedDispatcher::new());
+        let background = BackgroundExecutor::new(dispatcher.clone());
+        let foreground = ForegroundExecutor::new(dispatcher.clone());
+
+        let dispatched_directly = foreground.scheduler_executor().timer(Duration::MAX);
+        let never = background.timer(Duration::MAX);
+        let soon = background.timer(Duration::from_millis(10));
+        assert!(
+            foreground.block_with_timeout(Duration::MAX, soon).is_ok(),
+            "the block should end when the short timer completes"
+        );
+        assert!(dispatched_directly.now_or_never().is_none());
+        assert!(never.now_or_never().is_none());
+        assert_eq!(dispatcher.cancel_pending_timers(), 2);
     }
 
     #[test]

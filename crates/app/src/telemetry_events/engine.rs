@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use engine::EngineEvent;
@@ -145,25 +144,25 @@ impl AppCoordinator {
                 telemetry::capture_for("page_process_gone", props, consent.as_ref());
             }
             EngineEvent::Unresponsive { tab } => {
-                let consent = crate::counted::token();
-                if still_valid(consent.as_ref())
-                    && let Some(epoch) = consent.as_ref().map(|c| c.epoch().to_owned())
-                {
-                    HANGS
-                        .lock()
-                        .open
-                        .get_or_insert_with(HashMap::new)
-                        .entry(tab.to_string())
-                        .or_insert((now_ms(), epoch));
+                if let Some(consent) = crate::counted::token().filter(|c| still_valid(Some(c))) {
+                    HANGS.with(|hangs| {
+                        let current = hangs
+                            .open
+                            .entry(tab.to_string())
+                            .or_insert_with(|| (now_ms(), consent.clone()));
+                        if current.1 != consent {
+                            *current = (now_ms(), consent);
+                        }
+                    });
                 }
             }
             EngineEvent::Responsive { tab } => {
                 close_hang(&tab.to_string(), false, crate::counted::token().as_ref())
             }
             EngineEvent::TabWillClose { tab } => {
-                if let Some(open) = HANGS.lock().open.as_mut() {
-                    open.remove(&tab.to_string());
-                }
+                HANGS.with(|hangs| {
+                    hangs.open.remove(&tab.to_string());
+                });
             }
             EngineEvent::LoadingChanged { tab, loading: true } => {
                 if let Some(id) = self.state_tab(*tab) {
@@ -231,18 +230,19 @@ pub(crate) fn note_engine_counts(payload: &Value) {
 }
 
 pub(super) fn close_hang(tab: &str, exited: bool, consent: Option<&Consent>) {
-    let mut hangs = HANGS.lock();
-    let Some((at, epoch)) = hangs.open.as_mut().and_then(|open| open.remove(tab)) else {
-        return;
-    };
-    if consent.map(Consent::epoch) != Some(epoch.as_str()) || !still_valid(consent) {
-        return;
-    }
-    hangs.taken.count(consent, |taken| {
-        *taken.entry("renderer_unresponsive").or_default() += 1;
-        if exited {
-            *taken.entry("renderer_unresponsive_exited").or_default() += 1;
+    HANGS.with(|hangs| {
+        let Some((at, period)) = hangs.open.remove(tab) else {
+            return;
+        };
+        if consent != Some(&period) || !still_valid(consent) {
+            return;
         }
-        *taken.entry(hang_bucket(now_ms() - at)).or_default() += 1;
+        hangs.taken.count(consent, |taken| {
+            *taken.entry("renderer_unresponsive").or_default() += 1;
+            if exited {
+                *taken.entry("renderer_unresponsive_exited").or_default() += 1;
+            }
+            *taken.entry(hang_bucket(now_ms() - at)).or_default() += 1;
+        });
     });
 }

@@ -5,6 +5,29 @@ use std::os::unix::io::{AsRawFd, FromRawFd};
 
 use super::{unsafe_path, Access, Entry, Opening};
 
+pub struct HeldLock {
+    file: File,
+    dir: File,
+    name: String,
+}
+
+impl HeldLock {
+    pub(super) fn new(file: File, dir: &File, name: &str) -> io::Result<HeldLock> {
+        Ok(HeldLock {
+            file,
+            dir: dir.try_clone()?,
+            name: name.to_string(),
+        })
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = delete_when_closed(&self.file);
+        let _ = remove(&self.dir, &self.name);
+    }
+}
+
 fn c_name(name: &str) -> io::Result<CString> {
     CString::new(name).map_err(|_| unsafe_path(name.into()))
 }

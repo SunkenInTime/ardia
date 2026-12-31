@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { machine, release } from "node:os";
-import { LINUX } from "./paths.ts";
+import { LINUX, WINDOWS } from "./paths.ts";
 
 export type SystemInfo = { os: string; osType: string; osVersion: string; arch: string };
 
@@ -20,9 +20,9 @@ let cached: SystemInfo | undefined;
 export function systemInfo(): SystemInfo {
   if (cached === undefined) {
     cached = {
-      os: LINUX ? "Linux" : "macOS",
-      osType: LINUX ? "linux" : "darwin",
-      osVersion: (LINUX ? "" : macVersion()) || release(),
+      os: WINDOWS ? "Windows" : LINUX ? "Linux" : "macOS",
+      osType: WINDOWS ? "windows" : LINUX ? "linux" : "darwin",
+      osVersion: (LINUX || WINDOWS ? "" : macVersion()) || release(),
       arch: machine(),
     };
   }

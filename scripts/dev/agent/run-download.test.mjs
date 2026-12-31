@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { ended } from "../../lib/ended.mjs";
 import { requirePackage } from "../../lib/packages.cjs";
 import "../../lib/scratch-git.mjs";
 
@@ -256,14 +257,14 @@ function fetchArtifact(FAKE_DOWNLOAD, { keeps = false } = {}) {
   return { ...result, out: existsSync(out) && readFileSync(out, "utf8") };
 }
 
-test("an artifact download that hangs is stopped with what it started, cleaned up and tried once more", notWindows, () => {
+test("an artifact download that hangs is stopped with what it started, cleaned up and tried once more", notWindows, async () => {
   const pid = join(scratch, "hung.pid");
   const { status, stderr, downloads, out } = fetchArtifact(`if first; then echo part > "$1/artifact.tgz"; echo part > "$1/half"; sleep 300 & echo $! > "${pid}"; wait; else send "$1"; fi`);
   assert.equal(status, 0, stderr);
   assert.equal(downloads.length, 2);
   assert.match(stderr, /the artifact didn't download \(it took over 2s\); trying once more/);
   assert.equal(out, "whole\n");
-  assert.throws(() => process.kill(Number(readFileSync(pid, "utf8")), 0), { code: "ESRCH" });
+  assert.ok(await ended(Number(readFileSync(pid, "utf8"))), "what the download started still runs");
 });
 
 test("a failed artifact download is tried once more, and only once", notWindows, () => {

@@ -1,4 +1,2 @@
-node_modules/
-nextjs-app/
-.next/
+out/
 .DS_Store

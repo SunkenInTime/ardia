@@ -459,3 +459,53 @@ fn the_pages_escape_closes_little_ardia_once_back_hides_its_ask_behind_a_new_tab
             .is_none()
     );
 }
+
+#[gpui::test]
+fn a_popup_blocked_in_little_ardia_is_listed_there_and_the_pages_escape_closes_the_list(
+    cx: &mut TestAppContext,
+) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _motion = SteppedMotion::start();
+    let little = Little::open(cx);
+    let popover = |little: &Little| {
+        little
+            .app
+            .store()
+            .snapshot()
+            .window(little.little.as_str())
+            .expect("Little Ardia stays open")
+            .chrome
+            .popover
+            .clone()
+    };
+    let page = little.app.engine_tab(&little.tab).expect("a page");
+    little.engine.emit(EngineEvent::PopupBlocked {
+        tab: page,
+        popup: engine::BlockedPopup {
+            id: "pop-1".into(),
+            url: "https://login.example/start".into(),
+            origin: "https://news.example".into(),
+        },
+    });
+    for _ in 0..200 {
+        settle(&little.app, cx);
+        if popover(&little).is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    settle(&little.app, cx);
+    assert!(
+        little.shows(cx, "site-blocked-popups"),
+        "the window whose page was blocked lists the pop-up"
+    );
+
+    assert!(
+        little
+            .app
+            .handle_unclaimed_escape_in_window(little.little.clone())
+    );
+    settle(&little.app, cx);
+    assert_eq!(popover(&little), None);
+    assert!(!little.shows(cx, "site-blocked-popups"));
+}

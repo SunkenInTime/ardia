@@ -72,6 +72,7 @@ mod macos {
     enum Scenario {
         Pages,
         CloseMainPump,
+        PersistentStores,
         InFlightDownload,
         WaitingNavigation,
         ClosedAskingForFullscreen,
@@ -83,9 +84,10 @@ mod macos {
     }
 
     impl Scenario {
-        const ALL: [Scenario; 10] = [
+        const ALL: [Scenario; 11] = [
             Scenario::Pages,
             Scenario::CloseMainPump,
+            Scenario::PersistentStores,
             Scenario::InFlightDownload,
             Scenario::WaitingNavigation,
             Scenario::ClosedAskingForFullscreen,
@@ -112,6 +114,7 @@ mod macos {
             match self {
                 Scenario::Pages => "pages",
                 Scenario::CloseMainPump => "close-main-pump",
+                Scenario::PersistentStores => "persistent-stores",
                 Scenario::InFlightDownload => "in-flight-download",
                 Scenario::WaitingNavigation => "waiting-navigation",
                 Scenario::ClosedAskingForFullscreen => "closed-asking-for-fullscreen",
@@ -131,6 +134,7 @@ mod macos {
 
         fn passed(self) -> &'static str {
             match self {
+                Scenario::PersistentStores => "quit waits for every persistent WebKit store",
                 Scenario::Pages => {
                     "exit with open and retiring WebKit pages tears them down without live KVO observers"
                 }
@@ -166,6 +170,7 @@ mod macos {
 
         fn crashed(self) -> &'static str {
             match self {
+                Scenario::PersistentStores => "WebKit store teardown failed",
                 Scenario::Pages => {
                     "exit with WebKit pages still open crashed (NSKVODeallocate during TLS teardown)"
                 }
@@ -394,6 +399,69 @@ mod macos {
         0
     }
 
+    fn check_local_storage(store: &objc2_web_kit::WKWebsiteDataStore, write: bool) {
+        use objc2::MainThreadOnly;
+        use objc2_foundation::NSRect;
+        use objc2_web_kit::WKWebViewConfiguration;
+
+        let mtm = MainThreadMarker::new().unwrap();
+        let script = if write {
+            "for (let i = 0; i < 100; i++) localStorage.setItem('key', String(i).padStart(1025, 'x'));"
+        } else {
+            ""
+        };
+        let html = NSString::from_str(&format!(
+            "<script>{script} document.title = localStorage.getItem('key') === String(99).padStart(1025, 'x') ? 'verified' : 'missing'</script>"
+        ));
+        let url =
+            NSURL::URLWithString(&NSString::from_str("https://journal.example.test/")).unwrap();
+        let view = unsafe {
+            let config = WKWebViewConfiguration::new(mtm);
+            config.setWebsiteDataStore(store);
+            let view = WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(mtm),
+                NSRect::ZERO,
+                &config,
+            );
+            view.loadHTMLString_baseURL(&html, Some(&url));
+            view
+        };
+        assert!(pump_until(30, || unsafe { view.title() }
+            .is_some_and(|title| title.to_string() == "verified")));
+    }
+
+    fn persistent_stores() -> i32 {
+        let replies = Rc::new(std::cell::Cell::new(0));
+        let (held, id) = objc2::rc::autoreleasepool(|_| {
+            let mtm = MainThreadMarker::new().unwrap();
+            drop(unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) });
+            let held = page::store_for(PROFILE, false).unwrap();
+            let store = page::store_for("exit-second", false).unwrap();
+            check_local_storage(&store, true);
+            let id = unsafe { store.identifier() }.unwrap();
+            drop(store);
+            page::close_main_pump();
+            let count = replies.clone();
+            page::prepare_for_exit(move || count.set(count.get() + 1));
+            (held, id)
+        });
+        assert!(page::store_for(PROFILE, false).is_none());
+        assert!(page::hold_worker_window(PROFILE).is_none());
+        assert!(pump_until(30, || page::pending_store_replies_for_test() == 1));
+        assert_eq!(replies.get(), 0);
+        drop(held);
+        assert!(pump_until(30, || replies.get() == 1));
+        objc2::rc::autoreleasepool(|_| {
+            let mtm = MainThreadMarker::new().unwrap();
+            let store =
+                unsafe { objc2_web_kit::WKWebsiteDataStore::dataStoreForIdentifier(&id, mtm) };
+            check_local_storage(&store, false);
+        });
+        page::close_main_pump();
+        assert_eq!(replies.get(), 1);
+        0
+    }
+
     fn child(scenario: Scenario, scratch: PathBuf) -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -402,6 +470,7 @@ mod macos {
         page::set_history_dir(Some(scratch.join("Chromium")));
         let survivors = match scenario {
             Scenario::Pages => page_survivors(),
+            Scenario::PersistentStores => return persistent_stores(),
             Scenario::CloseMainPump => {
                 let mut survivors = match page_survivors() {
                     Ok(survivors) => survivors,

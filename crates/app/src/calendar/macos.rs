@@ -17,6 +17,19 @@ pub fn open_privacy_settings() {
         .spawn();
 }
 
+type ResponsiblePid = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+
+pub(crate) fn responsible_pid_reader() -> Option<ResponsiblePid> {
+    let symbol = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"responsibility_get_pid_responsible_for_pid".as_ptr(),
+        )
+    };
+    (!symbol.is_null())
+        .then(|| unsafe { std::mem::transmute::<*mut libc::c_void, ResponsiblePid>(symbol) })
+}
+
 pub mod eventkit {
     use std::ffi::CStr;
     use std::sync::Arc;
@@ -118,17 +131,9 @@ pub mod eventkit {
     }
 
     fn responsible_for_self() -> Responsible {
-        type ResponsiblePid = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
-        let symbol = unsafe {
-            libc::dlsym(
-                libc::RTLD_DEFAULT,
-                c"responsibility_get_pid_responsible_for_pid".as_ptr(),
-            )
-        };
-        if symbol.is_null() {
+        let Some(responsible_pid) = super::responsible_pid_reader() else {
             return Responsible::Unknown;
-        }
-        let responsible_pid: ResponsiblePid = unsafe { std::mem::transmute(symbol) };
+        };
         let own = unsafe { libc::getpid() };
         let responsible = unsafe { responsible_pid(own) };
         if responsible <= 0 {

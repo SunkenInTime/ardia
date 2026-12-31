@@ -465,10 +465,15 @@ fn replaced(
 }
 
 impl BookmarksAdapter {
-    fn read_from_chrome(&self, state: &state::BrowserState) -> bool {
-        self.cx
-            .host
-            .bookmarks_read(&state.engine_profile(&self.profile))
+    fn ready_tree(&self) -> Option<Arc<BookmarkTree>> {
+        let state = self.cx.view.profile_view(&self.profile)?;
+        let engine = state.engine_profile(&self.profile);
+        if !self.cx.host.bookmarks_read(&engine) {
+            return None;
+        }
+        let tree = state.bookmarks.get(&engine)?;
+        let current = self.cx.host.state();
+        Arc::ptr_eq(tree, current.bookmarks_of(&self.profile)?).then(|| tree.clone())
     }
 }
 
@@ -486,27 +491,19 @@ impl Adapter for BookmarksAdapter {
     }
 
     fn extracts_only_from(&self) -> Option<u64> {
-        self.cx
-            .view
-            .profile_view(&self.profile)?
-            .bookmarks_of(&self.profile)
-            .map(|t| Arc::as_ptr(t) as u64)
+        let state = self.cx.view.profile_view(&self.profile)?;
+        let tree = state.bookmarks_of(&self.profile)?;
+        let key = super::source_token::bookmark_source_slot(&self.profile);
+        Some(self.cx.memory.lock().source_token(&key, tree, ()))
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        let state = self.cx.view.profile_view(&self.profile)?;
-        if !self.read_from_chrome(&state) {
-            return None;
-        }
-        let tree = state.bookmarks_of(&self.profile)?.clone();
+        let tree = self.ready_tree()?;
         Some(Extraction::of(extract_values(&tree, &|key| cx.base(key))))
     }
 
     fn apply_waits(&self) -> bool {
-        let state = self.cx.host.state();
-        !data_engine::profile_open(&self.cx, &self.profile)
-            || !self.read_from_chrome(&state)
-            || state.bookmarks_of(&self.profile).is_none()
+        !data_engine::profile_open(&self.cx, &self.profile) || self.ready_tree().is_none()
     }
 
     fn apply(
@@ -515,26 +512,21 @@ impl Adapter for BookmarksAdapter {
         _changed: &IndexSet<String>,
         _records: &ApplyRecords,
     ) -> bool {
-        let state = self.cx.host.state();
-        if !self.read_from_chrome(&state) {
-            return false;
-        }
-        let Some(tree) = state.bookmarks_of(&self.profile) else {
+        let Some(tree) = self.ready_tree() else {
             return false;
         };
         let now = state::store::now_ms();
-        let Some(next_tree) = applied_tree(tree, visible, now) else {
+        let Some(next_tree) = applied_tree(&tree, visible, now) else {
             return false;
         };
-        if next_tree == **tree {
+        if next_tree == *tree {
             return true;
         }
-        let seen = Arc::clone(tree);
         let built = Arc::new(next_tree);
         let profile = self.profile.clone();
         let visible = visible.clone();
         data_engine::edit_state(&self.cx, move |state| {
-            replaced(state, &profile, &visible, Some((&seen, &built)))
+            replaced(state, &profile, &visible, Some((&tree, &built)))
         })
     }
 }
@@ -1297,5 +1289,98 @@ mod tests {
         assert!(fast_hits > 0);
         assert!(stale_fallbacks > 0);
         assert_eq!(retries, 20);
+    }
+
+    #[test]
+    fn repeated_bookmark_edits_between_syncs_still_sync() {
+        let profile = ProfileId::default_profile();
+        for count in 1..=4 {
+            let transport = MemoryTransport::default();
+            let (a, _) = fake::context(state_with(tree(vec![])), "AAAA");
+            let (b, _) = fake::context(state_with(tree(vec![])), "BBBB");
+            let mut sa = ScopeState {
+                joined: true,
+                ..ScopeState::default()
+            };
+            let mut sb = ScopeState {
+                joined: true,
+                ..ScopeState::default()
+            };
+            cycle(&transport, &a, &mut sa, "AAAA");
+            cycle(&transport, &b, &mut sb, "BBBB");
+            let ids = state::IdGen::with_launch(format!("bm-aba-{count}"));
+            let add = |title: &str, url: &str, at: i64| {
+                b.host.update_state(|state| {
+                    let mut next = state.clone();
+                    let engine = next.engine_profile(&profile);
+                    let tree =
+                        Arc::make_mut(Arc::make_mut(&mut next.bookmarks).get_mut(&engine).unwrap());
+                    let bar = tree.bar();
+                    tree.add_url(&ids, &bar, None, title, url, at).unwrap();
+                    (Some(next), ())
+                });
+            };
+            add("Seed", "https://seed.example/", 5);
+            cycle(&transport, &b, &mut sb, "BBBB");
+            for i in 0..count {
+                add(
+                    &format!("BM {i}"),
+                    &format!("https://bm-{count}-{i}.example/"),
+                    10 + i64::from(i),
+                );
+            }
+            for _ in 0..3 {
+                cycle(&transport, &b, &mut sb, "BBBB");
+                cycle(&transport, &a, &mut sa, "AAAA");
+            }
+            let tree_a = a.host.state().bookmarks_of(&profile).unwrap().clone();
+            let urls: HashSet<&str> = tree_a
+                .nodes()
+                .filter_map(|node| match node {
+                    BookmarkNode::Url { url, .. } => Some(url.as_str()),
+                    BookmarkNode::Folder { .. } => None,
+                })
+                .collect();
+            for i in 0..count {
+                let url = format!("https://bm-{count}-{i}.example/");
+                assert!(
+                    urls.contains(url.as_str()),
+                    "bookmark {i} of {count} never reached device A"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_bookmark_edits_between_syncs_still_sync_after_copy_on_write() {
+        let profile = ProfileId::default_profile();
+        let (cx, _) = fake::context(state_with(tree(vec![])), "AAAA");
+        let mut snapshot = Arc::new(tree(vec![]));
+        let transport = MemoryTransport::default();
+        let mut scope = ScopeState {
+            joined: true,
+            ..ScopeState::default()
+        };
+        let mut publish = |snapshot: &Arc<BookmarkTree>| {
+            let mut state = BrowserState::default();
+            let engine = state.engine_profile(&profile);
+            Arc::make_mut(&mut state.bookmarks).insert(engine, snapshot.clone());
+            cx.host.store().replace(state);
+            cycle(&transport, &cx, &mut scope, "AAAA");
+        };
+        publish(&snapshot);
+        cx.host.store().replace(BrowserState::default());
+        let ids = state::IdGen::with_launch("bookmark-copy-on-write");
+        let bar = snapshot.bar();
+        Arc::make_mut(&mut snapshot)
+            .add_url(&ids, &bar, None, "Edited", "https://edited.example/", 1)
+            .unwrap();
+        publish(&snapshot);
+        assert!(
+            transport
+                .all_ops()
+                .iter()
+                .any(|(_, value)| value["u"] == "https://edited.example/")
+        );
     }
 }

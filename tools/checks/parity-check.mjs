@@ -27,6 +27,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "desktop-extensions",
   "desktop-extensions-and-plugins",
   "desktop-little-ardia",
+  "desktop-older-single-search-address",
   "desktop-pointer-and-keyboard-ux",
   "desktop-session-and-resource-policy",
   "desktop-sidebar-and-desktop-tabs",

@@ -2,13 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { dumps, Float, parseText, type Value } from "../../json.ts";
-import { openAt } from "../../libc.ts";
+import { O_DIRECTORY, openPath } from "../../libc.ts";
+import { windowsSid } from "../../windows.ts";
 import { uid } from "../../paths.ts";
 import { inert, jsonSafe } from "../../printable.ts";
 import { redact } from "../../redact.ts";
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
 import { FAILED_WITHOUT_CODE, flag, rendered } from "../metrics.ts";
-import { closeFd, entryInfo, listNames, unlinkQuietly, wellFormed, writeAllFd } from "../paths.ts";
+import { closeFd, entryInfo, listNames, openPrivate, openPrivateFile, unlinkQuietly, wellFormed, writeAllFd } from "../paths.ts";
 import { MUTATING } from "./names.ts";
 import { cleanValue, neutralize, safeCutIndex, stripLoneSurrogates, wrapCompactUntrusted, wrapUntrusted } from "../untrusted.ts";
 import { safeCode } from "../codes.ts";
@@ -31,7 +32,7 @@ export const NARROWER: Readonly<Record<string, string>> = {
   flow: "flow run <name> --fields a,b --limit n --where field=value",
 };
 
-const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
+const { O_RDONLY, O_NOFOLLOW, O_WRONLY, O_CREAT, O_EXCL } = fs.constants;
 const NAME_LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789_";
 const TEMP_ATTEMPTS = 100;
 
@@ -279,7 +280,8 @@ export function tempRoot(): string {
 }
 
 export function spillFolder(): string {
-  return path.join(tempRoot(), `ardia-browse-output-${uid()}`);
+  const owner = process.platform === "win32" ? windowsSid() : uid();
+  return path.join(tempRoot(), `ardia-browse-output-${owner}`);
 }
 
 function randomName(): string {
@@ -290,23 +292,28 @@ function randomName(): string {
 }
 
 export function spill(text: string): string | null {
-  const folder = spillFolder();
+  let folder: string;
   let dir: number | undefined;
   let fd: number | undefined;
   let name = "";
   try {
-    try {
-      fs.mkdirSync(folder, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    folder = spillFolder();
+    if (process.platform === "win32") {
+      dir = openPrivate(path.dirname(folder), [path.basename(folder)]);
+    } else {
+      try {
+        fs.mkdirSync(folder, { mode: 0o700 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      dir = openPath(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      const info = fs.fstatSync(dir);
+      if (!info.isDirectory() || info.uid !== uid() || (info.mode & 0o077) !== 0) return null;
     }
-    dir = fs.openSync(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    const info = fs.fstatSync(dir);
-    if (!info.isDirectory() || info.uid !== uid() || (info.mode & 0o077) !== 0) return null;
     for (let attempt = 0; attempt < TEMP_ATTEMPTS && fd === undefined; attempt += 1) {
       name = randomName();
       try {
-        fd = openAt(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+        fd = openPrivateFile(name, dir, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }

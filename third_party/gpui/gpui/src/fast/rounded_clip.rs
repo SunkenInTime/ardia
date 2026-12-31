@@ -38,6 +38,17 @@ impl ClipOperation {
         }
     }
 
+    pub(crate) fn transformed(self, transform: &crate::scene::PaintTransform) -> Self {
+        match self {
+            Self::Begin(mut shape) => {
+                shape.bounds = transform.bounds(shape.bounds);
+                shape.radii = shape.radii.map(|radius| transform.size(*radius));
+                Self::Begin(shape)
+            }
+            Self::End => Self::End,
+        }
+    }
+
     pub(crate) fn hash(self, hasher: &mut impl std::hash::Hasher) {
         match self {
             Self::Begin(shape) => {
@@ -242,6 +253,10 @@ pub(crate) struct SceneClips {
 }
 
 impl SceneClips {
+    pub(crate) fn is_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+
     fn begin(&mut self, operation: usize, shape: Shape) -> usize {
         let index = self.scopes.len();
         self.has_forced |= shape.force_with_effects;

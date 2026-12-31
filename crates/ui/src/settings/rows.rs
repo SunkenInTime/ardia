@@ -6,7 +6,7 @@ mod page_frame;
 use crate::host::ProfileFlagKind as Flag;
 use crate::host::UtilityWindowKind;
 use crate::primitives::icons::Icon;
-use state::settings::{OnLaunch, Settings};
+use state::settings::Settings;
 
 #[cfg(test)]
 use std::collections::HashSet;
@@ -446,7 +446,6 @@ const NEEDS_AUTOMATIC: &str = "Set Engine to Automatic in General to use this";
 const NEEDS_WEBKIT: &str = "Set Engine to Automatic or WebKit in General to use this";
 
 pub const ASK_BEFORE: Options = &[
-    ("warnBeforeQuitting", "Quitting with ⌘Q"),
     (
         "warnBeforeClosingWindow",
         "Closing a window with several tabs",
@@ -461,27 +460,6 @@ pub const ASK_BEFORE: Options = &[
         "Moving tabs to another profile",
     ),
 ];
-pub const WINDOWS_AND_TABS: Options = &[
-    ("keep", "Keep windows and tabs"),
-    ("unloaded", "Keep tabs unloaded"),
-    ("close", "Start fresh"),
-];
-
-pub const fn on_launch_value(launch: OnLaunch) -> &'static str {
-    match launch {
-        OnLaunch::KeepWindowsAndTabs => "keep",
-        OnLaunch::KeepTabsUnloaded => "unloaded",
-        OnLaunch::StartFresh => "close",
-    }
-}
-
-pub fn on_launch_from(value: &str) -> OnLaunch {
-    match value {
-        "unloaded" => OnLaunch::KeepTabsUnloaded,
-        "close" => OnLaunch::StartFresh,
-        _ => OnLaunch::KeepWindowsAndTabs,
-    }
-}
 pub const SIDEBAR_SIDES: Options = &[("left", "Left"), ("right", "Right")];
 pub const SLEEPING_LOOKS: Options = &[
     ("normal", "Look normal"),
@@ -666,9 +644,12 @@ pub const ROWS: &[Row] = &[
     row("general.windowsAndTabs", General, "Startup and quitting", "When Ardia quits", Control::Custom(C::RestoreSession))
         .says("What you see the next time you open it. Keep tabs unloaded opens a new tab and loads the others only when you click them. Closed windows stay in History › Recently Closed.")
         .keys("restore session reopen preserve tabs start fresh windows and tabs launch startup keep tabs unloaded asleep sleeping"),
+    row("general.quitShortcut", General, "Startup and quitting", "Quitting with ⌘Q", Control::Custom(C::QuitShortcut))
+        .says("Press twice shows a short reminder, and pressing again while it shows quits. Quitting from a menu still shows the dialog.")
+        .keys("quit confirm cmd q exit warn before quitting accidentally ask before quitting press twice double press hold dialog"),
     row("general.askBefore", General, "Startup and quitting", "Ask before", Checklist(ASK_BEFORE))
         .says("Ardia asks before doing any of these.")
-        .keys("quit confirm cmd q last window exit warn before quitting close window warn before closing a window with multiple tabs close tab warn before closing last tab in a profile close group folder accidentally warn before closing a tab group warn before moving tabs between profiles warn last tab move tab"),
+        .keys("confirm last window close window warn before closing a window with multiple tabs close tab warn before closing last tab in a profile close group folder accidentally warn before closing a tab group warn before moving tabs between profiles warn last tab move tab"),
     row("general.engineMode", General, "Web engine", "Engine", Control::Custom(C::EngineMode))
         .keys("engine mode only just chromium only webkit only safari automatic always webkit limitations limitations not supported unsupported passkeys security keys picture in picture client hints midi casting chromecast chrome.debugger webrequest removeparam about engines how automatic works")
         .when(When::WebKitOffered, ""),
@@ -1240,7 +1221,9 @@ pub const ROWS: &[Row] = &[
 ];
 
 mod addresses;
+mod launch_and_quit;
 pub use addresses::*;
+pub use launch_and_quit::*;
 
 pub fn rows_for(pane: Pane) -> impl Iterator<Item = &'static Row> {
     ROWS.iter().filter(move |row| row.pane == pane)
@@ -2236,11 +2219,7 @@ mod tests {
     #[test]
     fn platform_key_labels_and_sync_section_search() {
         use state::shortcuts::Platform::{Linux, Mac, Windows};
-        let quit = ASK_BEFORE
-            .iter()
-            .find(|(k, _)| *k == "warnBeforeQuitting")
-            .expect("quit")
-            .1;
+        let quit = row("general.quitShortcut").title;
         assert_eq!(keys_for(quit, Mac), "Quitting with ⌘Q");
         assert_eq!(keys_for(quit, Windows), "Quitting with Ctrl+Shift+Q");
         assert_eq!(keys_for(quit, Linux), "Quitting with Ctrl+Shift+Q");

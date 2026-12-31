@@ -209,6 +209,15 @@
 
   const words = (value) => (value == null ? [] : Array.isArray(value) ? value.map(String) : String(value).trim().split(/\s+/).filter(Boolean));
   const plainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  const optionsOf = (value, label) => {
+    if (value === undefined) return {};
+    if (plainObject(value)) {
+      const proto = Object.getPrototypeOf(value);
+      if (proto === Object.prototype || proto === null) return value;
+    }
+    const hint = value === "--touch" && label === "page.click()" ? " For touch, use await browse('click', selector, '--touch')." : "";
+    throw new TypeError(`${label} takes a plain options object.${hint}`);
+  };
   const browse = (...argv) => request("call", { argv: argv.flat().map(String) });
   const text = (answer) => answer.text;
   const data = (key) => (answer) => (answer.data || {})[key];
@@ -233,7 +242,7 @@
     return found === null ? value : Number((Number(found[1]) * (found[2] === "ms" ? 1 : found[2] === "s" ? 1000 : 60000)).toPrecision(15));
   };
   const stepTimeout = (options, label) => {
-    if (!plainObject(options) || options.timeout === undefined || options.timeout === null) return null;
+    if (options.timeout === undefined || options.timeout === null) return null;
     const ms = millisOf(options.timeout);
     if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0 || ms > MAX_STEP_TIMEOUT_MS) {
       throw new TypeError(`${label} takes timeout as milliseconds above 0 and up to ${MAX_STEP_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
@@ -241,14 +250,22 @@
     return ms;
   };
   const actFlags = (options, table, label, extra = []) => {
-    if (!plainObject(options)) return [];
+    options = optionsOf(options, label);
     const allowed = [...Object.keys(table), ...extra, "timeout", "receipt"];
     const unknown = Object.keys(options).filter((key) => options[key] !== undefined && !allowed.includes(key));
     if (unknown.length > 0) throw new TypeError(`${label} doesn't take ${unknown.join(", ")}; it takes ${allowed.join(", ")}`);
-    stepTimeout(options, label);
     return flags(options, table);
   };
-  const trailing = (args) => (args.length > 0 && plainObject(args[args.length - 1]) ? [args.slice(0, -1), args[args.length - 1]] : [args, undefined]);
+  const pressArgs = (args) => {
+    if (!args.length || args.length > 3) throw new TypeError("page.press() takes (key, options?) or (selector, key, options?)");
+    const targeted = args.length === 3 || (typeof args[1] === "string" && !args[1].startsWith("--"));
+    return targeted ? [[args[0], args[1]], args[2]] : [[args[0]], args[1]];
+  };
+  const popSelectOptions = (items) => {
+    const last = items[items.length - 1];
+    if (last === undefined || (plainObject(last) && !("label" in last) && !("value" in last) && !("index" in last))) return items.pop();
+    return undefined;
+  };
   const absoluteOn = async (url, pBrowse) => {
     url = String(url);
     if (!/^(\/|\.\.?\/|\?|#)/.test(url)) return url;
@@ -261,9 +278,9 @@
     throw new TypeError(`${name} takes a function or a JavaScript expression`);
   };
   const read = async (what, options) => {
-    options = options || {};
+    options = optionsOf(options, "read()");
     if (plainObject(what)) {
-      options = { ...what, ...options };
+      options = { ...optionsOf(what, "read()"), ...options };
       what = options.urls;
     }
     const urls = [];
@@ -431,8 +448,8 @@
     const test = xpathText(".", wanted, exact);
     return chained(selector, `xpath=self::*[${negate ? `not(${test})` : test}]`);
   };
-  const filtered = (selector, options) => {
-    if (!plainObject(options)) return selector;
+  const filtered = (selector, options, label) => {
+    options = optionsOf(options, label);
     let out = selector;
     if (options.hasText !== undefined && options.hasText !== null) out = textFilter(out, options.hasText, options.exact === true, false);
     if (options.hasNotText !== undefined && options.hasNotText !== null) out = textFilter(out, options.hasNotText, false, true);
@@ -570,7 +587,7 @@
     };
     return {
       role: (role, options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.getByRole()");
         if (typeof role !== "string" || !/^[A-Za-z]+$/.test(role)) throw new TypeError('page.getByRole() takes an ARIA role like "button" or "textbox"');
         const roleLower = role.toLowerCase();
         const base = `role=${roleLower}`;
@@ -610,7 +627,7 @@
         return scoped(selector, options);
       },
       text: (value, options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.getByText()");
         const pattern = parsePattern(value, options.exact === true);
         if (pattern.isRegex) {
           const test = xpathPattern(".", pattern);
@@ -627,7 +644,7 @@
         return scoped(exact ? `text=${quoted}` : `text=${wanted}`, options);
       },
       label: (value, options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.getByLabel()");
         const pattern = parsePattern(value, options.exact === true);
         if (!pattern.isRegex && !pattern.branches[0].text) throw new TypeError("page.getByLabel() takes the label text");
         const test = (node) => xpathPattern(node, pattern);
@@ -640,20 +657,20 @@
         return scoped(`xpath=.//*[${FIELD}][${labelled}]`, options);
       },
       placeholder: (value, options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.getByPlaceholder()");
         if (value instanceof RegExp) return scoped(`xpath=.//*[${xpathPattern("@placeholder", parsePattern(value, false))}]`, options);
         const wanted = String(value === undefined || value === null ? "" : value);
         return scoped(options.exact === true ? `[placeholder=${cssString(wanted)}]` : `[placeholder*=${cssString(wanted)} i]`, options);
       },
-      testid: (value, options) => scoped(`[data-testid=${cssString(String(value))}]`, plainObject(options) ? options : {}),
+      testid: (value, options) => scoped(`[data-testid=${cssString(String(value))}]`, optionsOf(options, "page.getByTestId()")),
       alt: (value, options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.getByAltText()");
         if (value instanceof RegExp) return scoped(`xpath=.//*[${xpathPattern("@alt", parsePattern(value, false))}]`, options);
         const wanted = String(value);
         return scoped(options.exact === true ? `[alt=${cssString(wanted)}]` : `[alt*=${cssString(wanted)} i]`, options);
       },
       title: (value, options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.getByTitle()");
         if (value instanceof RegExp) return scoped(`xpath=.//*[${xpathPattern("@title", parsePattern(value, false))}]`, options);
         const wanted = String(value);
         return scoped(options.exact === true ? `[title=${cssString(wanted)}]` : `[title*=${cssString(wanted)} i]`, options);
@@ -670,8 +687,7 @@
   const pageHandles = new WeakSet();
   const pageTargetIds = new WeakMap();
   const devFlags = (options, table, label) => {
-    if (options === undefined || options === null) return [];
-    if (!plainObject(options)) throw new TypeError(`${label} takes an options object`);
+    options = optionsOf(options, label);
     const unknown = Object.keys(options).filter((key) => options[key] !== undefined && !Object.prototype.hasOwnProperty.call(table, key));
     if (unknown.length > 0) throw new TypeError(`${label} doesn't take ${unknown.join(", ")}; it takes ${Object.keys(table).join(", ")}`);
     const out = [];
@@ -694,8 +710,7 @@
   const cdpArgv = (method, params, options) => {
     if (typeof method !== "string" || !/^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9]*$/.test(method)) throw new TypeError("cdp() takes a DevTools method name first, like \"Page.getLayoutMetrics\"");
     if (params !== undefined && params !== null && !plainObject(params)) throw new TypeError("cdp() takes the method's params as an object");
-    const opts = options === undefined || options === null ? {} : options;
-    if (!plainObject(opts)) throw new TypeError("cdp() takes { sessionId, timeout, target, raw } as its options");
+    const opts = optionsOf(options, "cdp()");
     const { raw: ignored, ...rest } = opts;
     const argv = ["cdp", method];
     if (params && Object.keys(params).length > 0) argv.push("--params", JSON.stringify(params));
@@ -745,15 +760,18 @@
       $$eval: pSelectIn(info.id, "$$eval"),
     });
     const pWait = (what, options) => {
+      options = optionsOf(options, "page.wait()");
       if (typeof what === "number") return request("sleep", bind({ ms: what })).then(() => undefined);
       if (plainObject(what)) {
-        options = what;
+        options = optionsOf(what, "page.wait()");
         what = undefined;
       }
       return pBrowse("wait", ...words(what), ...flags(options, { text: "--text", url: "--url", load: "--load", fn: "--fn", state: "--state", timeout: "--timeout" })).then(text);
     };
     const runAct = (argv, options) => {
-      const pending = pCall(argv, options, stepTimeout(options, `page.${argv[0]}()`));
+      const label = argv[0] === "mouse" ? `page.mouse.${argv[1]}()` : `page.${argv[0]}()`;
+      options = optionsOf(options, label);
+      const pending = pCall(argv, options, stepTimeout(options, label));
       const epoch = slot.epoch;
       return pending.then((answer) => {
         if (options && options.receipt === true) {
@@ -793,7 +811,7 @@
     };
     const mouse = Object.freeze({
       click: (x, y, options) => {
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.mouse.click()");
         const argv = ["mouse", "click", String(coordOf(x, "page.mouse.click x")), String(coordOf(y, "page.mouse.click y"))];
         if (opts.button != null) argv.push("--button", String(opts.button));
         const count = opts.clickCount ?? opts.count;
@@ -802,7 +820,7 @@
       },
       clickBatch: (points, options) => {
         const pts = normalizeBatchPoints(points, "page.mouse.clickBatch", 1);
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.mouse.clickBatch()");
         const argv = ["mouse", "click-batch", JSON.stringify(pts)];
         if (opts.button != null) argv.push("--button", String(opts.button));
         const count = opts.clickCount ?? opts.count;
@@ -813,7 +831,7 @@
       },
       stroke: (points, options) => {
         const pts = normalizeBatchPoints(points, "page.mouse.stroke", 2);
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.mouse.stroke()");
         const argv = ["mouse", "stroke", JSON.stringify(pts)];
         if (opts.button != null) argv.push("--button", String(opts.button));
         const delay = opts.delayMs ?? opts.delay;
@@ -821,18 +839,18 @@
         return runAct(argv, opts);
       },
       dblclick: (x, y, options) => {
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.mouse.dblclick()");
         const argv = ["mouse", "dblclick", String(coordOf(x, "page.mouse.dblclick x")), String(coordOf(y, "page.mouse.dblclick y"))];
         if (opts.button != null) argv.push("--button", String(opts.button));
         return runAct(argv, opts);
       },
       move: (x, y, options) => runAct(["mouse", "move", String(coordOf(x, "page.mouse.move x")), String(coordOf(y, "page.mouse.move y"))], options),
       down: (options) => {
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.mouse.down()");
         return runAct(["mouse", "down", ...(opts.button != null ? [String(opts.button)] : [])], opts);
       },
       up: (options) => {
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.mouse.up()");
         return runAct(["mouse", "up", ...(opts.button != null ? [String(opts.button)] : [])], opts);
       },
       wheel: (deltaX, deltaY, options) =>
@@ -847,7 +865,7 @@
       checkLayout: () => pBrowse("check-layout").then((answer) => answer.data),
       focusTab: () => (target ? pBrowse("tab", "focus", target) : pBrowse("tab", "focus")).then((answer) => answer.data),
       goto: async (url, options) => {
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.goto()");
         const extra = [];
         if (opts.lean === true) extra.push("--lean");
         if (opts.instantMotion === true) extra.push("--instant-motion");
@@ -861,7 +879,8 @@
       back: () => pBrowse("back").then(data("url")),
       forward: () => pBrowse("forward").then(data("url")),
       reload: () => pBrowse("reload").then(data("url")),
-      fillForm: async (entries) => {
+      fillForm: async (entries, options) => {
+        optionsOf(options, "page.fillForm()");
         const pairs = Array.isArray(entries) ? entries : Object.entries(entries || {});
         bumpReceipt(target);
         if (pairs.length === 0) return 0;
@@ -880,22 +899,18 @@
       fill: (selector, value, options) => runAct(["fill", selStr(selector, "page.fill()"), String(value), ...actFlags(options, { within: "--within" }, "page.fill()")], options),
       type: (selector, value, options) => runAct(["type", selStr(selector, "page.type()"), String(value), ...actFlags(options, { within: "--within", delay: "--delay" }, "page.type()")], options),
       press: (...given) => {
-        const [args, options] = trailing(given);
-        const cleanArgs = args.slice(-2).map((item, i, all) => (all.length === 2 && i === 0 ? selStr(item, "page.press()") : String(item)));
+        const [args, options] = pressArgs(given);
+        const cleanArgs = args.map((item, i, all) => (all.length === 2 && i === 0 ? selStr(item, "page.press()") : String(item)));
         return runAct(["press", ...cleanArgs], options);
       },
       keyboard,
       mouse,
       select: async (selector, ...given) => {
         const sel = selStr(selector, "page.select()");
-        const items = given.slice();
-        let options;
-        if (items.length > 0 && plainObject(items[items.length - 1]) && !("label" in items[items.length - 1]) && !("value" in items[items.length - 1]) && !("index" in items[items.length - 1])) {
-          options = items.pop();
-        }
+        const options = popSelectOptions(given);
         const values = [];
         const indexes = [];
-        for (const item of items.flat()) {
+        for (const item of given.flat()) {
           if (plainObject(item)) {
             if (item.index !== undefined && item.index !== null) {
               const idx = Number(item.index);
@@ -925,7 +940,7 @@
       drag: (source, dst, options) => runAct(["drag", selectorOf(source, "page.drag()"), selectorOf(dst, "page.drag()"), ...flags(options, { before: "--before", after: "--after", synthetic: "--synthetic" })], options),
       editCell: (selector, value, options) => runAct(["edit-cell", selectorOf(selector, "page.editCell()"), String(value), ...actFlags(options, { commit: "--commit", within: "--within" }, "page.editCell()")], options),
       fillOtp: (code, options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.fillOtp()");
         const profile = totpHandles.has(code) ? totpHandles.get(code) : plainObject(code) && typeof code.profile === "string" ? code.profile : null;
         if (profile !== null) return runAct(["fill-otp", "--profile", profile, ...flags(options, { within: "--within" })], options);
         return runAct(["fill-otp", String(code === undefined || code === null ? "" : code), ...flags(options, { within: "--within" })], options);
@@ -966,8 +981,9 @@
       },
       a11y: async (what, options) => {
         const opts = plainObject(what) ? what : options;
+        const extra = devFlags(opts, { tags: "--tags", selector: "--selector" }, "page.a11y()");
         const url = typeof what === "string" && what ? [await pAbsolute(what)] : [];
-        return (await pBrowse(["a11y", ...url, ...devFlags(opts, { tags: "--tags", selector: "--selector" }, "page.a11y()")])).data;
+        return (await pBrowse(["a11y", ...url, ...extra])).data;
       },
       vitals: async (url) => (await pBrowse(["vitals", ...(typeof url === "string" && url ? [await pAbsolute(url)] : [])])).data,
       cookies: async (what, options) => {
@@ -989,7 +1005,7 @@
       profiler: async (what, options) => (await pBrowse(["profiler", ...subArgv(what, "start", "page.profiler()"), ...devFlags(options, { categories: "--categories" }, "page.profiler()")])).data,
       highlight: async (selector) => (await pBrowse(["highlight", selStr(selector, "page.highlight()")])).data,
       pdf: (options) => {
-        const opts = typeof options === "string" ? { path: options } : plainObject(options) ? options : {};
+        const opts = typeof options === "string" ? { path: options } : optionsOf(options, "page.pdf()");
         const argv = ["pdf", String(opts.path || `page-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`)];
         argv.push(...flags(opts, { format: "--format", landscape: "--landscape" }));
         return pBrowse(argv).then((answer) => answer.data);
@@ -997,15 +1013,15 @@
       waitForTimeout: (ms) => request("sleep", bind({ ms: Number(millisOf(ms)) || 0 })).then(() => undefined),
       waitForFunction: (fn, argOrOpts, maybeOpts) => {
         let expr;
-        let opts;
+        let opts = optionsOf(maybeOpts, "page.waitForFunction()");
         if (typeof fn === "function") {
           const isOpts = maybeOpts === undefined && plainObject(argOrOpts) && fn.length === 0 && ("timeout" in argOrOpts || "polling" in argOrOpts);
-          opts = isOpts ? argOrOpts : plainObject(maybeOpts) ? maybeOpts : {};
+          if (isOpts) opts = optionsOf(argOrOpts, "page.waitForFunction()");
           const arg = isOpts ? undefined : argOrOpts;
           expr = arg === undefined ? `(${String(fn)})()` : `(${String(fn)})(${JSON.stringify(arg)})`;
         } else {
           expr = String(fn);
-          opts = plainObject(argOrOpts) ? argOrOpts : plainObject(maybeOpts) ? maybeOpts : {};
+          if (maybeOpts === undefined) opts = optionsOf(argOrOpts, "page.waitForFunction()");
         }
         return pBrowse("wait", "--fn", expr, ...flags(opts, { timeout: "--timeout" })).then(text);
       },
@@ -1019,7 +1035,7 @@
       url: urlValue,
       title: () => pBrowse("get", "title").then(data("title")),
       snapshot: (options) => pBrowse("snapshot", ...(typeof options === "string" || Array.isArray(options) ? words(options)
-        : flags(options, { interactive: "-i", compact: "-c", depth: "-d", selector: "-s", urls: "-u", diff: "--diff", all: "--all", cached: "--cached", fold: "--fold" }))).then(text),
+        : flags(optionsOf(options, "page.snapshot()"), { interactive: "-i", compact: "-c", depth: "-d", selector: "-s", urls: "-u", diff: "--diff", all: "--all", cached: "--cached", fold: "--fold" }))).then(text),
       links: (pattern) => pBrowse("read", "--links", pattern == null ? "" : String(pattern), "--list").then(data("links"),
         (error) => { if (error.code === "no_links") return []; throw error; }),
       wait: pWait,
@@ -1041,10 +1057,10 @@
       isEditable: (selector) => pBrowse("is", "editable", selStr(selector, "page.isEditable()")).then(data("editable")),
       goBack: () => pBrowse("back").then(data("url")),
       goForward: () => pBrowse("forward").then(data("url")),
-      waitForSelector: (selector, options) => pBrowse("wait", selStr(selector, "page.waitForSelector()"), ...flags(options, { state: "--state", timeout: "--timeout" })).then(text),
+      waitForSelector: (selector, options) => pBrowse("wait", selStr(selector, "page.waitForSelector()"), ...flags(optionsOf(options, "page.waitForSelector()"), { state: "--state", timeout: "--timeout" })).then(text),
       waitForText: (selector, expected, options) => {
         const sel = selStr(selector, "page.waitForText()");
-        const opts = plainObject(options) ? options : {};
+        const opts = optionsOf(options, "page.waitForText()");
         const selArgs = sel.startsWith("-") ? ["--", sel] : [sel];
         if (expected instanceof RegExp) {
           return pBrowse("wait", `--regex=${expected.source}`, `--flags=${expected.flags}`, ...flags(opts, { timeout: "--timeout" }), ...selArgs).then(text);
@@ -1054,8 +1070,8 @@
         }
         throw new TypeError("waitForText() takes a string or RegExp");
       },
-      waitForURL: (url, options) => pBrowse("wait", "--url", String(url), ...flags(options, { timeout: "--timeout" })).then(text),
-      waitForLoadState: (state, options) => pBrowse("wait", "--load", String(state || "load"), ...flags(options, { timeout: "--timeout" })).then(text),
+      waitForURL: (url, options) => pBrowse("wait", "--url", String(url), ...flags(optionsOf(options, "page.waitForURL()"), { timeout: "--timeout" })).then(text),
+      waitForLoadState: (state, options) => pBrowse("wait", "--load", String(state || "load"), ...flags(optionsOf(options, "page.waitForLoadState()"), { timeout: "--timeout" })).then(text),
       allTexts: (selector) => makeLocator(selStr(selector, "page.allTexts()")).allTexts(),
       allAttrs: (selector, name) => makeLocator(selStr(selector, "page.allAttrs()")).allAttrs(name),
       allAttributes: (selector, name) => makeLocator(selStr(selector, "page.allAttributes()")).allAttrs(name),
@@ -1071,7 +1087,7 @@
         clear: (options) => pApi.fill(selector, "", options),
         type: (value, options) => pApi.type(selector, value, options),
         pressSequentially: (value, options) => pApi.type(selector, value, options),
-        press: (key, options) => (plainObject(options) ? pApi.press(selector, key, options) : pApi.press(selector, key)),
+        press: (key, options) => pApi.press(selector, key, options),
         select: (...values) => pApi.select(selector, ...values),
         selectOption: (...values) => pApi.select(selector, ...values),
         check: (options) => pApi.check(selector, options),
@@ -1080,7 +1096,7 @@
         hover: (options) => pApi.hover(selector, options),
         editCell: (value, options) => pApi.editCell(selector, value, options),
         dragTo: (dst, options) => pApi.drag(selector, dst, options),
-        fillOtp: (code, options) => pApi.fillOtp(code, { ...(plainObject(options) ? options : {}), within: selector }),
+        fillOtp: (code, options) => pApi.fillOtp(code, { ...optionsOf(options, "locator.fillOtp()"), within: selector }),
         focus: (options) => pApi.focus(selector, options),
         setInputFiles: (files) => pApi.upload(selector, files),
         upload: (files) => pApi.upload(selector, files),
@@ -1106,21 +1122,24 @@
         isEditable: () => pBrowse("is", "editable", selector).then(data("editable")),
         evaluate: (fn, ...args) => pApi.$eval(selector, fn, ...args),
         evaluateAll: (fn, ...args) => pApi.$$eval(selector, fn, ...args),
-        screenshot: (options) => pApi.screenshot({ ...(typeof options === "string" ? { out: options } : plainObject(options) ? options : {}), selector }),
-        waitFor: (options) => pApi.waitForSelector(selector, { state: (options && options.state) || undefined, timeout: (options && options.timeout) || undefined }),
+        screenshot: (options) => pApi.screenshot({ ...(typeof options === "string" ? { out: options } : optionsOf(options, "locator.screenshot()")), selector }),
+        waitFor: (options) => {
+          const { state, timeout } = optionsOf(options, "locator.waitFor()");
+          return pApi.waitForSelector(selector, { state: state || undefined, timeout: timeout || undefined });
+        },
         waitForText: (expected, options) => pApi.waitForText(selector, expected, options),
         nth: (index) => makeLocator(chained(selector, nthOf(index, "locator.nth()"))),
         first: () => makeLocator(chained(selector, "nth=0")),
         last: () => makeLocator(chained(selector, "nth=-1")),
-        locator: (sub, options) => makeLocator(filtered(chained(selector, selectorOf(sub, "locator.locator()")), options)),
-        filter: (options) => makeLocator(filtered(selector, options)),
-        getByRole: (role, options) => getBy.role(role, { ...(plainObject(options) ? options : {}), within: selector }),
-        getByText: (value, options) => getBy.text(value, { ...(plainObject(options) ? options : {}), within: selector }),
-        getByLabel: (value, options) => getBy.label(value, { ...(plainObject(options) ? options : {}), within: selector }),
-        getByPlaceholder: (value, options) => getBy.placeholder(value, { ...(plainObject(options) ? options : {}), within: selector }),
-        getByTestId: (value, options) => getBy.testid(value, { ...(plainObject(options) ? options : {}), within: selector }),
-        getByAltText: (value, options) => getBy.alt(value, { ...(plainObject(options) ? options : {}), within: selector }),
-        getByTitle: (value, options) => getBy.title(value, { ...(plainObject(options) ? options : {}), within: selector }),
+        locator: (sub, options) => makeLocator(filtered(chained(selector, selectorOf(sub, "locator.locator()")), options, "locator.locator()")),
+        filter: (options) => makeLocator(filtered(selector, options, "locator.filter()")),
+        getByRole: (role, options) => getBy.role(role, { ...optionsOf(options, "locator.getByRole()"), within: selector }),
+        getByText: (value, options) => getBy.text(value, { ...optionsOf(options, "locator.getByText()"), within: selector }),
+        getByLabel: (value, options) => getBy.label(value, { ...optionsOf(options, "locator.getByLabel()"), within: selector }),
+        getByPlaceholder: (value, options) => getBy.placeholder(value, { ...optionsOf(options, "locator.getByPlaceholder()"), within: selector }),
+        getByTestId: (value, options) => getBy.testid(value, { ...optionsOf(options, "locator.getByTestId()"), within: selector }),
+        getByAltText: (value, options) => getBy.alt(value, { ...optionsOf(options, "locator.getByAltText()"), within: selector }),
+        getByTitle: (value, options) => getBy.title(value, { ...optionsOf(options, "locator.getByTitle()"), within: selector }),
         all: async () => {
           const total = await pApi.count(selector);
           return Array.from({ length: Number(total) || 0 }, (_, index) => makeLocator(chained(selector, `nth=${index}`)));
@@ -1179,7 +1198,7 @@
       return loc;
     };
     const getBy = buildGetBy(makeLocator);
-    const forced = (options) => ({ ...(plainObject(options) ? options : {}), receipt: true });
+    const forced = (options) => ({ ...optionsOf(options, "page.act()"), receipt: true });
     const act = (action, ...given) => {
       const method = typeof action === "string" && Object.prototype.hasOwnProperty.call(act, action) ? act[action] : null;
       if (typeof method !== "function") throw new TypeError(`page.act() takes an action first: ${Object.keys(act).join(", ")}`);
@@ -1190,14 +1209,12 @@
     act.fill = (selector, value, options) => pApi.fill(selector, value, forced(options));
     act.type = (selector, value, options) => pApi.type(selector, value, forced(options));
     act.press = (...given) => {
-      const [args, options] = trailing(given);
+      const [args, options] = pressArgs(given);
       return pApi.press(...args, forced(options));
     };
     act.select = (selector, ...given) => {
-      const last = given[given.length - 1];
-      const hasOptions = plainObject(last) && !("label" in last) && !("value" in last) && !("index" in last);
-      const values = hasOptions ? given.slice(0, -1) : given;
-      return pApi.select(selector, ...values, forced(hasOptions ? last : undefined));
+      const options = popSelectOptions(given);
+      return pApi.select(selector, ...given, forced(options));
     };
     act.check = (selector, options) => pApi.check(selector, forced(options));
     act.uncheck = (selector, options) => pApi.uncheck(selector, forced(options));
@@ -1209,7 +1226,7 @@
     act.scroll = (direction, pixels, options) => pApi.scroll(direction, pixels, forced(options));
     Object.freeze(act);
     const assertText = async (expected, options) => {
-      options = plainObject(options) ? options : {};
+      options = optionsOf(options, "page.assertText()");
       const wanted = norm(expected);
       if (!wanted) throw new TypeError("page.assertText() takes the text to look for");
       const fold = options.ignoreCase === true ? (value) => norm(value).toLowerCase() : norm;
@@ -1229,7 +1246,7 @@
       throw assertionError(`expected ${JSON.stringify(wanted)}${where}, but it isn't there${after}; the text starts: ${JSON.stringify(norm(seen).slice(0, 300))}`);
     };
     const pageFetch = async (url, options) => {
-      options = plainObject(options) ? options : {};
+      options = optionsOf(options, "page.fetch()");
       const dest = await pAbsolute(url);
       const limit = Number(options.maxBytes) > 0 ? Math.min(Number(options.maxBytes), 16 * FETCH_LIMIT) : FETCH_LIMIT;
       const headers = plainObject(options.headers) ? { ...options.headers } : {};
@@ -1282,7 +1299,7 @@
       return { ...answer, json };
     };
     const pReadUrls = async (urls, options) => {
-      options = plainObject(options) ? options : {};
+      options = optionsOf(options, "page.readUrls()");
       const list = [];
       for (const url of words(urls)) list.push(await pAbsolute(url));
       if (list.length === 0) throw new TypeError("readUrls() takes one or more URLs");
@@ -1357,7 +1374,7 @@
     const waitForEvent = async (event, options) => {
       const name = String(event ?? "");
       if (!WAIT_EVENTS.includes(name)) throw new TypeError(`page.waitForEvent() takes ${WAIT_EVENTS.map((item) => JSON.stringify(item)).join(", ")}, like page.waitForEvent("popup")`);
-      const opts = typeof options === "function" ? { predicate: options } : typeof options === "number" ? { timeout: options } : plainObject(options) ? options : {};
+      const opts = typeof options === "function" ? { predicate: options } : typeof options === "number" ? { timeout: options } : optionsOf(options, "page.waitForEvent()");
       const limit = Number(millisOf(opts.timeout));
       const span = Number.isFinite(limit) && limit > 0 ? limit : WAIT_EVENT_DEFAULT_MS;
       const deadline = Date.now() + span;
@@ -1396,7 +1413,7 @@
     Object.assign(pApi, {
       waitForEvent,
       context: () => browserContext(),
-      locator: (selector, options) => makeLocator(filtered(selectorOf(selector, "page.locator()"), options)),
+      locator: (selector, options) => makeLocator(filtered(selectorOf(selector, "page.locator()"), options, "page.locator()")),
       getByRole: (role, options) => getBy.role(role, options),
       getByText: (value, options) => getBy.text(value, options),
       getByLabel: (value, options) => getBy.label(value, options),
@@ -1410,24 +1427,24 @@
       fetch: pageFetch,
       readUrls: pReadUrls,
       read: async (options) => {
-        options = typeof options === "string" ? { selector: options } : plainObject(options) ? options : {};
+        options = typeof options === "string" ? { selector: options } : optionsOf(options, "page.read()");
         const argv = ["read", ...flags(options, { selector: "-s", nav: "--nav", raw: "--raw", outline: "--outline", filter: "--filter", limit: "--limit", scroll: "--scroll" })];
         const answer = await pCallWith(argv, options.full === true ? { full: true } : null);
         if (options.data === true) return answer.data;
         return plainObject(answer.data) && typeof answer.data.content === "string" && answer.data.content ? answer.data.content : answer.text;
       },
       form: async (options) => {
-        options = typeof options === "string" || isLocator(options) ? { selector: options } : plainObject(options) ? options : {};
+        options = typeof options === "string" || isLocator(options) ? { selector: options } : optionsOf(options, "page.form()");
         const answer = await pBrowse("form", ...flags(options, { selector: "-s", all: "--all", scroll: "--scroll", noScroll: "--no-scroll" }));
         const facts = plainObject(answer.data) ? answer.data : {};
         return { text: answer.text, fields: facts.fields || [], submits: facts.submits || [], count: facts.count ?? 0, more: Boolean(facts.more), url: facts.url ?? null };
       },
       query: async (selector, options) => {
+        options = optionsOf(options, "page.query()");
         if (plainObject(selector)) {
-          options = selector;
+          options = optionsOf(selector, "page.query()");
           selector = options.selector;
         }
-        options = plainObject(options) ? options : {};
         const fields = options.fields;
         const spec = fields === undefined || fields === null ? null
           : Array.isArray(fields) ? fields.map(String).join(",")
@@ -1440,7 +1457,7 @@
         return options.data === true ? answer.data : ((answer.data || {}).rows || []);
       },
       screenshot: async (options) => {
-        options = typeof options === "string" ? { out: options } : plainObject(options) ? options : {};
+        options = typeof options === "string" ? { out: options } : optionsOf(options, "page.screenshot()");
         const region = Array.isArray(options.region) ? options.region.join(",") : plainObject(options.region) ? [options.region.x, options.region.y, options.region.width, options.region.height].join(",") : options.region;
         const given = { ...options, region, out: options.out ?? options.path, full: options.full ?? options.fullPage };
         const answer = await pBrowse("screenshot", ...flags(given, { selector: "-s", full: "--full", out: "--out", annotate: "--annotate", marks: "--marks", region: "--region", scale: "--scale", withSnapshot: "--with-snapshot", format: "--screenshot-format", quality: "--screenshot-quality" }));
@@ -1449,7 +1466,7 @@
       },
       runPlan: async (steps, options) => {
         if (!Array.isArray(steps)) throw new TypeError("page.runPlan() takes an array of step objects");
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.runPlan()");
         const stopOnError = options.stopOnError !== false;
         const planStart = Date.now();
         const results = [];
@@ -1461,31 +1478,32 @@
           const stepStart = Date.now();
           let value;
           try {
+            if (step.expect !== undefined && action !== "assertText") optionsOf(step.expectOptions, "step.expect");
             if (action === "click") value = await pApi.click(step.selector ?? step.target, step.options);
             else if (action === "fill") value = await pApi.fill(step.selector ?? step.target, step.value ?? "", step.options);
             else if (action === "fillForm") value = await pApi.fillForm(step.fields ?? step.entries, step.options);
-            else if (action === "select") value = await pApi.select(step.selector ?? step.target, step.value, ...(plainObject(step.options) ? [step.options] : []));
+            else if (action === "select") value = await pApi.select(step.selector ?? step.target, step.value, optionsOf(step.options, "page.select()"));
             else if (action === "check") value = await pApi.check(step.selector ?? step.target, step.options);
             else if (action === "uncheck") value = await pApi.uncheck(step.selector ?? step.target, step.options);
             else if (action === "press") {
               const targetSel = step.selector ?? step.target;
-              const pressOpts = plainObject(step.options) ? [step.options] : [];
+              const pressOpts = optionsOf(step.options, "page.press()");
               value = targetSel !== undefined && targetSel !== null
-                ? await pApi.press(targetSel, step.key, ...pressOpts)
-                : await pApi.press(step.key, ...pressOpts);
+                ? await pApi.press(targetSel, step.key, pressOpts)
+                : await pApi.press(step.key, pressOpts);
             }
-            else if (action === "hover") value = await pApi.hover(step.selector ?? step.target, ...(plainObject(step.options) ? [step.options] : []));
+            else if (action === "hover") value = await pApi.hover(step.selector ?? step.target, step.options);
             else if (action === "goto") value = await pApi.goto(step.url, step.options);
             else if (action === "wait") value = await pApi.wait(step.target ?? step.selector ?? step.ms, step.options);
             else if (action === "assertText") value = await assertText(step.text ?? step.expect, step.options);
-            else if (action === "snapshot") value = await pApi.snapshot(step.options ?? { interactive: true });
+            else if (action === "snapshot") value = await pApi.snapshot(step.options === undefined ? { interactive: true } : step.options);
             else if (action === "read") value = await pApi.read(step.options);
             else if (action === "query") value = await pApi.query(step.selector, step.options);
             else if (action === "evaluate") value = await pApi.evaluate(step.fn ?? step.expression, ...(Array.isArray(step.args) ? step.args : []));
             else if (action === "sleep") value = await sleep(step.ms);
             else throw new TypeError(`page.runPlan(): unknown step action "${action}"`);
             if (step.expect !== undefined && action !== "assertText") {
-              await assertText(step.expect, plainObject(step.expectOptions) ? step.expectOptions : undefined);
+              await assertText(step.expect, step.expectOptions);
             }
             results.push({ index: idx, action, ok: true, ms: Date.now() - stepStart, ...(value !== undefined ? { value } : {}) });
           } catch (error) {
@@ -1500,7 +1518,7 @@
         return { ok, completed: results.filter((r) => r.ok).length, total: steps.length, ms: Date.now() - planStart, steps: results };
       },
       paginateAll: async (options) => {
-        options = plainObject(options) ? options : {};
+        options = optionsOf(options, "page.paginateAll()");
         if (options.maxPages !== undefined) {
           const parsedMax = Number(options.maxPages);
           if (!Number.isFinite(parsedMax) || parsedMax < 1) throw new TypeError("page.paginateAll(): maxPages must be at least 1");
@@ -1787,7 +1805,7 @@
     return given ? String(given) : null;
   };
   const openTab = async (url, options) => {
-    const opts = plainObject(options) ? options : {};
+    const opts = optionsOf(options, "openTab()");
     const resolved = url !== undefined && url !== null && url !== "" ? await absolute(url) : null;
     const argv = ["tab", "new"];
     if (resolved !== null && !resolved.startsWith("-")) argv.push(resolved);
@@ -1826,7 +1844,7 @@
     }
   };
   const openOrAttachTab = async (url, options) => {
-    const opts = plainObject(options) ? options : {};
+    const opts = optionsOf(options, "openOrAttachTab()");
     const resolved = await absolute(url);
     const profile = profileOf(opts);
     const all = await listTabs(profile === null ? undefined : { profile });
@@ -1866,7 +1884,7 @@
   const OPEN_TABS_CONCURRENCY = 6;
   const openTabsTracked = async (urls, options, openedOut) => {
     const list = words(urls);
-    const opts = { ...(plainObject(options) ? options : {}), background: true };
+    const opts = { ...optionsOf(options, "openTabs()"), background: true };
     const results = new Array(list.length);
     const errors = [];
     let cursor = 0;
@@ -1898,7 +1916,7 @@
   };
   const withTab = async (url, fn, options) => {
     if (typeof fn !== "function") throw new TypeError("withTab(url, fn) takes a function");
-    const opts = plainObject(options) ? options : {};
+    const opts = optionsOf(options, "withTab()");
     const tab = await openTab(url, { ...opts, keepBackground: opts.activate !== true });
     let primaryError = null;
     let out;
@@ -1935,16 +1953,17 @@
     return out;
   };
   const listTabs = async (options) => {
-    const profile = plainObject(options) && options.profile ? String(options.profile) : null;
-    return ((await browse("tab", "list", ...(profile === null ? [] : ["--profile", profile]))).data || {}).tabs || [];
+    const { profile } = optionsOf(options, "listTabs()");
+    return ((await browse("tab", "list", ...(profile ? ["--profile", String(profile)] : []))).data || {}).tabs || [];
   };
   const useTab = async (tab) => (await browse("tab", tabIdOf(tab))).data;
   const attached = async (facts, options) => {
     const handle = makePageHandle(facts, Boolean(facts.openedBySession ?? facts.owned));
-    if (showTabs || (plainObject(options) && options.show === true)) await request("show", { target: facts.targetId });
+    if (showTabs || options.show === true) await request("show", { target: facts.targetId });
     return handle;
   };
   const attachTab = async (ref, options) => {
+    options = optionsOf(options, "attachTab()");
     const needle = String(ref == null ? "" : ref).trim();
     if (!needle) throw new TypeError("attachTab(ref) requires a non-empty tabId, targetId, label, URL, or title");
     const all = await listTabs();
@@ -2088,7 +2107,7 @@
       targetPage = targetOrOpts;
       opts = maybeOpts;
     }
-    const given = plainObject(opts) ? opts : typeof opts === "string" ? { rawFlags: opts } : {};
+    const given = typeof opts === "string" ? { rawFlags: opts } : optionsOf(opts, "snapshot()");
     const baseArg = given.rawFlags !== undefined ? given.rawFlags : {
       interactive: given.interactive,
       compact: given.compact,
@@ -2122,7 +2141,7 @@
       targetPage = targetOrOpts;
       opts = maybeOpts;
     }
-    const given = typeof opts === "string" ? { out: opts } : plainObject(opts) ? opts : {};
+    const given = typeof opts === "string" ? { out: opts } : optionsOf(opts, "annotatedScreenshot()");
     return targetPage.screenshot({ ...given, annotate: true, withSnapshot: given.withSnapshot !== false });
   };
   const readUrls = async (urls, options) => page.readUrls(urls, options);

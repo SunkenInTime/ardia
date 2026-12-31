@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import platform
@@ -235,7 +236,8 @@ class LinuxAppHostTests(unittest.TestCase):
                 env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'},
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout, 'ok\n')
+            clicks = json.loads((REPO / 'crates/app/tests/fixtures/peek-clicks.json').read_text())
+            self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], clicks)
 
     def test_a_tab_a_page_opens_is_offered_with_the_click_behind_it(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
@@ -1310,12 +1312,12 @@ __HOST_METHODS__
 
 PEEK_LIFECYCLE_TESTS = r'''
 using namespace ardiacore;
-static void ClickRelease(content::WebContents& tab, int flags) {
+static void ClickRelease(content::WebContents& tab, int flags, LinuxLinkPoint point = {42, 84}) {
   auto* ch = LinuxPageChannel::FromWebContents(&tab);
   assert(ch);
   g_now += 1.0;
   Gate().NotePress(ch->surface());
-  Gate().NoteRelease(ch->surface(), flags, g_now, LinuxLinkPoint{42, 84});
+  Gate().NoteRelease(ch->surface(), flags, g_now, point);
 }
 static void SendMsg(content::WebContents& tab, const std::string& kind, const std::string& json) {
   auto* ch = LinuxPageChannel::FromWebContents(&tab);
@@ -1336,6 +1338,30 @@ static void ResetGlobals() {
   HostShownMap().clear();
   ConfigureLinuxPageLinks(base::DictValue().Set("peek", "shift").Set("split", "altShift"));
   g_now = 10.0;
+}
+static void TestShiftClicksFromOnePage() {
+  ResetGlobals();
+  Profile profile;
+  LinuxAppHost host;
+  Browser browser(&profile);
+  content::WebContents source(&profile);
+  ConfigureLinuxPageLinks(base::DictValue().Set("peek", "off"));
+  host.RegisterTab(&browser, &source, "source", true);
+  assert(LastCall(source.frame, "peekConfig").find("\"modifier\":\"off\"") != std::string::npos);
+  host.ConfigurePageLinks(base::DictValue().Set("peek", "shift"));
+  assert(LastCall(source.frame, "peekConfig").find("\"modifier\":\"shift\"") != std::string::npos);
+  auto click = [&](const char* url, LinuxLinkPoint point) {
+    ClickRelease(source, kLinuxLinkShift, point);
+    SendMsg(source, "peek", Json(base::Value(base::DictValue().Set("url", url).Set("key", "shift"))));
+    assert(host.sent_events.size() == 1);
+    auto& event = host.sent_events.front();
+    assert(event.key == "source" && event.name == "openWindow");
+    std::puts(Json(base::Value(std::move(event.data))).c_str());
+    host.sent_events.clear();
+  };
+  click("https://example.com/", {120, 70});
+  click("https://example.org/", {900, 640});
+  LinuxPageChannel::Instances().clear();
 }
 static void TestAttachConfigAndOptionalHooks() {
   ResetGlobals();
@@ -1710,6 +1736,7 @@ static void TestAnOpenedTabWaitsBrieflyForThePagesNote() {
   LinuxPageChannel::Instances().clear();
 }
 int main() {
+  TestShiftClicksFromOnePage();
   TestLinksToOtherSitesPeekOnlyFromTheListedPages();
   TestAnOpenedTabSaysWhichClickOpenedIt();
   TestAnOpenedTabWaitsBrieflyForThePagesNote();
@@ -1718,7 +1745,6 @@ int main() {
   TestRemoveMoveDetachReattachAndTeardown();
   TestAPageInAnAppWindowHasNoPeekKeysEvenBackFromTheCache();
   TestDeterministicLifecycleSweep();
-  std::puts("ok");
   return 0;
 }
 '''

@@ -2,16 +2,17 @@ use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use telemetry::{consent_now, counts, test_client};
 
-use super::{Driver, EngineHost, HostConfig, Shared};
-use crate::client::{EngineClient, connect};
+use super::{Driver, EngineHost, HostConfig, MAX_PENDING_LIFECYCLE, Shared};
+use crate::client::{EngineClient, LIFECYCLE_CAPACITY, connect};
 use crate::process::EngineProcess;
-use crate::supervisor::{SupervisorConfig, SupervisorInput};
+use crate::supervisor::{Supervisor, SupervisorConfig, SupervisorInput};
 use crate::teardown::tests::{REFUSED, idle_engine, really_kill};
 use crate::teardown::{PATIENCE, Teardown, TeardownError};
-use crate::{BackpressureError, Command, ShellMessage};
+use crate::{BackpressureError, Command, EngineEpoch, EngineEvent, LossReason, ShellMessage};
 
 type Killed = Arc<Mutex<Vec<u32>>>;
 
@@ -136,7 +137,6 @@ fn a_panicked_supervisor_is_not_a_finished_teardown() {
 #[test]
 fn a_blocked_writer_delivers_every_accepted_navigation_in_order() {
     let (mut driver, mut client, _) = driver(0, 0);
-    driver.config.poll_interval = std::time::Duration::ZERO;
     driver.feed(SupervisorInput::Start);
     let Some(generation) = driver.generation.as_mut() else {
         unreachable!("the idle engine starts")
@@ -171,4 +171,55 @@ fn a_blocked_writer_delivers_every_accepted_navigation_in_order() {
         driver.pump_commands();
     }
     assert!(writer.try_recv().is_err());
+}
+
+#[test]
+fn an_idle_engine_lets_its_supervisor_rest_until_the_next_heartbeat() {
+    let (mut driver, _client, _killed) = driver(0, 0);
+    driver.supervisor = Supervisor::new(SupervisorConfig::default());
+    driver.feed(SupervisorInput::Start);
+    let epoch = driver.supervisor.epoch();
+    driver.feed(SupervisorInput::Alive { epoch });
+    let heartbeat = Duration::from_millis(SupervisorConfig::default().heartbeat_interval_ms);
+    let rest = driver.rest_for();
+    assert!(
+        rest > heartbeat / 2 && rest <= heartbeat,
+        "an idle supervisor rests {rest:?}"
+    );
+    driver.stalled = Some(Vec::new());
+    assert_eq!(driver.rest_for(), driver.config.poll_interval);
+    driver.shared.stop.store(true, Ordering::Release);
+    assert_eq!(driver.rest_for(), Duration::ZERO);
+}
+
+#[test]
+fn a_burst_of_overflows_never_pushes_a_loss_out_of_the_waiting_notices() {
+    let (mut driver, mut client, _killed) = driver(0, 0);
+    let epoch = EngineEpoch::FIRST;
+    let reason = LossReason::Crashed;
+    driver.emit(epoch, EngineEvent::Lost { reason });
+    let bursts = LIFECYCLE_CAPACITY + MAX_PENDING_LIFECYCLE * 2;
+    for _ in 0..LIFECYCLE_CAPACITY {
+        driver.report_overflow(epoch, 1);
+    }
+    driver.emit(epoch, EngineEvent::Lost { reason });
+    for _ in LIFECYCLE_CAPACITY..bursts {
+        driver.report_overflow(epoch, 1);
+    }
+    let mut seen = Vec::new();
+    client.poll_events(&mut seen, usize::MAX);
+    driver.flush_lifecycle();
+    client.poll_events(&mut seen, usize::MAX);
+    let losses = seen
+        .iter()
+        .filter(|event| event.value == EngineEvent::Lost { reason });
+    assert_eq!(losses.count(), 2);
+    let dropped: u64 = seen
+        .iter()
+        .filter_map(|event| match event.value {
+            EngineEvent::Overflowed { dropped } => Some(dropped),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(usize::try_from(dropped), Ok(bursts));
 }

@@ -5,8 +5,8 @@ use crate::platform::mouse_gestures as platform;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{OnceLock, Weak};
 
 use serde_json::{Value, json};
 use state::commands::Command;
@@ -14,7 +14,7 @@ use state::windows::WindowKind;
 use state::{BrowserState, TabId, WindowId};
 
 use crate::control_scope::PerScope;
-use crate::coordinator::AppCoordinator;
+use crate::coordinator::{AppCoordinator, InputCoordinator};
 pub use platform::{cancel, driving, shut_down};
 pub use strokes::{GestureAction, Point, Strokes};
 
@@ -338,13 +338,10 @@ pub fn tracker<R>(run: impl FnOnce(&mut Tracker) -> R) -> R {
     TRACKER.with(run)
 }
 
-pub(crate) fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
-    static COORDINATOR: OnceLock<Weak<AppCoordinator>> = OnceLock::new();
-    &COORDINATOR
-}
+pub(crate) static COORDINATOR: InputCoordinator = InputCoordinator::new();
 
 pub fn install(coordinator_ref: Weak<AppCoordinator>) {
-    if coordinator().set(coordinator_ref).is_ok() {
+    if COORDINATOR.bind_monitor(coordinator_ref) {
         platform::install();
     }
 }

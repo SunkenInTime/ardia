@@ -8,7 +8,7 @@ const ts = requirePackage("typescript");
 
 const apps = join(import.meta.dirname, "../..");
 const read = (path) => readFileSync(join(apps, path), "utf8").replaceAll("\r\n", "\n");
-const reference = read("docs/docs/cli/reference.mdx");
+const reference = read("docs/docs/cli/reference.md");
 const cli = JSON.parse(read("../spec/data/official-plugins.json")).plugins.find((plugin) => plugin.name === "cli");
 const commands = new Map();
 const parents = new Set();
@@ -89,7 +89,7 @@ function* examples(text) {
 }
 
 test("the CLI reference and quick starts match the pinned Command Line release", () => {
-  for (const path of ["docs/docs/cli/reference.mdx", "docs/docs/cli/index.mdx", "site/src/pages/cli.astro"]) {
+  for (const path of ["docs/docs/cli/reference.md", "docs/docs/cli/index.md", "site/src/pages/cli.astro"]) {
     assert.equal(read(path).match(/Command Line (\d+\.\d+\.\d+)/)?.[1], cli.version, path);
   }
 });
@@ -97,9 +97,9 @@ test("the CLI reference and quick starts match the pinned Command Line release",
 test("published CLI examples use documented commands, flags and script helpers", () => {
   const problems = [];
   const scripts = [];
-  for (const path of globSync(["docs/docs/**/*.mdx", "site/src/**/*.{astro,ts,md}"], { cwd: apps })) {
+  for (const path of globSync(["docs/docs/**/*.md", "site/src/**/*.{astro,ts,md}"], { cwd: apps })) {
     if (path.endsWith(".test.ts") || path.includes("release-notes")) continue;
-    const text = path.endsWith("reference.mdx") ? reference.replace(/^```text\n[\s\S]*?^```/gm, "") : read(path);
+    const text = path.endsWith("reference.md") ? reference.replace(/^```text\n[\s\S]*?^```/gm, "") : read(path);
     for (const { command, index, script } of examples(text)) {
       for (const problem of checkCommand(command)) problems.push(`${path}:${index + 1}: ${problem}`);
       if (script) scripts.push(script);
@@ -110,7 +110,7 @@ test("published CLI examples use documented commands, flags and script helpers",
 
 test("script examples allow current options and reject unknown flags", () => {
   for (const name of ["ardia browse script", "ardia browse repl", "ardia repl"]) {
-    for (const flag of ["--close", "-e", "--eval", "-f", "--repl", "--reset"]) {
+    for (const flag of ["--close", "--keep", "-e", "--eval", "-f", "--repl", "--reset"]) {
       assert.deepEqual(checkCommand(`${name} ${flag}`), []);
     }
   }
@@ -129,5 +129,5 @@ test("quoted scripts keep template literals and validate helpers after them", ()
 test("the site and the CLI quick start give the same title command", () => {
   const title = [...examples(read("site/src/pages/cli.astro"))].find(({ script }) => script);
   assert.ok(title);
-  assert.ok(read("docs/docs/cli/index.mdx").split("\n").includes(title.command));
+  assert.ok(read("docs/docs/cli/index.md").split("\n").includes(title.command));
 });

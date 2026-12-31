@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/control_doorbell/admission/windows.rs",
+  "stubs": {
+    "refused": "desktop-only:only-linux-counts-refused-peers"
+  }
+}

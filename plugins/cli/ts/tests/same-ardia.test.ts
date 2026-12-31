@@ -82,7 +82,7 @@ test("every way to the control socket names the process it expects", () => {
   const sources = (fs.readdirSync(SRC, { recursive: true }) as string[]).filter((file) => file.endsWith(".ts")).map((file) => [file, fs.readFileSync(path.join(SRC, file), "utf8")] as const);
   const calls = (call: RegExp) => sources.flatMap(([file, text]) => [...text.matchAll(call)].map((found) => `${file}: ${found[0]}`)).sort();
   expect(calls(/(?<!function )\bcontrolCall\(.*/gu)).toEqual([expect.stringMatching(/^browse\/state\/apptabs\.ts: .*signal, state\.endpoint\?\.servedBy \?\? null\b/u)]);
-  expect(calls(/(?<!function )\bcontrolGrant\(.*/gu)).toEqual([expect.stringContaining("DEVTOOLS_ENDPOINT_TIMEOUT, signal, servedBy)")]);
+  expect(calls(/(?<!function )\bcontrolGrant\(.*/gu)).toEqual([expect.stringMatching(/DEVTOOLS_ENDPOINT_TIMEOUT, signal, servedBy[,)]/u)]);
   const passing = [...calls(/(?<!function )\bannounce\(.*/gu), ...calls(/ControlLink\.open\(.*/gu)];
   expect(passing.map((call) => call.split(":")[0])).toEqual(["browse/state/state.ts", "scripts/test-run.ts", "browse/state/controllink.ts"]);
   for (const call of passing) expect(call).toContain("servedBy ?? null");

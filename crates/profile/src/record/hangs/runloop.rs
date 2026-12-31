@@ -3,12 +3,13 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release, SeqCst},
 };
 
+use crate::culprit::UNATTRIBUTED;
 use crate::freeze;
 use crate::names::{FrameMetric, FrameSlot, Span};
 use crate::record::{
     CULPRIT, CULPRIT_US, Culprit, Deciding, INPUT_WAIT_NS, LABELS, LAST_ACTION, LAST_DONE,
-    LAST_INPUT_NS, PERIOD_STARTED_NS, SLEPT_BEFORE_LAST_DONE_NS, SPANS, began_in_period,
-    current_period, current_span,
+    LAST_INPUT_NS, PERIOD_STARTED_NS, SLEPT_BEFORE_LAST_DONE_NS, began_in_period, current_period,
+    current_span, keep,
 };
 
 use super::{
@@ -102,7 +103,7 @@ pub(crate) fn main_busy_ended(at_ns: u64) {
     if let Some(_deciding) = Deciding::begin()
         && began_in_period(since, period)
     {
-        SPANS[Span::MainBusy as usize].record_us(us);
+        keep(Span::MainBusy, std::time::Duration::from_micros(us));
     }
     if us >= STALL_FLOOR_US {
         LONGEST_PAUSE_US.fetch_max(us, Relaxed);
@@ -125,7 +126,7 @@ pub(crate) fn main_busy_ended(at_ns: u64) {
     let culprit = take_culprit()
         .map(Culprit::name)
         .or_else(|| current_span().map(Span::name))
-        .unwrap_or("unattributed");
+        .unwrap_or(UNATTRIBUTED);
     stall(since, us, slept_ns, culprit, Some(period));
 }
 
@@ -180,6 +181,7 @@ fn keep_ongoing(
         ongoing: true,
         ..Hang::default()
     };
+    hang.infer_culprit();
     attribute(&mut hang, awake::slept_this_turn_ns());
     let Some(deciding) = Deciding::begin() else {
         return;
@@ -237,7 +239,7 @@ fn culprit_so_far() -> &'static str {
     Culprit::decode(CULPRIT.load(Relaxed))
         .map(Culprit::name)
         .or_else(|| current_span().map(Span::name))
-        .unwrap_or("unattributed")
+        .unwrap_or(UNATTRIBUTED)
 }
 
 fn unmeasured_tail_ms(start_ms: u64, end_ms: u64, done_ms: Option<u64>) -> u64 {

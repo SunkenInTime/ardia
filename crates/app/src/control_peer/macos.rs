@@ -151,7 +151,7 @@ fn cached_peer_valid(code: &Owned, peer: &ControlPeer) -> bool {
             &format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\""),
         ),
         Signer::Apple => satisfies(code, "anchor apple"),
-        Signer::Other => true,
+        Signer::Other | Signer::Unchecked => true,
     };
     signer_ok
         && peer

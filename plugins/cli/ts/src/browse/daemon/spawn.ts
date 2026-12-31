@@ -1,8 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
+import { dirname, resolve as resolvePath } from "node:path";
 import { dumps, type JsonObject } from "../../json.ts";
 import { EndpointError, envEndpoint } from "../endpoint.ts";
 import { closeFd, entryInfo, lockHeld, O_CREAT, O_RDONLY, O_WRONLY, openPrivateFile } from "../paths.ts";
+import { expandUser } from "../../paths.ts";
 import { utf8 } from "../../util/codepoints.ts";
 
 export const START_TIMEOUT_MS = 15_000;
@@ -19,6 +21,8 @@ export function daemonEnvironment(config: JsonObject, env: NodeJS.ProcessEnv = p
   for (const [name, value] of Object.entries(env)) {
     if (!(ENDPOINT_ENV as readonly string[]).includes(name)) kept[name] = value;
   }
+  const folder = env["ARDIA_DATA_DIR"];
+  if (process.platform === "win32" && folder) kept["ARDIA_DATA_DIR"] = resolvePath(expandUser(folder));
   const unset = (field: string) => folded.get(field) === undefined || folded.get(field) === null;
   if (!unset("ws") || !unset("port")) return { config: folded, env: kept };
   let found;
@@ -54,10 +58,11 @@ export function spawnDaemon(dir: number, key: string, config: JsonObject, progra
   const prepared = daemonEnvironment(config);
   prepared.config.delete("ready_fd");
   const log = openPrivateFile(`${key}.log`, dir, O_WRONLY | O_CREAT, 0o600, true);
+  const windows = process.platform === "win32";
   let child: ChildProcess;
   try {
     fs.ftruncateSync(log, 0);
-    child = spawn(program, ["daemon"], { stdio: ["pipe", log, log], detached: true, cwd: "/", env: prepared.env });
+    child = spawn(program, ["daemon"], { stdio: ["pipe", log, log], detached: true, cwd: windows ? dirname(program) : "/", windowsHide: true, env: prepared.env });
   } finally {
     closeFd(log);
   }
@@ -135,7 +140,7 @@ export function abandonStart(spawned: Spawned): void {
   const pid = spawned.child.pid;
   if (pid === undefined || spawned.exited()) return;
   try {
-    process.kill(-pid, "SIGKILL");
+    process.kill(process.platform === "win32" ? pid : -pid, "SIGKILL");
   } catch {
     try {
       process.kill(pid, "SIGKILL");

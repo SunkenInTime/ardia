@@ -96,6 +96,32 @@ fn a_cached_view_is_rendered_again_when_a_hover_it_was_painted_by_changes() {
     assert_ne!(hovered, left);
 }
 
+#[test]
+fn a_hover_without_an_id_builds_only_its_cached_view_again() {
+    let mut cx = TestAppContext::single();
+    let (window, _, builds) = window(&mut cx);
+    move_mouse(&mut cx, window, 250., 250.);
+    let away = draw(&mut cx, window);
+    let builds_before = builds.get();
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, _| {
+            window.describe_rendered_frame()
+        })
+        .unwrap()
+    };
+
+    move_mouse(&mut cx, window, 10., 10.);
+    assert_eq!(builds.get(), builds_before + 1);
+    assert_ne!(away, shown(&mut cx));
+
+    move_mouse(&mut cx, window, 12., 10.);
+    assert_eq!(builds.get(), builds_before + 1);
+
+    move_mouse(&mut cx, window, 250., 250.);
+    assert_eq!(builds.get(), builds_before + 2);
+    assert_eq!(away, shown(&mut cx));
+}
+
 /// A cached view reused for a while keeps the layout nodes it was laid
 /// out with, so rendering it again finds them all.
 #[test]

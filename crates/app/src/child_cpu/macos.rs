@@ -151,7 +151,11 @@ fn command_line(pid: i32) -> Option<String> {
 }
 
 fn children(me: i32) -> Vec<i32> {
-    let mut pids = vec![0i32; MAX_CHILDREN];
+    children_up_to(me, MAX_CHILDREN)
+}
+
+pub(crate) fn children_up_to(me: i32, limit: usize) -> Vec<i32> {
+    let mut pids = vec![0i32; limit];
     let bytes = unsafe {
         libc::proc_listpids(
             PROC_PPID_ONLY,

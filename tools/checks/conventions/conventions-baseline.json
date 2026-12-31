@@ -23,7 +23,6 @@
   "file-names": {},
   "bare-sleep": {
     "engine/chromium/src/chrome/browser/ardia/tests/test_pip_hyprland.py": 1,
-    "scripts/dev/agent/cpu-cap": 3,
     "scripts/dev/agent/locked": 1,
     "scripts/perf/desktop/processes.test.mjs": 1,
     "scripts/release/cli-bootstrap-smoke.sh": 5
@@ -52,11 +51,8 @@
     "scripts/perf/desktop/bench-sweep.mjs": 4,
     "scripts/perf/desktop/energy.mjs": 2,
     "scripts/perf/desktop/frames-phase.mjs": 2,
-    "scripts/perf/desktop/native-bench.mjs": 5,
-    "scripts/perf/desktop/pgo-train.mjs": 3,
     "scripts/perf/desktop/rival-stop.mjs": 1,
     "scripts/perf/desktop/scroll-frames.mjs": 6,
-    "scripts/perf/desktop/speedometer.mjs": 4,
     "scripts/perf/desktop/vitals/instance.mjs": 1,
     "scripts/perf/desktop/xbench.mjs": 3,
     "scripts/ci/cache-trust.mjs": 2,

@@ -1,8 +1,8 @@
 use std::sync::Weak;
 
 use crate::coordinator::AppCoordinator;
-use crate::scroll_zoom::coordinator;
+use crate::scroll_zoom::COORDINATOR;
 
 pub fn install(coordinator_ref: Weak<AppCoordinator>) {
-    let _ = coordinator().set(coordinator_ref);
+    COORDINATOR.bind(coordinator_ref);
 }

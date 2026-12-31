@@ -1243,7 +1243,9 @@ extension WebTab: WKNavigationDelegate {
     let canView = navigationResponse.canShowMIMEType
     let name = DownloadName.shown(suggested: navigationResponse.response.suggestedFilename, url: navigationResponse.response.url)
     let earlierEnds = processEnds
-    let answer = await ask(.download(fileName: name, canView: canView), host: navigationResponse.response.url?.host() ?? state.barHost)
+    let answer = await ask(
+      .download(fileName: name, canView: canView, mimeType: navigationResponse.response.mimeType),
+      host: navigationResponse.response.url?.host() ?? state.barHost)
     guard webView === self.webView else { return .cancel }
     switch answer {
     case .accepted: return .download
@@ -1385,8 +1387,9 @@ extension WebTab: WKNavigationDelegate {
 
   public func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
     let host = navigationResponse.response.url?.host() ?? state.barHost
+    let mimeType = navigationResponse.response.mimeType
     let confirm: DownloadCenter.Confirmation = { [weak self] name in
-      guard let self, case .accepted = await self.ask(.download(fileName: name, canView: false), host: host) else { return false }
+      guard let self, case .accepted = await self.ask(.download(fileName: name, canView: false, mimeType: mimeType), host: host) else { return false }
       return true
     }
     session?.downloads.track(download, isPrivate: isPrivate, site: isPrivate ? nil : state.barHost, confirm: navigationResponse.isForMainFrame ? nil : confirm)

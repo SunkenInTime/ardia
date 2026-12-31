@@ -1,3 +1,4 @@
+import ArdiaShell
 import Foundation
 
 nonisolated public enum PageRequestKind: Hashable, Sendable {
@@ -8,7 +9,7 @@ nonisolated public enum PageRequestKind: Hashable, Sendable {
   case httpAuthentication(realm: String?, isProxy: Bool, failedBefore: Bool, isSecure: Bool)
   case capture(camera: Bool, microphone: Bool)
   case location
-  case download(fileName: String, canView: Bool)
+  case download(fileName: String, canView: Bool, mimeType: String? = nil)
 }
 
 nonisolated public enum PageRequestAnswer: Sendable {
@@ -77,7 +78,13 @@ nonisolated public struct PageRequestCopy: Hashable, Sendable {
         title: String(localized: "“\(host)” Would Like to Use Your Current Location"), message: nil, field: nil,
         cancel: String(localized: "Don’t Allow"), confirm: String(localized: "Allow")
       )
-    case .download(let fileName, let canView):
+    case .download(let fileName, let canView, let mimeType):
+      if WalletPassKind(name: fileName, mimeType: mimeType)?.isSupported == true {
+        return PageRequestCopy(
+          title: String(localized: "Download and open in Wallet?"), message: fileName, field: nil, cancel: cancel,
+          confirm: String(localized: "Continue"), alternative: canView ? String(localized: "View") : nil
+        )
+      }
       return PageRequestCopy(
         title: String(localized: "Download “\(fileName)”?"), message: nil, field: nil, cancel: cancel,
         confirm: String(localized: "Download"), alternative: canView ? String(localized: "View") : nil

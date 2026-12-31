@@ -10,32 +10,30 @@ pub fn is_reparse(meta: &std::fs::Metadata) -> bool {
 }
 
 pub(crate) mod pointer {
-    use std::ffi::CString;
+    use std::ffi::{CString, OsStr};
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::super::platform::{discard_staged, publish_staged};
     use super::super::{Published, Swapped, unique_tag};
     use ::fs::atomic;
 
-    pub fn read(folder: &Path, name: &str) -> Option<String> {
-        let path = folder.join(name);
-        if !std::fs::symlink_metadata(&path)
-            .ok()?
-            .file_type()
-            .is_symlink()
-        {
+    fn read_target(path: &Path) -> Option<PathBuf> {
+        if !path.is_symlink() {
             return None;
         }
-        std::fs::read_link(path)
-            .ok()?
+        std::fs::read_link(path).ok()
+    }
+
+    pub fn read(folder: &Path, name: &str) -> Option<String> {
+        read_target(&folder.join(name))?
             .into_os_string()
             .into_string()
             .ok()
     }
 
-    pub fn swap(folder: &Path, name: &str, target: &str) -> bool {
+    pub fn swap(folder: &Path, name: &str, target: &OsStr) -> bool {
         atomic::open_dir_no_follow(folder).is_ok_and(|dir| {
             replace_at(&dir, name, target.as_bytes(), None, || {}) == Swapped::Done
         })
@@ -118,6 +116,7 @@ pub(crate) mod pointer {
     }
 
     pub fn remove(folder: &Path, name: &str) -> bool {
-        read(folder, name).is_some() && std::fs::remove_file(folder.join(name)).is_ok()
+        let path = folder.join(name);
+        read_target(&path).is_some() && std::fs::remove_file(path).is_ok()
     }
 }

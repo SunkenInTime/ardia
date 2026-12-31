@@ -20,7 +20,7 @@ pub(crate) mod contrast_portal;
 pub(crate) mod control_peer;
 #[path = "../system_contrast/desktop.rs"]
 pub(crate) mod desktop_contrast;
-#[path = "../control_doorbell/unix/linux.rs"]
+#[path = "../control_doorbell/admission/linux.rs"]
 pub(crate) mod doorbell_admission;
 #[cfg(test)]
 #[path = "../control_doorbell/tests/linux.rs"]

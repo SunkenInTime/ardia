@@ -514,33 +514,45 @@ install 'libgtk-3.so.0()(64bit)' '(curl or curl-minimal)'
             self.assertIn('/out/foreign/v0.2.53-nightly.2', recorded)
             self.assertNotIn('/out/older', recorded)
 
-    def test_release_installs_every_signed_package_and_stops_on_failure(self):
+    def test_release_checks_every_signed_package_in_parallel_and_exits_with_the_first_failure(self):
         workflow = (HERE.parents[2] / '.github/workflows/_os-linux.yml').read_text()
         step, = (step for step in workflow.split('\n      - ') if 'deb-install-test.sh' in step)
         self.assertIn("if: inputs.mode == 'release'", step)
-        command = step.split('run: |-\n')[1]
-        formats = ('deb', 'rpm', 'flatpak')
-        for fail in (*formats, ''):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as scratch:
+        count = 'wait() {\n[ -e launched ] || echo "${#pids[@]}" > launched\nbuiltin wait "$@"\n}\n'
+        command = count + step.split('run: |-\n')[1]
+        checks = {
+            'deb-install-test.sh': ('deb', 41),
+            'rpm-install-test.sh': ('rpm', 42),
+            'flatpak-install-test.sh': ('flatpak', 43),
+            'desktop.sh': ('AppImage', 44),
+        }
+        assets = 'release-assets.sh'
+        for failing in (*((name,) for name in checks), ('rpm-install-test.sh', 'desktop.sh'), (assets,), ()):
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as scratch:
                 root = pathlib.Path(scratch)
-                for script in ['ci/desktop.sh', 'build/linux/release-assets.sh', *[f'build/linux/{name}-install-test.sh' for name in formats]]:
-                    path = root / 'scripts' / script
+                for name, code in ((assets, 40), *((name, code) for name, (_, code) in checks.items())):
+                    path = root / 'scripts' / ('ci' if name == 'desktop.sh' else 'build/linux') / name
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text('#!/usr/bin/env bash\necho "${0##*/} $*" >> calls\n[[ "${0##*/}" != "$FAIL-install-test.sh" ]] || exit 42\n')
+                    path.write_text(f'#!/usr/bin/env bash\necho "{name} $*" >> calls\necho "log of {name}"\nexit {code if name in failing else 0}\n')
                     path.chmod(0o755)
-                env = dict(os.environ, CPU='arm64', VERSION='1.0.0', RUNNER_TEMP=scratch, FAIL=fail)
-                result = subprocess.run(['bash', '-euc', command], cwd=root, env=env, capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 42 if fail else 0, result.stderr)
-                calls = (root / 'calls').read_text().splitlines()
-                self.assertTrue(calls[0].startswith('release-assets.sh '))
-                expected = list(formats)
-                if fail:
-                    expected = expected[:expected.index(fail) + 1]
-                else:
-                    self.assertTrue(calls.pop().startswith('desktop.sh linux-smoke '))
-                self.assertEqual([call.split()[0] for call in calls[1:]], [f'{name}-install-test.sh' for name in expected])
-                for name, call in zip(expected, calls[1:]):
-                    self.assertTrue(call.endswith(f'/linux/Ardia-1.0.0-linux-arm64.{name}'), call)
+                tools = root / 'bin'
+                tools.mkdir()
+                add_timeout_tool(tools)
+                env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', CPU='arm64', VERSION='1.0.0', RUNNER_TEMP=scratch)
+                result = subprocess.run(['bash', '-euc', command], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+                first, *calls = (root / 'calls').read_text().splitlines()
+                self.assertTrue(first.startswith(f'{assets} '), first)
+                if assets in failing:
+                    self.assertEqual((result.returncode, calls), (40, []), result.stderr)
+                    continue
+                self.assertEqual(result.returncode, checks[failing[0]][1] if failing else 0, result.stdout + result.stderr)
+                self.assertEqual((root / 'launched').read_text().strip(), str(len(checks)))
+                self.assertEqual(sorted(call.split()[0] for call in calls), sorted(checks))
+                for call in calls:
+                    name = call.split()[0]
+                    self.assertIn(f'/linux/Ardia-1.0.0-linux-arm64.{checks[name][0]}', call)
+                    self.assertIn(f'log of {name}\n', result.stdout)
+                self.assertEqual(result.stdout.count('::error::'), len(failing))
 
     def test_host_older_rpm_helper_aborts_under_or_list_when_rpm2cpio_fails(self):
         source = (HERE / 'rpm-install-test.sh').read_text(encoding='utf-8')

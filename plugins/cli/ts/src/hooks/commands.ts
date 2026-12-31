@@ -3,7 +3,7 @@ import { writeText, explicitDataRoot } from "../configfiles.ts";
 import type { CommandIo } from "../cmdio.ts";
 import { dataRoot, HELLO_WAIT, type HelloWait, socketFile, socketFiles } from "../control.ts";
 import { dumps, type JsonObject, type Value } from "../json.ts";
-import { envSet, expandUser, join, purePath } from "../paths.ts";
+import { envSet, expandUser, join, purePath, WINDOWS } from "../paths.ts";
 import { cachedCaller } from "../caller.ts";
 import { PlistError } from "../plist.ts";
 import { connectStream } from "../stream.ts";
@@ -18,6 +18,8 @@ import { type Hook, HooksError, HookValueError, makeHook, MIN_IDLE, parseDuratio
 import { HooksWatch, LAUNCH_STATE, Service, watchHooks } from "./service.ts";
 import { osErrorText, strerrorOr } from "../util/os-errors.ts";
 import { splitlines, trimSpace } from "../util/space.ts";
+
+const NO_WINDOWS_SERVICE = "Windows has no background service for hooks yet: they run while `ardia hooks run` is open in a terminal";
 
 function lexists(path: string): boolean {
   try {
@@ -70,7 +72,8 @@ export async function hooksList(io: CommandIo, dataDir: string | undefined, json
     io.out(`${hook.name}  [${hook.kind()}]  ${hook.trigger()}${match}  ${hook.action()}`);
   }
   if (problem !== null) io.err(`ardia hooks: ${problem}`);
-  if (paths.linux) {
+  if (WINDOWS) io.out(NO_WINDOWS_SERVICE);
+  else if (paths.linux) {
     if (!installed) io.out(`systemd user service ${SERVICE}: not installed (ardia hooks install)`);
     else if (state.get("loaded") === null) io.out(`systemd user service ${SERVICE}: installed, state unknown (systemctl --user didn't answer)`);
     else {
@@ -132,6 +135,10 @@ function sleep(seconds: number): Promise<void> {
 }
 
 export async function hooksInstall(io: CommandIo, dataDir: string | undefined, launch: Tool = launchctl, systemd: Tool = systemctl, pause: (seconds: number) => Promise<void> = sleep): Promise<number> {
+  if (WINDOWS) {
+    io.err(`ardia hooks install: ${NO_WINDOWS_SERVICE}`);
+    return 1;
+  }
   return guardedTool(io, "install", async () => {
     if (refuseScratch(io, dataDir, "install")) return 1;
     const paths = agentPaths();
@@ -237,6 +244,10 @@ async function serviceUninstall(io: CommandIo, paths: AgentPaths, run: Tool): Pr
 }
 
 export async function hooksUninstall(io: CommandIo, dataDir: string | undefined, launch: Tool = launchctl, systemd: Tool = systemctl): Promise<number> {
+  if (WINDOWS) {
+    io.out(`Nothing is installed. ${NO_WINDOWS_SERVICE}`);
+    return 0;
+  }
   return guardedTool(io, "uninstall", async () => {
     if (refuseScratch(io, dataDir, "uninstall")) return 1;
     const paths = agentPaths();
@@ -287,7 +298,7 @@ export function hooksService(dataDir: string | undefined, log: LogSink, wait: He
     log,
     true,
     async (_where, stopped) => {
-      const connection = await connectStream(socketFiles(dataDir), caller, undefined, wait, stopped);
+      const connection = await connectStream(socketFiles(dataDir), caller, undefined, wait, stopped, dataDir);
       socket = connection.path;
       watch.follow(watched());
       return connection;
@@ -345,7 +356,7 @@ export async function cmdOn(io: CommandIo, args: OnArgs): Promise<number> {
     return 1;
   }
   const caller = cachedCaller();
-  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFiles(args.dataDir), caller, undefined, undefined, stopped));
+  const service = new Service(socketFile(args.dataDir), new Log(), false, (_where, stopped) => connectStream(socketFiles(args.dataDir), caller, undefined, undefined, stopped, args.dataDir));
   service.setHooks([hook]);
   return runUntilSignal(service, () => service.runForever());
 }

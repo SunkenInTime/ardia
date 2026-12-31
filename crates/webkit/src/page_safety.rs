@@ -445,6 +445,10 @@ fn pump_closed() -> bool {
 }
 
 pub fn close_main_pump() {
+    prepare_for_exit(|| {});
+}
+
+fn stop_main_pump() {
     if !pump_closed() {
         history_queue().begin_capture();
     }

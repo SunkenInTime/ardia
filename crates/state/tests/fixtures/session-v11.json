@@ -802,6 +802,7 @@
   "pinnedTabsReopenAtPinnedUrl": true,
   "playingNowAcrossProfiles": false,
   "popupsOpenAsTabs": false,
+  "pressTwiceToQuit": false,
   "pressMotion": "still",
   "protectedVideoInWebKit": true,
   "readerFont": "serif",

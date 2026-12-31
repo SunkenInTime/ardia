@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { testFolder } from "../lib/test-folder.mjs";
 import { PINS, historyWith, nextNightly, nightly, planScript } from "./nightly.mjs";
+import "../lib/scratch-git.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const repoFile = (path) => readFileSync(join(root, path), "utf8");
@@ -79,6 +80,7 @@ function world(changes = {}) {
       reads.push(line);
       const reply = argv[0] === "gh" ? answer(line) : null;
       if (reply) return reply;
+      if (w.log && line.startsWith("git log ") && argv.includes("--format=%s")) return ok(w.log(argv.slice(1)));
       if (line === `git cat-file -e ${w.main}^{commit}`) return ok();
       if (line === "git rev-parse HEAD") return ok(w.head);
       if (line === "git rev-parse --is-shallow-repository") return ok(w.shallow);
@@ -86,7 +88,7 @@ function world(changes = {}) {
       if (line.startsWith(`git merge-base --is-ancestor ${MAIN} `)) return { status: line.endsWith(MAIN) ? 0 : 1, stdout: "", stderr: "" };
       if (argv[0] === "ssh") return w.bench ? ok(`${Object.values(w.bench).join("\n")}\n`) : { status: 255, stdout: "", stderr: "timed out" };
       if (line === `git show ${MAIN}:${NOTES}`) return ok(w.files[NOTES]);
-      if (line === `git log --format=%s ${MAIN} -- ${NOTES}`) return ok(`Final notes (#13)\nNightly ${V5} (#12)`);
+      if (line === `git log -r --full-history --diff-merges=first-parent --diff-filter=d --no-patch --format=%s ${MAIN} -- ${NOTES}`) return ok(`Final notes (#13)\nNightly ${V5} (#12)`);
       if (line === `git log --format=%s ${MAIN}`) return ok(`Nightly ${V5} (#12)\n${w.onMain}`);
       if (line === `git show ${MAIN}:version.env`) return ok(versionEnv(w.mainVersion, w.mainBuild));
       if (line === `git show ${OLD}:version.env`) return ok(versionEnv(w.oldVersion ?? V5, 171));
@@ -250,6 +252,111 @@ test("--go writes the bump, a plugin row and a notes skeleton on a new branch, t
   assert.match(again.text, /still the skeleton/);
   assert.deepEqual(writes, []);
 });
+
+function notesHistory(build) {
+  const dir = testFolder("nightly-notes-");
+  const git = (...args) => {
+    const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trimEnd();
+  };
+  const commit = (subject, file = NOTES) => {
+    mkdirSync(join(dir, dirname(file)), { recursive: true });
+    appendFileSync(join(dir, file), `${subject}\n`);
+    git("add", file);
+    git("commit", "-qm", subject);
+  };
+  const drop = (subject) => {
+    git("rm", "-q", NOTES);
+    git("commit", "-qm", subject);
+  };
+  const branch = (name, work) => {
+    const from = git("branch", "--show-current");
+    git("switch", "-qc", name);
+    work();
+    git("switch", "-q", from);
+  };
+  const merge = (name, subject) => git("merge", "-q", "--no-ff", name, "-m", subject);
+  git("init", "-q", "-b", "main");
+  commit("Start the notes");
+  build({ commit, drop, branch, merge });
+  return (args) => git(...args.map((arg) => (arg === MAIN ? "main" : arg)));
+}
+
+const NOTES_HISTORIES = {
+  "a squash commit alone can block the nightly": {
+    build({ commit }) {
+      commit("Nightly notes (#20)");
+    },
+    read: [20],
+    mentions: { 20: 901 },
+    code: 1,
+    says: /blocked +notes +they describe work that isn't on main: #901 \(A fix\)\. Merge it/,
+  },
+  "squashed and merged PRs, and not one that only changed code": {
+    build({ commit, branch, merge }) {
+      commit("Squashed notes (#20)");
+      branch("fix/a.b_c-d", () => commit("Reword the notes"));
+      merge("fix/a.b_c-d", "Merge pull request #21 from some-org/fix/a.b_c-d");
+      branch("patch-1", () => commit("More words"));
+      commit("Code on main meanwhile", "code.rs");
+      merge("patch-1", "Merge pull request #22 from fork.owner/patch-1");
+      branch("titled", () => commit("Tidy them"));
+      merge("titled", "Merge titled with the PR title (#23)");
+      branch("stack", () => commit("Squashed into a branch (#24)"));
+      merge("stack", "Merge pull request #25 from owner/stack");
+      branch("code-only", () => commit("Code only", "code.rs"));
+      commit("Final notes (#26)");
+      merge("code-only", "Merge pull request #27 from owner/code-only");
+      commit("Fix a typo, see #98");
+      commit("Explain Merge pull request #99 from upstream");
+    },
+    read: [20, 21, 22, 23, 24, 25, 26],
+    mentions: { 21: 901, 27: 902 },
+    code: 1,
+    says: /blocked +notes +they describe work that isn't on main: #901 \(A fix\)\. Merge it/,
+  },
+  "none that deleted the notes before they were written again": {
+    build({ commit, drop, branch, merge }) {
+      branch("withdraw", () => drop("Drop the notes"));
+      merge("withdraw", "Merge pull request #123 from owner/withdraw");
+      commit("Notes again (#700)");
+      drop("Withdraw them once more (#124)");
+      commit("Final notes (#789)");
+    },
+    read: [700, 789],
+    mentions: { 123: 901, 124: 902 },
+    code: 0,
+    says: /done +notes +no PR .* missing from main \(0 named/,
+  },
+  "a PR merged into a branch that was then merged": {
+    build({ commit, branch, merge }) {
+      branch("outer", () => {
+        branch("inner", () => commit("Inner words"));
+        merge("inner", "Merge pull request #456 from owner/inner");
+      });
+      merge("outer", "Merge pull request #123 from owner/outer");
+    },
+    read: [123, 456],
+    mentions: { 456: 902 },
+    code: 1,
+    says: /blocked +notes +they describe work that isn't on main: #902 \(A fix\)\. Merge it/,
+  },
+};
+
+for (const [name, { build, read, mentions, code, says }] of Object.entries(NOTES_HISTORIES)) {
+  test(`the PRs that wrote the notes are read from a real history: ${name}`, async () => {
+    const { run, reads } = world({
+      log: notesHistory(build),
+      writers: Object.fromEntries([...read, ...Object.keys(mentions)].map((number) => [number, { body: mentions[number] ? `Adds #${mentions[number]}.` : "" }])),
+      items: Object.fromEntries(Object.values(mentions).map((number) => [number, {}])),
+    });
+    const result = await run();
+    assert.deepEqual(reads.flatMap((line) => /\/pulls\/(\d+) --jq \{body\}$/.exec(line)?.[1] ?? []).map(Number).sort((a, b) => a - b), read, result.text);
+    assert.match(result.text, says);
+    assert.equal(result.code, code, result.text);
+  });
+}
 
 test("thanks a person has checked no longer stop a nightly, and the output names them", async () => {
   const carried = (number) => `Thanks, [@maintainer](https://github.com/ardia-browser/ardia/pull/${number}).`;
@@ -491,7 +598,8 @@ test("nightly runs the same preflight and promotion checks as release.yml", () =
   const script = planScript(repoFile(".github/workflows/release.yml"));
   assert.match(script, /^set -euo pipefail\n/);
   assert.match(script, /node scripts\/release\/preflight\.mjs "\$VERSION" --github --mode "\$mode"/);
-  assert.match(script, /scripts\/release\/promote-source\.sh "\$tmp_out"/);
+  assert.match(script, /scripts\/release\/release-source\.sh "\$GITHUB_OUTPUT"/);
+  assert.doesNotMatch(script, /git (?:checkout|switch|reset)/, "it runs in a person's checkout");
   assert.match(script, /workflows\/ci\.yml\/runs\?branch=main&event=push&head_sha=\$target_sha/);
   assert.doesNotMatch(script, /\$\{\{/);
   assert.equal(spawnSync("bash", ["-n"], { input: script }).status, 0);
@@ -502,8 +610,8 @@ test("nightly runs the same preflight and promotion checks as release.yml", () =
   const outFile = join(dir, "github-output");
   spawnSync("mkdir", ["-p", bin, scriptsDir]);
   writeFileSync(join(scriptsDir, "preflight.mjs"), "process.exitCode = 0;\n");
-  writeFileSync(join(scriptsDir, "promote-source.sh"), '#!/usr/bin/env bash\necho "tag_sha=$PROMOTED_SHA" > "$1"\n');
-  chmodSync(join(scriptsDir, "promote-source.sh"), 0o755);
+  writeFileSync(join(scriptsDir, "release-source.sh"), '#!/usr/bin/env bash\necho "source_sha=${PROMOTED_SHA:-$GITHUB_SHA}" >> "$1"\n');
+  chmodSync(join(scriptsDir, "release-source.sh"), 0o755);
   writeFileSync(join(bin, "gh"), '#!/usr/bin/env bash\necho "$*" >> "$GH_LOG"\ncase "$*" in\n  *verify-formal.yml*) printf "%s\\n" "${GH_FORMAL_REPLY:-}" ;;\n  *engine.yml*) printf "%s\\n" "${GH_ENGINE_REPLY:-}" ;;\n  *) printf "%s\\n" "$GH_REPLY" ;;\nesac\n');
   chmodSync(join(bin, "gh"), 0o755);
   const runPlan = (reply, extraEnv = {}) => {
@@ -536,5 +644,5 @@ test("nightly runs the same preflight and promotion checks as release.yml", () =
   const promoted = runPlan("14\tcompleted\tsuccess", { DRY_RUN: "false", FROM_RUN: "77", PROMOTED_SHA: OLD });
   assert.equal(promoted.status, 0, promoted.stdout + promoted.stderr);
   assert.match(promoted.log, new RegExp(`head_sha=${OLD}`));
-  assert.match(promoted.out, new RegExp(`tag_sha=${OLD}`));
+  assert.match(promoted.out, new RegExp(`source_sha=${OLD}`));
 });

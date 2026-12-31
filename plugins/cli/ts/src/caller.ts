@@ -1,4 +1,5 @@
 import { closeSync, openSync, readFileSync, readlinkSync, readSync } from "node:fs";
+import { win32 } from "node:path";
 import { object, type JsonObject } from "./json.ts";
 import { processInfo } from "./libc.ts";
 import { topLevelString } from "./plist.ts";
@@ -94,6 +95,7 @@ export function canonicalAgent(raw: string): string | undefined {
 }
 
 function baseName(word: string): string {
+  if (process.platform === "win32") return word.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1)?.replace(/\.exe$/iu, "") ?? "";
   return word.replace(/\/+$/, "").split("/").at(-1) ?? "";
 }
 
@@ -129,12 +131,14 @@ export function agentOf(process: Process): string | undefined {
 }
 
 export function outerBundle(path: string): string | undefined {
-  const parts = path.split("/").filter((part) => part !== "" && part !== ".");
+  const windows = process.platform === "win32" && (path.includes("\\") || /^(?:[a-z]:|\/\/[^/]+\/[^/]+)/iu.test(path));
+  const root = windows ? win32.parse(path).root : path.startsWith("/") ? "/" : "";
+  const parts = path.slice(root.length).split(windows ? /[\\/]/u : /\//u).filter((part) => part !== "" && part !== ".");
   for (let index = 0; index + 1 < parts.length; index += 1) {
     const part = parts[index]!;
     if (part.endsWith(".app") && Buffer.byteLength(part) > 4 && parts[index + 1] === "Contents") {
-      const joined = parts.slice(0, index + 1).join("/");
-      return path.startsWith("/") ? `/${joined}` : joined;
+      const separator = windows && path.includes("\\") ? "\\" : "/";
+      return root + parts.slice(0, index + 1).join(separator);
     }
   }
   return undefined;
@@ -172,7 +176,7 @@ export function bundleName(bundle: string): string | undefined {
       if (name !== undefined) return name;
     }
   }
-  const folder = baseName(bundle);
+  const folder = process.platform === "win32" ? win32.basename(bundle) : baseName(bundle);
   return cleanName(folder.endsWith(".app") ? folder.slice(0, -4) : folder);
 }
 
@@ -255,7 +259,7 @@ function linuxProcess(pid: number, root = "/proc"): Process | undefined {
   return { pid, ppid, path, argv };
 }
 
-export function ancestry(start: number, read: (pid: number) => Process | undefined = process.platform === "darwin" ? macProcess : linuxProcess): Process[] {
+export function ancestry(start: number, read: (pid: number) => Process | undefined = process.platform === "linux" ? linuxProcess : macProcess): Process[] {
   const chain: Process[] = [];
   const seen = new Set<number>();
   for (let pid = start; pid > 1 && !seen.has(pid) && chain.length < MAX_DEPTH; ) {

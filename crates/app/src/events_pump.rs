@@ -3269,6 +3269,7 @@ impl AppCoordinator {
                 },
             );
             self.note_engine_mute(engine_tab, *muted);
+            let woke = !*discarded && !*closed && self.bridge.lock().clear_applied_sleep(&tab);
             if *discarded {
                 self.mark_slept(&tab);
             } else if !*closed {
@@ -3314,10 +3315,11 @@ impl AppCoordinator {
                         .is_some_and(|t| stale_home_placeholder(t, url))
                 })
             {
-                let was_opening = self.store.read(|s| {
-                    s.tab(tab.as_str())
-                        .is_some_and(|t| t.live.new_tab_home == Some(NewTabHome::Opening))
-                });
+                let listed = self.store.read(|s| s.tab(tab.as_str()).cloned());
+                let listed = listed.as_deref();
+                let was_opening =
+                    listed.is_some_and(|t| t.live.new_tab_home == Some(NewTabHome::Opening));
+                let frozen = state::pin_share::holder_of_page(listed).is_some();
                 let engine_tints = !*discarded
                     && !url.is_empty()
                     && !(Self::USES_PAGE_SCRIPT_TINT && crate::scroll_zoom::runs_page_script(url));
@@ -3325,7 +3327,8 @@ impl AppCoordinator {
                     self.bridge.lock().take_theme_stale(&tab);
                 }
                 let mut update = PageUpdate {
-                    url: (!*discarded && !url.is_empty()).then(|| url.clone()),
+                    url: (!*discarded && !frozen && !url.is_empty()).then(|| url.clone()),
+                    discarded: woke.then_some(false),
                     title: Some(title.clone()),
                     loading: Some(*loading),
                     progress: Some(*progress as f32),
@@ -3346,6 +3349,9 @@ impl AppCoordinator {
                 if was_opening {
                     self.note_committed_home_document(&tab, engine_tab, *committed_document_count);
                 }
+            }
+            if woke {
+                self.mark_woken_page(&tab);
             }
             let password = match engine.password_prompt(engine_tab) {
                 Ok(Some(prompt))
@@ -3402,10 +3408,11 @@ impl AppCoordinator {
             let Ok(info) = engine.tab_info(live) else {
                 continue;
             };
-            if info.closed || info.discarded || !self.resume_media_after_discard(&tab) {
-                continue;
-            }
-            if self.engine_media_tab(live).is_none() {
+            if info.closed
+                || info.discarded
+                || !self.resume_media_after_discard(&tab)
+                || self.engine_media_tab(live).is_none()
+            {
                 continue;
             }
             self.on_audio(live, info.audible, info.muted);
@@ -3701,6 +3708,130 @@ mod feed_tests {
         assert_eq!(taken.last(), Some(&EngineEvent::WillShutDown));
         assert!(feed.is_idle());
         assert!(wakes.load(Ordering::SeqCst) >= 1);
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use crate::tab_lifecycle::tests::World;
+    use engine::{BrowserEngine, EngineEvent};
+
+    #[test]
+    fn a_late_wake_keeps_the_discard_and_media_waiter() {
+        let world = World::new(1);
+        let tab = &world.hidden[0];
+        let page = world.engine_tab(tab);
+        assert!(world.engine.discard(page).unwrap());
+        world.pump();
+        world.engine.emit(EngineEvent::DiscardedChanged {
+            tab: page,
+            discarded: false,
+            reason: None,
+        });
+        world
+            .app
+            .apply_counted_events(world.app.feed.take_counted());
+        assert!(world.app.bridge.lock().runtime(tab).asleep());
+        assert!(world.app.bridge.lock().media.waiting_for_wake.contains(tab));
+        world.pump();
+        world.app.reconcile();
+        assert!(world.app.store().snapshot().tabs[tab].page.is_asleep());
+        let bridge = world.app.bridge.lock();
+        assert!(bridge.runtime(tab).asleep());
+        assert!(bridge.media.waiting_for_wake.contains(tab));
+    }
+
+    #[test]
+    fn waking_a_frozen_copy_keeps_its_holder_and_requests_reconciliation() {
+        use state::Action;
+        use state::model::{PageKind, TabPin};
+        use state::windows::WindowKind;
+
+        for dropped in [false, true] {
+            let world = World::new(2);
+            let [holder, spare] = [&world.hidden[0], &world.hidden[1]];
+            let app = &world.app;
+            app.dispatch_quietly(Action::SetPin {
+                tab: holder.clone(),
+                pin: Some(TabPin::Row),
+            });
+            let window = app
+                .dispatch_action(Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: None,
+                    frame: None,
+                })
+                .unwrap()
+                .window
+                .unwrap();
+            world.pump();
+            let state = app.store().snapshot();
+            let tab = state.windows[&window]
+                .tab_ids
+                .iter()
+                .find(|id| state.tabs[*id].pin_key() == holder.as_str())
+                .unwrap();
+            assert!(world.engine.discard(world.engine_tab(holder)).unwrap());
+            world.pump();
+            app.dispatch_quietly(Action::ActivateTab {
+                tab: holder.clone(),
+            });
+            world.pump();
+            app.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
+            world.pump();
+            let frozen = PageKind::Frozen {
+                holder: holder.clone(),
+            };
+            assert_eq!(app.store().snapshot().tabs[tab].page.kind, frozen);
+            let page = world.engine_tab(spare);
+            app.unbind_tab(spare);
+            assert!(world.engine.discard(page).unwrap());
+            app.feed.take();
+            app.bind_tab(tab, page, &state.tabs[holder].window_id);
+            assert!(app.bridge.lock().runtime(tab).asleep());
+            assert!(world.engine.wake_if_sleeping(page).unwrap());
+            world.app.take_dirty();
+            if dropped {
+                world.app.feed.take();
+                world.app.resync();
+            } else {
+                world
+                    .app
+                    .apply_counted_events(world.app.feed.take_counted());
+            }
+            assert!(world.app.take_dirty());
+            assert!(!world.app.bridge.lock().runtime(tab).asleep());
+            assert_eq!(world.app.store().snapshot().tabs[tab].page.kind, frozen);
+        }
+    }
+
+    #[test]
+    fn a_wake_event_updates_the_page_without_a_media_waiter() {
+        for dropped in [false, true] {
+            let world = World::new(1);
+            let tab = &world.hidden[0];
+            let page = world.engine_tab(tab);
+            assert!(world.engine.discard(page).unwrap());
+            world.pump();
+            assert!(world.app.bridge.lock().media.waiting_for_wake.remove(tab));
+            assert!(world.engine.wake_if_sleeping(page).unwrap());
+            if dropped {
+                assert!(world.app.feed.take().iter().any(|event| matches!(
+                    event, EngineEvent::DiscardedChanged { tab, discarded: false, .. } if *tab == page
+                )));
+                world.engine.emit(EngineEvent::EventsDropped {
+                    count: 1,
+                    resync: true,
+                });
+            }
+            world.pump();
+            let state = world.app.store().snapshot();
+            assert!(state.tabs[tab].page.has_page());
+            assert!(!state.tabs[tab].live.discarded);
+            assert!(!world.app.bridge.lock().runtime(tab).asleep());
+            assert!(!world.engine.tab_info(page).unwrap().discarded);
+        }
     }
 }
 

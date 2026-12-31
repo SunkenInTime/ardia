@@ -20,7 +20,6 @@
 """
 
 import argparse
-import concurrent.futures
 import hashlib
 import hmac
 import json
@@ -29,6 +28,9 @@ import pathlib
 import re
 import stat
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "scripts/build/linux"))
+import interruptible
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import tree_scan
@@ -52,10 +54,10 @@ def listing(root, excludes, directories=None):
         return []
     jobs = list(tree_scan.shards(tree_scan.root_task(root), SKIP, excludes))
     rows = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=tree_scan.workers(jobs)) as pool:
+    with interruptible.Pool(tree_scan.workers(jobs)) as pool:
         futures = [pool.submit(list_shard, job, excludes, directories is not None) for job in jobs]
         for future in futures:
-            chunk, dirs = future.result()
+            chunk, dirs = interruptible.result(future)
             rows.extend(chunk)
             if directories is not None:
                 directories.extend(dirs)
@@ -182,7 +184,7 @@ def build_index(prefix, run, commit, complete, base_sha, base_count, base_new, p
              "base": {"sha256": base_sha, "count": int(base_count),
                       "keys": [f"{prefix}-base-{base_sha[:16]}-{i}" for i in range(1, int(base_count) + 1)]}}
     other_paths = {part: part_files(index, parts, part)[0] for part in ("overlay", "out", "listing")}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=SLOTS + 3) as pool:
+    with interruptible.Pool(SLOTS + 3) as pool:
         part_futures = {
             part: pool.submit(
                 part_digest,
@@ -192,11 +194,11 @@ def build_index(prefix, run, commit, complete, base_sha, base_count, base_new, p
             for part, path in other_paths.items()
         }
         if base_new == "1" and not verified:
-            index["base"]["pieces"] = list(pool.map(tree_scan.digest, part_files(index, parts, "base")))
+            index["base"]["pieces"] = list(pool.ordered(tree_scan.digest, part_files(index, parts, "base")))
         elif verified and verified["sha256"] == base_sha and len(verified["pieces"]) == int(base_count):
             index["base"]["pieces"] = verified["pieces"]
         for part in ("overlay", "out", "listing"):
-            index[part] = {"sha256": part_futures[part].result(), "key": f"{prefix}-{part}-{run}"}
+            index[part] = {"sha256": interruptible.result(part_futures[part]), "key": f"{prefix}-{part}-{run}"}
     mtimes = pathlib.Path(parts) / "out/mtimes.gz"
     if mtimes.exists():
         index["out"]["mtimes_sha256"] = tree_scan.digest(mtimes)
@@ -247,10 +249,10 @@ def verify_parts(index, parts):
     other_paths = {part: part_files(index, parts, part)[0] for part in ("overlay", "out", "listing")}
     base = index["base"]
     inline_digests = load_inline_digests(parts)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(base_paths) + 3) as pool:
+    with interruptible.Pool(len(base_paths) + 3) as pool:
         part_futures = {part: pool.submit(digest_with_inline, path, parts, inline_digests) for part, path in other_paths.items()}
         if "pieces" in base:
-            pieces = list(pool.map(lambda p: digest_with_inline(p, parts, inline_digests), base_paths))
+            pieces = list(pool.ordered(lambda p: digest_with_inline(p, parts, inline_digests), base_paths))
             valid = pieces == base["pieces"]
         else:
             combined, pieces = legacy_base(base_paths)
@@ -258,7 +260,7 @@ def verify_parts(index, parts):
         if not valid:
             sys.exit("snapshot: the base doesn't match its SHA-256")
         for part in ("overlay", "out", "listing"):
-            if part_futures[part].result() != index[part]["sha256"]:
+            if interruptible.result(part_futures[part]) != index[part]["sha256"]:
                 sys.exit(f"snapshot: {part} doesn't match its SHA-256")
     expected = index["out"].get("mtimes_sha256")
     if expected and digest_with_inline(pathlib.Path(parts) / "out/mtimes.gz", parts, inline_digests) != expected:
@@ -398,4 +400,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    interruptible.run(main)

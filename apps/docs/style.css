@@ -1,0 +1,37 @@
+:root {
+  --bd-ground: light-dark(#e8e1d3, #0c1222);
+  --bd-panel: light-dark(#f1ece2, #121a2e);
+  --bd-raised: light-dark(#e9e3d6, #1a2440);
+  --bd-inset: light-dark(#eae4d7, #0e1526);
+  --bd-active: light-dark(#dcd4c3, #283559);
+  --bd-line: light-dark(#dcd4c4, #212e52);
+  --bd-line-strong: light-dark(#c5bca8, #3a4a78);
+  --bd-row-hover: light-dark(#ded6c6, #151e36);
+  --bd-row: light-dark(#f6f2ea, #1d2847);
+  --bd-ink: light-dark(#16130f, #efe8dc);
+  --bd-muted: light-dark(#4d524a, #b9b6c4);
+  --bd-faint: light-dark(#5e5a50, #9698ae);
+  --bd-accent: light-dark(#1e5141, #a6b96c);
+  --bd-accent-fill: light-dark(#1e5141, #a6b96c);
+  --bd-accent-ink: light-dark(#f1ece2, #121a2e);
+  --bd-accent-soft: light-dark(#dbe0cb, #263049);
+  --bd-link: light-dark(#113d2e, #c9d79a);
+  --bd-note: light-dark(#2c416c, #8fa3d6);
+  --bd-tip: light-dark(#466026, #a6b96c);
+  --bd-important: light-dark(#6d4560, #cf9fb0);
+  --bd-warning: light-dark(#7a5000, #fbcf5b);
+  --bd-danger: light-dark(#93401d, #eab47f);
+  --bd-tk-k: light-dark(#1e5141, #c9d79a);
+  --bd-tk-s: light-dark(#8a3d1d, #eab47f);
+  --bd-tk-n: light-dark(#2c416c, #8fa3d6);
+  --bd-tk-t: light-dark(#7a5000, #fbcf5b);
+  --bd-tk-f: light-dark(#16130f, #efe8dc);
+  --bd-tk-c: light-dark(#5e5a50, #9698ae);
+  --bd-heading-weight: 600;
+  --bd-heading-tight: 0.5;
+}
+
+.bd-tree a[aria-current="page"],
+.bd-toc-list a[data-on] {
+  color: var(--bd-accent);
+}

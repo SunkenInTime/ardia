@@ -7,6 +7,9 @@ inputs:
   rust:
     description: Run native workspace tests
     default: 'true'
+  root:
+    description: Run the root script tests
+    default: 'true'
 outputs: {}
 runs:
   using: composite
@@ -27,46 +30,195 @@ runs:
       if: inputs.rust == 'true'
       run: GPUI_CHECKS_HERE=1 scripts/check.sh fmt
     - shell: bash
-      name: Lint patterns and render calls
-      run: |-
-        tools/checks/lint-patterns.sh --test
-        node tools/checks/lint-render-reach.mjs
-    - shell: bash
-      name: Repository conventions, security boundaries and invariants
-      run: |-
-        node --test tools/checks/conventions/conventions.test.mjs tools/checks/security/boundaries.test.mjs
-        scripts/ci/desktop.sh invariants
-        python3 -m unittest engine/scripts/tests/test_patch_lifecycle_check.py
-        python3 -IB engine/scripts/patch-lifecycle-check.py
-        python3 -IB engine/patches/build/tests/test_patch_docs.py
-        python3 -m unittest crates/import-core/tests/linux-update/test_linux_update.py crates/import-core/tests/windows-update/test_windows_update.py
+      name: Security boundaries
+      run: node --test tools/checks/security/boundaries.test.mjs
     - shell: bash
       name: CI contracts
       run: node --test .github/land/*.test.cjs .github/vouch/*.test.cjs .github/cla/*.test.cjs .github/stale/*.test.cjs .github/quota/*.test.cjs
     - shell: bash
-      name: TypeScript and JavaScript tests
+      name: Install Rust before the repository checks build with it in parallel
       run: |-
+        scripts/ci/rustup.sh toolchain install --profile minimal
+        scripts/ci/rustup.sh target add x86_64-unknown-linux-musl
+    - shell: bash
+      name: Update verifiers
+      run: python3 -m unittest crates/import-core/tests/linux-update/test_linux_update.py crates/import-core/tests/windows-update/test_windows_update.py
+    - shell: bash
+      name: Repository checks
+      env:
+        PYTHONDONTWRITEBYTECODE: "1"
+        WINDOWS_INPUTS: ${{ inputs.windows }}
+      run: |
+        set -uo pipefail
+        logs="$RUNNER_TEMP/repository-checks"
+        mkdir -p "$logs"
+        limit=$(nproc 2>/dev/null || echo 4)
+        lane_timeout=${CHECKS_LANE_TIMEOUT:-600}
+        grace=15
+        names=()
+        pids=()
+        report() {
+          local failed=$1 i name rc elapsed
+          printf '| Check | Seconds | Exit |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          for i in "${!pids[@]}"; do
+            name=${names[$i]}
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            elapsed=$(cat "$logs/$name.elapsed" 2>/dev/null || true)
+            [[ $elapsed =~ ^[0-9]+$ ]] || elapsed=-
+            echo "| $name | $elapsed | $rc |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" -eq 0 ]; then
+              echo "ok    ${elapsed}s  $name"
+            else
+              echo "::group::FAIL $name (exit $rc, ${elapsed}s)"
+              cat "$logs/$name.log" || true
+              echo "::endgroup::"
+              failed=1
+            fi
+          done
+          exit "$failed"
+        }
+        take_slot() {
+          local deadline=$((SECONDS + lane_timeout + grace + 30))
+          until [ "$(jobs -rp | wc -l)" -lt "$limit" ]; do
+            (( SECONDS < deadline )) || return 1
+            sleep 0.1
+          done
+        }
+        give_up() {
+          echo "::error::No lane ended in time, so $1 and the lanes after it did not start"
+          report 1
+        }
+        finish_lane() {
+          local name=$1 lane=$2 rc=0 started=$SECONDS deadline=$((SECONDS + lane_timeout))
+          until ! kill -0 "$lane" 2>/dev/null || (( SECONDS >= deadline )); do
+            sleep 0.1
+          done
+          if kill -0 "$lane" 2>/dev/null; then
+            rc=124
+            kill -TERM -- "-$lane" 2>/dev/null || true
+            deadline=$((SECONDS + grace))
+            until ! kill -0 -- "-$lane" 2>/dev/null || (( SECONDS >= deadline )); do
+              sleep 0.1
+            done
+            kill -KILL -- "-$lane" 2>/dev/null || true
+            echo "$name was stopped after ${lane_timeout}s" >>"$logs/$name.log"
+          else
+            wait "$lane" || rc=$?
+          fi
+          echo "$((SECONDS - started))" >"$logs/$name.elapsed"
+          exit "$rc"
+        }
+        launch() {
+          local name=$1
+          shift
+          take_slot || give_up "$name"
+          names+=("$name")
+          (
+            set -m
+            "$@" >"$logs/$name.log" 2>&1 &
+            set +m
+            finish_lane "$name" "$!"
+          ) &
+          pids+=("$!")
+        }
+        launch_cc() {
+          local name=$1 src=$2 bin=$3
+          take_slot || give_up "$name"
+          names+=("$name")
+          (
+            set -m
+            { c++ -std=c++20 -Wall -Wextra -Werror -I engine/windows/src "$src" -o "$bin" && "$bin"; } >"$logs/$name.log" 2>&1 &
+            set +m
+            finish_lane "$name" "$!"
+          ) &
+          pids+=("$!")
+        }
+        launch cli-bench-harness bash -ec '
+        python3 -m unittest discover -s plugins/cli/bench/harness
+        '
+        launch lint-patterns bash -ec '
+        tools/checks/lint-patterns.sh --test
+        '
+        launch test-runner env CARGO_BUILD_JOBS=4 bash -ec '
+        python3 scripts/ci/test-runner.test.py
+        '
+        if [ "$WINDOWS_INPUTS" = true ]; then
+          launch check-inputs-test python3 engine/windows/check_inputs_test.py
+          launch shared-host-tests bash -c 'cd engine/linux/tests && python3 -m unittest test_launch_switches test_extension_tab_activation'
+          launch prebuilt-test python3 engine/windows/prebuilt_test.py
+          launch api-v2-test python3 engine/windows/api_v2_test.py
+          launch desktop-parity-test python3 engine/windows/desktop_parity_test.py
+          launch check-inputs python3 engine/windows/check_inputs.py
+          launch series-win-test python3 engine/windows/series_win_test.py
+          launch startup-background-test python3 -m unittest discover -s engine/windows -p startup_background_test.py
+          launch launch-switches-test python3 -m unittest discover -s engine/windows/tests -p test_launch_switches.py
+          launch profile-path-test python3 -m unittest discover -s engine/windows/tests -p test_profile_path_normalization.py
+          launch crash-folder-test python3 -m unittest discover -s engine/windows/tests -p test_crash_folder.py
+          launch shell-choice-test python3 -m unittest discover -s engine/windows/tests -p test_shell_choice.py
+          launch extension-shortcuts-test python3 -m unittest discover -s engine/windows/tests -p test_extension_action_shortcuts.py
+          launch native-hosts-test python3 -m unittest discover -s engine/windows/tests -p test_native_hosts.py
+          launch_cc profile-op-policy-cc engine/windows/tests/profile_op_policy_test.cc "$RUNNER_TEMP/profile_op_policy_test"
+          launch_cc region-shape-cc engine/windows/tests/region_shape_test.cc "$RUNNER_TEMP/region_shape_test"
+          launch_cc extension-view-policy-cc engine/windows/tests/extension_view_policy_test.cc "$RUNNER_TEMP/extension_view_policy_test"
+          launch_cc page-theme-cc engine/windows/tests/page_theme_test.cc "$RUNNER_TEMP/page_theme_test"
+          launch_cc launch-features-cc engine/windows/tests/launch_features_test.cc "$RUNNER_TEMP/launch_features_test"
+          launch_cc start-failure-cc engine/windows/tests/start_failure_test.cc "$RUNNER_TEMP/start_failure_test"
+          launch_cc link-sender-policy-cc engine/windows/tests/link_sender_policy_test.cc "$RUNNER_TEMP/link_sender_policy_test"
+          launch start-settled-test python3 -m unittest discover -s engine/windows/tests -p test_start_settled.py
+          launch_cc start-settled-cc engine/windows/tests/start_settled_test.cc "$RUNNER_TEMP/start_settled_test"
+          launch_cc cli-control-file-policy-cc engine/windows/tests/cli_control_file_policy_test.cc "$RUNNER_TEMP/cli_control_file_policy_test"
+          launch test-log-test python3 -m unittest discover -s engine/windows/tests -p test_test_log.py
+          launch launch-defaults-test python3 -m unittest discover -s engine/core/tests
+        fi
+        launch translator-and-vault bash -ec '
+        node --test crates/app/src/translate/pageTranslator.test.mjs infra/vault/test/*.test.mjs
+        '
+        launch render-reach bash -ec '
+        node tools/checks/lint-render-reach.mjs
+        '
+        launch invariants bash -ec '
+        scripts/ci/desktop.sh invariants
+        '
+        launch conventions bash -ec '
+        node --test tools/checks/conventions/conventions.test.mjs
+        '
+        launch plugins bash -ec '
+        node --test plugins/cloud-vault/test/*.test.ts plugins/opencode-sidechat/test/*.test.ts plugins/zen-tiling-shell/test/*.test.ts
+        node --test "plugins/pdf-viewer/test/*.test.ts" plugins/kitchen-sink/test/sink.test.ts engine/desktop/tests/media_command_script.test.mjs
+        '
+        launch plan bash -ec '
+        python3 scripts/ci/plan.test.py
+        '
+        launch apps-and-packages bash -ec '
         pnpm exec tsrs -p spec/data
         node --test "spec/data/*.test.ts" integrations/raycast/src/scripts.test.ts
-        node --test "plugins/pdf-viewer/test/*.test.ts" plugins/kitchen-sink/test/sink.test.ts engine/desktop/tests/media_command_script.test.mjs
         node --test "apps/site/server/test/*.test.mjs"
+        node --test "apps/videos/scripts/features/*.test.mjs"
         (cd apps/dashboard && node --import ./test-resolve.mjs --test "src/**/*.test.ts")
         (cd apps/dashboard/pipeline && python3 -m unittest test_attention test_lead_metrics)
-        node --test crates/app/src/translate/pageTranslator.test.mjs infra/vault/test/*.test.mjs
-        node --test plugins/cloud-vault/test/*.test.ts plugins/opencode-sidechat/test/*.test.ts plugins/zen-tiling-shell/test/*.test.ts
-        python3 -m unittest discover -s plugins/cli/bench/harness
+        pnpm -r --if-present run typecheck
+        pnpm -r --if-present run test
+        '
+        launch engine-patches bash -ec '
+        python3 -m unittest engine/scripts/tests/test_patch_lifecycle_check.py
+        python3 -IB engine/scripts/patch-lifecycle-check.py
+        python3 -IB engine/patches/build/tests/test_patch_docs.py
+        '
+        launch build-scripts bash -ec '
         python3 scripts/build/linux/linux_formats_test.py
         python3 scripts/ci/metal-inputs.test.py
         python3 scripts/ci/mobile-lock-hash.test.py
-        python3 scripts/ci/plan.test.py
-        python3 scripts/ci/test-runner.test.py
         python3 scripts/mobile/phonon/phonon-notices.test.py
         python3 crates/import-core/tests/test_check_exports.py
         c++ -std=c++20 -Wall -Werror engine/tests/prerender-posts.test.cc -o "$RUNNER_TEMP/prerender-posts"
         "$RUNNER_TEMP/prerender-posts"
-        pnpm run test:root
-        pnpm -r --if-present run typecheck
-        pnpm -r --if-present run test
+        '
+        report 0
+    - shell: bash
+      name: Root script tests
+      if: inputs.root == 'true'
+      run: pnpm run test:root
     - shell: bash
       name: Workspace tests including sync vectors
       if: inputs.rust == 'true'
@@ -89,94 +241,3 @@ runs:
         path: ${{ runner.temp }}/ui-goldens
         if-no-files-found: ignore
         retention-days: 7
-    - name: Windows engine input checks
-      shell: bash
-      if: inputs.windows == 'true'
-      env:
-        PYTHONDONTWRITEBYTECODE: "1"
-      run: |
-        set -uo pipefail
-        logs="$RUNNER_TEMP/win-inputs"
-        mkdir -p "$logs"
-        jobs=$(nproc 2>/dev/null || echo 4)
-        names=()
-        pids=()
-        launch() {
-          local name=$1
-          shift
-          while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do
-            wait -n 2>/dev/null || true
-          done
-          names+=("$name")
-          (
-            started=$(date +%s)
-            rc=0
-            "$@" >"$logs/$name.log" 2>&1 || rc=$?
-            printf '%s %s %s\n' "$rc" "$name" "$(( $(date +%s) - started ))" >"$logs/$name.status"
-          ) &
-          pids+=("$!")
-        }
-        launch_cc() {
-          local name=$1 src=$2 bin=$3
-          while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do
-            wait -n 2>/dev/null || true
-          done
-          names+=("$name")
-          (
-            started=$(date +%s)
-            rc=0
-            { c++ -std=c++20 -Wall -Wextra -Werror -I engine/windows/src "$src" -o "$bin" && "$bin"; } >"$logs/$name.log" 2>&1 || rc=$?
-            printf '%s %s %s\n' "$rc" "$name" "$(( $(date +%s) - started ))" >"$logs/$name.status"
-          ) &
-          pids+=("$!")
-        }
-        launch check-inputs-test python3 engine/windows/check_inputs_test.py
-        launch api-v2-test python3 engine/windows/api_v2_test.py
-        launch desktop-parity-test python3 engine/windows/desktop_parity_test.py
-        launch shared-host-tests bash -c 'cd engine/linux/tests && python3 -m unittest test_launch_switches test_extension_tab_activation'
-        launch prebuilt-test python3 engine/windows/prebuilt_test.py
-        launch check-inputs python3 engine/windows/check_inputs.py
-        launch series-win-test python3 engine/windows/series_win_test.py
-        launch startup-background-test python3 -m unittest discover -s engine/windows -p startup_background_test.py
-        launch launch-switches-test python3 -m unittest discover -s engine/windows/tests -p test_launch_switches.py
-        launch profile-path-test python3 -m unittest discover -s engine/windows/tests -p test_profile_path_normalization.py
-        launch crash-folder-test python3 -m unittest discover -s engine/windows/tests -p test_crash_folder.py
-        launch shell-choice-test python3 -m unittest discover -s engine/windows/tests -p test_shell_choice.py
-        launch extension-shortcuts-test python3 -m unittest discover -s engine/windows/tests -p test_extension_action_shortcuts.py
-        launch native-hosts-test python3 -m unittest discover -s engine/windows/tests -p test_native_hosts.py
-        launch_cc profile-op-policy-cc engine/windows/tests/profile_op_policy_test.cc "$RUNNER_TEMP/profile_op_policy_test"
-        launch_cc region-shape-cc engine/windows/tests/region_shape_test.cc "$RUNNER_TEMP/region_shape_test"
-        launch_cc extension-view-policy-cc engine/windows/tests/extension_view_policy_test.cc "$RUNNER_TEMP/extension_view_policy_test"
-        launch_cc page-theme-cc engine/windows/tests/page_theme_test.cc "$RUNNER_TEMP/page_theme_test"
-        launch_cc launch-features-cc engine/windows/tests/launch_features_test.cc "$RUNNER_TEMP/launch_features_test"
-        launch_cc start-failure-cc engine/windows/tests/start_failure_test.cc "$RUNNER_TEMP/start_failure_test"
-        launch_cc link-sender-policy-cc engine/windows/tests/link_sender_policy_test.cc "$RUNNER_TEMP/link_sender_policy_test"
-        launch start-settled-test python3 -m unittest discover -s engine/windows/tests -p test_start_settled.py
-        launch_cc start-settled-cc engine/windows/tests/start_settled_test.cc "$RUNNER_TEMP/start_settled_test"
-        launch_cc cli-control-file-policy-cc engine/windows/tests/cli_control_file_policy_test.cc "$RUNNER_TEMP/cli_control_file_policy_test"
-        launch test-log-test python3 -m unittest discover -s engine/windows/tests -p test_test_log.py
-        launch launch-defaults-test python3 -m unittest discover -s engine/core/tests
-        for pid in "${pids[@]}"; do
-          wait "$pid" || true
-        done
-        failed=0
-        printf '| Check | Seconds | Exit |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-        for name in "${names[@]}"; do
-          if [ ! -f "$logs/$name.status" ]; then
-            echo "FAIL  $name reported no status"
-            echo "| $name | - | missing |" >> "$GITHUB_STEP_SUMMARY"
-            failed=1
-            continue
-          fi
-          read -r rc _ elapsed <"$logs/$name.status"
-          echo "| $name | $elapsed | $rc |" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$rc" -eq 0 ]; then
-            echo "ok    ${elapsed}s  $name"
-          else
-            echo "::group::FAIL $name (exit $rc, ${elapsed}s)"
-            cat "$logs/$name.log"
-            echo "::endgroup::"
-            failed=1
-          fi
-        done
-        exit "$failed"

@@ -61,12 +61,13 @@ pub(super) mod presentation {
     pub use super::{
         DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, any_web, current_url, drain_on_exit,
         hold_worker_window, load_worker_window, owner_of, page_frame, page_under_press,
-        set_host_zoom, show_unpainted, shown_address, still_loading, store_for, web_of,
+        prepare_for_exit, set_host_zoom, show_unpainted, shown_address, still_loading, store_for,
+        web_of,
     };
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::{
-        has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
-        stop_waits_for_start_for_test,
+        has_external_grant_for_test, has_pending_external_for_test, pending_store_replies_for_test,
+        seed_external_ask_for_test, stop_waits_for_start_for_test,
     };
 }
 

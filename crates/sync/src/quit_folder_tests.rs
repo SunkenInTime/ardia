@@ -11,6 +11,7 @@ use super::QUIT_WAIT;
 use super::adapters::pinned::PIN_TAB;
 use super::choices::ChoiceAck;
 use super::rebase_tests::{default_profile, pin_urls, pinned_set};
+use super::sync_folder::tests::files_in;
 use super::sync_folder::{FOLDER_WAIT_AT_QUIT, TIME_TO_SAVE_AT_QUIT, latest_wait};
 use super::tests::{Mac, mac, open_engine, tmp};
 
@@ -117,9 +118,15 @@ fn a_quit_leaves_any_stuck_folder_access_and_loses_nothing() {
             );
 
             let let_go = || {
+                let kept = files_in(folder.path());
                 held.release.send(()).unwrap();
                 let accesses = &m.engine.folder_patience.accesses;
                 wait_for(|| accesses.load(Ordering::SeqCst) == 0, &case);
+                assert_eq!(
+                    files_in(folder.path()),
+                    kept,
+                    "{case}: changed after the quit"
+                );
             };
             if !lands_late {
                 let_go();

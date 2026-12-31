@@ -499,10 +499,16 @@ fn a_runner_scan_that_hangs_runs_out_of_time_and_leaves_the_peer_unkeyed() {
     let held = std::sync::Arc::new(parking_lot::Mutex::new(held));
     let hung = move |_: &std::fs::Metadata, _: &str| {
         let held = held.clone();
-        linux::within(&SCANS, 1, Duration::from_millis(100), move || {
-            let _ = held.lock().recv();
-            false
-        })
+        linux::scan::within(
+            &SCANS,
+            1,
+            Duration::from_millis(100),
+            &|| false,
+            move |_| {
+                let _ = held.lock().recv();
+                false
+            },
+        )
     };
     let dir = tempfile::tempdir().expect("dir");
     let path = programs::install(dir.path());
@@ -519,7 +525,7 @@ fn a_runner_scan_that_hangs_runs_out_of_time_and_leaves_the_peer_unkeyed() {
     assert_eq!(peer.approval_key(), None);
     let started = Instant::now();
     assert_eq!(
-        linux::within(&SCANS, 1, Duration::from_secs(30), || true),
+        linux::scan::within(&SCANS, 1, Duration::from_secs(30), &|| false, |_| true),
         None,
         "a scan still stuck holds its slot, so no new thread is started"
     );
@@ -531,7 +537,7 @@ fn a_runner_scan_that_hangs_runs_out_of_time_and_leaves_the_peer_unkeyed() {
         std::thread::yield_now();
     }
     assert_eq!(
-        linux::within(&SCANS, 1, Duration::from_secs(10), || true),
+        linux::scan::within(&SCANS, 1, Duration::from_secs(10), &|| false, |_| true),
         Some(true)
     );
 }

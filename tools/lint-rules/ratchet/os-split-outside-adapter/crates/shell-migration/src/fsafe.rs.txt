@@ -1,1 +1,0 @@
-17 native: Windows reparse points and Unix directory handles

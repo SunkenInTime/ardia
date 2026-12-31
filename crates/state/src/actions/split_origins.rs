@@ -120,37 +120,11 @@ impl Tx<'_> {
         (carried, restores)
     }
 
-    pub(super) fn detach_closed_from_splits(&mut self, gone: &HashSet<TabId>) {
-        let touched: Vec<SplitId> = self
-            .s
-            .splits
-            .values()
-            .filter(|s| s.tab_ids().iter().any(|t| gone.contains(t)))
-            .map(|s| s.id.clone())
-            .collect();
-        if touched.is_empty() {
-            return;
-        }
-        let mut restores: Vec<(WindowId, TabId, PaneOrigin)> = Vec::new();
-        for sid in touched {
-            let Some(view) = self.s.splits.get(&sid).cloned() else {
-                continue;
-            };
-            let rest = view.without_panes(gone);
-            let dissolves = rest.pane_count() < 2;
-            self.replace_split(&sid, Some(rest));
-            if dissolves {
-                for (tab, origin) in &view.origins {
-                    if !gone.contains(tab) {
-                        restores.push((view.window_id.clone(), tab.clone(), origin.clone()));
-                    }
-                }
-            }
-        }
-        self.restore_dissolved_origins(restores);
-    }
-
-    pub(super) fn detach_unloaded_from_splits(&mut self, leaving: &HashSet<TabId>) {
+    pub(super) fn detach_closing_from_splits(
+        &mut self,
+        leaving: &HashSet<TabId>,
+        is_closing: impl Fn(&TabId) -> bool,
+    ) {
         let touched: Vec<SplitId> = self
             .s
             .splits
@@ -170,7 +144,7 @@ impl Tx<'_> {
             let dissolves = rest.pane_count() < 2;
             self.replace_split(&sid, Some(rest));
             for (tab, origin) in &view.origins {
-                if dissolves || leaving.contains(tab) {
+                if (dissolves || leaving.contains(tab)) && !is_closing(tab) {
                     restores.push((view.window_id.clone(), tab.clone(), origin.clone()));
                 }
             }

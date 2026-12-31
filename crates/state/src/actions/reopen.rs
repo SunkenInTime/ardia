@@ -4,6 +4,18 @@ use super::*;
 
 pub const CLEAR_SELECTED_TAB_CLOSES: &str = "clear_selected_tab_closes";
 
+impl ClosedTab {
+    pub(super) fn pin_to_reopen(&self, state: &BrowserState) -> Option<&TabId> {
+        self.tab_id.as_ref().filter(|id| {
+            self.pinned_tile
+                && state
+                    .tabs
+                    .get(*id)
+                    .is_some_and(|tab| tab.is_pinned() && tab.profile_id == self.tab.profile_id)
+        })
+    }
+}
+
 impl Tx<'_> {
     pub(super) fn clear_unpinned(&mut self, window: &WindowId) -> Result<usize, ActionError> {
         let active = self.require_window(window)?.active_tab().cloned();
@@ -345,12 +357,7 @@ impl Tx<'_> {
             }
             return Ok(first);
         }
-        if let Some(tile) = entry
-            .tab_id
-            .as_ref()
-            .filter(|id| entry.pinned_tile && self.s.tabs.get(*id).is_some_and(|t| t.is_pinned()))
-            .cloned()
-        {
+        if let Some(tile) = entry.pin_to_reopen(self.s).cloned() {
             if let Some(t) = self.tab_mut(&tile).filter(|t| !t.page.has_page()) {
                 t.url = entry.tab.url.clone();
                 t.title = entry.tab.title.clone();

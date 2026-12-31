@@ -88,10 +88,6 @@ nonisolated public enum SettingsCopy {
     GlassClarity(stored).title(locale: locale)
   }
 
-  public static func searchEngineName(_ id: String, engines: [SearchEngineRow]) -> String {
-    engines.first { $0.id == id }?.name ?? id.capitalized
-  }
-
   public static func permissionSummary(_ kinds: [String]) -> String {
     let names = kinds.map { kind in
       switch kind {

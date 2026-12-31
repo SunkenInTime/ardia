@@ -10,9 +10,11 @@ use super::{
     PERIOD_LONGEST_STALL_US, PERIOD_ROTATION, PERIOD_STARTED_NS, PERIOD_WRITERS, in_period, now_ns,
     on_main,
 };
+use crate::culprit::{self, STALLS_BY};
 use crate::freeze::cause::WaitKind;
 use crate::freeze::load::Load;
 use crate::freeze::{self, Stack};
+use crate::names::StallCulprit;
 use crate::trace;
 
 pub const STALL_FLOOR_US: u64 = 250_000;
@@ -69,6 +71,14 @@ impl Default for Hang {
             last_action: "none",
             last_action_ago_ms: None,
             input_ago_ms: None,
+        }
+    }
+}
+
+impl Hang {
+    pub(super) fn infer_culprit(&mut self) {
+        if self.culprit == culprit::UNATTRIBUTED {
+            self.culprit = trace::flight::Tail::capture(self.at_ns).culprit().name();
         }
     }
 }
@@ -176,16 +186,18 @@ fn stall(at_ns: u64, us: u64, slept_ns: u64, culprit: &'static str, period: Opti
         load: captured.map_or_else(Load::default, |taken| taken.load),
         ..Hang::default()
     };
+    hang.infer_culprit();
     if eventful {
         attribute(&mut hang, slept_ns);
     }
     if trace::on() {
-        trace::push(culprit, at_ns, Duration::from_micros(us));
+        trace::push(hang.culprit, at_ns, Duration::from_micros(us));
     }
     let deciding = Deciding::begin();
     let counted = deciding.is_some() && in_period(at_ns, period);
     if counted {
         STALLS[bucket].fetch_add(1, Relaxed);
+        STALLS_BY[StallCulprit::of(hang.culprit) as usize].fetch_add(1, Relaxed);
         PERIOD_LONGEST_STALL_US.fetch_max(us, Relaxed);
     }
     let Ok(mut hangs) = HANGS.lock() else {

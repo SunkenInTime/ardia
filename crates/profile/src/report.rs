@@ -4,22 +4,28 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use crate::culprit::{FOCUS_BURSTS, IDLE_TRANSACTIONS_STUCK, STALLS_BY};
 use crate::hist::{Snapshot, ms};
-use crate::names::{FrameMetric, FrameSlot, InputKind, Span, field_name};
+use crate::names::{FrameMetric, FrameSlot, InputKind, Span, StallCulprit, field_name};
 use crate::record::{
     self, FRAMES, Hang, INPUT_STATS, INPUTS, LATENCY_BAND_NAMES, LONGEST_STALL_US, SLOTS, SPANS,
     STALL_NAMES, STALLS, now_ns,
 };
+use crate::spans::ThreadWork;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Totals {
     pub spans: Vec<Snapshot>,
+    pub span_threads: Vec<ThreadWork>,
     pub frames: Vec<Vec<Snapshot>>,
     pub frame_counts: Vec<[u64; 3]>,
     pub fps: [record::WindowFps; FrameSlot::COUNT],
     pub inputs: Vec<Vec<InputTotals>>,
     pub stalls: [u64; 6],
     pub longest_stall_us: u64,
+    pub stalls_by: [u64; StallCulprit::COUNT],
+    pub focus_bursts: u64,
+    pub idle_transactions_stuck: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,9 +46,11 @@ impl InputTotals {
 }
 
 pub fn totals() -> Totals {
+    let (spans, span_threads) = SPANS.iter().map(|s| s.read()).unzip();
     Totals {
         fps: record::fps_totals(),
-        spans: SPANS.iter().map(|h| h.snapshot()).collect(),
+        spans,
+        span_threads,
         frames: FRAMES
             .iter()
             .map(|slot| slot.iter().map(|h| h.snapshot()).collect())
@@ -74,6 +82,9 @@ pub fn totals() -> Totals {
             .collect(),
         stalls: std::array::from_fn(|i| STALLS[i].load(Relaxed)),
         longest_stall_us: LONGEST_STALL_US.load(Relaxed),
+        stalls_by: std::array::from_fn(|i| STALLS_BY[i].load(Relaxed)),
+        focus_bursts: FOCUS_BURSTS.load(Relaxed),
+        idle_transactions_stuck: IDLE_TRANSACTIONS_STUCK.load(Relaxed),
     }
 }
 
@@ -93,7 +104,14 @@ pub fn snapshot_json(mode: &str, started: Option<Instant>) -> Value {
     let now = totals();
     let mut spans = Map::new();
     for span in Span::ALL {
-        spans.insert(span.name().into(), stats_json(&now.spans[*span as usize]));
+        let index = *span as usize;
+        let (all, work) = (&now.spans[index], &now.span_threads[index]);
+        let mut entry = stats_json(all);
+        entry["thread"] = span.thread_label(all.count, work).into();
+        entry["main_count"] = work.main_count.into();
+        entry["main_max_ms"] = ms(work.main_max_us).into();
+        entry["main_total_ms"] = ms(work.main_sum_us).into();
+        spans.insert(span.name().into(), entry);
     }
     let mut frames = Map::new();
     for slot in FrameSlot::ALL {
@@ -257,7 +275,13 @@ pub fn summary_text(previous: Option<&Totals>, now: &Totals, slowest: usize) -> 
     if !spans.is_empty() {
         out.push_str("\n  slowest spans (by p99):");
         for (span, snapshot) in spans.iter().take(slowest) {
-            let _ = write!(out, "\n    {:<28} {}", span.name(), line(snapshot));
+            let _ = write!(
+                out,
+                "\n    {:<28} {:<10} {}",
+                span.name(),
+                span.thread_label(snapshot.count, &now.span_threads[*span as usize]),
+                line(snapshot)
+            );
         }
     }
     let stalls: u64 = now
@@ -380,7 +404,39 @@ pub fn perf_event(previous: &Totals, now: &Totals, interval: Duration) -> Map<St
     }
     let longest = if any_stall { now.longest_stall_us } else { 0 };
     fields.insert("main_stall_longest_ms".into(), (longest / 1_000).into());
+    for (culprit, (count, before)) in StallCulprit::ALL
+        .iter()
+        .zip(now.stalls_by.iter().zip(previous.stalls_by))
+    {
+        fields.insert(
+            format!("stall_culprit_{}", culprit.name()),
+            count.saturating_sub(before).into(),
+        );
+    }
+    fields.insert(
+        "focus_change_burst".into(),
+        now.focus_bursts
+            .saturating_sub(previous.focus_bursts)
+            .into(),
+    );
+    fields.insert(
+        "idle_presents_with_transaction_stuck".into(),
+        now.idle_transactions_stuck
+            .saturating_sub(previous.idle_transactions_stuck)
+            .into(),
+    );
+    if let Some(hz) = fields.get("frame_main_target_hz").and_then(Value::as_f64) {
+        fields.insert("display_refresh".into(), refresh_bucket(hz).into());
+    }
     fields
+}
+
+fn refresh_bucket(hz: f64) -> &'static str {
+    match hz {
+        50.0..=75.0 => "60hz",
+        110.0.. => "120hz_plus",
+        _ => "other",
+    }
 }
 
 pub fn omnibox_event(previous: &Totals, now: &Totals) -> Option<Map<String, Value>> {

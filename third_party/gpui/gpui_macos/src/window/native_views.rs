@@ -1302,6 +1302,7 @@ pub(super) struct Layout {
     effects: EffectLayout,
     composited: CompositedLayout,
     surfaces: ShownSurfaces,
+    pub(super) slides: Vec<super::composited_groups::GlassSlide>,
     reuse_surfaces: bool,
     has_groups: bool,
     scale_factor: f64,
@@ -1710,6 +1711,7 @@ pub(super) fn plan_layout(
         reuse_surfaces,
         has_groups,
         surfaces: ShownSurfaces::default(),
+        slides: Vec::new(),
         scale_factor,
         gpui_frame,
         deferred_gesture: None,
@@ -1950,6 +1952,14 @@ fn apply_frame_layout(window_state: &Rc<Mutex<MacWindowState>>, mut layout: Layo
             Vec::new()
         }
     };
+    if let Some(glass) = &mut window_state.lock().liquid_glass {
+        let slides = layout.slides.iter();
+        glass.follow(
+            &slides
+                .map(|slide| composited.glass_motion(slide))
+                .collect::<Vec<_>>(),
+        );
+    }
     let composited_changed =
         composited_before.is_some_and(|before| composited.placed_keys() != before);
     window_state.lock().composited_groups = composited;

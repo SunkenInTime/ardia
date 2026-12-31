@@ -520,3 +520,33 @@ fn an_outer_folder_ungrouped_in_another_window_lets_go_of_the_nested_folder_s_ne
     assert_eq!(w.state.groups[&f.inner].parent_id, None);
     assert!(w.state.groups[&f.inner].tab_ids.contains(&f.blank));
 }
+
+#[test]
+fn a_background_move_keeps_the_selected_copy_unless_its_live_page_arrives() {
+    for holder in 0..3 {
+        let mut w = World::new();
+        let (source, target, page) = shared_windows(&mut w);
+        let third = w.open();
+        w.open_tab(&target, "other.com");
+        let copy = |w: &World, win| copy_of(w, win, "https://page.com").unwrap();
+        let owner = [&source, &target, &third][holder];
+        for win in [&target, owner] {
+            w.act(Action::ActivateTab { tab: copy(&w, win) });
+        }
+        assert_eq!(w.state.tabs[&page].window_id, *owner);
+        let shown = w.active(&target);
+        let moving = copy(&w, &source);
+        let expected = if moving == page { &page } else { &shown };
+        for before in w.order(&target).into_iter().map(Some).chain([None]) {
+            let action = Action::MoveTabsBehind {
+                tabs: vec![moving.clone()],
+                window: target.clone(),
+                before,
+            };
+            let (next, _) = w.state.reduce(action, w.now + 1, &w.ids).unwrap();
+            assert_eq!(next.windows[&target].active_tab(), Some(expected));
+            assert!(next.tabs[&page].page.has_page());
+            check_invariants(&next);
+        }
+    }
+}

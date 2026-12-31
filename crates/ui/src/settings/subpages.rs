@@ -531,7 +531,7 @@ pub fn engine_patch_with_color(
     url: &str,
     brand_color: &str,
 ) -> Result<state::settings::SettingsPatch, String> {
-    use state::omnibox::engines::{all_engines, validate_engine_with_color};
+    use state::omnibox::engines::{all_engines, validate_custom_engine};
     let mut list = settings.custom_search_engines.clone();
     if let Some(id) = id
         && !list.iter().any(|e| e.id == id)
@@ -539,17 +539,8 @@ pub fn engine_patch_with_color(
         return Err("This search engine no longer exists.".to_owned());
     }
     let engines = all_engines(&list, &settings.extension_search_engines, "");
-    let mut engine = validate_engine_with_color(name, keyword, url, brand_color, &engines, id)?;
-    if settings
-        .custom_site_searches
-        .iter()
-        .any(|s| state::omnibox::site_search::same_shortcut(&s.keyword, &engine.keyword))
-    {
-        return Err(format!(
-            "“{}” is already used by a site search.",
-            engine.keyword
-        ));
-    }
+    let sites = &settings.custom_site_searches;
+    let mut engine = validate_custom_engine(name, keyword, url, brand_color, sites, &engines, id)?;
     match id {
         Some(id) => {
             engine.id = id.to_owned();

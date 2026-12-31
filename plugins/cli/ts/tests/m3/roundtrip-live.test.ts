@@ -351,4 +351,37 @@ describe.skipIf(!CHROME)("round-trip commands against headless Chrome (plugins#1
     const tabs = await run(["tabs", "--port", String(PORT)]);
     expect(tabs.err).not.toContain("doesn't take --port");
   });
+
+  test("click --touch follows set device on an already loaded document without a reload", async () => {
+    expect((await browse(["open", "about:blank"])).status).toBe(0);
+    const setup = await browse(["eval", `(() => {
+      const button = document.createElement("button");
+      button.id = "probe";
+      button.textContent = "Tap";
+      document.body.append(button);
+      window.seen = [];
+      button.onpointerdown = event => window.seen.push(event.pointerType);
+      button.addEventListener("touchstart", () => window.seen.push("touchstart"));
+      button.addEventListener("touchend", () => window.seen.push("touchend"));
+    })()`]);
+    expect(setup.status, setup.err).toBe(0);
+    const cases: [string, string[]][] = [
+      ["iphone 14", ["touch", "touchstart", "touchend"]],
+      ["desktop", ["mouse"]],
+    ];
+    for (const [device, expected] of cases) {
+      const set = await browse(["set", "device", device]);
+      expect(set.status, set.err).toBe(0);
+      const clicked = await browse(["script", "-e", `
+        const result = await browse("click", "#probe", "--touch");
+        const seen = await page.evaluate(() => window.seen.splice(0));
+        return { touch: result.data.touch, message: result.text, seen };
+      `]);
+      expect(clicked.status, clicked.err).toBe(0);
+      const { touch, message, seen } = JSON.parse(clicked.out) as { touch: boolean; message: string; seen: string[] };
+      expect(seen, message).toEqual(expected);
+      expect(touch).toBe(device === "iphone 14");
+      expect(message.includes("mouse click")).toBe(device === "desktop");
+    }
+  });
 });

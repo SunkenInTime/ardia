@@ -1,6 +1,6 @@
 ---
 import { getEntry } from "astro:content";
-import DownloadButton from "./DownloadButton.astro";
+import DesktopDownload from "./DesktopDownload.astro";
 import Installer from "./Installer.astro";
 import MacOnlyNote from "./MacOnlyNote.astro";
 import PcNote from "./PcNote.astro";
@@ -23,10 +23,7 @@ const brew = "brew install ardia-browser/tap/ardia";
       </p>
       <SendToMac location="closing" />
       <div class="cta">
-        <DownloadButton label="Download for Mac" meta="" location="closing" class="not-phone not-pc" />
-        <DownloadButton location="closing" platform="windows-x64" />
-        <DownloadButton location="closing" platform="windows-arm64" />
-        <DownloadButton location="closing" platform="linux" />
+        <DesktopDownload location="closing" macLabel="Download for Mac" macMeta="" hideOnPhone />
         <button class="brew not-phone not-pc" type="button" data-copy-command={brew} aria-label="Copy the Homebrew install command">
           <code>{brew}</code>
           <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

@@ -15,6 +15,9 @@ on:
       engine_floor:
         type: string
         default: ''
+      ref:
+        type: string
+        default: ''
       signing_policy:
         type: string
         default: test-signing
@@ -60,6 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -68,32 +72,10 @@ jobs:
       - uses: ./.github/actions/rust-env
         id: rust
         with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-${{ matrix.cpu }}
           lock_hash: ${{ hashFiles('Cargo.lock') }}
           components: clippy rustfmt
           target: ${{ env.TARGET }}
-      - name: Test Authenticode verification
-        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
-        shell: pwsh
-        run: scripts/build/windows/verify-authenticode.test.ps1
-      - name: Test update verifier builds
-        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
-        shell: pwsh
-        run: scripts/build/windows/update-verify.test.ps1
-      - name: Windows engine inputs
-        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
-        shell: pwsh
-        run: |
-          clang++ -std=c++20 -Wall -Wextra -Werror -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I engine/windows/src engine/windows/tests/native_hosts_test.cc -o "$env:RUNNER_TEMP/native_hosts_test.exe"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & "$env:RUNNER_TEMP/native_hosts_test.exe"
-      - name: Native tests
-        timeout-minutes: 70
-        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
-        shell: bash
-        run: |-
-          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
-          cargo test --locked --workspace
       - name: Build Windows application
         env:
           CARGO_PROFILE_RELEASE_STRIP: none
@@ -113,6 +95,133 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - name: Leave test artifacts to the check job's cache
+        if: inputs.mode == 'ci' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
+        shell: bash
+        run: rm -rf target/debug target/windows-incremental
+      - name: Pack the Cargo cache once
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
+        shell: bash
+        run: |-
+          if command -v zstd.exe >/dev/null; then
+            echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"
+          fi
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  check:
+    if: inputs.mode == 'ci'
+    runs-on: blacksmith-16vcpu-windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-x64-check
+          fallback_cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-x64
+          cache_window_hours: "1"
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          target: x86_64-pc-windows-msvc
+      - name: Test Authenticode verification
+        shell: pwsh
+        run: scripts/build/windows/verify-authenticode.test.ps1
+      - name: Test update verifier builds
+        shell: pwsh
+        run: scripts/build/windows/update-verify.test.ps1
+      - name: Windows engine inputs
+        shell: pwsh
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I engine/windows/src engine/windows/tests/native_hosts_test.cc -o "$env:RUNNER_TEMP/native_hosts_test.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/native_hosts_test.exe"
+      - name: Select Windows test crates
+        id: scope
+        shell: bash
+        run: python -I scripts/ci/plan.py --full
+      - name: Native tests
+        timeout-minutes: 30
+        env:
+          CARGO_INCREMENTAL: "1"
+          CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C link-arg=/DEBUG:NONE -C link-arg=/DEBUG:SYMTAB
+          CRATES: ${{ steps.scope.outputs.windows_test_crates_csv }}
+          UNIFY_CRATES: ${{ steps.scope.outputs.windows_unify_crates_csv }}
+          GPUI_TESTS_DEADLINE: "1500"
+          REPORT: ${{ runner.temp }}/windows.json
+        shell: bash
+        run: |-
+          if [[ -d target/windows-incremental ]]; then
+            rm -rf target/debug/incremental
+            mkdir -p target/debug
+            mv target/windows-incremental target/debug/incremental
+          fi
+          python -I scripts/ci/test-runner.py windows "$REPORT" --in-place --harnesses focused --gpui-windows-checks --crates "$CRATES" --unify-crates "$UNIFY_CRATES"
+          python -I scripts/ci/test-runner.py verify-windows "$REPORT"
+      - name: Keep incremental test state and pack the Cargo cache once
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
+        shell: bash
+        run: |-
+          rm -rf target/release target/x86_64-pc-windows-msvc
+          if [[ -d target/debug/incremental ]]; then python -I scripts/ci/test-runner.py stage-windows-incremental debug; fi
+          if command -v zstd.exe >/dev/null; then
+            echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"
+          fi
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  clippy:
+    if: inputs.mode == 'ci'
+    runs-on: blacksmith-16vcpu-windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-x64-clippy
+          fallback_cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-x64-check
+          cache_window_hours: "1"
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          target: x86_64-pc-windows-msvc
+      - name: Clippy
+        timeout-minutes: 30
+        shell: bash
+        run: cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+      - name: Keep only Clippy artifacts and pack the Cargo cache once
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
+        shell: bash
+        run: |-
+          rm -rf target/release target/x86_64-pc-windows-msvc target/windows-incremental
+          python -I scripts/ci/test-runner.py prune-test-programs
+          if command -v zstd.exe >/dev/null; then
+            echo "$GITHUB_WORKSPACE/.github/actions/rust-cache-save/windows" >> "$GITHUB_PATH"
+          fi
       - uses: ./.github/actions/rust-cache-save
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
@@ -124,11 +233,15 @@ jobs:
   package:
     needs: build
     if: inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
-    runs-on: windows-2025
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -149,8 +262,11 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |-
-          scripts/build/windows/fetch-engine.ps1 -Cpu x64 -Out engine-x64
-          scripts/build/windows/fetch-engine.ps1 -Cpu arm64 -Out engine-arm64
+          $fetch = [ordered]@{}
+          foreach ($cpu in "x64","arm64") {
+            $fetch[$cpu] = { scripts/build/windows/fetch-engine.ps1 -Cpu $cpu -Out "engine-$cpu" }
+          }
+          scripts/build/windows/side-by-side.ps1 -ByCpu $fetch
       - uses: ./.github/actions/ubo-seed
         with:
           chrome: ${{ github.workspace }}/engine-x64/chrome.exe
@@ -159,12 +275,18 @@ jobs:
         env:
           UBO: ${{ steps.ubo.outputs.ext_dir }}
         run: |-
-          $build = (Get-Content version.env | ConvertFrom-StringData).ARDIA_BUILD
+          $package = [ordered]@{}
           foreach ($cpu in "x64","arm64") {
-            & (scripts/ci/windows-script.ps1 assemble) -Engine "engine-$cpu" -AppDll "$cpu/ardia_app_host.dll" -UpdateVerify "$cpu/ardia-update-verify.exe" -UboDir $env:UBO -Shippable -Version $env:VERSION -Build $build -Out "app-$cpu"
-            scripts/build/windows/make-installer.ps1 -Source "app-$cpu" -Out "installer-$cpu" -Cpu $cpu -Version $env:VERSION
-            scripts/build/windows/release-files.ps1 -Installer "installer-$cpu" -Identity "app-$cpu/Ardia.build.json" -Cpu $cpu -AppDll "$cpu/ardia_app_host.dll" -AppPdb "$cpu/ardia_app_host.pdb" -VerifierExe "$cpu/ardia-update-verify.exe" -VerifierPdb "$cpu/ardia_update_verify.pdb" -Out windows
+            $package[$cpu] = {
+              $build = (Get-Content version.env | ConvertFrom-StringData).ARDIA_BUILD
+              & (scripts/ci/windows-script.ps1 assemble) -Engine "engine-$cpu" -AppDll "$cpu/ardia_app_host.dll" -UpdateVerify "$cpu/ardia-update-verify.exe" -UboDir $env:UBO -Shippable -Version $env:VERSION -Build $build -Out "app-$cpu"
+              scripts/build/windows/make-installer.ps1 -Source "app-$cpu" -Out "installer-$cpu" -Cpu $cpu -Version $env:VERSION
+              scripts/build/windows/release-files.ps1 -Installer "installer-$cpu" -Identity "app-$cpu/Ardia.build.json" -Cpu $cpu -AppDll "$cpu/ardia_app_host.dll" -AppPdb "$cpu/ardia_app_host.pdb" -VerifierExe "$cpu/ardia-update-verify.exe" -VerifierPdb "$cpu/ardia_update_verify.pdb" -Out "release-$cpu"
+            }
           }
+          scripts/build/windows/side-by-side.ps1 -ByCpu $package
+          New-Item -ItemType Directory -Path windows | Out-Null
+          foreach ($cpu in "x64","arm64") { Copy-Item -Path "release-$cpu/*" -Destination windows -Force }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned-windows-packages
@@ -181,6 +303,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -256,6 +379,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Resolve Windows build identity
         env:
@@ -273,7 +397,7 @@ jobs:
           "BUILD=$($project.ARDIA_BUILD)" >> $env:GITHUB_ENV
           "SETUP=Ardia-$version-windows-$env:CPU-setup.exe" >> $env:GITHUB_ENV
           "SYMBOLS=Ardia-$version-windows-$env:CPU-symbols.zip" >> $env:GITHUB_ENV
-          "Ardia $version build $($project.ARDIA_BUILD) ($env:CPU, $env:POLICY) at $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "Ardia $version build $($project.ARDIA_BUILD) ($env:CPU, $env:POLICY) at $(git rev-parse HEAD)" >> $env:GITHUB_STEP_SUMMARY
       - name: Test Authenticode verification
         run: scripts/build/windows/verify-authenticode.test.ps1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -422,11 +546,12 @@ jobs:
       - build
       - sign
     if: '!cancelled() && needs.build.result == ''success'' && (inputs.mode == ''ci'' || needs.sign.result == ''success'')'
-    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || inputs.mode == 'ci' && 'blacksmith-8vcpu-windows-2025' || 'windows-2025' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

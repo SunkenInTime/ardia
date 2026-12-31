@@ -35,6 +35,7 @@ use crate::window::overlay_layers;
 use crate::window::page_overlays::{PaneOverlayMsg, PaneOverlays};
 pub use keep_on_top::{KEEP_ON_TOP_COMMAND, KeepOnTopButton, keep_on_top_button};
 
+mod blocked_popups;
 mod clipboard;
 mod dismiss;
 mod extensions;
@@ -762,6 +763,7 @@ impl LittleArdiaWindowView {
                     || self.history_menu.close_history()
                     || self.menu.take().is_some()
                     || self.close_extension_popup()
+                    || (!self.panel.is_open() && self.close_blocked_popups())
                 {
                     cx.notify();
                 } else {
@@ -1021,9 +1023,7 @@ impl LittleArdiaWindowView {
                     self.handle(msg, window, cx);
                 }
             }
-            crate::site::SiteStep::Window(msg) => {
-                log::debug!("{msg:?} has no surface in Little Ardia");
-            }
+            crate::site::SiteStep::Window(msg) => self.window_site_msg(msg),
         }
         cx.notify();
     }
@@ -1061,6 +1061,7 @@ impl LittleArdiaWindowView {
         if topics.intersects(
             crate::host_data::HostTopics::SITE | crate::host_data::HostTopics::EXTENSIONS,
         ) {
+            self.close_emptied_blocked_popups();
             cx.notify();
         }
     }
@@ -1099,6 +1100,9 @@ impl LittleArdiaWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::quit_shortcut::run(&action.id, &self.host, &self.window_id) {
+            return;
+        }
         self.run_command(&action.id, window, cx);
     }
 
@@ -1204,6 +1208,8 @@ impl LittleArdiaWindowView {
             }
             self.schedule_toasts(cx);
         }
+        let host = self.host.as_ref();
+        crate::popovers::toast::report_shown(&toast_ids, host, &self.window_id, window);
         let toast_motion =
             self.toast_stack
                 .moving(&shown_toasts, toasts_now, still, toasts_sliding);
@@ -1469,7 +1475,10 @@ impl LittleArdiaWindowView {
             window,
             cx,
         );
-        let catcher_shown = panel_open || history_menu.is_some() || popup.is_some();
+        let page = crate::window::layout::Rect::new(card.x, card.y, card.w, card.h);
+        let blocked_popups = self.blocked_popups_layer(&chrome, active.as_deref(), page);
+        let catcher_shown =
+            panel_open || history_menu.is_some() || popup.is_some() || blocked_popups.is_some();
         let panel_layer = crate::omnibox::motion::panel_layer(&chrome, &self.panel, window, cx);
         let menu = self.menu.clone();
         let page_full = self.state.fullscreen_tab(self.window_id.as_str()).is_some();
@@ -1576,6 +1585,7 @@ impl LittleArdiaWindowView {
                     .with_priority(overlay_layers::OVERLAY_CATCHER_PRIORITY),
                 )
             })
+            .children(blocked_popups)
             .when_some(popup, |this, popup| {
                 let card = crate::popovers::extensions::extension_popup(
                     &chrome,

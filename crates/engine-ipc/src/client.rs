@@ -72,6 +72,14 @@ struct ClosingTab {
     epoch: EngineEpoch,
 }
 
+struct HostWaker(Thread);
+
+impl Drop for HostWaker {
+    fn drop(&mut self) {
+        self.0.unpark();
+    }
+}
+
 pub struct EngineClient {
     commands: SyncSender<OutboundCommand>,
     events: Receiver<Stamped<EngineEvent>>,
@@ -86,7 +94,7 @@ pub struct EngineClient {
     held: Option<Stamped<EngineEvent>>,
     next_seq: u64,
     dropped_stale_total: u64,
-    host_thread: Option<Thread>,
+    host_waker: Option<HostWaker>,
 }
 
 pub(crate) fn connect(command_capacity: usize, event_capacity: usize) -> (EngineClient, HostSide) {
@@ -109,7 +117,7 @@ pub(crate) fn connect(command_capacity: usize, event_capacity: usize) -> (Engine
         held: None,
         next_seq: 1,
         dropped_stale_total: 0,
-        host_thread: None,
+        host_waker: None,
     };
     (
         client,
@@ -125,7 +133,13 @@ pub(crate) fn connect(command_capacity: usize, event_capacity: usize) -> (Engine
 
 impl EngineClient {
     pub(crate) fn wake_with(&mut self, host_thread: Thread) {
-        self.host_thread = Some(host_thread);
+        self.host_waker = Some(HostWaker(host_thread));
+    }
+
+    fn wake_host(&self) {
+        if let Some(HostWaker(host)) = &self.host_waker {
+            host.unpark();
+        }
     }
 
     pub fn submit_command(&mut self, command: Command) -> Result<CommandSeq, BackpressureError> {
@@ -153,9 +167,7 @@ impl EngineClient {
                     self.closing.push(ClosingTab { tab, seq, epoch });
                 }
                 self.next_seq = self.next_seq.wrapping_add(1).max(1);
-                if let Some(host_thread) = &self.host_thread {
-                    host_thread.unpark();
-                }
+                self.wake_host();
                 Ok(seq)
             }
             Err(TrySendError::Full(outbound)) => Err(BackpressureError::Full(outbound.command)),
@@ -213,11 +225,18 @@ impl EngineClient {
         summary: &mut PollSummary,
         budget: usize,
     ) {
+        let mut made_room = false;
         while summary.delivered + summary.dropped_stale < budget {
             match self.lifecycle.try_recv() {
-                Ok(stamped) => self.accept(stamped, out, summary),
+                Ok(stamped) => {
+                    made_room = true;
+                    self.accept(stamped, out, summary);
+                }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
+        }
+        if made_room {
+            self.wake_host();
         }
     }
 

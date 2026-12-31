@@ -427,9 +427,12 @@ pub const PROFILE_ACQUIRED_PANIC_EXIT: i32 = 70;
 
 type ProfileAcquired = Box<dyn FnOnce(&Path) -> i32>;
 type WillShutDown = Box<dyn FnOnce(bool)>;
+type PrepareForExit = Box<dyn FnOnce(extern "C" fn())>;
 
 thread_local! {
     static PROFILE_ACQUIRED: std::cell::RefCell<Option<ProfileAcquired>> =
+        const { std::cell::RefCell::new(None) };
+    static PREPARE_FOR_EXIT: std::cell::RefCell<Option<PrepareForExit>> =
         const { std::cell::RefCell::new(None) };
     static WILL_SHUT_DOWN: std::cell::RefCell<Option<WillShutDown>> =
         const { std::cell::RefCell::new(None) };
@@ -450,6 +453,15 @@ unsafe extern "C" fn profile_acquired(user_data_dir: *const c_char) -> i32 {
         std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
     };
     catch_unwind(AssertUnwindSafe(move || acquired(&path))).unwrap_or(PROFILE_ACQUIRED_PANIC_EXIT)
+}
+
+unsafe extern "C" fn prepare_for_exit(ready: extern "C" fn()) {
+    let prepare = PREPARE_FOR_EXIT.with(|slot| slot.take());
+    if let Some(prepare) = prepare {
+        let _ = catch_unwind(AssertUnwindSafe(move || prepare(ready)));
+    } else {
+        ready();
+    }
 }
 
 unsafe extern "C" fn shutdown_will_begin(session_ending: bool) {
@@ -559,6 +571,11 @@ impl MacEngine {
     pub fn on_profile_acquired(&self, acquired: impl FnOnce(&Path) -> i32 + 'static) {
         PROFILE_ACQUIRED.with(|slot| *slot.borrow_mut() = Some(Box::new(acquired)));
         unsafe { ffi::ardia_bridge_set_profile_acquired(Some(profile_acquired)) };
+    }
+
+    pub fn on_prepare_for_exit(&self, prepare: impl FnOnce(extern "C" fn()) + 'static) {
+        PREPARE_FOR_EXIT.with(|slot| *slot.borrow_mut() = Some(Box::new(prepare)));
+        unsafe { ffi::ardia_bridge_set_prepare_for_exit(Some(prepare_for_exit)) };
     }
 
     pub fn on_shutdown_will_begin(&self, begin: impl FnOnce(bool) + 'static) {

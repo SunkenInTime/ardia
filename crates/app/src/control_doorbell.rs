@@ -9,13 +9,14 @@ use crate::control_approvals::StoredApproval;
 use crate::control_peer::{ControlPeer, HALF_HOUR_SECONDS, PeerToken, Policy};
 use crate::coordinator::AppCoordinator;
 
+mod admission;
 mod coordinator;
+#[cfg(any(windows, test))]
+mod ending;
 use crate::platform::doorbell_prompt as prompt;
 mod queue;
 mod refusal;
 mod transport;
-#[cfg(unix)]
-mod unix;
 
 pub use prompt::{dismiss, present};
 use queue::SHOWN_NAME_LIMIT;

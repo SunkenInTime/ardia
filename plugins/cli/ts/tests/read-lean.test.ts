@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import "./libc-loaded.ts";
 import { cleanMetrics as cleanAnswerMetrics } from "../src/browse/answer.ts";
-import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
+import * as cancel from "../src/browse/cdp/cancel.ts";
+import * as wait from "../src/browse/state/wait.ts";
 import { BrowseError, CdpError, CdpTimeout, ConnectionLost, Gated, PageBusy } from "../src/browse/daemon-errors.ts";
 import { begin } from "../src/browse/metrics.ts";
 import { goto, linksIn, openReader, readIn, readTabs } from "../src/browse/read/pages.ts";
@@ -12,9 +13,21 @@ import { cleanMetrics as cleanTelemetryMetrics, isMetricFlag } from "../src/comm
 import { announcePath } from "../src/browse/daemon/announce.ts";
 import { controlSocket } from "../src/browse/state/apptabs.ts";
 import { LINUX } from "../src/paths.ts";
-import { cleanup, rig } from "./m3/capture-helpers.ts";
+import { cleanup, cleanups, rig } from "./m3/capture-helpers.ts";
 
 afterEach(cleanup);
+
+function readerClock() {
+  let now = 0;
+  const advance = (seconds: number) => {
+    now += seconds;
+  };
+  const clock = spyOn(wait, "monotonic").mockImplementation(() => now);
+  const wake = spyOn(wait, "waitWake").mockImplementation(async (seconds) => advance(seconds));
+  const sleep = spyOn(cancel, "sleep").mockImplementation(async (seconds) => advance(seconds));
+  cleanups.push(() => clock.mockRestore(), () => wake.mockRestore(), () => sleep.mockRestore());
+  return advance;
+}
 
 function makeTempSocket(): Promise<{ sock: string; close: () => Promise<void> }> {
   const dir = fs.mkdtempSync("/tmp/acw23-");
@@ -186,7 +199,7 @@ describe("opt-in lean reader tabs", () => {
           }
           if (mode === "crash") throw new BrowseError("crashed", null, "tab_crashed");
           if (mode === "lost") throw new ConnectionLost();
-          if (mode === "cancel") throw new Cancelled();
+          if (mode === "cancel") throw new cancel.Cancelled();
         }
         return undefined;
       });
@@ -212,7 +225,7 @@ describe("opt-in lean reader tabs", () => {
       expect(await catchRejection(() => openReader(ctx, [], true))).toBeInstanceOf(ConnectionLost);
 
       mode = "cancel";
-      expect(await catchRejection(() => openReader(ctx, [], true))).toBeInstanceOf(Cancelled);
+      expect(await catchRejection(() => openReader(ctx, [], true))).toBeInstanceOf(cancel.Cancelled);
     } finally {
       await temp.close();
     }
@@ -221,9 +234,9 @@ describe("opt-in lean reader tabs", () => {
   test("armReaderLean attempts at most once per CDP session and passes only remaining page budget to navigation", async () => {
     const temp = await makeTempSocket();
     try {
-      let leanCalls = 0;
-      const leanTimeouts: number[] = [];
-      const navTimeouts: number[] = [];
+      const advance = readerClock();
+      const leanTimeouts: (number | null | undefined)[] = [];
+      const navTimeouts: (number | null | undefined)[] = [];
       const { ctx } = rig((method, params) => {
         if (method === "Target.createTarget") return { targetId: "T-BUDGET" };
         if (method === "Page.navigate") return { frameId: "F1" };
@@ -243,41 +256,37 @@ describe("opt-in lean reader tabs", () => {
       const origSend = ctx.state.browser!.send.bind(ctx.state.browser!);
       ctx.state.browser!.send = async (method, params, opts) => {
         if (method === "Ardia.setLeanMode") {
-          leanCalls += 1;
-          if (typeof opts?.timeout === "number") leanTimeouts.push(opts.timeout);
-          await new Promise((r) => setTimeout(r, 150));
+          leanTimeouts.push(opts?.timeout);
+          advance(0.15);
           throw new CdpTimeout("Ardia.setLeanMode", opts?.timeout ?? 0.25);
         }
-        if (method === "Page.navigate" && typeof opts?.timeout === "number") navTimeouts.push(opts.timeout);
+        if (method === "Page.navigate") navTimeouts.push(opts?.timeout);
         return origSend(method, params, opts);
       };
 
       const recs = await readTabs(ctx, ["https://example.com/a"], null, 0.25, { lean: true });
       expect(recs[0]?.["title"]).toBe("Budget");
-      expect(leanCalls).toBe(1);
-      expect(leanTimeouts.length).toBe(1);
-      expect(leanTimeouts[0] as number).toBeGreaterThan(0);
-      expect(leanTimeouts[0] as number).toBeLessThanOrEqual(0.25);
-      expect(navTimeouts.length).toBe(1);
-      expect(navTimeouts[0] as number).toBeLessThanOrEqual(0.15);
+      expect(leanTimeouts).toEqual([0.25]);
+      expect(navTimeouts).toEqual([0.1]);
     } finally {
       await temp.close();
     }
   });
 
   test("plain linksIn preserves the full post-navigation scan window for late-rendered links after a slow navigation", async () => {
+    const advance = readerClock();
     let navDoneAt = 0;
     let linkChecks = 0;
     const { ctx } = rig((method, params) => {
       if (method === "Target.createTarget") return { targetId: "T-LINKS" };
       if (method === "Runtime.callFunctionOn") {
         const fn = String(params["functionDeclaration"] ?? "");
-        if (fn.includes("querySelectorAll") || fn.includes("links")) {
+        if (fn.includes("a[href]")) {
           linkChecks += 1;
-          if (performance.now() - navDoneAt < 350) return { result: { value: [] } };
+          if (wait.monotonic() - navDoneAt < 0.35) return { result: { value: [] } };
           return { result: { value: ["https://example.com/article/late"] } };
         }
-        return { result: { value: ["complete", "fp", false, true, 0] } };
+        return { result: { value: ["complete", navDoneAt ? "after" : "before", false, true, 0] } };
       }
       return undefined;
     });
@@ -286,8 +295,8 @@ describe("opt-in lean reader tabs", () => {
     const origSend = ctx.state.browser!.send.bind(ctx.state.browser!);
     ctx.state.browser!.send = async (method, params, opts) => {
       if (method === "Page.navigate") {
-        await new Promise((r) => setTimeout(r, 900));
-        navDoneAt = performance.now();
+        advance(0.9);
+        navDoneAt = wait.monotonic();
         return { frameId: "F1" };
       }
       return origSend(method, params, opts);

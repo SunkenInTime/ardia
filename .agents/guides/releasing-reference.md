@@ -150,7 +150,7 @@ phones a build that isn't a release says Dev.
   through `android-release.yml`, as a draft prerelease `android-v<version>` that only the owner publishes
   (see `apps/android/README.md`). Publishing it deploys the site with the new APK link (`android-site.yml`).
   No Play listing.
-- **CLI.** It has its own version and releases in ardia-browser/plugins (`cli-v<version>`). Each Ardia release, nightly
+- **CLI.** It has its own version and releases in this repo (`cli-v<version>`, `release-plugins.yml`). Each Ardia release, nightly
   or stable, bundles the version pinned in `spec/data/official-plugins.json` and signs it with the app
   (`spec/cli.md`); a new command reaches users when the pin moves and the next Ardia release ships.
 - **Windows.** A release dispatched with `windows=true` (off by default while the GPUI Windows app is new) builds it in
@@ -205,25 +205,26 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 
 ## Cutting a release
 
-1. Bump `ARDIA_VERSION` (the version) and `ARDIA_BUILD` (the build number, which Sparkle compares: it must go up
-   every release) in `version.env`. Linux, Windows, the phone and the Mac app all release from that version.
+1. Bump `ARDIA_VERSION` (the version) and `ARDIA_BUILD` (the build number, which Sparkle and installed Windows apps
+   compare: it must go up every release, and never back below 15000, #20274) in `version.env`. Linux, Windows, the phone and the Mac app all release from that version.
 2. Write `apps/site/src/content/release-notes/<version>.md` from `git log v<previous>..HEAD` (`apps/site/src/content/release-notes/README.md`)
    and check it on the site: `pnpm -C apps/site build && pnpm -C apps/site preview`, then
    `http://localhost:4321/release-notes#<version>`.
 3. Update `spec/data/official-plugins-history.json` for `v<version>` as described in the release skill's bump checklist.
    Commit all three files ("Release <version>" or "Nightly <version>"), push, and dispatch the Release workflow ("CI releases"
    below), which runs the rest. Or run it here: `scripts/release/release.sh <version>` (a `-nightly.<n>`
-   version is a nightly). It starts with `scripts/release/preflight.mjs <version>` (about a second, one request for the
-   published appcast, which release.sh then builds the new feed on): it stops if the version fits no channel, the notes
+   version is a nightly). It starts with `scripts/release/preflight.mjs <version>` (about a second, one request each for the
+   published appcast, which release.sh then builds the new feed on, and the two live Windows feeds): it stops if the version fits no channel, the notes
    file is missing, empty or lacks its `date` and `headline`, `version.env` sets `ARDIA_VERSION`, `ARDIA_BUILD` or `ARDIA_MIN_MACOS` other than
    exactly once or the version isn't `<version>`, the GPUI app's `Info.plist` template doesn't take `@VERSION@` and
    `@BUILD@`, a pinned plugin's history is missing or mismatched, the feed can't be read or is empty (only `APPCAST_BASE=none`, or a 404
    with `RELEASE_FEED_MAY_BE_MISSING=1`, means there's no feed yet), the version is already in it, a stable isn't above the latest
-   stable in it (`publish.sh` would refuse it), or the build number isn't above every other build in it, stable or
-   nightly. The feed is one request with a 4-second limit and an 8 MB cap (counted in bytes as it streams, and on a feed file), parsed
+   stable in it (`publish.sh` would refuse it), the build number isn't above every other build in it, stable or
+   nightly, or it isn't above both live Windows feeds (or one can't be read or trusted; a 404 counts as no feed). Each feed gets up to three tries of 10 seconds and an 8 MB cap (counted in bytes as it streams, and on a feed file), parsed
    with Python's ElementTree (no DTD, one plain `<channel>` with its items directly in it, as `appcast.py` reads it). Every later step takes the version, build number and
-   minimum macOS from the values it checked. Then it stops if the tree under `version.env`, `crates/app/assets`, `spec/data`, `packages`, `engine` or `packaging/macos/dmg` has uncommitted
-   changes, if the fetched framework's Chromium version doesn't match `env.sh` or is older than the newest shipped
+   minimum macOS from the values it checked. Then it stops if git can't read the tree or a release input (`version.env`, `crates`, `third_party`, `Cargo.toml`,
+   `Cargo.lock`, `rust-toolchain.toml`, `engine`, `spec/data`, `packaging/macos/dmg`, `scripts/build`, `scripts/lib`,
+   `scripts/release`, `LICENSE`, `LICENSE.Apache-2.0` or `NOTICE`) or the version's release notes have uncommitted changes, if the fetched framework's Chromium version doesn't match `env.sh` or is older than the newest shipped
    release, or if `macos-arm64.tsv` (or `macos-x64.tsv` for Intel) lists no published engine for
    HEAD's macOS engine key. Then it runs the stages in `scripts/release/` (`archive.sh`,
    `export-sign.sh`, `verify.sh`, `launch-check.sh`, `notarize.sh`, `package.sh`, `notes.sh`, `appcast.sh`; each
@@ -247,9 +248,10 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
      restart. The prebuilt engine archive is packed from a copy taken before pruning, so a checkout that fetches it
      gets every locale, SwiftShader and the first-run resources, and the kill switches work there too,
    - signs Chrome's framework inside out as Chrome signs its own (`chrome/installer/mac/signing/parts.py`): the
-     helpers under the hardened runtime with library validation, except the renderer and GPU ones (Aperitif's too),
-     which get `allow-jit` (`engine/scripts/signing`) instead; then the framework, then the app again with
-     the entitlements the export gave it,
+     helpers under the hardened runtime with library validation, except the renderer and GPU ones (Aperitif's too).
+     The renderer ones get `allow-jit` (`engine/scripts/signing`). The GPU ones don't, unlike Chrome's: only
+     SwiftShader makes code there. When the bundle keeps it (`ARDIA_PRUNE_SWIFTSHADER=off`), they get `allow-jit` too,
+     and `verify.sh` expects it. Then the framework, then the app again with the entitlements the export gave it,
    - checks what an in-place update depends on: bundle id `com.ardia.browser`, executable `Ardia`, the
      designated requirement (our team), the keychain groups, Sparkle's feed and key and the usage strings in
      `Info.plist`; that every piece of code is Developer ID with a timestamp and no `get-task-allow`; and that the app
@@ -680,7 +682,8 @@ checks its UUID against the executable. It refuses:
 
 - a port whose compiled-in `official-plugins.json` isn't this release's pin;
 - entitlements the release isn't signed with (`crates/app/resources/release/Ardia.entitlements`; the main
-  executable has no `allow-jit`; the renderer and GPU helpers carry their own);
+  executable and the GPU helpers have no `allow-jit`, unless the bundle keeps SwiftShader, whose GPU helpers need it;
+  the renderer helpers carry it);
 - a bundler without the flags it uses;
 - an engine whose Chromium version isn't the port's `env.sh`.
 

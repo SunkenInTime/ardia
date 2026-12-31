@@ -207,12 +207,12 @@ fn swap_in(stage: &Path, target: &Path) -> Result<Option<PathBuf>, String> {
     let parked = parked_path(target);
     let had = std::fs::symlink_metadata(target).is_ok();
     if had {
-        step(|| std::fs::rename(target, &parked))
+        step(|| ::fs::rename_with_retry(target, &parked))
             .map_err(|error| format!("the earlier copy couldn't be moved aside ({error})"))?;
     }
-    if let Err(error) = step(|| std::fs::rename(stage, target)) {
+    if let Err(error) = step(|| ::fs::rename_with_retry(stage, target)) {
         if had {
-            let _ = step(|| std::fs::rename(&parked, target));
+            let _ = step(|| ::fs::rename_with_retry(&parked, target));
         }
         return Err(format!("the new copy couldn't be put in place ({error})"));
     }
@@ -222,7 +222,7 @@ fn swap_in(stage: &Path, target: &Path) -> Result<Option<PathBuf>, String> {
 fn swap_back(target: &Path, parked: Option<PathBuf>) {
     step(|| discard(target));
     if let Some(parked) = parked {
-        let _ = step(|| std::fs::rename(parked, target));
+        let _ = step(|| ::fs::rename_with_retry(&parked, target));
     }
 }
 

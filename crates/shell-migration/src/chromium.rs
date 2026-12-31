@@ -12,6 +12,7 @@ use crate::migrate::{
     MigrationLock, Outcome, Sealer,
 };
 use crate::names::{self, Direction};
+use crate::platform::{disk_full, held_by_another_process};
 
 pub const REPORT_VERSION: u64 = 1;
 pub const STEP: &str = "chromium";
@@ -538,10 +539,6 @@ fn copy_one(job: &Job, buffer: &mut [u8]) -> io::Result<Copied> {
 
 const MOVE_TRIES: u32 = 20;
 
-fn held_by_another_process(error: &io::Error) -> bool {
-    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
-}
-
 fn moved(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let mut tries = 1;
     loop {
@@ -556,8 +553,7 @@ fn moved(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 }
 
 fn out_of_space(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::StorageFull
-        || matches!(error.raw_os_error(), Some(code) if cfg!(windows) && (code == 39 || code == 112))
+    error.kind() == io::ErrorKind::StorageFull || disk_full(error)
 }
 
 fn has_preferences(dir: &Dir, name: &str) -> io::Result<bool> {

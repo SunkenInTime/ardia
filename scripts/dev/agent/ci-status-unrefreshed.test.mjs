@@ -16,8 +16,10 @@ function wait(t, env, deadline = 40) {
   return { said, ended };
 }
 
-async function signedOutPoller(t, env) {
-  const poller = spawn(ciStatus, ["--serve"], { env: { ...env, GH_TOKEN: "expired" }, stdio: "ignore" });
+const unreachable = { FAKE_GH_DOWN: "1", FAKE_GH_DOWN_MESSAGE: "HTTP 502: Server Error" };
+
+async function failingPoller(t, env) {
+  const poller = spawn(ciStatus, ["--serve"], { env: { ...env, ...unreachable }, stdio: "ignore" });
   t.after(() => poller.kill("SIGKILL"));
   const cached = join(cacheOf(env), "status.json");
   await until(() => existsSync(cached), 10_000, "the poller's first status");
@@ -41,10 +43,10 @@ for (const list of ["queued", "in_progress"]) test(`a dispatched run is followed
   assert.equal(await ended, 0, said.text);
 });
 
-test("a reader asks GitHub itself, once in a few polls, when the poller can't sign in", async (t) => {
+test("a reader asks GitHub itself, once in a few polls, when the poller's calls keep failing", async (t) => {
   const { env, setRuns, calls } = fixture(t);
   setRuns(dispatched("in_progress", null));
-  const polled = await signedOutPoller(t, env);
+  const polled = await failingPoller(t, env);
   const { said, ended } = wait(t, { ...env, GH_TOKEN: "valid" });
   const first = polled();
   await until(() => polled() >= first + 20 || said.code !== null, 30_000, "twenty more polls");
@@ -59,15 +61,15 @@ test("a reader asks GitHub itself, once in a few polls, when the poller can't si
 
 test("a wait that gives up says what the poller and GitHub answered", async (t) => {
   const { env } = fixture(t);
-  const { said, ended } = wait(t, { ...env, GH_TOKEN: "expired" });
+  const { said, ended } = wait(t, { ...env, ...unreachable });
   assert.equal(await ended, 2, said.text);
-  assert.match(said.text, /never refreshed run 777; ask GitHub instead \(poller: .*HTTP 401.*; asked directly: .*HTTP 401/);
+  assert.match(said.text, /never refreshed run 777; ask GitHub instead \(poller: .*HTTP 502.*; asked directly: .*HTTP 502/);
 });
 
 test("a reader whose own limit is spent asks once, and again only after the reset GitHub named", async (t) => {
   const spentFor = async (seconds) => {
     const { env } = fixture(t);
-    const polled = await signedOutPoller(t, env);
+    const polled = await failingPoller(t, env);
     const reader = readerCalls(env);
     const reset = Math.floor(Date.now() / 1000) + seconds;
     const { said } = wait(t, { ...reader.env, FAKE_GH_SPENT_UNTIL: String(reset) });
@@ -87,7 +89,7 @@ test("a reader whose own limit is spent asks once, and again only after the rese
 
 test("a direct lookup that uses up the deadline ends the wait with 124, on time", async (t) => {
   const { env } = fixture(t);
-  await signedOutPoller(t, env);
+  await failingPoller(t, env);
   const reader = readerCalls(env);
   const { said, ended } = wait(t, { ...reader.env, FAKE_GH_SLOW: "10" }, 2);
   assert.equal(await ended, 124, said.text);

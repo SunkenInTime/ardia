@@ -5,7 +5,7 @@ use crate::json::Fields;
 use crate::model::Millis;
 use crate::persistence::DataDir;
 use crate::persistence::documents::{
-    DocRead, load_onboarding, read_versioned, update_onboarding, write_versioned,
+    DocRead, load_onboarding, read_versioned, update_onboarding, usable, write_versioned,
 };
 
 static RELEASE_NOTES_IO: Mutex<()> = Mutex::new(());
@@ -96,13 +96,6 @@ pub struct ReleaseNotesDoc {
     pub last_version: String,
     pub pending: Option<PendingNotes>,
     pub version_tracked: bool,
-}
-
-fn usable(read: DocRead) -> Option<Fields> {
-    match read {
-        DocRead::Usable { doc, .. } => Some(doc),
-        _ => None,
-    }
 }
 
 fn millis(value: Option<&Value>) -> Option<Millis> {

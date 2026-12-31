@@ -171,10 +171,12 @@ nonisolated public struct FilterListRow: Hashable, Sendable, Identifiable {
 nonisolated public struct SearchEngineRow: Hashable, Sendable, Identifiable {
   public var id: String
   public var name: String
+  public var detail: String?
 
-  public init(id: String, name: String) {
+  public init(id: String, name: String, detail: String? = nil) {
     self.id = id
     self.name = name
+    self.detail = detail
   }
 }
 

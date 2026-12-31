@@ -60,6 +60,11 @@ struct ArdiaApp: App {
         ? DeckDemo.controller(app: model, arguments: arguments) { snapshots.sharedThumbnails(fallingBackTo: $0) }
         : DeckController(app: model, thumbnails: snapshots.thumbnails))
     let library = live.map { LibraryStore(source: $0.library) } ?? (BuildFlags.isTestBuild ? LibraryDemo.store(arguments: arguments) : LibraryStore(source: PreviewLibrarySource()))
+    WebSession.shared.attachWallet(model)
+    library.openWalletPass = { [weak model] file, kind, isPrivate in
+      guard let model else { return false }
+      return LiveNotifications.openPass(file, kind: kind, isPrivate: isPrivate, model: model, downloads: WebSession.shared.downloads)
+    }
     if let live {
       settings = live.settings
       model.isSyncEnabled = { [weak sync = live.sync] in sync?.isEnabled ?? false }

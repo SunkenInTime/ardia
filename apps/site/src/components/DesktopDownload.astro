@@ -1,0 +1,19 @@
+---
+import type { ComponentProps } from "astro/types";
+import DownloadButton from "./DownloadButton.astro";
+
+interface Props {
+  location: ComponentProps<typeof DownloadButton>["location"];
+  macLabel?: string;
+  macMeta?: string;
+  hideOnPhone?: boolean;
+}
+
+const { location, macLabel, macMeta, hideOnPhone } = Astro.props;
+---
+
+<DownloadButton location={location} class:list={["not-pc", { "not-phone": hideOnPhone }]} label={macLabel} meta={macMeta} />
+<DownloadButton location={location} platform="windows-x64" />
+<DownloadButton location={location} platform="windows-arm64" />
+<DownloadButton location={location} platform="linux-x64" />
+<DownloadButton location={location} platform="linux-arm64" />

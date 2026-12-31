@@ -8,6 +8,7 @@ public final class OnboardingController {
   public private(set) var step: OnboardingStep
   public private(set) var isForward = true
   public private(set) var headingFocusRequest = 0
+  private(set) var copiedEngine: OnboardingEngine?
 
   @ObservationIgnored public let settings: any OnboardingSettings
   @ObservationIgnored private let model: AppModel
@@ -76,6 +77,12 @@ public final class OnboardingController {
 
   public func setSetting(_ key: OnboardingSettingKey, to value: Bool) {
     settings.set(key, to: value)
+  }
+
+  func keepCopiedEngine() {
+    let id = settings.searchEngineID
+    guard !OnboardingEngine.offered.contains(where: { $0.id == id }) else { return }
+    copiedEngine = OnboardingEngine(id: id, name: settings.searchEngineName, site: settings.searchEngineSite)
   }
 
   public func openDefaultBrowserSettings() {

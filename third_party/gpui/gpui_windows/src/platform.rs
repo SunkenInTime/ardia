@@ -108,6 +108,7 @@ pub struct WindowsPlatform {
     has_package_identity: bool,
     app_identity: RefCell<Option<(String, String)>>,
     system_notifications: RefCell<SystemNotificationState>,
+    _ole: OleApartment,
 }
 
 type HostQuit = Rc<dyn Fn()>;
@@ -270,9 +271,7 @@ impl WindowsPlatform {
     pub fn new(headless: bool) -> Result<Self> {
         let power_subscription = power::Registration::subscribe();
         crate::fast::winrt_factory::keep_factories_loaded();
-        unsafe {
-            OleInitialize(None).context("unable to initialize Windows OLE")?;
-        }
+        let ole = OleApartment::new().context("unable to initialize Windows OLE")?;
         // A platform that can become windowed needs the real text system from the start: the app
         // keeps the one it's created with.
         let text_system: Arc<dyn PlatformTextSystem> = if !headless {
@@ -299,6 +298,7 @@ impl WindowsPlatform {
             directx_devices: None,
             dispatcher: None,
         };
+        let _creating = unsafe { crate::fast::creation::Creating::from(&raw mut context) };
         // A hidden top-level window rather than a message-only one, since only
         // top-level windows receive system broadcasts such as `WM_DISPLAYCHANGE`
         // and `WM_ENDSESSION`, which the app needs even with no windows open.
@@ -315,7 +315,7 @@ impl WindowsPlatform {
                 None,
                 None,
                 None,
-                Some(&raw const context as *const _),
+                None,
             )
         };
         let inner = context
@@ -363,6 +363,7 @@ impl WindowsPlatform {
             invalidate_devices: Arc::new(AtomicBool::new(false)),
             app_identity: RefCell::new(None),
             system_notifications: RefCell::new(SystemNotificationState::new()),
+            _ole: ole,
         })
     }
 
@@ -1925,9 +1926,6 @@ impl Drop for WindowsPlatform {
                 .context("Destroying platform window")
                 .log_err();
         }
-        unsafe {
-            OleUninitialize();
-        }
     }
 }
 
@@ -2337,9 +2335,10 @@ unsafe extern "system" fn window_procedure(
 ) -> LRESULT {
     let _turn = gpui::main_loop::main_loop_turn();
     if msg == WM_NCCREATE {
-        let params = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
-        let creation_context = params.lpCreateParams as *mut PlatformWindowCreateContext;
-        let creation_context = unsafe { &mut *creation_context };
+        let context = unsafe { crate::fast::creation::take_context(hwnd) };
+        let Some(creation_context): Option<&mut PlatformWindowCreateContext> = context else {
+            return LRESULT(0);
+        };
 
         let Some(main_sender) = creation_context.main_sender.take() else {
             creation_context.inner = Some(Err(anyhow!("missing main sender")));
@@ -2522,6 +2521,52 @@ mod tests {
             unsafe { DispatchMessageW(&msg) };
             assert_eq!(calls.get(), before + 1);
         }
+    }
+
+    #[test]
+    fn a_dropped_platform_releases_what_it_holds_before_it_leaves_ole() {
+        use crate::util::in_single_threaded_apartment;
+        use std::{cell::Cell, rc::Rc};
+
+        struct Held(Rc<Cell<Option<bool>>>);
+
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.set(Some(in_single_threaded_apartment()));
+            }
+        }
+
+        std::thread::spawn(|| {
+            let platform = WindowsPlatform::new(true).unwrap();
+            let released_in_ole = Rc::new(Cell::new(None));
+            let held = Held(released_in_ole.clone());
+            platform.on_open_urls(Box::new(move |_| {
+                let _held = &held;
+            }));
+            assert!(in_single_threaded_apartment());
+            drop(platform);
+            assert_eq!(released_in_ole.get(), Some(true));
+            assert!(!in_single_threaded_apartment());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_creation_message_from_another_program_is_refused_by_the_platform_window() {
+        use windows::Win32::{
+            Foundation::{LPARAM, LRESULT},
+            UI::WindowsAndMessaging::{CREATESTRUCTW, SendMessageW, WM_NCCREATE},
+        };
+
+        let platform = WindowsPlatform::new(true).unwrap();
+        let forged = CREATESTRUCTW {
+            lpCreateParams: 0x10 as *mut _,
+            ..Default::default()
+        };
+        let lparam = LPARAM(&raw const forged as isize);
+        let answer = unsafe { SendMessageW(platform.handle, WM_NCCREATE, None, Some(lparam)) };
+        assert_eq!(answer, LRESULT(0));
     }
 
     #[test]

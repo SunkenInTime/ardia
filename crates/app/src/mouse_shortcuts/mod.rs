@@ -1,21 +1,15 @@
-use std::sync::{Mutex, OnceLock, Weak};
-
 use state::{TabId, WindowId};
 
-use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::coordinator::{AppCoordinator, InputCoordinator, ShellEffect};
 pub use crate::platform::mouse_shortcuts::{install, native_number_of, window_number_of};
 pub use crate::pointer::PageDirection;
 use crate::pointer::{ClaimVerdict, PointerButton, PointerClaims, PointerKeys, PointerPhase};
 
-fn claims() -> &'static Mutex<PointerClaims<TabId>> {
-    static CLAIMS: OnceLock<Mutex<PointerClaims<TabId>>> = OnceLock::new();
-    CLAIMS.get_or_init(|| Mutex::new(PointerClaims::default()))
-}
+static CLAIMS: crate::control_scope::PerScope<PointerClaims<TabId>> =
+    crate::control_scope::PerScope::new();
 
 pub fn focus_lost() {
-    if let Ok(mut claims) = claims().lock() {
-        claims.focus_lost();
-    }
+    CLAIMS.with(|claims| claims.focus_lost());
 }
 
 static SETTINGS_WINDOW: crate::control_scope::PerScope<Option<(gpui::WindowId, isize)>> =
@@ -37,10 +31,7 @@ pub fn is_settings_window(number: isize) -> bool {
     SETTINGS_WINDOW.with(|settings| settings.is_some_and(|(_, shown)| shown == number))
 }
 
-pub(crate) fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
-    static COORDINATOR: OnceLock<Weak<AppCoordinator>> = OnceLock::new();
-    &COORDINATOR
-}
+pub(crate) static COORDINATOR: InputCoordinator = InputCoordinator::new();
 
 pub fn target_window(state: &state::BrowserState) -> Option<WindowId> {
     crate::menu_bridge::focused_window(state)
@@ -62,28 +53,26 @@ pub fn handle(
     window_number: Option<isize>,
     lands_on: impl FnOnce() -> Option<TabId>,
 ) -> bool {
-    let Some(me) = coordinator().get().and_then(Weak::upgrade) else {
+    let Some(me) = COORDINATOR.current() else {
         return false;
     };
     let flags = keys.shortcut_flags();
-    let Ok(mut claims) = claims().lock() else {
-        return false;
-    };
-    let verdict = claims.feed(
-        phase,
-        button,
-        || {
-            if in_settings {
-                return None;
-            }
-            let state = me.store.snapshot();
-            let table = ui::keybindings::MouseShortcutTable::of(&state);
-            table.command(button.number(), flags).map(str::to_owned)
-        },
-        lands_on,
-        crate::webkit::page::shown_in_window,
-    );
-    drop(claims);
+    let verdict = CLAIMS.with(|claims| {
+        claims.feed(
+            phase,
+            button,
+            || {
+                if in_settings {
+                    return None;
+                }
+                let state = me.store.snapshot();
+                let table = ui::keybindings::MouseShortcutTable::of(&state);
+                table.command(button.number(), flags).map(str::to_owned)
+            },
+            lands_on,
+            crate::webkit::page::shown_in_window,
+        )
+    });
     match verdict {
         ClaimVerdict::Pass => false,
         ClaimVerdict::Swallow => true,

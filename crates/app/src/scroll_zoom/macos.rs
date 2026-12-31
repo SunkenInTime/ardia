@@ -7,14 +7,14 @@ use state::TabId;
 use crate::coordinator::AppCoordinator;
 use crate::platform::scroll_zoom_device_kinds::{DeviceKinds, answer, trackpad_without_waiting};
 use crate::scroll_zoom::{
-    Phase, Scroll, ScrollDevice, arm, coordinator, note_control, scrolled, wheel_delta,
+    COORDINATOR, Phase, Scroll, ScrollDevice, arm, note_control, scrolled, wheel_delta,
 };
 
 fn tab_in_window(
     window: &objc2::runtime::AnyObject,
     at: objc2_foundation::NSPoint,
 ) -> Option<TabId> {
-    let me = coordinator().get().and_then(Weak::upgrade)?;
+    let me = COORDINATOR.current()?;
     let handle = window as *const objc2::runtime::AnyObject as *mut std::ffi::c_void;
     unsafe { engine::macos::tab_at(handle, at.x, at.y) }
         .and_then(|engine_tab| me.state_tab(engine_tab))
@@ -281,7 +281,7 @@ pub fn install(coordinator_ref: Weak<AppCoordinator>) {
     use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType};
     use std::cell::Cell;
 
-    if coordinator().set(coordinator_ref).is_err() {
+    if !COORDINATOR.bind_monitor(coordinator_ref) {
         return;
     }
     warm_device_kinds();

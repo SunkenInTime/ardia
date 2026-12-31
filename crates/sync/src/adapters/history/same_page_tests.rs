@@ -6,7 +6,9 @@ use state::closed::ClosedTab;
 use state::history::{History, HistoryEntry};
 use state::omnibox::typed_redirects::RedirectVisit;
 use state::sync::ProfileLink;
-use state::sync_engine::scope::{Adapter, ScopeOptions, ScopeState, SyncScopeArgs, sync_scope};
+use state::sync_engine::scope::{
+    Adapter, ScopeOptions, ScopeState, SyncScopeArgs, is_applied, sync_scope,
+};
 use state::sync_engine::{Clock, IndexMap, IndexSet, hlc_wall};
 use state::{BrowserState, ProfileId};
 
@@ -125,6 +127,7 @@ impl Device {
 struct End {
     lost: BTreeSet<(usize, i64)>,
     back: BTreeSet<(usize, i64)>,
+    remaining: usize,
 }
 
 fn run(acts: &[Act], versions: [Version; 2]) -> End {
@@ -157,7 +160,18 @@ fn run(acts: &[Act], versions: [Version; 2]) -> End {
                 devices[device].edit(|history| history.record_visit(PAGES[page], "Docs", None, at));
             }
             Act::Delete(device) => {
-                deleted.extend(devices[device].visits().unwrap_or_default());
+                if let Some(visits) = devices[device].visits() {
+                    deleted.extend(visits);
+                    let scope = &devices[device].scope;
+                    for (key, peer) in &devices[1 - device].scope.records {
+                        if is_applied(scope, (&peer.o.0, peer.o.1))
+                            && scope.records.get(key).is_some_and(|r| !r.v.is_null())
+                            && let Some(shared) = super::history_value(Some(&peer.v))
+                        {
+                            deleted.extend(shared.vt);
+                        }
+                    }
+                }
                 devices[device].edit(|history| {
                     history.remove(PAGES[0]);
                 });
@@ -171,9 +185,11 @@ fn run(acts: &[Act], versions: [Version; 2]) -> End {
     let mut end = End {
         lost: BTreeSet::new(),
         back: BTreeSet::new(),
+        remaining: 0,
     };
     for (at, device) in devices.iter().enumerate() {
         let left: BTreeSet<i64> = device.visits().unwrap_or_default().into_iter().collect();
+        end.remaining += left.len();
         end.lost.extend(
             all.difference(&deleted)
                 .filter(|v| !left.contains(v))
@@ -183,6 +199,118 @@ fn run(acts: &[Act], versions: [Version; 2]) -> End {
             .extend(deleted.intersection(&left).map(|v| (at, *v)));
     }
     end
+}
+
+#[test]
+fn a_pending_union_of_visits_does_not_undo_a_deletion() {
+    use Act::{Delete, Sync, Visit};
+    for a in 0..2 {
+        let b = 1 - a;
+        for first in 0..2 {
+            for settled in [false, true] {
+                let mut acts = vec![
+                    Visit(first, 1),
+                    Visit(1 - first, 1),
+                    Sync(a),
+                    Sync(b),
+                    Sync(a),
+                ];
+                if settled {
+                    acts.extend([Sync(a), Sync(b)]);
+                }
+                acts.extend([Delete(b), Sync(b)]);
+                let end = run(&acts, [Version::Now; 2]);
+                assert_eq!(end.remaining, 0, "{acts:?} restored {:?}", end.back);
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_to_a_new_address_keeps_visits_the_peer_did_not_merge() {
+    use Act::{Delete, Sync, Visit};
+    use Version::{Before, Now};
+    for (versions, acts) in [
+        (
+            [Now, Now],
+            vec![Visit(0, 0), Visit(1, 0), Sync(1), Delete(1)],
+        ),
+        (
+            [Before, Now],
+            vec![Visit(1, 0), Visit(0, 0), Sync(0), Delete(0), Sync(1)],
+        ),
+        (
+            [Now, Before],
+            vec![Visit(0, 1), Sync(0), Visit(1, 0), Sync(1), Delete(1)],
+        ),
+    ] {
+        let end = run(&acts, versions);
+        assert!(end.lost.is_empty(), "{acts:?} lost {:?}", end.lost);
+    }
+}
+
+#[test]
+fn only_a_new_visit_beats_a_deletion_while_a_merge_is_pending() {
+    for delay in [STEP, 20 * 86_400_000] {
+        for revisit in [false, true] {
+            let transport = MemoryTransport::default();
+            let mut device = Device::new("AAAA", Version::Now, vec![docs_at(START)]);
+            device.sync(&transport, START + STEP);
+            let visited = START + 2 * STEP;
+            let at = visited + STEP;
+            let (key, other) = visits_of(PAGES[1], &[visited]);
+            transport.inject_at("p:x", "BBBB", at, vec![(&key, other)]);
+            device.sync(&transport, at + STEP);
+            assert_eq!(device.visits(), Some(vec![START, visited]));
+            let deleted = at + 2 * STEP;
+            transport.inject_at("p:x", "BBBB", deleted, vec![(&key, Value::Null)]);
+            let later = deleted + delay;
+            if revisit {
+                device.edit(|history| history.record_visit(PAGES[1], "Docs", None, later));
+            }
+            device.sync(&transport, later + STEP);
+            assert_eq!(device.scope.records[&key].v.is_null(), !revisit);
+            assert_eq!(
+                device.visits().map(|v| *v.last().unwrap()),
+                revisit.then_some(later)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_visit_made_after_a_record_was_accepted_beats_an_earlier_stamped_deletion() {
+    for from_peer in [true, false] {
+        for revisit in [true, false] {
+            let transport = MemoryTransport::default();
+            let mut device = Device::new("AAAA", Version::Now, vec![docs_at(START)]);
+            device.sync(&transport, START + STEP);
+            let ahead = START + 8 * STEP;
+            let shared = START + 2 * STEP;
+            let (key, record) = visits_of(PAGES[1], &[shared]);
+            if from_peer {
+                transport.inject_at("p:x", "BBBB", ahead, vec![(&key, record)]);
+                device.sync(&transport, shared + STEP);
+            } else {
+                device.edit(|history| history.record_visit(PAGES[1], "Docs", None, shared));
+                device.sync(&transport, ahead);
+            }
+            let later = START + 5 * STEP;
+            if revisit {
+                device.edit(|history| history.record_visit(PAGES[1], "Docs", None, later));
+            }
+            let deleted = ahead + STEP;
+            transport.inject_at("p:x", "BBBB", deleted, vec![(&key, Value::Null)]);
+            device.sync(&transport, deleted + STEP);
+            let case = format!("from peer {from_peer}, revisit {revisit}");
+            assert_eq!(device.scope.records[&key].v.is_null(), !revisit, "{case}");
+            assert_eq!(
+                device.visits().is_some_and(|v| v.contains(&later)),
+                revisit,
+                "{case}"
+            );
+        }
+    }
 }
 
 fn orders(length: usize) -> Vec<Vec<Act>> {

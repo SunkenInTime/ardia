@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ComponentsMissing, componentsState, sidesProblems, STARTUP_COMPONENTS, templateProblems, templateSizes, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
+import { ComponentsMissing, componentsState, sidesProblems, STARTUP_COMPONENTS, templateLaunchArgs, templateProblems, templateSizes, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
 import { UBO_ID, uboSettled, uboSignature } from "./ubo-cache.mjs";
 
 const withData = (fn) => async () => {
@@ -42,6 +42,15 @@ test("components settle only when each is installed: the updater's answer alone,
 test("waiting for components fails at its deadline instead of saving a template without them", withData(async (data) => {
   await assert.rejects(waitForStartupComponents({ dataDir: data, launchedAt: Date.now(), deadlineMs: 50, pollMs: 10 }), /installed every startup component/);
 }));
+
+test("only a quick gate's template launch asks for the components early; no timed launch does", () => {
+  assert.deepEqual(templateLaunchArgs({ quick: true }), ["--component-updater=fast-update"]);
+  assert.deepEqual(templateLaunchArgs({ quick: undefined }), []);
+  const bench = readFileSync(new URL("./native-bench.mjs", import.meta.url), "utf8");
+  assert.equal(bench.match(/templateLaunchArgs\(/g).length, 1);
+  const making = bench.slice(bench.indexOf("async function makeTemplate("), bench.indexOf("const cachedChecks ="));
+  assert.match(making, /app\.launchArgs = templateLaunchArgs\(opt\);\s*await app\.launch\(\);/);
+});
 
 test("a copy that never gets its components is thrown away and made again, four times at most", async () => {
   const run = async (failures, error = new ComponentsMissing("not installed")) => {

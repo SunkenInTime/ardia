@@ -35,7 +35,8 @@
     var ref = new URLSearchParams(location.search).get("ref");
     if ((ref === "mac" || ref === "share" || ref === "email") && device !== "phone") root.dataset.welcome = "";
     var uaData = nav.userAgentData;
-    if ((os === "windows" || os === "mac") && !root.dataset.arch && uaData && uaData.getHighEntropyValues) {
+    if (os === "linux" && !root.dataset.arch && /aarch64|arm64/i.test(ua + " " + nav.platform)) root.dataset.arch = "arm";
+    if ((os === "windows" || os === "mac" || os === "linux") && !root.dataset.arch && uaData && uaData.getHighEntropyValues) {
       uaData.getHighEntropyValues(["architecture"]).then(
         function (values) {
           if (values.architecture === "arm" || values.architecture === "x86") root.dataset.arch = values.architecture;

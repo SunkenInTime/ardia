@@ -361,20 +361,21 @@ fn tidy_labels_match_the_old_copy() {
 
 #[test]
 fn pins_are_preselected_from_three_or_more_visits() {
-    let visits = vec![
-        ("https://github.com/a".to_owned(), 2),
-        ("https://github.com/b".to_owned(), 2),
-        ("https://mail.google.com/".to_owned(), 9),
-        ("https://www.figma.com/".to_owned(), 1),
-        ("https://linear.app/".to_owned(), 5),
+    let visits = [
+        ("about:blank", 100),
+        ("https://github.com/a", 2),
+        ("https://github.com/b", 2),
+        ("https://mail.google.com/", 9),
+        ("https://www.figma.com/", 1),
+        ("https://linear.app/", 5),
     ];
     let none = Default::default();
     assert_eq!(
-        preselected_sites(&visits, &none),
+        preselected_sites(visits, &none),
         vec!["gmail", "linear", "github"]
     );
     let pinned = ["github.com".to_owned()].into_iter().collect();
-    assert_eq!(preselected_sites(&visits, &pinned), vec!["gmail", "linear"]);
+    assert_eq!(preselected_sites(visits, &pinned), vec!["gmail", "linear"]);
 }
 
 #[test]

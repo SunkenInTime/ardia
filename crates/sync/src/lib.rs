@@ -888,6 +888,7 @@ impl SyncEngine {
         let mut inner = self.inner.lock();
         if SyncEngine::go_back_to_head(&mut inner) {
             inner.writer.count("sync_reloads_after_stale_commits");
+            adapters::release_unlinked_snapshots(&self.memory, &inner.doc);
         }
     }
 
@@ -1174,6 +1175,7 @@ impl SyncEngine {
         if !retiring && self.stopping.load(Ordering::Acquire) {
             return;
         }
+        adapters::release_deleted_profile_snapshots(&self.memory, &self.host.state());
         let consent = telemetry::counts::consent_in_scope();
         self.inner.lock().writer.consent_from(consent.clone());
         if self.inner.lock().writer.take_broken() == Some(CommitError::Stale) {
@@ -1767,27 +1769,10 @@ impl SyncEngine {
         force_passwords: bool,
     ) -> Result<u64, TransportError> {
         let view = CycleView::captured(&self.host);
-        {
-            let Inner {
-                doc,
-                scopes,
-                writer,
-                ..
-            } = inner;
-            let mut meta = doc.lock();
-            let state = view.state();
-            let retired = session_marks::settle_retired(&mut meta, &state);
-            if !retired.superseded.is_empty() {
-                self.host
-                    .post_action(state::actions::Action::ForgetSyncRetired {
-                        profiles: retired.superseded,
-                    });
-            }
-            writer.owe_acks(retired.unlinked);
-            self.note_spaces(&mut meta, &state, vault.chain_tag());
-            links::app_scope_of(&mut meta, scopes, writer.outside().clocks());
-            links::freeze_removals(&mut meta, scopes, &state);
-        }
+        session_marks::prepare_cycle(inner, &self.host, &view.state(), |meta, state| {
+            self.note_spaces(meta, state, vault.chain_tag());
+        });
+        adapters::release_deleted_profile_snapshots(&self.memory, &view.state());
         #[cfg(test)]
         let hook = self.hooks.lock().snapshot_taken.clone();
         #[cfg(test)]
@@ -1835,8 +1820,11 @@ impl SyncEngine {
             let profile = ProfileId::new(profile_id.as_str());
             let exists = view.member(&profile);
             let retire = retiring || link.extra.get("retire") == Some(&Value::Bool(true));
-            if !retire && (!exists || !link.enabled) {
-                continue;
+            if retire || !exists || !link.enabled {
+                self.memory.lock().release_profile_snapshots(&profile);
+                if !retire {
+                    continue;
+                }
             }
             let scope = profile_scope(&link.sync_id);
             inner
@@ -2416,8 +2404,12 @@ impl SyncEngine {
             }),
             ack,
         );
-        if landed && data_type == "settings" && !on {
-            self.settle_settings_without_sync();
+        if landed && !on {
+            if data_type == "settings" {
+                self.settle_settings_without_sync();
+            } else {
+                self.memory.lock().release_type_snapshots(data_type);
+            }
         }
         landed
     }
@@ -2432,13 +2424,17 @@ impl SyncEngine {
         on: bool,
         ack: Option<choices::ChoiceAck>,
     ) -> bool {
-        let profile = profile.clone();
-        self.edit_setting(
+        let target = profile.clone();
+        let landed = self.edit_setting(
             Arc::new(move |doc: &mut SyncDoc| {
-                crate::profile_sync::mark_profile_synced(doc, &profile, on)
+                crate::profile_sync::mark_profile_synced(doc, &target, on)
             }),
             ack,
-        )
+        );
+        if landed && !on {
+            self.memory.lock().release_profile_snapshots(profile);
+        }
+        landed
     }
 
     pub fn set_open_tabs_synced(&self, profile: &ProfileId, on: bool) -> bool {
@@ -2577,6 +2573,7 @@ impl SyncEngine {
                 }
                 None
             } else {
+                adapters::release_unlinked_snapshots(&self.memory, doc);
                 added
             }
         };

@@ -16,6 +16,22 @@ use crate::window::forget::owns;
 
 const KEPT_AT_REST: usize = 3;
 
+const SLIDE_CAPTURE_MARGIN: f32 = 16_384.0;
+
+pub(super) fn slide_capture_mask(page: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds {
+        origin: page.origin
+            - gpui::point(
+                crate::scale::px(SLIDE_CAPTURE_MARGIN),
+                crate::scale::px(SLIDE_CAPTURE_MARGIN),
+            ),
+        size: gpui::size(
+            page.size.width + crate::scale::px(SLIDE_CAPTURE_MARGIN * 2.0),
+            page.size.height + crate::scale::px(SLIDE_CAPTURE_MARGIN * 2.0),
+        ),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RestMark {
     look: u64,

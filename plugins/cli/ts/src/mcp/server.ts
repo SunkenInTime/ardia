@@ -1,4 +1,5 @@
 import { codeLine } from "../browse/commands/batch-line.ts";
+import { expandUser } from "../browse/commands/ctx.ts";
 import { constants, lstatSync, realpathSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
@@ -25,7 +26,8 @@ import { untilCancelled } from "../browse/cdp/cancel.ts";
 import { listensOnly } from "../browse/commands/cdp-args.ts";
 import { readsWithoutClearing } from "../browse/commands/parse.ts";
 import { tempRoot } from "../browse/daemon/render.ts";
-import { uid } from "../paths.ts";
+import { uid, WINDOWS } from "../paths.ts";
+import { writableOnlyByUserWindows } from "../windows.ts";
 import {
   ACT_TOOL,
   actCall,
@@ -531,12 +533,6 @@ function validImageMagic(bytes: Buffer, mimeType: string): boolean {
   return false;
 }
 
-function expandUser(given: string): string {
-  if (given === "~") return os.homedir();
-  if (given.startsWith("~/")) return path.join(os.homedir(), given.slice(2));
-  return given;
-}
-
 async function inlineImage(out: string): Promise<ToolContent | null> {
   const found = imagePath(out);
   if (found === null) return null;
@@ -587,7 +583,7 @@ export function insideRoots(file: string, roots: readonly string[]): boolean {
 function privateFolder(folder: string): boolean {
   try {
     const info = lstatSync(folder);
-    return info.isDirectory() && info.uid === uid() && (info.mode & 0o022) === 0;
+    return info.isDirectory() && (WINDOWS ? writableOnlyByUserWindows(folder, true) : info.uid === uid() && (info.mode & 0o022) === 0);
   } catch {
     return false;
   }
@@ -625,7 +621,7 @@ export async function readDisplayImage(shot: DisplayRef, roots: readonly string[
   try {
     handle = await open(resolved, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     const info = await handle.stat({ bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || Number(info.uid) !== uid()) return null;
+    if (!info.isFile() || info.nlink !== 1n || (WINDOWS ? !writableOnlyByUserWindows(resolved, false) : Number(info.uid) !== uid())) return null;
     if (String(info.dev) !== shot.dev || String(info.ino) !== shot.ino || info.size !== BigInt(shot.size)) return null;
     const buffer = Buffer.alloc(MAX_INLINE_IMAGE_BYTES + 1);
     let filled = 0;

@@ -59,6 +59,7 @@ use omnibox::safety::{is_clean_id, is_clean_url};
 pub use crate::db::{DATABASE_FILE, Database, set_aside_damaged};
 pub use crate::error::{StoreError, StoreResult};
 pub use crate::settings::{SettingKey, SettingValue};
+pub use crate::store_sites::TakenEngine;
 pub use crate::tabs::{
     AutoArchiveInterval, Delta, IncomingTab, OpenRequest, SharedTab, Tab, TabOrigin, TabPatch,
     TabSpaces, TabsData,

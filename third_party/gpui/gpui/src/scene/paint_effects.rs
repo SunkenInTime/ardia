@@ -170,7 +170,7 @@ impl PaintTransform {
         ScaledPixels(length.0 * self.scale.x.min(self.scale.y))
     }
 
-    fn size(&self, size: crate::Size<ScaledPixels>) -> crate::Size<ScaledPixels> {
+    pub(crate) fn size(&self, size: crate::Size<ScaledPixels>) -> crate::Size<ScaledPixels> {
         crate::size(
             ScaledPixels(size.width.0 * self.scale.x),
             ScaledPixels(size.height.0 * self.scale.y),

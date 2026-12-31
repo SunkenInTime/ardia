@@ -131,6 +131,9 @@ Storage
   history data must be added to `LiveServices.forgetStoredBrowsing`.
 - Talk to Me's old `UserDefaults` copy stays until a later launch finds the Rust value saved, and follows changes until
   then, because store writes are queued and one can be lost (#14812).
+- A synced iPhone copies the Mac's search engine once (`crates/mobile/src/mac_engine.rs`), then keeps its own, so a later
+  change on the Mac does nothing on purpose (#14099). `search.engineSettled` marks the copy, or an engine picked on the
+  phone, as final. Android never copies.
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
@@ -405,6 +408,8 @@ Security (every external input is untrusted)
 - `ardiaMedia` and the password scripts run in isolated content worlds. Password fill is main frame only, https
   only, origin checked, fills on tap, and is off in private tabs.
 - Download names lose control, bidi and path characters and are length capped. https to http redirects are refused.
+- A `.pkpasses` bundle opens in Wallet on iOS 27 and later (#20104). PassKit's archive initializers start there; its older
+  one takes unpacked passes, so iOS 26 would need our own ZIP reader for page data. There a bundle opens in Quick Look.
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.

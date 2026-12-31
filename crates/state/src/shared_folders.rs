@@ -10,6 +10,10 @@ use crate::model::{Millis, TabPage};
 use crate::state::BrowserState;
 use crate::tabs::Tab;
 
+mod lookup;
+pub use lookup::weave;
+use lookup::{Candidates, match_dirs};
+
 pub const LINK_EXTENSION: &str = ".webloc";
 pub const MANIFEST: &str = ".ardia-folder.json";
 pub const MANIFEST_VERSION: u64 = 1;
@@ -430,43 +434,22 @@ fn numeric_compare(a: &str, b: &str) -> std::cmp::Ordering {
 
 pub fn remote_order(level: &RemoteLevel) -> (Vec<String>, Vec<String>) {
     let present: HashSet<&str> = level.entries.iter().map(RemoteEntry::file).collect();
-    let mut listed: Vec<String> = Vec::new();
-    for f in level.manifest.iter().flatten() {
-        if present.contains(f.as_str()) && !listed.contains(f) {
-            listed.push(f.clone());
-        }
-    }
-    let in_list: HashSet<&String> = listed.iter().collect();
+    let mut in_list: HashSet<&str> = HashSet::new();
+    let listed: Vec<String> = level
+        .manifest
+        .iter()
+        .flatten()
+        .filter(|f| present.contains(f.as_str()) && in_list.insert(f))
+        .cloned()
+        .collect();
     let mut rest: Vec<String> = level
         .entries
         .iter()
         .map(|e| e.file().to_owned())
-        .filter(|f| !in_list.contains(f))
+        .filter(|f| !in_list.contains(f.as_str()))
         .collect();
     rest.sort_by(|a, b| numeric_compare(a, b));
     (listed, rest)
-}
-
-pub fn weave<T: Clone + PartialEq>(primary: &[T], other: &[T]) -> Vec<T> {
-    let mut out: Vec<T> = primary.to_vec();
-    for (i, x) in other.iter().enumerate() {
-        if out.contains(x) {
-            continue;
-        }
-        let mut j = i as isize - 1;
-        while j >= 0 && !out.contains(&other[j as usize]) {
-            j -= 1;
-        }
-        let at = if j < 0 {
-            0
-        } else {
-            out.iter()
-                .position(|e| *e == other[j as usize])
-                .map_or(out.len(), |p| p + 1)
-        };
-        out.insert(at, x.clone());
-    }
-    out
 }
 
 type Path = Vec<usize>;
@@ -505,18 +488,6 @@ fn links_in(level: &RemoteLevel, at: &Path, out: &mut Vec<RemoteRef>) {
     }
 }
 
-fn base_link_ids(base: &[BaseEntry], out: &mut HashSet<String>) {
-    for b in base {
-        match b {
-            BaseEntry::Link { id: Some(id), .. } => {
-                out.insert(id.clone());
-            }
-            BaseEntry::Dir { children, .. } => base_link_ids(children, out),
-            BaseEntry::Link { .. } => {}
-        }
-    }
-}
-
 #[derive(Default)]
 struct Ctx {
     dirs: HashMap<String, Path>,
@@ -533,6 +504,7 @@ fn link_of<'a>(
     root: &'a RemoteLevel,
     r: &RemoteRef,
 ) -> Option<(&'a str, &'a str, Option<&'a str>)> {
+    lookup::step();
     match remote_at(root, &r.level)?.entries.get(r.index)? {
         RemoteEntry::Link { file, url, id } => Some((file, url, id.as_deref())),
         _ => None,
@@ -566,75 +538,8 @@ fn map_dirs(
                 .collect()
         })
         .unwrap_or_default();
-    let mut used: HashSet<Path> = HashSet::new();
-    let wanted: Vec<&BaseEntry> = base.iter().filter(|b| !b.is_link()).collect();
-    let remote_ids = |inner: &RemoteLevel| {
-        let mut refs = Vec::new();
-        links_in(inner, &Vec::new(), &mut refs);
-        refs.iter()
-            .filter_map(|r| link_of(inner, r).and_then(|(_, _, id)| id.map(str::to_owned)))
-            .collect::<HashSet<String>>()
-    };
-    for b in &wanted {
-        let BaseEntry::Dir {
-            key,
-            file,
-            children,
-            ..
-        } = b
-        else {
-            continue;
-        };
-        let mut ids = HashSet::new();
-        base_link_ids(children, &mut ids);
-        let mut best: Option<Path> = None;
-        let mut score = 0;
-        for (p, inner, f) in &offered {
-            let s = if used.contains(p) {
-                0
-            } else {
-                ids.intersection(&remote_ids(inner)).count()
-            };
-            if s > score || (s > 0 && s == score && *f == file.as_str()) {
-                best = Some(p.clone());
-                score = s;
-            }
-        }
-        if let Some(p) = best {
-            used.insert(p.clone());
-            dirs.insert(key.clone(), p);
-        }
-    }
-    for b in &wanted {
-        if dirs.contains_key(b.key()) {
-            continue;
-        }
-        if let Some((p, _, _)) = offered
-            .iter()
-            .find(|(p, _, f)| !used.contains(p) && *f == b.file())
-        {
-            used.insert(p.clone());
-            dirs.insert(b.key().to_owned(), p.clone());
-        }
-    }
-    for b in &wanted {
-        if dirs.contains_key(b.key()) {
-            continue;
-        }
-        let BaseEntry::Dir { children, .. } = b else {
-            continue;
-        };
-        if let Some((p, _, _)) = offered.iter().find(|(p, inner, _)| {
-            !used.contains(p)
-                && children
-                    .iter()
-                    .any(|c| inner.entries.iter().any(|x| x.file() == c.file()))
-        }) {
-            used.insert(p.clone());
-            dirs.insert(b.key().to_owned(), p.clone());
-        }
-    }
-    for b in wanted {
+    match_dirs(base, &offered, dirs);
+    for b in base {
         if let BaseEntry::Dir { key, children, .. } = b {
             let inner = dirs.get(key).cloned();
             map_dirs(children, inner.as_ref(), root, dirs, levels);
@@ -659,6 +564,12 @@ fn identities(base: &[BaseEntry], local: &[LocalEntry], remote: &RemoteLevel) ->
     map_dirs(base, Some(&Vec::new()), remote, &mut ctx.dirs, &mut levels);
     let mut all = Vec::new();
     links_in(remote, &Vec::new(), &mut all);
+    let mut by_id: HashMap<&str, Vec<RemoteRef>> = HashMap::new();
+    for r in &all {
+        if let Some((_, _, Some(id))) = link_of(remote, r) {
+            by_id.entry(id).or_default().push(r.clone());
+        }
+    }
     let preferred = |name: &str, file: &str, candidates: &[RemoteRef]| -> Option<RemoteRef> {
         candidates
             .iter()
@@ -686,11 +597,7 @@ fn identities(base: &[BaseEntry], local: &[LocalEntry], remote: &RemoteLevel) ->
             if ctx.base_owner.contains_key(id) {
                 continue;
             }
-            let everywhere: Vec<RemoteRef> = all
-                .iter()
-                .filter(|r| link_of(remote, r).is_some_and(|(_, _, i)| i == Some(id.as_str())))
-                .cloned()
-                .collect();
+            let everywhere = by_id.remove(id.as_str()).unwrap_or_default();
             let here: Vec<RemoteRef> = everywhere
                 .iter()
                 .filter(|r| Some(&r.level) == level.as_ref())
@@ -797,8 +704,9 @@ fn merge_level(
     } else {
         Vec::new()
     };
+    let arriving_here: HashSet<usize> = arrivals.iter().copied().collect();
     let open: Vec<usize> = (0..level.entries.len())
-        .filter(|i| !arrivals.contains(i))
+        .filter(|i| !arriving_here.contains(i))
         .collect();
     let owned = |ctx: &Ctx, i: usize| -> Option<String> {
         here_path.as_ref()?;
@@ -812,13 +720,6 @@ fn merge_level(
     let foreign = |ctx: &Ctx, b: &BaseEntry, i: usize| {
         owned(ctx, i).is_some_and(|id| ctx.base_owner.get(&id).is_some_and(|k| k != b.key()))
     };
-    let same_thing = |b: &BaseEntry, r: &RemoteEntry| match (b, r) {
-        (BaseEntry::Link { url, .. }, RemoteEntry::Link { url: u, .. }) => u == url,
-        (BaseEntry::Dir { children, .. }, RemoteEntry::Dir { level: inner, .. }) => children
-            .iter()
-            .any(|c| inner.entries.iter().any(|x| x.file() == c.file())),
-        _ => false,
-    };
     let mut used: HashSet<usize> = HashSet::new();
     let mut claimed: HashMap<String, usize> = HashMap::new();
     for b in &staying {
@@ -829,10 +730,12 @@ fn merge_level(
             }),
             BaseEntry::Link {
                 id: Some(id), key, ..
-            } if ctx.base_owner.get(id) == Some(key) => open
-                .iter()
-                .copied()
-                .find(|i| ctx.owner_of.get(id) == Some(&ref_at(*i))),
+            } if ctx.base_owner.get(id) == Some(key) => ctx
+                .owner_of
+                .get(id)
+                .filter(|r| Some(&r.level) == here_path.as_ref())
+                .map(|r| r.index)
+                .filter(|i| !arriving_here.contains(i)),
             BaseEntry::Link { .. } => None,
         };
         if let Some(i) = pick.filter(|i| !used.contains(i)) {
@@ -840,29 +743,34 @@ fn merge_level(
             claimed.insert(b.key().to_owned(), i);
         }
     }
+    let mut by_file = Candidates::new(open.iter().filter_map(|i| match &level.entries[*i] {
+        RemoteEntry::Dir { .. } => None,
+        entry => Some((entry.file(), *i)),
+    }));
     for b in &staying {
         if !b.is_link() || claimed.contains_key(b.key()) {
             continue;
         }
-        if let Some(i) = open.iter().copied().find(|i| {
-            !used.contains(i)
-                && !matches!(level.entries[*i], RemoteEntry::Dir { .. })
-                && level.entries[*i].file() == b.file()
-                && !foreign(ctx, b, *i)
-        }) {
+        if let Some(i) = by_file.first(&b.file(), &used, |i| !foreign(ctx, b, i)) {
             used.insert(i);
             claimed.insert(b.key().to_owned(), i);
         }
     }
+    let linked = |i: &usize| match &level.entries[*i] {
+        RemoteEntry::Link { url, .. } => Some((url.as_str(), *i)),
+        _ => None,
+    };
+    let mut by_url = Candidates::new(open.iter().filter_map(linked));
     for b in &staying {
-        if !b.is_link() || claimed.contains_key(b.key()) {
+        let BaseEntry::Link { key, url, .. } = b else {
+            continue;
+        };
+        if claimed.contains_key(key) {
             continue;
         }
-        if let Some(i) = open.iter().copied().find(|i| {
-            !used.contains(i) && !foreign(ctx, b, *i) && same_thing(b, &level.entries[*i])
-        }) {
+        if let Some(i) = by_url.first(&url.as_str(), &used, |i| !foreign(ctx, b, i)) {
             used.insert(i);
-            claimed.insert(b.key().to_owned(), i);
+            claimed.insert(key.clone(), i);
         }
     }
     let fresh: Vec<usize> = open.iter().copied().filter(|i| !used.contains(i)).collect();
@@ -1032,20 +940,19 @@ fn merge_level(
         let here = ctx.local_links.get(b.key()).cloned();
         keep(ctx, &b, here.as_ref(), Some(*i), &mut entries, &mut dropped);
     }
+    let mut fresh_links = Candidates::new(fresh.iter().filter_map(linked));
+    let mut fresh_dirs = Candidates::new(fresh.iter().filter_map(|i| match &level.entries[*i] {
+        RemoteEntry::Dir { file, .. } => Some((file.to_lowercase(), *i)),
+        _ => None,
+    }));
     for l in local {
         if base_keys.contains(l.key()) || ctx.arriving_keys.contains(l.key()) {
             continue;
         }
-        let twin = fresh.iter().copied().find(|i| {
-            !used.contains(i)
-                && match (l, &level.entries[*i]) {
-                    (LocalEntry::Link { url, .. }, RemoteEntry::Link { url: u, .. }) => u == url,
-                    (LocalEntry::Dir { name, .. }, RemoteEntry::Dir { file, .. }) => {
-                        file.to_lowercase() == name.to_lowercase()
-                    }
-                    _ => false,
-                }
-        });
+        let twin = match l {
+            LocalEntry::Link { url, .. } => fresh_links.first(&url.as_str(), &used, |_| true),
+            LocalEntry::Dir { name, .. } => fresh_dirs.first(&name.to_lowercase(), &used, |_| true),
+        };
         if let Some(t) = twin {
             used.insert(t);
         }
@@ -1193,8 +1100,9 @@ fn ordered(
         base_seq
     };
     let woven = weave(&weave(&primary, &local_seq), &listed_seq);
-    let mut with_rest = woven.clone();
-    with_rest.extend(remote_seq.iter().copied().filter(|e| !woven.contains(e)));
+    let held: HashSet<usize> = woven.iter().copied().collect();
+    let mut with_rest = woven;
+    with_rest.extend(remote_seq.iter().copied().filter(|e| !held.contains(e)));
     let all: Vec<usize> = (0..entries.len()).collect();
     let order = weave(&with_rest, &all);
     let mut slots: Vec<Option<TargetEntry>> = entries.into_iter().map(Some).collect();
@@ -1976,7 +1884,7 @@ pub fn with_folder(
         .filter(|(k, _)| !links.contains(*k))
         .map(|(_, id)| id.clone())
         .collect();
-    let released: Vec<TabId> = gone_links
+    let released: HashSet<TabId> = gone_links
         .iter()
         .filter(|id| {
             before.tabs.get(*id).is_some_and(|t| t.page.has_page()) || Some(*id) == shown.as_ref()
@@ -2154,7 +2062,7 @@ pub fn with_folder(
     let leftover: Vec<TabId> = root
         .tab_ids
         .iter()
-        .filter(|id| tabs.contains_key(*id) && !in_place.contains(id) && !released.contains(id))
+        .filter(|id| tabs.contains_key(*id) && !in_place.contains(id) && !released.contains(*id))
         .cloned()
         .collect();
     let mut members = placed.clone();
@@ -2188,16 +2096,18 @@ pub fn with_folder(
     let rest: Vec<TabId> = w
         .tab_ids
         .iter()
-        .filter(|id| !block.contains(id) && !(old.contains(id) && !released.contains(id)))
+        .filter(|id| !block.contains(id) && !(old.contains(id) && !released.contains(*id)))
         .cloned()
         .collect();
+    let staying: HashSet<&TabId> = rest.iter().collect();
     let at = first.map_or(rest.len(), |f| {
-        w.tab_ids[..f].iter().filter(|id| rest.contains(id)).count()
+        w.tab_ids[..f]
+            .iter()
+            .filter(|id| staying.contains(id))
+            .count()
     });
     let mut order = rest;
-    for (i, id) in members.iter().enumerate() {
-        order.insert(at + i, id.clone());
-    }
+    order.splice(at..at, members.iter().cloned());
     let nested = groups::nest_groups(&groups_map);
     let arranged = crate::state::order_sections(&order, tabs, &nested);
     let mut final_groups = nested;

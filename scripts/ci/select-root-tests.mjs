@@ -43,25 +43,16 @@ const RUN_BY_NO_JOB_YET = [
   /^the Expo app is gone$/,
   /with cargo and a filled registry cache$/,
 ];
-const FULL_RUN_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SHARD_SECONDS = 30;
-const SHARD_WORKERS = 4;
+const SHARD_WORKERS = 8;
 const FILE_TIMEOUT_MS = 6 * 60_000;
 const SHARD_ONE_BASE_PENALTY = 12;
 const SHARD_ONE_DOCS_PENALTY = 36;
 const SHARD_ONE_PIN_PENALTY = 28;
 
-export const CONVENTIONS_OWNED_TESTS = new Set([
-  "scripts/ci/apt-update.test.mjs",
-  "scripts/ci/mobile-tests-run.test.mjs",
-  "scripts/ci/test-files-run.test.mjs",
-  "tools/checks/code-map.test.mjs",
-  "tools/checks/design-tokens-check.test.mjs",
-  "tools/checks/parity-check.test.mjs",
-  "tools/checks/telemetry-schema-check.test.mjs",
-]);
-
 const HEAVY_SECONDS = {
+  "scripts/perf/desktop/rival-stop.test.mjs": 169,
   "scripts/dev/agent/run.test.mjs": 91,
   "scripts/release/signed-carryover.test.mjs": 82,
   "scripts/ci/workflow-paths.test.mjs": 77,
@@ -142,6 +133,7 @@ const HEAVY_SECONDS = {
 };
 
 const TEST_PARTS = {
+  "scripts/perf/desktop/rival-stop.test.mjs": 6,
   "scripts/dev/agent/run.test.mjs": 6,
   "scripts/ci/workflow-paths.test.mjs": 3,
   "scripts/check.test.mjs": 2,
@@ -152,6 +144,39 @@ const TEST_PARTS = {
   "scripts/release/publish.test.mjs": 2,
   "scripts/release/signed-carryover.test.mjs": 3,
 };
+
+const MAC_SECONDS = {
+  "scripts/dev/agent/run.test.mjs": 203,
+  "scripts/perf/desktop/rival-stop.test.mjs": 180,
+  "scripts/release/macos-smoke.test.mjs": 104,
+  "scripts/perf/desktop/stable-gate.test.mjs": 54,
+  "scripts/dev/agent/remote-check.test.mjs": 53,
+  "scripts/build/macos.test.mjs": 43,
+  "scripts/dev/agent/warm-main.test.mjs": 38,
+  "scripts/release/appcast.test.mjs": 33,
+  "engine/tests/mac-known-screens-off-main.test.mjs": 27,
+  "scripts/dev/test-lab/test-lab.test.mjs": 22,
+  "scripts/lib/worktree-deps.test.mjs": 21,
+  "engine/tests/mac-mouse-move-cursor.test.mjs": 19,
+  "scripts/native-popover.test.mjs": 18,
+  "scripts/perf/desktop/quick-gate.test.mjs": 18,
+  "scripts/dev/symbolicate-crash.test.mjs": 16,
+  "scripts/release/smoke-harness.test.mjs": 15,
+  "scripts/build/dev-hot.test.mjs": 14,
+  "scripts/dev/agent/locked.test.mjs": 13,
+  "scripts/release/archive.test.mjs": 12,
+  "scripts/lib/cargo-path.test.mjs": 11,
+  "scripts/perf/desktop/acmark.test.mjs": 11,
+  "engine/tests/engine-match.test.mjs": 9,
+};
+const MAC_PARTS = {
+  ...TEST_PARTS,
+  "scripts/release/macos-smoke.test.mjs": 4,
+  "scripts/perf/desktop/stable-gate.test.mjs": 2,
+  "scripts/dev/agent/remote-check.test.mjs": 2,
+  "scripts/build/macos.test.mjs": 2,
+};
+const MAC_FILE_SECONDS = 3;
 
 const FULL_RUN_FILES = new Set([
   "package.json",
@@ -173,7 +198,7 @@ const CARGO_PATH_CONSUMERS = new Set([
   "scripts/build/linux/release.sh",
   "scripts/build/linux/update-verify.sh",
 ]);
-const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|mobile|plugins|spec\/data|apps|scripts|tools\/checks|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift|psm?1))$/s;
+const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|mobile|plugins|spec\/data|apps|scripts|tools\/checks|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift|psm?1|sh))$/s;
 const ENTRY_GUARDS_SCAN_PATTERN = /\.(?:[cm]?js|m?ts)$/;
 const CONTROL_START_SCAN_PATTERN = /^scripts\/.*\.(?:mjs|ps1)$/s;
 const END_GROUP_SCAN_PATTERN = /^scripts\/(?:.*\.(?:mjs|js|py|sh)|(?:.*\/)?[^./]+)$/s;
@@ -196,7 +221,7 @@ const SCANNED_TEXT = new Map([
   ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|wav|png|jpg)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/, { skipsBinary: true }]],
 ]);
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|spec\/data)\/|^spec\/privacy\.md$|^spec\/data\/official-plugins\.json$/;
-const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py"]);
+const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/build/linux/runtime_files.py", "scripts/build/linux/elf_fixture.py", "scripts/build/linux/interruptible.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:app\/resources\/ubo\.sh|app\/src\/content_blocker\/|ui\/src\/settings\/data\.rs)/;
 const MOBILE_OR_CLI_PATTERN = /^(?:apps\/(?:phone|android|ios)|packaging\/cli)\//;
 const SCANNED_ONLY_APP_PATTERN = /^apps\/(?:bot|dashboard|videos)\//;
@@ -522,7 +547,7 @@ function readChangedFiles() {
     if (head.status !== 0 || head.stdout.trim() !== event.pull_request?.head?.sha) return null;
     base = "HEAD^1";
   } else if (process.env.GITHUB_EVENT_NAME === "push" && !event.forced) {
-    const candidate = process.env.BASE_SHA !== undefined ? process.env.BASE_SHA : event.before;
+    const candidate = process.env.BASE_SHA;
     if (!/^[0-9a-f]{40}$/.test(candidate) || /^0+$/.test(candidate)) return null;
     base = candidate;
   } else {
@@ -578,9 +603,9 @@ export function chooseShards({ full, files, penalty = 0 }) {
   return FULL_RUN_SHARDS.slice(0, Math.max(1, Math.ceil(seconds / (SHARD_SECONDS * SHARD_WORKERS))));
 }
 
-export function testUnits(files) {
+export function testUnits(files, partsOf = TEST_PARTS) {
   return files.flatMap((file) => {
-    const parts = TEST_PARTS[file] ?? 1;
+    const parts = partsOf[file] ?? 1;
     return parts === 1 ? [file] : Array.from({ length: parts }, (_, index) => `${file}#${index + 1}/${parts}`);
   });
 }
@@ -590,23 +615,30 @@ export function fileWeight(unit) {
   return (HEAVY_SECONDS[file] ?? 0.5) / (part ? TEST_PARTS[file] : 1);
 }
 
+export const macTestUnits = (files) => testUnits(files, MAC_PARTS);
+
+export function macWeight(unit) {
+  const [file, part] = unit.split("#");
+  return (MAC_SECONDS[file] ?? MAC_FILE_SECONDS) / (part ? MAC_PARTS[file] : 1);
+}
+
 export function shardOnePenalty({ RUN_DOCS, RUN_PIN }) {
   return SHARD_ONE_BASE_PENALTY
     + (RUN_DOCS === "true" ? SHARD_ONE_DOCS_PENALTY : 0)
     + (RUN_PIN === "true" ? SHARD_ONE_PIN_PENALTY : 0);
 }
 
-export function partitionFiles(files, totalShards, penalty = 0) {
+export function partitionFiles(files, totalShards, penalty = 0, weigh = fileWeight) {
   const buckets = Array.from({ length: totalShards }, (_, index) => ({
     weight: index === 0 ? penalty : 0,
     fillers: index === 0 && penalty > SHARD_ONE_BASE_PENALTY ? 1 : 0,
     files: [],
   }));
-  const ranked = [...files].sort((a, b) => fillsARunner(b) - fillsARunner(a) || fileWeight(b) - fileWeight(a) || a.localeCompare(b));
+  const ranked = [...files].sort((a, b) => fillsARunner(b) - fillsARunner(a) || weigh(b) - weigh(a) || a.localeCompare(b));
   for (const file of ranked) {
     const filler = Number(fillsARunner(file));
     const target = buckets.reduce((best, bucket) => ((filler && bucket.fillers - best.fillers) || bucket.weight - best.weight) < 0 ? bucket : best);
-    target.weight += fileWeight(file);
+    target.weight += weigh(file);
     target.fillers += filler;
     target.files.push(file);
   }
@@ -775,6 +807,17 @@ async function runPool(files, concurrency) {
   return results;
 }
 
+function shardSettings() {
+  const count = (value, fallback) => Math.max(1, Number.parseInt(value ?? "", 10) || fallback);
+  const { SHARD, SHARDS, TEST_CONCURRENCY } = process.env;
+  return { shard: count(SHARD, 1), totalShards: count(SHARDS, 1), concurrency: count(TEST_CONCURRENCY, availableParallelism()) };
+}
+
+function slowestUnits(outcomes) {
+  const slowest = [...outcomes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
+  return `Slowest: ${slowest.map((item) => `${item.name} (${(item.durationMs / 1000).toFixed(1)}s${longestTest(item.output)})`).join("\n  ")}`;
+}
+
 function runPlan() {
   const allGlobs = readRootTestGlobs();
   const changedFiles = process.env.EVENT_NAME === "pull_request" && process.env.FULL_CI !== "true" ? readChangedFiles() : null;
@@ -785,7 +828,7 @@ function runPlan() {
     changedFiles,
     textOf: changedTexts(changedFiles),
   });
-  const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk })?.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file)) ?? null;
+  const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk });
   const shards = chooseShards({ full, files, penalty: shardOnePenalty(process.env) });
   console.log(`Planned root tests: full=${full} files=${files ? files.length : "all"} shards=${JSON.stringify(shards)}`);
   if (process.env.GITHUB_OUTPUT) {
@@ -801,12 +844,20 @@ function runMacPlan() {
 
 async function runMacTests() {
   if (process.platform !== "darwin") throw new Error("--run-mac needs a Mac");
-  const files = selectedMacTests().sort((a, b) => fileWeight(b) - fileWeight(a));
+  const files = selectedMacTests();
   if (!files.length) throw new Error("no Mac tests were selected, though the plan started this job");
-  const failed = (await runPool(files, availableParallelism())).filter((outcome) => outcome.code !== 0);
-  console.log(`${files.length - failed.length} of ${files.length} test files passed`);
+  const { shard, totalShards, concurrency } = shardSettings();
+  if (shard > totalShards) throw new Error(`there is no shard ${shard} of ${totalShards}`);
+  const units = macTestUnits(files);
+  const assigned = partitionFiles(units, totalShards, 0, macWeight)[shard - 1].files;
+  console.log(`Shard ${shard}/${totalShards}: running ${assigned.length}/${units.length} parts of ${files.length} Mac test files (concurrency=${concurrency})`);
+  const started = Date.now();
+  const outcomes = await runPool(assigned, concurrency);
+  const failed = outcomes.filter((outcome) => outcome.code !== 0);
+  console.log(`Shard ${shard}/${totalShards} finished in ${((Date.now() - started) / 1000).toFixed(1)}s: ${outcomes.length - failed.length} passed, ${failed.length} failed`);
+  if (outcomes.length) console.log(slowestUnits(outcomes));
   if (failed.length) {
-    console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
+    console.error(`Failed files: ${failed.map((item) => item.name).join(", ")}`);
     process.exitCode = 1;
   }
 }
@@ -831,11 +882,8 @@ async function runTests() {
     changedFiles,
     textOf: changedTexts(changedFiles),
   });
-  const selected = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
-  const files = selected.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file));
-  const shard = Math.max(1, Number.parseInt(process.env.SHARD ?? "1", 10) || 1);
-  const totalShards = Math.max(1, Number.parseInt(process.env.SHARDS ?? "1", 10) || 1);
-  const concurrency = Math.max(1, Number.parseInt(process.env.TEST_CONCURRENCY ?? "", 10) || availableParallelism());
+  const files = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
+  const { shard, totalShards, concurrency } = shardSettings();
   const penalty = totalShards > 1 ? shardOnePenalty(process.env) : 0;
   const units = testUnits(files);
   const buckets = partitionFiles(units, totalShards, penalty);
@@ -850,10 +898,9 @@ async function runTests() {
   const outcomes = await runPool(assigned, concurrency);
   let failed = outcomes.filter((outcome) => outcome.code !== 0);
   if (failed.length) failed = await (await import("./main-already-fails.mjs")).withoutMainsFailures(failed, { run: runTestFile });
-  const slowest = [...outcomes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`Shard ${shard}/${totalShards} finished in ${elapsed}s: ${outcomes.length - failed.length} passed, ${failed.length} failed, CPU ${cpuBusy(before, cpuTimes())}% busy`);
-  console.log(`Slowest: ${slowest.map((item) => `${item.name} (${(item.durationMs / 1000).toFixed(1)}s${longestTest(item.output)})`).join("\n  ")}`);
+  console.log(slowestUnits(outcomes));
   if (failed.length) {
     console.error(`Failed files: ${failed.map((item) => item.name).join(", ")}`);
     process.exitCode = 1;

@@ -48,7 +48,9 @@ or narrower.
 - **Flag key:** `download-band`. **Variants:** `control` (no band), `band` (the band is shown). 50/50.
 - **Who's in it:** Mac desktops only. The page asks for the variant only when `data-device="mac"`, and that
   records `$feature_flag_called` (plus `$experiment_exposure`), which is the exposure. Phones, tablets, Windows
-  and Linux never ask. Until 2026-09-30 PostHog's flags decided the variant; since the switch the site buckets
+  and Linux never ask. On `/try` and the reduced-motion homepage, Windows and Linux get their own download
+  band outside the experiment. The animated homepage hides the band for everyone.
+  Until 2026-09-30 PostHog's flags decided the variant; since the switch the site buckets
   first-party with PostHog's own hash on the visitor id (`apps/site/src/scripts/telemetry/flags.ts`), so every
   visitor keeps the variant PostHog gave them (checked against all 1,318 exposures).
 - **Primary metric:** unique `download_clicked` per exposed Mac visitor (any location). Secondary:

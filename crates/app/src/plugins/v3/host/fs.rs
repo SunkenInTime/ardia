@@ -631,7 +631,8 @@ mod tests {
                 loop {
                     let left = until.saturating_duration_since(std::time::Instant::now());
                     let (changed, reported) = recv.recv_timeout(left).unwrap();
-                    if changed == path {
+                    let late_write = (reported, kind) == ("modified", "removed");
+                    if changed == path && !late_write {
                         assert_eq!(reported, kind, "{path:?}");
                         break;
                     }
@@ -645,11 +646,11 @@ mod tests {
             let file = root.join("file");
             std::fs::write(&file, "").unwrap();
             expect(&file, "created");
-            std::fs::write(&file, "longer").unwrap();
-            expect(&file, "modified");
             let replacement = dir.path().join("replacement");
             std::fs::write(&replacement, "second").unwrap();
             std::fs::rename(replacement, &file).unwrap();
+            expect(&file, "modified");
+            std::fs::write(&file, "longer than the second").unwrap();
             expect(&file, "modified");
             std::fs::remove_file(&file).unwrap();
             expect(&file, "removed");

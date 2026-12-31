@@ -70,6 +70,7 @@ function linuxArgv(): Buffer[] | undefined {
 }
 
 export function rawArguments(expected: number): string[] | undefined {
+  if (process.platform === "win32") return process.argv.slice(-expected);
   let found: Buffer[] | undefined;
   try {
     found = process.platform === "darwin" ? darwinArgv() : linuxArgv();

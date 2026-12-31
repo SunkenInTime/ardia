@@ -13,8 +13,8 @@ use std::sync::atomic::{
 };
 use std::time::{Duration, Instant};
 
-use crate::hist::Histogram;
 use crate::names::{FrameSlot, Span};
+use crate::spans::SpanStats;
 use crate::trace;
 
 pub const ENABLED: bool = cfg!(feature = "enabled");
@@ -25,7 +25,7 @@ const OFF_MAIN: u8 = u8::MAX - 1;
 const MAX_LABELS: usize = 512;
 const MAX_ACTIONS: usize = 32;
 
-pub(crate) static SPANS: [Histogram; Span::COUNT] = [const { Histogram::new() }; Span::COUNT];
+pub(crate) static SPANS: [SpanStats; Span::COUNT] = [const { SpanStats::new() }; Span::COUNT];
 static PERIOD_LONGEST_STALL_US: AtomicU64 = AtomicU64::new(0);
 static PERIOD_STARTED_NS: AtomicU64 = AtomicU64::new(0);
 static PERIOD: AtomicU64 = AtomicU64::new(0);
@@ -125,7 +125,7 @@ fn stamped(culprit: Culprit, at_ns: u64) -> u64 {
 }
 
 #[inline]
-fn within_this_period(start_ns: u64, store: impl FnOnce()) {
+pub(crate) fn within_this_period(start_ns: u64, store: impl FnOnce()) {
     if let Some(_deciding) = Deciding::begin()
         && began_this_period(start_ns)
     {
@@ -312,6 +312,11 @@ fn in_period(start_ns: u64, period: Option<u64>) -> bool {
 }
 
 #[inline]
+pub(crate) fn keep(span: Span, awake: Duration) {
+    SPANS[span as usize].record(span, awake, on_main());
+}
+
+#[inline]
 fn finish(span: Span, start: Instant, end: Instant, period: Option<u64>, claim_culprit: bool) {
     let elapsed = end.saturating_duration_since(start);
     let slept = Duration::from_nanos(slept_between_ns(ns_at(start), ns_at(end)));
@@ -319,7 +324,7 @@ fn finish(span: Span, start: Instant, end: Instant, period: Option<u64>, claim_c
     if let Some(_deciding) = Deciding::begin()
         && in_period(ns_at(start), period)
     {
-        SPANS[span as usize].record(awake);
+        keep(span, awake);
     }
     if claim_culprit && span.is_main_work() {
         offer_culprit(Culprit::Span(span), awake.as_micros() as u64);
@@ -420,7 +425,7 @@ pub fn keystroke_handled(action: Option<&'static str>) {
     if let Some(_deciding) = Deciding::begin()
         && began_in_period(started, KEY_PERIOD.load(Relaxed))
     {
-        SPANS[Span::KeyAction as usize].record_us(us);
+        keep(Span::KeyAction, Duration::from_micros(us));
     }
     note_action(name, us);
     let Some(index) = intern(name) else {
@@ -571,7 +576,7 @@ fn settle_opens(window: u64, end_ns: u64, admitted: bool) {
                 let elapsed = Duration::from_nanos(end_ns.saturating_sub(started));
                 if admitted && began_in_period(started, open.period.load(Relaxed)) {
                     let awake = Duration::from_nanos(awake_between_ns(started, end_ns));
-                    SPANS[slot.first_frame_span() as usize].record(awake);
+                    keep(slot.first_frame_span(), awake);
                 }
                 if trace::on() {
                     trace::push(slot.first_frame_span().name(), started, elapsed);

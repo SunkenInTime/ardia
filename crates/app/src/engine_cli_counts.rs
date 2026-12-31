@@ -1,11 +1,11 @@
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Once, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use parking_lot::Mutex;
 use serde_json::Value;
 use telemetry::Consent;
 
+use crate::control_scope::{ControlScope, PerScope};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
@@ -123,50 +123,60 @@ const GROUPS: [(&str, Fields); 5] = [
 
 #[derive(Default)]
 struct Seen {
+    coordinator: Weak<AppCoordinator>,
+    period: Option<Consent>,
     totals: HashMap<&'static str, u64>,
     stale: [bool; GROUPS.len()],
 }
 
-static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(Seen::default()));
-static COORDINATOR: Mutex<Option<Weak<AppCoordinator>>> = Mutex::new(None);
+static SEEN: PerScope<Seen> = PerScope::new();
 
 pub fn start(coordinator: &Arc<AppCoordinator>) {
     watch(coordinator);
     if let Some(client) = telemetry::client() {
-        client.every(FIRST_READ, Some(READ_EVERY), read_now);
+        let scope = ControlScope::current();
+        client.every(FIRST_READ, Some(READ_EVERY), move || scope.run(read_now));
     }
 }
 
 pub(crate) fn watch(coordinator: &Arc<AppCoordinator>) {
-    static LISTENING: Once = Once::new();
-    *COORDINATOR.lock() = Some(Arc::downgrade(coordinator));
-    LISTENING.call_once(|| {
-        telemetry::consent::on_period_change(|| {
-            SEEN.lock().stale = [true; GROUPS.len()];
-        });
+    let coordinator = Arc::downgrade(coordinator);
+    SEEN.with(|seen| {
+        if !seen.coordinator.ptr_eq(&coordinator) {
+            *seen = Seen {
+                coordinator,
+                period: crate::counted::token(),
+                ..Seen::default()
+            };
+        }
     });
 }
 
 pub fn read_now() {
-    let consent = crate::counted::token();
-    if consent.is_none() {
-        return;
-    }
-    let Some(coordinator) = COORDINATOR.lock().as_ref().and_then(Weak::upgrade) else {
+    let Some(consent) = crate::counted::token() else {
         return;
     };
-    coordinator.post(move |coordinator| read_status(coordinator, consent));
-}
-
-fn read_status(coordinator: &AppCoordinator, consent: Option<Consent>) {
-    let Some(engine) = coordinator.engine().filter(|engine| engine.is_started()) else {
+    let Some(coordinator) = SEEN.with(|seen| seen.coordinator.upgrade()) else {
         return;
     };
-    let reply = engine.call_service(STATUS_CALL, "", "{}");
-    coordinator.spawn(async move {
-        if let Ok(status) = reply.await {
-            note_status(&status, consent.as_ref());
-        }
+    let scope = ControlScope::current();
+    let owner = Arc::downgrade(&coordinator);
+    coordinator.post(move |coordinator| {
+        let Some(engine) = coordinator.engine().filter(|engine| engine.is_started()) else {
+            return;
+        };
+        let reply = engine.call_service(STATUS_CALL, "", "{}");
+        coordinator.spawn(async move {
+            if let Ok(status) = reply.await {
+                scope.run(|| {
+                    SEEN.with(|seen| {
+                        if seen.coordinator.ptr_eq(&owner) {
+                            note_status(seen, &status, Some(&consent));
+                        }
+                    })
+                });
+            }
+        });
     });
 }
 
@@ -177,11 +187,14 @@ fn whole(value: Option<&Value>) -> u64 {
         .map_or(0, |n| n as u64)
 }
 
-pub fn note_status(status: &Value, consent: Option<&Consent>) {
+fn note_status(seen: &mut Seen, status: &Value, consent: Option<&Consent>) {
     if !telemetry::still_valid(consent) {
         return;
     }
-    let mut seen = SEEN.lock();
+    if seen.period.as_ref() != consent {
+        seen.period = consent.cloned();
+        seen.stale = [true; GROUPS.len()];
+    }
     for (group, (key, fields)) in GROUPS.iter().enumerate() {
         let Some(totals) = status.get(*key).filter(|totals| totals.is_object()) else {
             continue;

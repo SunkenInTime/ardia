@@ -13,6 +13,7 @@ pub(crate) mod backdrop;
 pub(crate) mod class_names;
 pub(crate) mod composition;
 pub(crate) mod composition_scene;
+pub(crate) mod creation;
 pub(crate) mod device_recovery;
 pub(crate) mod device_wake;
 pub(crate) mod draw_state;
@@ -30,6 +31,7 @@ pub(crate) mod initial_placement;
 pub(crate) mod layers;
 #[cfg(test)]
 pub(crate) mod native_tests;
+pub(crate) mod non_rude;
 pub(crate) mod occlusion;
 pub(crate) mod opaque_tiles;
 pub(crate) mod page_pointer;

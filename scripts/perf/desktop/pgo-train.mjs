@@ -5,8 +5,10 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { bundleVersion, connect, json, launchArgs, launchEnv, mainPid, positiveInteger, QUIT_SIGNALS, quit, realPathOf, suiteFile, wholeSeconds } from "./speedometer.mjs";
+import { endSoon } from "../../lib/end-soon.mjs";
+import { bundleVersion, connect, json, launchArgs, launchEnv, mainPid, positiveInteger, QUIT_SIGNALS, stopInstance, realPathOf, suiteFile, wholeSeconds } from "./speedometer.mjs";
 
 export const USAGE = `Trains Ardia's own PGO profile: drives an instrumented Ardia (chrome_pgo_phase=1) through a weighted workload
 mix, checks the raw profiles it writes and merges them into one indexed .profdata for a chrome_pgo_phase=2 build.
@@ -74,7 +76,8 @@ export const STOP_SIGNALS = QUIT_SIGNALS;
 const LLVM_SUBPATH = "third_party/llvm-build/Release+Asserts/bin/llvm-profdata";
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".png": "image/png" };
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const stopping = new AbortController();
+const sleep = (ms) => delay(ms, undefined, { signal: stopping.signal });
 const stamp = () => new Date().toISOString().slice(11, 19);
 const log = (...a) => console.error(`[pgo-train ${stamp()}]`, ...a);
 
@@ -501,11 +504,6 @@ export function serve({ dir, port }) {
 }
 
 let current = null;
-let cancelled = null;
-
-function stopIfCancelled() {
-  if (cancelled) throw new Error(`stopped by ${cancelled}`);
-}
 
 async function withInstance({ app, home, port, env, args, drain }, body) {
   const { executable } = bundleVersion(app);
@@ -514,11 +512,12 @@ async function withInstance({ app, home, port, env, args, drain }, body) {
   mkdirSync(home, { recursive: true });
   const environment = launchEnv(APP_NAME, { home, port, extra: env });
   const argv = ["-g", "-n", ...Object.entries(environment).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", app, "--args", ...launchArgs(APP_NAME, { home, port, extra: args })];
+  stopping.signal.throwIfAborted();
   current = { pid: 0, port, app };
   execFileSync("open", argv);
   let pid = 0;
   for (let i = 0; i < 600 && !pid; i++) [pid] = mainPid(executable), pid || (await sleep(50));
-  current = { pid, port, app };
+  current.pid = pid;
   try {
     if (!pid) throw new Error(`${app} didn't start`);
     let browserUrl = null;
@@ -531,7 +530,7 @@ async function withInstance({ app, home, port, env, args, drain }, body) {
       browser.close();
     }
   } finally {
-    const killed = await quit(pid, port, app, drain * 1000);
+    const killed = await stopInstance(current, stopping.signal, drain * 1000);
     current = null;
     if (killed) log(`warning: ${killed} processes outlived the ${drain} s drain and were killed before they could write their profiles`);
   }
@@ -544,11 +543,16 @@ async function openTab(browser, port) {
   for (let end = Date.now() + 30000; !target && Date.now() < end; await sleep(200)) target = (await json(port, "/json/list"))?.find((t) => t.id === targetId);
   if (!target) throw new Error("a new tab never showed up in /json/list");
   const page = await connect(target.webSocketDebuggerUrl);
-  page.on("Inspector.targetCrashed", () => page.failAll("the tab's renderer crashed"));
-  page.on("Page.javascriptDialogOpening", () => page.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}));
-  await page.send("Inspector.enable");
-  await page.send("Page.enable");
-  return { page, targetId };
+  try {
+    page.on("Inspector.targetCrashed", () => page.failAll("the tab's renderer crashed"));
+    page.on("Page.javascriptDialogOpening", () => page.send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {}));
+    await page.send("Inspector.enable");
+    await page.send("Page.enable");
+    return { page, targetId };
+  } catch (error) {
+    page.close();
+    throw error;
+  }
 }
 
 async function navigate(page, url, ready, ms = 60000) {
@@ -561,15 +565,18 @@ async function navigate(page, url, ready, ms = 60000) {
 
 export async function driveSuite({ browser, port, url, driver, timeoutMs, workload }) {
   const { page, targetId } = await openTab(browser, port);
-  await navigate(page, url, driver.ready, 120000);
-  const started = Date.now();
-  const result = await page.evaluate(driver.run, timeoutMs).catch((e) => {
-    throw new Error(/timeout/.test(e.message) ? `${workload}: no result after ${timeoutMs / 60000} min` : `${workload}: ${e.message}`);
-  });
-  page.close();
-  await browser.send("Target.closeTarget", { targetId }).catch(() => {});
-  if (!result?.ok) log(`${workload}: finished with errors (the counts still train): ${(result?.errors ?? []).join("; ")}`);
-  return { seconds: (Date.now() - started) / 1000, result };
+  try {
+    await navigate(page, url, driver.ready, 120000);
+    const started = Date.now();
+    const result = await page.evaluate(driver.run, timeoutMs).catch((e) => {
+      throw new Error(/timeout/.test(e.message) ? `${workload}: no result after ${timeoutMs / 60000} min` : `${workload}: ${e.message}`);
+    });
+    await browser.send("Target.closeTarget", { targetId }).catch(() => {});
+    if (!result?.ok) log(`${workload}: finished with errors (the counts still train): ${(result?.errors ?? []).join("; ")}`);
+    return { seconds: (Date.now() - started) / 1000, result };
+  } finally {
+    page.close();
+  }
 }
 
 async function runSuite({ workload, source, opt, round }) {
@@ -580,6 +587,7 @@ async function runSuite({ workload, source, opt, round }) {
       driveSuite({ browser, port: opt.port, url, driver: SUITE_DRIVERS[workload], timeoutMs: opt.timeout * 60000, workload }));
   } finally {
     server?.close();
+    server?.closeAllConnections();
   }
 }
 
@@ -589,9 +597,7 @@ export function timeLeft(deadline, cap, now = Date.now()) {
   return ms;
 }
 
-export async function driveBrowsing({ browser, port, base, plan, deadline = Infinity, open = openTab, clock = Date.now, strict = false }) {
-  const started = Date.now();
-  const tabs = [];
+async function runBrowsingPlan({ browser, port, base, plan, deadline = Infinity, open = openTab, clock = Date.now, strict = false }, tabs) {
   let steps = 0;
   const within = async (cap, work) => {
     try {
@@ -629,9 +635,20 @@ export async function driveBrowsing({ browser, port, base, plan, deadline = Infi
       steps++;
     }
   }
-  for (const { page, targetId } of tabs) {
-    page.close();
-    await browser.send("Target.closeTarget", { targetId }).catch(() => {});
+  return steps;
+}
+
+export async function driveBrowsing(options) {
+  const started = Date.now();
+  const tabs = [];
+  let steps;
+  try {
+    steps = await runBrowsingPlan(options, tabs);
+  } finally {
+    for (const { page } of tabs) page.close();
+  }
+  for (const { targetId } of tabs) {
+    await options.browser.send("Target.closeTarget", { targetId }).catch(() => {});
   }
   return { seconds: (Date.now() - started) / 1000, steps };
 }
@@ -644,6 +661,7 @@ async function runBrowsing({ opt, round }) {
         deadline: Date.now() + opt.timeout * 60000 }));
   } finally {
     server.close();
+    server.closeAllConnections();
   }
 }
 
@@ -742,7 +760,7 @@ async function run(opt) {
   const timings = {};
   const parts = [];
   for (const workload of opt.workloads) {
-    stopIfCancelled();
+    stopping.signal.throwIfAborted();
     const source = opt.sources[workload];
     timings[workload] = [];
     if (workload === "speedometer") {
@@ -750,13 +768,14 @@ async function run(opt) {
       timings.speedometer.push((await runSpeedometer({ opt, source })).seconds);
     } else {
       for (let round = 0; round < opt.repeats[workload]; round++) {
-        stopIfCancelled();
+        stopping.signal.throwIfAborted();
         log(`${workload} ${round + 1}/${opt.repeats[workload]}`);
         const { seconds } = workload === "browsing" ? await runBrowsing({ opt, round }) : await runSuite({ workload, source, opt, round });
         timings[workload].push(seconds);
         log(`${workload} ${round + 1}/${opt.repeats[workload]}: ${seconds.toFixed(0)} s`);
       }
     }
+    stopping.signal.throwIfAborted();
     parts.push(mergeWorkload({ llvm: checks.llvm.path, profrawDir: opt.profrawDir, workload, probe: opt.probe }));
   }
   const merged = finalMerge({ llvm: checks.llvm.path, weights: opt.weights, out: opt.out, parts });
@@ -852,17 +871,19 @@ export function options(argv) {
 
 function quitOnSignal(signal) {
   process.once(signal, () => {
+    if (stopping.signal.aborted) return;
+    stopping.abort(signal);
     const running = current;
-    cancelled = signal;
     log(`${signal}: stopping`);
     const child = running?.child;
     const stopped = child && child.exitCode === null && child.signalCode === null
       ? new Promise((done) => {
-        child.once("exit", done);
+        const limit = setTimeout(() => child.kill("SIGKILL"), 45_000);
+        child.once("close", () => (clearTimeout(limit), done()));
         child.kill(signal);
       })
-      : running?.app ? quit(running.pid, running.port, running.app) : Promise.resolve();
-    stopped.finally(() => process.exit(130));
+      : running?.app ? stopInstance(running, stopping.signal) : Promise.resolve();
+    stopped.then(() => endSoon(130), () => endSoon(130));
   });
 }
 
@@ -879,8 +900,11 @@ async function main() {
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-  main().then((code) => process.exit(code), (e) => {
+  main().then((code) => {
+    if (!stopping.signal.aborted) process.exitCode = code;
+  }, (e) => {
+    if (stopping.signal.aborted) return;
     log(e.message);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

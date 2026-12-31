@@ -56,11 +56,10 @@ pub(crate) fn has_culprit() -> bool {
 pub(crate) fn reset_for_tests() {
     cadence::reset();
     TEST_CLOCK_NS.store(0, Relaxed);
-    for histogram in SPANS
-        .iter()
-        .chain(FRAMES.iter().flatten())
-        .chain(INPUTS.iter().flatten())
-    {
+    for span in &SPANS {
+        span.reset();
+    }
+    for histogram in FRAMES.iter().flatten().chain(INPUTS.iter().flatten()) {
         histogram.reset();
     }
     for stats in &SLOTS {
@@ -78,6 +77,7 @@ pub(crate) fn reset_for_tests() {
     for stall in &STALLS {
         stall.store(0, Relaxed);
     }
+    crate::culprit::reset_for_tests();
     forget_attribution();
     LONGEST_STALL_US.store(0, Relaxed);
     hangs::LONGEST_PAUSE_US.store(0, Relaxed);

@@ -17,6 +17,7 @@
  "orphanedProfileData": [],
  "settings": {
   "warnBeforeQuitting": false,
+  "pressTwiceToQuit": false,
   "warnBeforeClosingWindow": false,
   "restoreSession": true,
   "restoreTabsUnloaded": false,

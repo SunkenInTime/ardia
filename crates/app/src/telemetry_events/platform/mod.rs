@@ -8,6 +8,7 @@ mod usage;
 mod usage;
 
 use super::ProcessWork;
+use super::process_tree::Reading;
 
 pub use native::running_image_uuid;
 pub(super) use native::{chip, graphics, pressure_level, thermal_state, update_prewarm};
@@ -18,6 +19,20 @@ pub(super) fn process_work() -> Option<ProcessWork> {
         cpu_us: usage::process_cpu_us()?,
         wakeups: native::wakeups(),
     })
+}
+
+pub(super) fn process_tree() -> Reading {
+    Reading {
+        graphics_bytes: native::main_graphics_bytes(),
+        webkit_bytes: native::webkit_helper_bytes(),
+        gpu: native::gpu_process_wakeups(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GpuWakeups {
+    pub started: u64,
+    pub wakeups: u64,
 }
 
 pub(crate) struct Graphics {

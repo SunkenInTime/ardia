@@ -1,14 +1,15 @@
-import { closeSync, fstatSync, openSync } from "node:fs";
+import { fstatSync } from "node:fs";
 import { iso, now, parseIso } from "./clock.ts";
 import { dataRoot, installedDataDir } from "./control.ts";
 import { Float, type JsonObject, object, parseStrict, TELEMETRY_JSON_DEPTH, TooDeep, type Value } from "./json.ts";
-import { abspath, envSet, join, realpath, uid } from "./paths.ts";
+import { abspath, envSet, join, realpath, uid, WINDOWS } from "./paths.ts";
 import { closeDir, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, readFd } from "./privatefs.ts";
 import { pluginMode } from "./browse/route.ts";
 import { KNOWN_COMMANDS } from "./browse/tables.ts";
 import { appendToSpool, discardSpool, keepLocalCopy, startFlush } from "./spool.ts";
 import { reportingAllowed } from "./browse/metrics.ts";
-import { strerror } from "./libc.ts";
+import { closePath, openPath, strerror } from "./libc.ts";
+import { privateWindows } from "./windows.ts";
 import { recordUsage } from "./usage.ts";
 import { type Crash, exceptionProperties } from "./crash.ts";
 import { cliVersion, isDevBuild } from "./version.ts";
@@ -126,19 +127,19 @@ export function cliTarget(argv: string[]): Target | undefined {
 export function readConsent(root: string): JsonObject | undefined {
   let fd: number;
   try {
-    fd = openSync(join(root, CONSENT_FILE), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    fd = openPath(join(root, CONSENT_FILE), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch {
     return undefined;
   }
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.uid !== uid() || info.size > MAX_CONSENT_BYTES) return undefined;
+    if (!info.isFile() || (WINDOWS ? !privateWindows(fd, true) : info.uid !== uid()) || info.size > MAX_CONSENT_BYTES) return undefined;
     const doc = parseStrict(readFd(fd, MAX_CONSENT_BYTES + 1), TELEMETRY_JSON_DEPTH);
     return doc instanceof Map ? doc : undefined;
   } catch {
     return undefined;
   } finally {
-    closeSync(fd);
+    closePath(fd);
   }
 }
 

@@ -8,7 +8,7 @@
   "scripts": {
     "typecheck": "tsrs -p spec/data",
     "test": "pnpm run test:portable:packages && pnpm run test:root",
-    "test:root": "node --no-warnings --test --test-concurrency=12 integrations/raycast/src/scripts.test.ts \"scripts/**/*.test.mjs\" \"crates/engine/tests/*.test.mjs\" \"engine/*.test.mjs\" \"engine/scripts/**/*.test.mjs\" \"engine/windows/tests/*.test.mjs\" \"engine/tests/*.test.mjs\" \"apps/site/src/**/*.test.ts\" \"apps/site/server/test/*.test.mjs\" \"apps/docs/scripts/*.test.mjs\" \"tools/checks/**/*.test.mjs\"",
+    "test:root": "node --no-warnings --test --test-concurrency=12 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/worker-exits.mjs --test-reporter-destination=stderr integrations/raycast/src/scripts.test.ts \"scripts/**/*.test.mjs\" \"crates/engine/tests/*.test.mjs\" \"engine/*.test.mjs\" \"engine/scripts/**/*.test.mjs\" \"engine/windows/tests/*.test.mjs\" \"engine/tests/*.test.mjs\" \"apps/site/src/**/*.test.ts\" \"apps/site/server/test/*.test.mjs\" \"apps/docs/scripts/*.test.mjs\" \"tools/checks/**/*.test.mjs\"",
     "test:portable": "pnpm run test:portable:packages && pnpm run test:root",
     "test:portable:packages": "node --no-warnings --test \"spec/data/*.test.ts\" \"apps/android/scripts/androidRelease.test.ts\""
   },

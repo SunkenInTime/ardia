@@ -327,7 +327,7 @@ async fn page_loaded(
     }
 }
 
-fn regular_profile(
+pub(crate) fn regular_profile(
     bridge: &crate::coordinator::Bridge,
     id: EngineProfileId,
 ) -> Option<EngineProfileId> {
@@ -338,7 +338,7 @@ fn regular_profile(
     })
 }
 
-fn profile_has_page(bridge: &crate::coordinator::Bridge, id: EngineProfileId) -> bool {
+pub(crate) fn profile_has_page(bridge: &crate::coordinator::Bridge, id: EngineProfileId) -> bool {
     (bridge.tab_bindings.values())
         .filter_map(crate::coordinator::TabBinding::engine_profile)
         .any(|bound| regular_profile(bridge, bound) == Some(id))

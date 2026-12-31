@@ -35,12 +35,12 @@ test("nginx proxies /docs and rate-limits /docs APIs to the Hexclave docs servic
   const docsDeploy = readFileSync(new URL("infra/docs/hexclave.deploy.ts", root), "utf8");
   assert.match(docsDeploy, /export const deploymentGroupId = "docs";/);
   assert.doesNotMatch(docsDeploy, /public:\s*true/);
-  assert.doesNotMatch(docsDeploy, /NEXT_PUBLIC_/);
 
   const dockerfile = readFileSync(new URL("infra/docs/Dockerfile", root), "utf8");
-  const buildStage = dockerfile.split(/^FROM /m)[1];
-  assert.match(buildStage, /^ENV .*NEXT_PUBLIC_SITE_URL=https:\/\/ardia\.dev\/docs$/m);
-  assert.ok(buildStage.indexOf("NEXT_PUBLIC_SITE_URL") < buildStage.indexOf("npm run build"));
+  const programStage = dockerfile.split(/^FROM /m)[1];
+  assert.match(programStage, /^ARG BLOODY_SHA256=[0-9a-f]{64}$/m);
+  assert.ok(programStage.includes("sha256sum -c"));
+  assert.ok(programStage.indexOf("sha256sum -c") < programStage.indexOf("tar -x"));
 });
 
 test("site links and docs config point to ardia.dev/docs", () => {
@@ -51,21 +51,22 @@ test("site links and docs config point to ardia.dev/docs", () => {
   const robots = readFileSync(new URL("src/pages/robots.txt.ts", site), "utf8");
   assert.match(robots, /docs\/sitemap\.xml/);
 
-  const docsConfig = JSON.parse(readFileSync(new URL("apps/docs/config.json", root), "utf8"));
-  assert.equal(docsConfig.url, "https://ardia.dev/docs");
+  const settings = JSON.parse(readFileSync(new URL("apps/docs/bloody.json", root), "utf8"));
+  assert.equal(settings.origin + settings.root, "https://ardia.dev/docs");
+  assert.equal(settings.baseUrl, "");
 });
 
 test("Linux package links on Downloads and Install lead to guide headings", () => {
   const downloads = readFileSync(new URL("src/pages/downloads.astro", site), "utf8");
-  const guide = readFileSync(new URL("apps/docs/docs/linux.mdx", root), "utf8");
-  const install = readFileSync(new URL("apps/docs/docs/install.mdx", root), "utf8");
+  const guide = readFileSync(new URL("apps/docs/docs/linux.md", root), "utf8");
+  const install = readFileSync(new URL("apps/docs/docs/install.md", root), "utf8");
   const sections = new Set(
     Array.from(guide.matchAll(/^#{2,3} (.+)$/gm), ([, title]) => title.toLowerCase().replaceAll(" ", "-")),
   );
   const links = Array.from(downloads.matchAll(/\/docs\/linux#([\w-]+)/g), ([, id]) => id);
   assert.ok(links.includes("arch-linux"));
   assert.ok(links.includes("nixos"));
-  for (const [, id] of install.matchAll(/\/linux#([\w-]+)/g)) links.push(id);
+  for (const [, id] of install.matchAll(/linux\.md#([\w-]+)/g)) links.push(id);
   assert.ok(links.includes("manual-arch-installs"));
   for (const id of links) assert.ok(sections.has(id), `Missing Linux heading for #${id}`);
 });

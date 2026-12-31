@@ -177,6 +177,10 @@ pub fn new_private_file(path: &Path) -> io::Result<File> {
     platform::new_file(path, true)
 }
 
+pub fn flush_before_rename(file: &File) -> io::Result<()> {
+    platform::flush_before_rename(file)
+}
+
 pub fn rename(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<File>> {
     platform::replace(staged, from, to)
 }

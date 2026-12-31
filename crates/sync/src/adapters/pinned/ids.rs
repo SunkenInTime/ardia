@@ -163,7 +163,7 @@ impl<'a> Ids<'a> {
     }
 }
 
-fn tree_of(visible: &IndexMap<String, Value>) -> Tree<'_> {
+pub(super) fn tree_of(visible: &IndexMap<String, Value>) -> Tree<'_> {
     let mut parents: HashMap<&str, Option<&str>> = HashMap::new();
     for (name, look) in visible {
         if let Some(key) = name.strip_prefix(PIN_GROUP) {

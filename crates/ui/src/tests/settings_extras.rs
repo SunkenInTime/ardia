@@ -1252,6 +1252,36 @@ fn a_ctrl_tab_taken_in_shortcuts_says_so_and_can_be_given_back(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_quit_shortcut_popup_offers_three_choices_and_sets_both_keys(cx: &mut TestAppContext) {
+    use state::settings::QuitShortcut;
+    let host = MockUiHost::fresh();
+    let handle = settings(cx, host.clone());
+    assert_eq!(
+        host.store().snapshot().settings.quit_shortcut(),
+        QuitShortcut::QuitAtOnce
+    );
+    for (pick, expected) in [
+        ("dialog", QuitShortcut::ShowDialog),
+        ("twice", QuitShortcut::PressTwice),
+        ("off", QuitShortcut::QuitAtOnce),
+        ("twice", QuitShortcut::PressTwice),
+        ("dialog", QuitShortcut::ShowDialog),
+    ] {
+        host.set_menu_pick(Some(Some(pick.into())));
+        click(cx, handle.into(), "popup:general.quitShortcut");
+        let settings = host.store().snapshot().settings.clone();
+        assert_eq!(settings.quit_shortcut(), expected, "{pick}");
+        assert_eq!(settings.warn_before_quitting, pick != "off", "{pick}");
+        assert_eq!(settings.press_twice_to_quit, pick == "twice", "{pick}");
+    }
+    let offered = host.calls().into_iter().rev().find_map(|call| match call {
+        HostCall::ShowMenu(items) => Some(items.len()),
+        _ => None,
+    });
+    assert_eq!(offered, Some(3));
+}
+
+#[gpui::test]
 fn the_on_launch_popup_offers_three_choices_and_sets_both_keys(cx: &mut TestAppContext) {
     use state::settings::OnLaunch;
     let host = MockUiHost::fresh();

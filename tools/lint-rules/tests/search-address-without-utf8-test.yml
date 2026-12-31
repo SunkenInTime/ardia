@@ -1,0 +1,17 @@
+id: search-address-without-utf8
+valid:
+  - "fn f(t: &str, q: &str) -> String { declare_utf8(t.replace(\"%s\", &q)) }"
+  - "fn f(t: &str, q: &str) -> String { crate::engines::declare_utf8(if t.contains(\"%s\") { t.replace(\"%s\", &q) } else { format!(\"{t}{q}\") }) }"
+  - "fn f(t: &str) -> String { t.replace(QUERY_SLOT, \"%s\") }"
+  - "fn f(t: &str) -> String { t.replace(\"%s\", PLACEHOLDER) }"
+  - "fn f(t: &str, q: &str) -> String { t.replace(\"{name}\", &q) }"
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn f(t: &str, q: String) -> String { t.replace("%s", &q) }
+    }
+invalid:
+  - "fn f(t: &str, q: &str) -> String { let q = encode_uri_component(q); t.replace(\"%s\", &q) }"
+  - "fn f(t: &str, q: &str) -> Option<String> { provider_url(Some(&t.replace(QUERY_SLOT, &encode_uri_component(q)))) }"
+  - "fn f(t: &str, q: &str) -> String { t.replace(\"{query}\", &encode_uri_component(q)) }"
+  - "fn f(t: &str, q: &str) -> String { t.replace(\"{searchTerms}\", &encode_uri_component(q)) }"

@@ -22,9 +22,9 @@ use crate::site::model::{
     PermissionAsk, PopupsAnswer, SiteAnswer, SitePage, VerificationAsk,
 };
 use crate::site::parts::{
-    self, BLOCKED_POPUPS_WIDTH, Click, DEVICE_CHOOSER_WIDTH, ENGINE_OFFER_WIDTH,
-    EXTERNAL_APP_WIDTH, PERMISSION_WIDTH, PanelRow, PromptBody, UNAVAILABLE_OPACITY, check_row,
-    panel_separator, pill, prompt_body, prompt_popover, sym, sym_weight, well,
+    self, Click, DEVICE_CHOOSER_WIDTH, ENGINE_OFFER_WIDTH, EXTERNAL_APP_WIDTH, PERMISSION_WIDTH,
+    PanelRow, PromptBody, UNAVAILABLE_OPACITY, check_row, panel_separator, pill, prompt_body,
+    prompt_popover, sym, sym_weight, well,
 };
 use crate::site::{PageAnchor, PageSurface, SiteMsg, SiteUi, page_surface_left};
 use crate::window::chrome::Chrome;
@@ -65,7 +65,7 @@ impl PromptPlace {
         (left, self.top_for(left, width))
     }
 
-    fn fit(&self, width: f32) -> f32 {
+    pub(crate) fn fit(&self, width: f32) -> f32 {
         width.min((self.page.w - 2.0 * crate::site::PAGE_MARGIN).max(0.0))
     }
 
@@ -710,6 +710,7 @@ pub fn engine_offer_prompt(
 pub fn blocked_popups_prompt(
     c: &Chrome,
     place: crate::site::seat::PanelPlace,
+    width: f32,
     tab: &TabId,
     popups: &[BlockedPopupItem],
 ) -> Option<AnyElement> {
@@ -760,14 +761,15 @@ pub fn blocked_popups_prompt(
             .child(format!("and {} more", popups.len() - 5))
             .into_any_element()
     });
-    let content = div()
+    let content = place
+        .scroller("blocked-popups-content")
         .pb(px(panel::LIST_PADDING))
         .child(body)
         .child(panel_separator(c))
         .children(rows)
         .children(more)
         .into_any_element();
-    let popover = prompt_popover(c, "blocked-popups", BLOCKED_POPUPS_WIDTH, content, None);
+    let popover = prompt_popover(c, "blocked-popups", width, content, None);
     let card = crate::primitives::appear::rise(
         gpui::ElementId::Name(format!("popups:{}", first.id).into()),
         popover,

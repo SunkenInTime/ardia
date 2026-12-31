@@ -3,6 +3,12 @@
 Syncs a profile's pins, open tabs, settings and more through a folder that every computer of a person can see. The records and
 the merge rules are in [`sync-merge`](../sync-merge/README.md).
 
+## A quit that leaves a stuck folder
+
+Each access to the sync folder runs on a thread of its own, so a quit can stop waiting for it (#16366). An access that was left
+behind asks before every change (`vault/access.rs`), so it can't begin another one. Only a change that was already under way can
+still land. The next start finds out whether it did, as for a write whose answer never came.
+
 ## A pin that arrives under an old key
 
 A pin's record is named by its key. A tab whose pin has no key of its own uses its tab id. When a computer joins, its pins take
@@ -47,6 +53,13 @@ What stays:
 - If the later computer gave a pin another address before it joined, both pins are kept. Nothing tells whether it still means the
   same page.
 - A computer with 0.2.53 doesn't have this rule. If the old key reaches it, it can still replace the other pin and sync that.
+
+## Folders hidden past 32 levels
+
+`adapters/pinned/folds.rs` notes which synced folders a computer hides in a shallower one, so they aren't published as deleted.
+The note is kept in two places on purpose (#18977). The session holds the one that counts, saved with the folders it describes,
+so a quit can't split them. The sync state holds a copy for earlier builds. A folder shown again is `null` in the session
+note while that copy still lists it, so the copy can't hide it again. Folders only an earlier build noted still count.
 
 ## A pin moved before a computer joins again
 
@@ -202,6 +215,17 @@ with their data, and the other computers it knows.
   the Space listed. If sync starts over in a folder that misses a record from the receipt, the phone never clears that Space
   again.
 
+## A pin that opens a local file
+
+A pin whose saved address starts with `file:` stays on its own computer (#16578). Sync leaves its page (`pin:t:`), nested
+position (`pinn:t:`) and home (`pgh:`) out of new changes. Earlier records stay in place because deleting them would take the
+pin away on other computers. A web pin showing a file still sends its web address and leaves out the file's page title.
+When a computer joins, a file pin showing a web page stays separate from a shared pin for that same page.
+
+A group with only local files stays local too. Otherwise a second computer could see an empty group and remove it on the
+next sync. A local file follows its shared group when someone moves that group elsewhere. If they remove the group, the
+file stays in its original outer group if that still exists. Otherwise it stays pinned on its own.
+
 ## One visit from another device
 
 After one page arrives, the next look at history reads only that page if nothing else in history changed (`try_incremental` in
@@ -239,8 +263,21 @@ The history lists `docs`, `docs/` and `docs#part` as one entry, but each address
 `same_page_tests.rs` tries every order of up to five visits, deletions and syncs on two devices, also with one on the old version
 (`before_18490.rs`), and compares them with two old ones. It checks the history list, not the engine's own rows. `SAME_PAGE_STEPS=6` takes half a minute.
 
-What stays, only with six steps and a deletion: next to a device with the old version, 5 of about 600,000 orders lose a visit that
-two old ones keep. In a few orders deleted visits come back, for the same reason as at one address (#18476).
+With six steps and a deletion, a device running the old version can still lose a visit or bring one back.
+
+## Two visits followed by a deletion
+
+When two computers visit the same address before either syncs, one can have both visits while the shared record still has
+only one of them. Sending the combined list later must leave a subsequent deletion in place (#18476). When a computer
+accepts a record, it remembers the visits it has at that moment. As long as the list holds nothing newer, sync puts it one
+clock tick after that record. A visit made afterwards isn't in what it remembered, so the list gets the usual fresh stamp
+and wins over a deletion with an earlier one. If the deleting computer's clock is ahead, its deletion can still carry the later
+stamp and win over a visit it never saw. After a restart nothing is remembered, and the list also gets a fresh stamp, so a
+deleted page can come back.
+A record stamped at the time of its last visit can be a first upload at a new address. Its other visits may still be unknown to
+the computer that deleted the page, so they keep the usual fresh stamp too.
+This also works after more than 15 days offline. The age limit on moved addresses protects deletion records from early
+cleanup and doesn't apply to live lists.
 
 ## Passwords that arrive from another device
 
@@ -249,3 +286,10 @@ read for one that's already gone. On Windows, Chromium enables `kSkipUndecryptab
 `chromium-win-strict-login-list.patch` makes `GetAllLogins` fail if even one login can't be decrypted. Sync can keep
 the Windows default and stop the write on a read error (#15417). On macOS and Linux, `PasswordReadsCanBePartial`
 blocks both Sync reads and writes when that feature is enabled.
+
+## Flushing records on a Samba share
+
+Samba requires a writable file handle for a flush. On macOS, a volume that refuses a full flush gets a plain `fsync`
+for files but not for folders, so the store still counts that folder flush as weak and keeps older copies (#18836).
+The store opens a temporary file for writing to flush it, and reopens it read-only only when the file has no write
+access, as under a umask of `0222` (#18836).

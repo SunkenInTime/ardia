@@ -88,6 +88,7 @@ pub mod page {
     #[path = "macos/mod.rs"]
     mod platform;
     mod stopped_load;
+    mod store_exit;
 
     include!("page/mod.rs");
 }

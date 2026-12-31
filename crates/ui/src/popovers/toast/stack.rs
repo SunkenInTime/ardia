@@ -89,6 +89,17 @@ struct MotionClock {
     carried: i64,
 }
 
+pub fn report_shown(
+    toasts: &[u64],
+    host: &dyn crate::host::UiHost,
+    window_id: &state::WindowId,
+    window: &gpui::Window,
+) {
+    if !toasts.is_empty() && window.is_visible() {
+        host.toasts_shown(window_id, toasts);
+    }
+}
+
 pub const MAX_FRAME_STEP_MS: i64 = 34;
 
 impl ToastStack {

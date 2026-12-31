@@ -30,6 +30,10 @@ on:
         description: Promote the signed artifacts of a successful dry run
         type: string
         default: ''
+      commit:
+        description: 40-character git commit SHA on main to build from; defaults to main HEAD
+        type: string
+        default: ''
       engine_floor:
         description: Optional Chromium version floor override (RELEASE_ENGINE_FLOOR) when shipping a nightly on an older patch of the same milestone than the latest stable.
         type: string
@@ -52,7 +56,7 @@ env:
 
 jobs:
   windows-signpath:
-    if: inputs.windows_signpath && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
+    if: inputs.windows_signpath && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04' && inputs.commit == ''
     permissions:
       actions: read
       contents: read
@@ -70,38 +74,45 @@ jobs:
       contents: read
       actions: read
     outputs:
-      tag_sha: ${{ steps.plan.outputs.tag_sha }}
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      tag_sha: ${{ steps.source.outputs.tag_sha }}
     if: inputs.windows_signpath == false && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ inputs.commit == '' && inputs.from_run == '' && 1 || 0 }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           package-manager-cache: false
+      - id: source
+        name: Pick the release commit
+        env:
+          COMMIT: ${{ inputs.commit }}
+          FROM_RUN: ${{ inputs.from_run }}
+          SKIP_PERF: ${{ inputs.skip_perf }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scripts/release/release-source.sh "$GITHUB_OUTPUT"
+      - name: Check out the release commit
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: git checkout --force --detach "$SOURCE_SHA"
       - id: plan
         name: Validate release metadata
         env:
-          FROM_RUN: ${{ inputs.from_run }}
-          SKIP_PERF: ${{ inputs.skip_perf }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mode=release
           if [[ "$DRY_RUN" == true ]]; then mode=dry-run; fi
           node scripts/release/preflight.mjs "$VERSION" --github --mode "$mode"
-          target_sha="$GITHUB_SHA"
-          if [[ -n "$FROM_RUN" ]]; then
-            tmp_out=$(mktemp)
-            trap 'rm -f "$tmp_out"' EXIT
-            scripts/release/promote-source.sh "$tmp_out"
-            target_sha=$(sed -n 's/^tag_sha=//p' "$tmp_out")
-            if [[ -n "${GITHUB_OUTPUT:-}" ]]; then cat "$tmp_out" >> "$GITHUB_OUTPUT"; fi
-          fi
+          target_sha="$SOURCE_SHA"
           ci_info=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$target_sha&per_page=20" \
             --jq '.workflow_runs[0] | if . then [(.id | tostring), (.status // ""), (.conclusion // "")] | join("\t") else "" end' 2>&1) \
             || { echo "::error::couldn't read main's CI for $target_sha: $ci_info"; exit 1; }
@@ -134,20 +145,15 @@ jobs:
               fi
             fi
           done
-      - uses: ./.github/actions/rust-env
-        id: rust
+      - name: Record the release commit for promotion
+        if: inputs.from_run == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
-          lock_hash: ${{ hashFiles('Cargo.lock') }}
-          components: clippy rustfmt
-      - uses: ./.github/actions/checks
-      - uses: ./.github/actions/rust-cache-save
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        with:
-          key_prefix: ${{ steps.rust.outputs.key_prefix }}
-          lock: ${{ steps.rust.outputs.lock }}
-          save: ${{ steps.rust.outputs.save }}
-          main_scope: ${{ steps.rust.outputs.main_scope }}
+          name: release-source-${{ steps.source.outputs.source_sha }}
+          path: version.env
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
   macos:
     if: inputs.from_run == ''
@@ -157,6 +163,7 @@ jobs:
       mode: release
       version: ${{ inputs.version }}
       engine_floor: ${{ inputs.engine_floor }}
+      ref: ${{ needs.generalized-tests.outputs.source_sha }}
     secrets:
       MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
       MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -174,6 +181,7 @@ jobs:
       mode: release
       version: ${{ inputs.version }}
       engine_floor: ${{ inputs.engine_floor }}
+      ref: ${{ needs.generalized-tests.outputs.source_sha }}
     secrets:
       LINUX_UPDATE_ED_PRIVATE_KEY: ${{ secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
       LINUX_RPM_GPG_PRIVATE_KEY: ${{ secrets.LINUX_RPM_GPG_PRIVATE_KEY }}
@@ -189,20 +197,21 @@ jobs:
       mode: release
       version: ${{ inputs.version }}
       engine_floor: ${{ inputs.engine_floor }}
+      ref: ${{ needs.generalized-tests.outputs.source_sha }}
     secrets:
       LINUX_UPDATE_ED_PRIVATE_KEY: ${{ secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
 
   perf-gate:
-    needs:
-      - macos
-      - linux
-      - windows
+    needs: [generalized-tests, macos]
     if: ${{ inputs.from_run == '' && !inputs.skip_perf }}
+    permissions:
+      contents: read
     runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ needs.generalized-tests.outputs.source_sha }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -214,6 +223,8 @@ jobs:
           path: candidate
       - name: Compare against the previous release
         id: perf
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |-
           gate=stable
           if [[ "$VERSION" == *-nightly.* ]]; then gate=quick; fi
@@ -248,7 +259,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG_SHA: ${{ needs.generalized-tests.outputs.tag_sha || github.sha }}
+      TAG_SHA: ${{ needs.generalized-tests.outputs.source_sha }}
       PUBLISH_PACKAGES_CHECKED: "1"
       ARCH_IMAGE: archlinux@sha256:0324bd70c1c4b19f8fbaf4e3e288445ca85fda2b511567e8696e6c395e6c6917
     if: >-
@@ -262,41 +273,47 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
+          ref: ${{ needs.generalized-tests.outputs.source_sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: macos-arm64
-          path: dist/${{ inputs.version }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: macos-x64
-          path: dist/${{ inputs.version }}-x86_64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: linux-x64
-          path: dist/${{ inputs.version }}/linux
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: linux-arm64
-          path: dist/${{ inputs.version }}/linux-arm64
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.from_run || github.run_id }}
-          name: windows
-          path: dist/${{ inputs.version }}/windows
+      - name: Download the platform artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.from_run || github.run_id }}
+        run: |-
+          set -euo pipefail
+          fetch() {
+            local name=$1 dir=$2 zip="$RUNNER_TEMP/$1.zip" found id digest try
+            for try in 1 2 3; do
+              if found=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?name=$name&per_page=100" \
+                --jq '[.artifacts[] | select(.expired == false)] | max_by(.id) // empty | "\(.id) \(.digest)"') &&
+                read -r id digest <<<"$found" && [[ "$id $digest" =~ ^[0-9]+\ sha256:[0-9a-f]{64}$ ]] &&
+                timeout 600 gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$zip" &&
+                sha256sum -c --quiet - <<<"${digest#sha256:}  $zip"; then
+                mkdir -p "$dir"
+                unzip -q -o "$zip" -d "$dir"
+                rm "$zip"
+                echo "Downloaded $name (artifact $id, $digest) to $dir"
+                return
+              fi
+              echo "::warning::Downloading $name from run $RUN_ID failed (attempt $try of 3)"
+              sleep $((try * 5))
+            done
+            echo "::error::couldn't download and verify $name from run $RUN_ID"
+            return 1
+          }
+          pids=()
+          start() { fetch "$@" & pids+=("$!"); }
+          start macos-arm64 "dist/$VERSION"
+          start macos-x64 "dist/$VERSION-x86_64"
+          start linux-x64 "dist/$VERSION/linux"
+          start linux-arm64 "dist/$VERSION/linux-arm64"
+          start windows "dist/$VERSION/windows"
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          exit "$failed"
       - name: Verify app symbols
         run: |
           source scripts/lib/releases.sh
@@ -326,6 +343,13 @@ jobs:
       - name: Tag the tested commit
         if: ${{ !inputs.dry_run }}
         run: |-
+          if release=$(gh release view "v$VERSION" --json url --jq .url 2>&1); then
+            echo "::error::v$VERSION already has a release or a draft, and publishing again could replace its files: $release"
+            exit 1
+          elif [[ "$release" != "release not found" ]]; then
+            echo "::error::couldn't check whether v$VERSION is already released: $release"
+            exit 1
+          fi
           git tag "v$VERSION" "$TAG_SHA"
           git push origin "refs/tags/v$VERSION"
       - id: publish-arm64
@@ -475,11 +499,20 @@ jobs:
         if: ${{ !contains(inputs.version, '-') }}
       - name: Update Nix pins and site downloads
         if: ${{ !inputs.dry_run }}
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.hooksPath
+          GIT_CONFIG_VALUE_0: /dev/null
         run: |-
-          node scripts/release/site-version.mjs "$VERSION"
-          git add packaging/nix/*.json apps/site/src/data/release.json README.md
-          if ! git diff --cached --quiet; then
-            git commit -m "Update downloads and Nix pins for $VERSION"
-            git push origin HEAD:main
+          validated="$PWD/scripts/release/site-version.mjs"
+          site="$RUNNER_TEMP/site"
+          git fetch origin main
+          git worktree add --detach "$site" FETCH_HEAD
+          (cd "$site" && node "$validated" "$VERSION")
+          git -C "$site" add packaging/nix/*.json apps/site/src/data/release.json README.md
+          if ! git -C "$site" diff --cached --quiet; then
+            git -C "$site" commit -m "Update downloads and Nix pins for $VERSION"
+            updated=$(git -C "$site" rev-parse HEAD)
+            git push origin "$updated:refs/heads/main"
           fi
           gh workflow run deploy.yml --ref main -f service=site

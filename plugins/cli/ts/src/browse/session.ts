@@ -3,7 +3,8 @@ import { createHash, randomInt } from "node:crypto";
 import { existsSync, constants as fsConstants, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { readPrivateJson, writePrivateJson } from "./paths.ts";
 import { constants } from "node:os";
-import { codeOf, errnoOf, join, uid } from "../paths.ts";
+import { codeOf, errnoOf, join, uid, WINDOWS } from "../paths.ts";
+import { type Launch, windowsLaunch } from "../proc/program.ts";
 import { close, type Dir, O_CREAT, O_RDONLY, O_RDWR, openPrivate, openPrivateFile, PathError, readPrivate } from "../privatefs.ts";
 import { BrowseError, PythonCrash } from "./errors.ts";
 import { osCrash } from "../crash.ts";
@@ -31,7 +32,7 @@ function rootRefusal(root: string): BrowseError | undefined {
     throw osFailure(error);
   }
   if (info.isSymbolicLink() || !info.isDirectory()) return new BrowseError(`${root} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
-  if (info.uid !== uid()) return new BrowseError(`${root} belongs to another user`, 1, undefined, "unsafe_path");
+  if (!WINDOWS && info.uid !== uid()) return new BrowseError(`${root} belongs to another user`, 1, undefined, "unsafe_path");
   return undefined;
 }
 
@@ -45,8 +46,8 @@ function browseRefusal(root: string): BrowseError | undefined {
   }
   if (info.isSymbolicLink()) return new BrowseError(`${DIR_NAME} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
   if (!info.isDirectory()) return new BrowseError(`${DIR_NAME} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
-  if (info.uid !== uid()) return new BrowseError(`${DIR_NAME} belongs to another user`, 1, undefined, "unsafe_path");
-  if ((info.mode & 0o077) !== 0) return new BrowseError(`${DIR_NAME} must be private (mode 0700)`, 1, undefined, "unsafe_path");
+  if (!WINDOWS && info.uid !== uid()) return new BrowseError(`${DIR_NAME} belongs to another user`, 1, undefined, "unsafe_path");
+  if (!WINDOWS && (info.mode & 0o077) !== 0) return new BrowseError(`${DIR_NAME} must be private (mode 0700)`, 1, undefined, "unsafe_path");
   return undefined;
 }
 
@@ -58,11 +59,13 @@ export function openBrowseDir(root: string): Dir {
       if (codeOf(error) === "ENOENT") throw new BrowseError(`${root} doesn't exist`, 1, undefined, "unsafe_path");
       throw osFailure(error);
     }
+    if (WINDOWS) throw new BrowseError(error.message, 1, undefined, "unsafe_path");
     throw rootRefusal(root) ?? browseRefusal(root) ?? new BrowseError(`${root} is a symbolic link or not a folder`, 1, undefined, "unsafe_path");
   }
 }
 
 export function checkSocket(dir: Dir, name: string): void {
+  if (WINDOWS) return;
   let info: { mode: number; uid: number };
   try {
     info = socketInfoAt(dir.fd, name);
@@ -72,8 +75,8 @@ export function checkSocket(dir: Dir, name: string): void {
   }
   let why: string | undefined;
   if ((info.mode & S_IFMT) !== S_IFSOCK) why = `${name} isn't a socket`;
-  else if (info.uid !== uid()) why = `${name} belongs to another user`;
-  else if ((info.mode & 0o077) !== 0) why = `${name} must be mode 0600`;
+  else if (!WINDOWS && info.uid !== uid()) why = `${name} belongs to another user`;
+  else if (!WINDOWS && (info.mode & 0o077) !== 0) why = `${name} must be mode 0600`;
   if (why !== undefined) throw new BrowseError(`Refusing the session socket: ${why}`, 1, undefined, "socket_refused");
 }
 
@@ -97,7 +100,7 @@ export const AUTO_REGISTRY = ".auto-sessions.json";
 export const EVICTED_KEEP = 64;
 const MAX_WALK = 24;
 const WRAPPERS = new Set([
-  "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "env", "timeout", "gtimeout", "nohup", "nice",
+  "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh", "powershell", "cmd", "env", "timeout", "gtimeout", "nohup", "nice",
   "xargs", "time", "sudo", "doas", "login", "script", "caffeinate", "stdbuf", "unbuffer", "direnv", "mise", "asdf", "rtx", "rtk", "chronic", "flock",
   "python", "python3", "uv", "sandbox-exec",
 ]);
@@ -136,18 +139,18 @@ function procRows(): Map<number, ProcessRow> | null {
   return rows;
 }
 
-function nativeRows(): Map<number, ProcessRow> | null {
-  if (process.platform !== "darwin" || !libcLoaded()) return null;
+function nativeRows(lookup: typeof processBasicInfo): Map<number, ProcessRow> | null {
+  if ((!WINDOWS && process.platform !== "darwin") || !libcLoaded()) return null;
   const rows = new Map<number, ProcessRow>();
   let pid = process.ppid;
   for (let step = 0; step < MAX_WALK && pid > 1; step += 1) {
-    let basic: { ppid: number; started: string; name: string } | null;
+    let basic: ReturnType<typeof processBasicInfo>;
     try {
-      basic = processBasicInfo(pid);
+      basic = lookup(pid);
     } catch {
-      return null;
+      basic = null;
     }
-    if (basic === null) return null;
+    if (basic === null) return WINDOWS ? rows : null;
     rows.set(pid, { pid, ppid: basic.ppid, started: basic.started, name: basic.name });
     if (basic.ppid === pid) break;
     pid = basic.ppid;
@@ -155,18 +158,19 @@ function nativeRows(): Map<number, ProcessRow> | null {
   return rows;
 }
 
-export function processRows(): Map<number, ProcessRow> {
+export function processRows(lookup = processBasicInfo): Map<number, ProcessRow> {
   const fromProc = procRows();
   if (fromProc !== null) return fromProc;
-  const fromNative = nativeRows();
+  const fromNative = nativeRows(lookup);
   if (fromNative !== null) return fromNative;
+  if (WINDOWS) return new Map();
   const done = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,lstart=,comm="], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" } });
   return done.error === undefined && typeof done.stdout === "string" ? parsePs(done.stdout) : new Map();
 }
 
 export function baseName(name: string): string {
-  const tail = name.split("/").pop() ?? name;
-  return tail.replace(/^-/u, "");
+  const tail = name.split(WINDOWS ? /[\\/]/u : "/").pop() ?? name;
+  return (WINDOWS ? tail.replace(/\.exe$/iu, "") : tail).replace(/^-/u, "");
 }
 
 export function isWrapper(name: string): boolean {
@@ -186,8 +190,10 @@ export function launcherOf(rows: ReadonlyMap<number, ProcessRow>, start: number)
 }
 
 export function worktreeRoot(cwd: string): string {
-  const done = spawnSync(process.platform === "darwin" ? "/usr/bin/git" : "git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", timeout: 10_000 });
-  const found = done.error === undefined && done.status === 0 && typeof done.stdout === "string" ? done.stdout.trim() : "";
+  const args = ["rev-parse", "--show-toplevel"];
+  const git: Launch | null = WINDOWS ? windowsLaunch("git", args) : { file: process.platform === "darwin" ? "/usr/bin/git" : "git", args, verbatim: false };
+  const done = git === null ? null : spawnSync(git.file, git.args, { cwd, encoding: "utf8", timeout: 10_000, windowsHide: true, windowsVerbatimArguments: git.verbatim });
+  const found = done !== null && done.error === undefined && done.status === 0 && typeof done.stdout === "string" ? done.stdout.trim() : "";
   const base = found || cwd;
   try {
     return realpathSync(base);
@@ -196,12 +202,14 @@ export function worktreeRoot(cwd: string): string {
   }
 }
 
-export const AUTO_SESSION_SALT_ENVS: readonly string[] = [
+const AGENT_IDS = [
   "CODEX_THREAD_ID",
   "CLAUDE_CODE_SESSION_ID",
   "OPENCODE_SESSION_ID",
   "ANTIGRAVITY_CONVERSATION_ID",
   "PASEO_AGENT_ID",
+];
+const TERMINAL_IDS = [
   "TMUX_PANE",
   "ZELLIJ_PANE_ID",
   "WEZTERM_PANE",
@@ -210,6 +218,8 @@ export const AUTO_SESSION_SALT_ENVS: readonly string[] = [
   "TERM_SESSION_ID",
   "WT_SESSION",
 ];
+
+export const AUTO_SESSION_SALT_ENVS: readonly string[] = [...AGENT_IDS, ...TERMINAL_IDS];
 
 export function agentSalt(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = (env["ARDIA_AGENT_ID"] ?? "").trim().slice(0, 200);
@@ -228,8 +238,9 @@ export function autoSessionId(worktree: string, salt = "", launcher: ProcessRow 
   return `${AUTO_PREFIX}-${digest}`;
 }
 
-export function deriveAutoSession(cwd: string, rows: ReadonlyMap<number, ProcessRow> = processRows(), parent = process.ppid, salt = agentSalt()): string {
-  return autoSessionId(worktreeRoot(cwd), salt, launcherOf(rows, parent));
+export function deriveAutoSession(cwd: string, rows?: ReadonlyMap<number, ProcessRow>, parent = process.ppid, salt = agentSalt()): string {
+  const byAgent = WINDOWS && salt !== "" && !TERMINAL_IDS.some((key) => salt.startsWith(`${key}=`));
+  return autoSessionId(worktreeRoot(cwd), salt, byAgent ? null : launcherOf(rows ?? processRows(), parent));
 }
 
 export type Token = number;

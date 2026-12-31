@@ -9,7 +9,7 @@ searched_keychains() {
 default_keychain() {
   local found
   found="$(security default-keychain -d user)" || { echo "error: couldn't read the default keychain" >&2; return 1; }
-  printf '%s\n' "$found" | keychain_paths | sed '/^$/d' | head -1
+  printf '%s\n' "$found" | keychain_paths | sed '/^$/d' | awk 'NR == 1'
 }
 
 save_keychains() {
@@ -28,7 +28,7 @@ prepend_keychain() {
     [ -n "$line" ] && [ "$line" != "$keychain" ] && list+=("$line")
   done <<<"$listed"
   security list-keychains -d user -s "${list[@]}" || return 1
-  [ "$(searched_keychains | head -1)" = "$keychain" ] \
+  [ "$(searched_keychains | awk 'NR == 1')" = "$keychain" ] \
     || { echo "error: $keychain isn't first in the keychain search list" >&2; return 1; }
 }
 
@@ -45,7 +45,7 @@ restore_keychains() {
   local -a list=()
   [ -s "$file" ] || { echo "error: no saved keychain settings at $file, so nothing was restored" >&2; return 1; }
   saved="$(cat "$file")" || return 1
-  default="$(printf '%s\n' "$saved" | head -1)"
+  default="$(printf '%s\n' "$saved" | awk 'NR == 1')"
   while IFS= read -r line; do
     [ -n "$line" ] && list+=("$line")
   done <<<"$(printf '%s\n' "$saved" | tail -n +2)"
@@ -64,9 +64,9 @@ team_identity() {
   while read -r hash; do
     [ -n "$hash" ] || continue
     subject="$(printf '%s\n' "$certificates" | awk -v wanted="$hash" '
-      /^SHA-1 hash:/ { taking = ($3 == wanted); next }
+      /^SHA-1 hash:/ { taking = ($3 == wanted && !found); next }
       taking { print }
-      taking && /END CERTIFICATE/ { exit }' | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null)" || continue
+      taking && /END CERTIFICATE/ { taking = 0; found = 1 }' | openssl x509 -noout -subject -nameopt RFC2253 2>/dev/null)" || continue
     subject="$(printf '%s' "$subject" | sed 's/^subject= *//')"
     case ",$subject," in *",OU=$team,"*) printf '%s\n' "$hash"; return 0 ;; esac
   done <<<"$(security find-identity -v -p codesigning "$keychain" | sed -n "s/^ *[0-9][0-9]*) \([0-9A-F]\{40\}\) \"$kind: .*\"\$/\1/p")"

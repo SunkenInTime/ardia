@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use state::BrowserState;
 use telemetry::{Consent, still_valid};
 
+use crate::control_scope::{ControlScope, PerScope};
 use crate::coordinator::AppCoordinator;
 use crate::premain::Premain;
 pub use crate::premain::process_start_ms;
@@ -18,6 +19,7 @@ mod launch;
 mod memory;
 pub(crate) mod platform;
 mod process_cpu;
+mod process_tree;
 mod process_work;
 mod suggest;
 
@@ -45,12 +47,13 @@ const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const FIRST_MEMORY_SAMPLE: Duration = Duration::from_secs(10 * 60);
+const MEMORY_SAMPLE_EVERY: Duration = telemetry::HOUR;
 const LAUNCH_SETTLE: Duration = Duration::from_secs(3);
 const LAUNCH_LIMIT: Duration =
     Duration::from_millis(crate::launch_journey::LAUNCH_GIVE_UP_MS as u64);
-static PENDING_LAUNCH: Mutex<Option<Consent>> = Mutex::new(None);
+static PENDING_LAUNCH: Mutex<Option<PendingLaunch>> = Mutex::new(None);
 static STARTED_AT: AtomicI64 = AtomicI64::new(0);
-static COORDINATOR: Mutex<Option<Weak<AppCoordinator>>> = Mutex::new(None);
+static COORDINATOR: PerScope<Weak<AppCoordinator>> = PerScope::new();
 static MARKS: Mutex<LaunchMarks> = Mutex::new(LaunchMarks::new());
 static LAUNCH_SENT: AtomicBool = AtomicBool::new(false);
 static PAGE_GONE: Mutex<PageGone> = Mutex::new(PageGone {
@@ -58,11 +61,34 @@ static PAGE_GONE: Mutex<PageGone> = Mutex::new(PageGone {
     local: 0,
     gone_this_session: 0,
 });
-static HANGS: Mutex<Hangs> = Mutex::new(Hangs {
-    open: None,
-    taken: telemetry::PeriodTally::new(BTreeMap::new()),
-});
+static HANGS: PerScope<Hangs> = PerScope::new();
 static MAIN_WORK: Mutex<Option<WorkSample>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct PendingLaunch {
+    client: Weak<telemetry::Client>,
+    retry: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl PendingLaunch {
+    fn new(
+        client: Weak<telemetry::Client>,
+        consent: Consent,
+        send: impl Fn(Option<&Consent>, bool) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            client,
+            retry: Arc::new(scoped_event(move || {
+                send(Some(&consent), false);
+            })),
+        }
+    }
+}
+
+fn scoped_event(job: impl Fn()) -> impl Fn() {
+    let scope = ControlScope::current();
+    telemetry::scope::weak_callback(move || scope.run(&job))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
@@ -102,8 +128,9 @@ struct PageGone {
     gone_this_session: u32,
 }
 
+#[derive(Default)]
 struct Hangs {
-    open: Option<HashMap<String, (i64, String)>>,
+    open: HashMap<String, (i64, Consent)>,
     taken: telemetry::PeriodTally<BTreeMap<&'static str, u64>>,
 }
 
@@ -166,10 +193,15 @@ pub fn mark_first_window() {
         let hidden = coordinator().is_some_and(|c| c.config().background);
         let started = std::time::Instant::now();
         let fallback = AtomicBool::new(false);
+        let scope = ControlScope::current();
+        let owner = Arc::downgrade(&client);
         client.rescheduling(LAUNCH_SETTLE, move || {
+            let _scope = scope.enter();
             let last = fallback.swap(true, Ordering::Relaxed);
             if !last && !hidden {
-                *PENDING_LAUNCH.lock() = consent.clone();
+                *PENDING_LAUNCH.lock() = consent
+                    .clone()
+                    .map(|token| PendingLaunch::new(owner.clone(), token, try_send_launch));
             }
             launch_step(hidden, last, started.elapsed(), |force| {
                 try_send_launch(consent.as_ref(), force)
@@ -242,6 +274,18 @@ pub fn freeze_context(fields: &mut Map<String, Value>) {
         .or_insert_with(|| json!("none_main"));
 }
 
+pub fn interface_style(fields: &mut Map<String, Value>) {
+    if let Some(coordinator) = coordinator() {
+        let glass = coordinator
+            .store()
+            .snapshot()
+            .settings
+            .liquid_glass_enabled();
+        let style = if glass { "glass" } else { "classic" };
+        fields.insert("interface_style".into(), style.into());
+    }
+}
+
 pub fn note_sync_status(was: (bool, bool), now: (bool, bool)) {
     let ((was_loaded, was_on), (loaded, on)) = (was, now);
     if !(was_loaded && loaded) || was_on == on {
@@ -298,7 +342,7 @@ pub fn bucket(n: i64, edges: &[(i64, &'static str)], last: &'static str) -> &'st
 }
 
 fn coordinator() -> Option<Arc<AppCoordinator>> {
-    COORDINATOR.lock().as_ref().and_then(Weak::upgrade)
+    COORDINATOR.with(|owner| owner.upgrade())
 }
 
 fn launch_step(
@@ -313,13 +357,11 @@ fn launch_step(
 }
 
 pub(crate) fn launch_mark_arrived() {
-    let Some(consent) = PENDING_LAUNCH.lock().clone() else {
+    let Some(pending) = PENDING_LAUNCH.lock().clone() else {
         return;
     };
-    if let Some(client) = telemetry::client() {
-        client.every(Duration::ZERO, None, move || {
-            try_send_launch(Some(&consent), false);
-        });
+    if let Some(client) = pending.client.upgrade() {
+        client.every(Duration::ZERO, None, move || (pending.retry)());
     }
 }
 
@@ -400,14 +442,14 @@ fn try_send_launch(consent: Option<&Consent>, force: bool) -> bool {
 
 const TOOLBAR_BOUNCE: Duration = Duration::from_millis(1000);
 
-static TOOLBAR_SHOWN: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+static TOOLBAR_SHOWN: PerScope<HashMap<String, std::time::Instant>> = PerScope::new();
 
 pub fn note_toolbar_shown(tab: &str) {
     let now = std::time::Instant::now();
-    let mut shown = TOOLBAR_SHOWN.lock();
-    let shown = shown.get_or_insert_with(HashMap::new);
-    shown.retain(|_, at| now.saturating_duration_since(*at) < TOOLBAR_BOUNCE);
-    shown.insert(tab.to_owned(), now);
+    TOOLBAR_SHOWN.with(|shown| {
+        shown.retain(|_, at| now.saturating_duration_since(*at) < TOOLBAR_BOUNCE);
+        shown.insert(tab.to_owned(), now);
+    });
 }
 
 pub fn toolbar_hide_bounced(
@@ -420,14 +462,8 @@ pub fn toolbar_hide_bounced(
 }
 
 pub fn note_toolbar_hidden(tab: &str) {
-    let bounced = {
-        let mut shown = TOOLBAR_SHOWN.lock();
-        toolbar_hide_bounced(
-            shown.get_or_insert_with(HashMap::new),
-            tab,
-            std::time::Instant::now(),
-        )
-    };
+    let bounced =
+        TOOLBAR_SHOWN.with(|shown| toolbar_hide_bounced(shown, tab, std::time::Instant::now()));
     telemetry::counts::count("toolbar_scroll_hides");
     if bounced {
         telemetry::counts::count("toolbar_scroll_hide_bounces");
@@ -484,18 +520,26 @@ pub fn session_ending() {
     }
 }
 
+fn watch_hangs() {
+    telemetry::consent::on_period_change(scoped_event(|| {
+        HANGS.with(|hangs| {
+            hangs.open.retain(|_, (_, token)| still_valid(Some(token)));
+            hangs.taken.clear();
+        });
+    }));
+}
+
 pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
     STARTED_AT.store(now_ms(), Ordering::Relaxed);
-    *COORDINATOR.lock() = Some(Arc::downgrade(coordinator));
+    COORDINATOR.with(|owner| *owner = Arc::downgrade(coordinator));
+    let scope = ControlScope::current();
     crate::webui_pages::start(
         coordinator.store(),
         process_start_ms().unwrap_or_else(|| STARTED_AT.load(Ordering::Relaxed)),
     );
     send_top_apps_at_launch(coordinator);
+    watch_hangs();
     telemetry::consent::on_period_change(|| {
-        let mut hangs = HANGS.lock();
-        hangs.open = None;
-        hangs.taken.clear();
         *MAIN_WORK.lock() = None;
         let mut gone = PAGE_GONE.lock();
         gone.gone_this_session = 0;
@@ -507,13 +551,15 @@ pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
     note_when_dumps_can_be_trusted();
     crate::launch_guard::report_start_failure(&client);
     let first_crash_read = Duration::from_millis(if unclean { 1_000 } else { 5_000 });
-    client.every(first_crash_read, None, report_native_crashes);
-    client.every(
-        telemetry::HOUR,
-        Some(telemetry::HOUR),
-        report_native_crashes,
-    );
-    client.every(FIRST_MEMORY_SAMPLE, Some(telemetry::HOUR), sample_memory);
+    client.every(first_crash_read, None, move || {
+        scope.run(report_native_crashes)
+    });
+    client.every(telemetry::HOUR, Some(telemetry::HOUR), move || {
+        scope.run(report_native_crashes)
+    });
+    client.every(FIRST_MEMORY_SAMPLE, Some(MEMORY_SAMPLE_EVERY), move || {
+        scope.run(sample_memory)
+    });
 }
 
 #[cfg(test)]

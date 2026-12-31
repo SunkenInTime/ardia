@@ -34,7 +34,11 @@ done
 for helper in "$fwv"/Helpers/*.app; do
   case "$(basename "$helper")" in
     *"Renderer).app") sign_as "$identity" --options restrict,kill,runtime --entitlements "$entitlements_dir/renderer.entitlements" "$helper" & ;;
-    *"GPU).app") sign_as "$identity" --options restrict,kill,runtime --entitlements "$entitlements_dir/gpu.entitlements" "$helper" & ;;
+    *"GPU).app")
+      gpu_jit=()
+      [ ! -e "$fwv/Libraries/libvk_swiftshader.dylib" ] || gpu_jit=(--entitlements "$entitlements_dir/gpu.entitlements")
+      sign_as "$identity" --options restrict,kill,runtime ${gpu_jit[@]+"${gpu_jit[@]}"} "$helper" &
+      ;;
     *) sign_as "$identity" --options restrict,library,kill,runtime "$helper" & ;;
   esac
   sign_pids+=("$!")

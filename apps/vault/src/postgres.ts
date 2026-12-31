@@ -1,7 +1,7 @@
 import { transaction } from "./db.ts";
 import type { Row, SqlClient, SqlPool } from "./db.ts";
-import { ENVELOPE_OVERHEAD_BYTES, MAX_AUDIT_EVENTS, MAX_RESPONSE_BYTES, checkChanges, conflicted, iso, judge, overQuota, storedKind } from "./repository.ts";
-import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Kind, Page, VaultRepository } from "./repository.ts";
+import { ACCOUNT_SIGN_IN_WINDOW_MS, ENVELOPE_OVERHEAD_BYTES, MAX_AUDIT_EVENTS, MAX_KNOWN_ADDRESSES, MAX_RESPONSE_BYTES, checkChanges, conflicted, iso, judge, overQuota, storedKind } from "./repository.ts";
+import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Kind, Page, SignInCount, VaultRepository } from "./repository.ts";
 
 const ITEM_COLUMNS = "item_id, kind, version, revision, deleted, data, updated_at";
 
@@ -52,6 +52,22 @@ async function audit(client: SqlClient | SqlPool, userId: string, event: AuditEv
   await client.query("INSERT INTO vault_audit_events (user_id, event, item_count) VALUES ($1, $2, $3)", [userId, event, itemCount]);
   await client.query(PRUNE_AUDIT, [userId, MAX_AUDIT_EVENTS]);
 }
+
+const COUNT_SIGN_IN = `INSERT INTO vault_sign_in_attempts AS counted (account_hash, attempts, window_started_at) VALUES ($1, 1, $2)
+  ON CONFLICT (account_hash) DO UPDATE SET
+    attempts = CASE WHEN counted.window_started_at <= $3 THEN 1 ELSE counted.attempts + 1 END,
+    window_started_at = CASE WHEN counted.window_started_at <= $3 THEN EXCLUDED.window_started_at ELSE counted.window_started_at END
+  RETURNING attempts, window_started_at`;
+
+const KNOWN_ADDRESS = `SELECT 1 FROM vault_known_addresses known JOIN "user" ON "user"."id" = known.user_id
+  WHERE "user"."email" = $1 AND known.address = $2`;
+
+const REMEMBER_ADDRESS = `INSERT INTO vault_known_addresses (user_id, address, signed_in_at) VALUES ($1, $2, $3)
+  ON CONFLICT (user_id, address) DO UPDATE SET signed_in_at = greatest(vault_known_addresses.signed_in_at, EXCLUDED.signed_in_at)`;
+
+const FORGET_OLD_ADDRESSES = `DELETE FROM vault_known_addresses WHERE user_id = $1 AND (signed_in_at, address) <= (
+  SELECT signed_in_at, address FROM vault_known_addresses WHERE user_id = $1 ORDER BY signed_in_at DESC, address DESC OFFSET $2 LIMIT 1
+)`;
 
 export class PostgresRepository implements VaultRepository {
   pool: SqlPool;
@@ -137,5 +153,25 @@ export class PostgresRepository implements VaultRepository {
 
   async audit(userId: string, event: AuditEvent, itemCount: number): Promise<void> {
     await audit(this.pool, userId, event, itemCount);
+  }
+
+  async countSignIn(accountHash: string, now: number): Promise<SignInCount> {
+    const expired = new Date(now - ACCOUNT_SIGN_IN_WINDOW_MS);
+    const result = await this.pool.query(COUNT_SIGN_IN, [accountHash, new Date(now), expired]);
+    const count = { attempts: Number(result.rows[0].attempts), windowStartedAt: Date.parse(iso(result.rows[0].window_started_at)) };
+    if (count.attempts === 1) await this.pool.query("DELETE FROM vault_sign_in_attempts WHERE window_started_at <= $1", [expired]);
+    return count;
+  }
+
+  async knowsAddress(email: string, address: string): Promise<boolean> {
+    const result = await this.pool.query(KNOWN_ADDRESS, [email, address]);
+    return result.rows.length > 0;
+  }
+
+  async rememberSignIn(userId: string, accountHash: string, address: string | null, now: number): Promise<void> {
+    await this.pool.query("DELETE FROM vault_sign_in_attempts WHERE account_hash = $1", [accountHash]);
+    if (!address) return;
+    await this.pool.query(REMEMBER_ADDRESS, [userId, address, new Date(now)]);
+    await this.pool.query(FORGET_OLD_ADDRESSES, [userId, MAX_KNOWN_ADDRESSES]);
   }
 }

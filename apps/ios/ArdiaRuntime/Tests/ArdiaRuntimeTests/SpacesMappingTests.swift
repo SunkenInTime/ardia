@@ -35,7 +35,7 @@ import Testing
       bookmarks: [bookmark("bar"), bookmark("folder", children: [bookmark("inner"), bookmark("sub", children: [bookmark("leaf")])])],
       isDefault: true)
     let work = profile("work", pinned: ViewPinned(tiles: [], sections: []), bookmarks: [bookmark("work")], isDefault: false)
-    let view = SyncView(devices: [], profiles: [home, work], logins: [], loginsTruncated: false, search: nil, look: nil)
+    let view = SyncView(devices: [], profiles: [home, work], logins: [], loginsTruncated: false, look: nil)
 
     let state = ViewMapping.spaces(view: view, health: .ok(syncedAtMs: nil), currentSpace: nil)
     #expect(state.currentId == "home")

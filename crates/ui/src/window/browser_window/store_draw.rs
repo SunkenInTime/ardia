@@ -290,6 +290,13 @@ impl BrowserWindowView {
         }
     }
 
+    pub fn redraw_page(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_pane.redraw_keeping_parts(cx);
+        self.strip_pane.redraw_keeping_parts(cx);
+        self.card_pane.invalidate(cx);
+        cx.notify();
+    }
+
     pub(super) fn redraw_switch_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.redraw_this_turn();
         cx.notify();

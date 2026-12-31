@@ -311,15 +311,16 @@ fn settle_one(book: &mut Book, pending: &mut Pending, now: i64, taken: &mut Take
             if now < *t0 + SWITCH_SETTLE_MS {
                 return false;
             }
-            let started =
-                first(book, key, REQUEST, *t0, end).or_else(|| first(book, key, START, *t0, end));
+            let shown = first(book, key, SHOWN, *t0, end);
+            let started = first(book, key, REQUEST, *t0, end)
+                .or_else(|| first(book, key, START, *t0, end))
+                .filter(|at| shown.is_none_or(|shown| *at < shown));
             let fcp = started.and_then(|_| first(book, key, FCP, *t0, i64::MAX));
             if started.is_some() && fcp.is_none() && now - *t0 < SWITCH_LOAD_GIVE_UP_MS {
                 return false;
             }
             let frame = first(book, key, FRAME, *t0, i64::MAX);
             let view = first(book, key, VIEW, *t0, end);
-            let shown = first(book, key, SHOWN, *t0, end);
             let (kind, total) = if started.is_some() {
                 ("j3_load", fcp)
             } else if shown.is_some() {
@@ -335,10 +336,21 @@ fn settle_one(book: &mut Book, pending: &mut Pending, now: i64, taken: &mut Take
                 ("j3_view", view),
                 ("j3_page", shown),
                 ("j3_total", total),
+                (
+                    if started.is_some() {
+                        "j3_load_fcp"
+                    } else {
+                        "j3_ready"
+                    },
+                    total,
+                ),
             ] {
                 if let Some(ms) = since(at, Some(*t0)) {
                     taken.samples.push((name, ms));
                 }
+            }
+            if started.is_some() && fcp.is_none() {
+                taken.counts.push("j3_load_no_paint");
             }
             taken.counts.push(kind);
             true
@@ -498,6 +510,78 @@ mod tests {
         assert_eq!(props["j3_cold"], 1);
         assert_eq!(props["j3_frame_p50"], 16);
         assert_eq!(props["j3_total_n"], 2);
+    }
+
+    #[test]
+    fn a_link_followed_just_after_a_switch_is_not_timed_as_the_switch() {
+        let _scope = sharing();
+        begin_switch("t", 1_000, 1_001);
+        mark("t", SHOWN, 1_049);
+        mark("t", REQUEST, 1_900);
+        mark("t", FCP, 2_806);
+        settle(1_000 + SWITCH_SETTLE_MS);
+        let props = taken();
+        assert_eq!(props["j3_cold"], 1);
+        assert!(!props.contains_key("j3_load"));
+        assert_eq!(props["j3_total_max"], 49);
+        assert_eq!(props["j3_ready_max"], 49);
+    }
+
+    #[test]
+    fn a_page_that_had_to_load_is_kept_out_of_the_ready_time() {
+        let _scope = sharing();
+        begin_switch("ready", 1_000, 1_001);
+        view_shown("ready", 1_011);
+        begin_switch("asleep", 1_000, 1_001);
+        view_shown("asleep", 1_012);
+        mark("asleep", REQUEST, 1_020);
+        mark("asleep", FCP, 4_273);
+        begin_switch("unpainted", 1_000, 1_001);
+        mark("unpainted", REQUEST, 1_020);
+        settle(1_000 + SWITCH_LOAD_GIVE_UP_MS);
+        let props = taken();
+        assert_eq!(
+            (&props["j3_warm"], &props["j3_load"]),
+            (&1.into(), &2.into())
+        );
+        assert_eq!(props["j3_ready_n"], 1);
+        assert_eq!(props["j3_ready_p95"], 11);
+        assert_eq!(props["j3_load_fcp_n"], 1);
+        assert_eq!(props["j3_load_fcp_p95"], 3_273);
+        assert_eq!(props["j3_load_no_paint"], 1);
+        assert_eq!(props["j3_total_n"], 2);
+    }
+
+    #[test]
+    fn a_switch_is_a_load_exactly_when_its_request_came_before_its_page_was_shown() {
+        let times = [None, Some(1_010), Some(1_020), Some(1_030)];
+        for request in times {
+            for shown in times {
+                for fcp in times {
+                    let _scope = sharing();
+                    begin_switch("t", 1_000, 1_001);
+                    for (kind, at) in [(REQUEST, request), (SHOWN, shown), (FCP, fcp)] {
+                        if let Some(at) = at {
+                            mark("t", kind, at);
+                        }
+                    }
+                    settle(1_000 + SWITCH_LOAD_GIVE_UP_MS);
+                    let props = taken();
+                    let loads = request.is_some_and(|at| shown.is_none_or(|shown| at < shown));
+                    let case = format!("request {request:?}, shown {shown:?}, fcp {fcp:?}");
+                    let has = |name: &str| props.contains_key(name);
+                    assert_eq!(has("j3_load"), loads, "{case}");
+                    assert_eq!(has("j3_load_fcp_n"), loads && fcp.is_some(), "{case}");
+                    assert_eq!(has("j3_load_no_paint"), loads && fcp.is_none(), "{case}");
+                    assert_eq!(has("j3_ready_n"), !loads && shown.is_some(), "{case}");
+                    assert_eq!(
+                        has("j3_total_n"),
+                        has("j3_load_fcp_n") || has("j3_ready_n"),
+                        "{case}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

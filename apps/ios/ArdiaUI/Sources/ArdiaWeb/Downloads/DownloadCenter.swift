@@ -1,4 +1,5 @@
 #if canImport(WebKit)
+import ArdiaShell
 import ArdiaSystem
 import Foundation
 import Observation
@@ -26,14 +27,16 @@ public final class DownloadCenter: NSObject {
     public var finishedAt: TimeInterval?
     public var finishedDate: Date?
     public var sourceURL: URL?
+    public var walletPass: WalletPassKind?
   }
 
   public private(set) var items: [Item] = []
   public private(set) var unseenFailures = 0
   public private(set) var lastFinishedAt: TimeInterval?
   @ObservationIgnored public var onFailure: ((String, DownloadFailureReason) -> Void)?
-  @ObservationIgnored var onPass: ((URL, Bool) -> Void)?
-  @ObservationIgnored private var passes: Set<UUID> = []
+  @ObservationIgnored public var onPublicPassFinished: (() -> Void)?
+  @ObservationIgnored private var afterWallet: (() -> Void)?
+  @ObservationIgnored var onPass: ((WalletQueue.Offer) -> Bool)?
   @ObservationIgnored public var observer: (any DownloadObserving)?
   @ObservationIgnored private var downloads: [ObjectIdentifier: (id: UUID, download: WKDownload, isPrivate: Bool)] = [:]
   @ObservationIgnored private var unconfirmed: [UUID: (item: Item, confirm: Confirmation)] = [:]
@@ -140,7 +143,7 @@ public final class DownloadCenter: NSObject {
     else { return nil }
     let expected = directory.resolvingSymlinksInPath().standardizedFileURL
     let standard = file.resolvingSymlinksInPath().standardizedFileURL
-    guard standard.deletingLastPathComponent() == expected,
+    guard standard.deletingLastPathComponent() == expected, standard.lastPathComponent == file.lastPathComponent,
       FileManager.default.fileExists(atPath: standard.path(percentEncoded: false))
     else { return nil }
     return standard
@@ -175,6 +178,19 @@ public final class DownloadCenter: NSObject {
 
   public func nextIndicatorChange(at time: TimeInterval? = nil) -> TimeInterval? {
     DownloadIndicatorRules.nextChange(running: running, lastFinishedAt: lastFinishedAt, now: time ?? now())
+  }
+
+  @discardableResult
+  public func openWalletPass(_ file: URL, kind: WalletPassKind, isPrivate: Bool) -> Bool {
+    let directory = file.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+    let canonical = directory.appending(path: file.lastPathComponent, directoryHint: .notDirectory)
+    return onPass?(.init(file: canonical, isPrivate: isPrivate, kind: kind)) == true
+  }
+
+  func walletDidFinish() {
+    let action = afterWallet
+    afterWallet = nil
+    action?()
   }
 
   public func markFailuresSeen() {
@@ -277,7 +293,6 @@ public final class DownloadCenter: NSObject {
     progressWatches[id] = nil
     downloads = downloads.filter { $0.value.id != id }
     unconfirmed[id] = nil
-    let isPass = passes.remove(id) != nil
     guard let index = items.firstIndex(where: { $0.id == id }), items[index].phase == .running else { return }
     items[index].phase = phase
     if case .finished = phase {
@@ -290,7 +305,11 @@ public final class DownloadCenter: NSObject {
     switch phase {
     case .finished(let file):
       partialFiles[id] = nil
-      if isPass { onPass?(file, items[index].isPrivate) }
+      if let kind = items[index].walletPass {
+        let isPrivate = items[index].isPrivate
+        if !isPrivate, kind.isSupported { afterWallet = onPublicPassFinished }
+        openWalletPass(file, kind: kind, isPrivate: isPrivate)
+      }
     case .failed(let reason) where reason != .cancelled:
       if let partial = partialFiles.removeValue(forKey: id) { discardPartial(partial, isPrivate: items[index].isPrivate) }
       unseenFailures += 1
@@ -352,9 +371,9 @@ extension DownloadCenter: WKDownloadDelegate {
     }
     if let index = items.firstIndex(where: { $0.id == id }) {
       items[index].name = url.lastPathComponent
+      items[index].walletPass = WalletPassKind(name: url.lastPathComponent, mimeType: response.mimeType)
       observer?.downloadChanged(items[index])
       partialFiles[id] = url
-      if WalletPass.matches(name: url.lastPathComponent, mimeType: response.mimeType) { passes.insert(id) }
     }
     return url
   }

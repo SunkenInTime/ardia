@@ -6,16 +6,18 @@ pub(crate) mod child_counters;
 pub(crate) mod child_cpu;
 #[path = "../cli/windows.rs"]
 pub(crate) mod cli;
-#[path = "../control_peer/backend.rs"]
+#[path = "../control_peer/windows.rs"]
 pub(crate) mod control_peer;
 #[cfg(test)]
 #[path = "../system_contrast/desktop.rs"]
 mod desktop_contrast;
+#[path = "../control_doorbell/admission/windows.rs"]
+pub(crate) mod doorbell_admission;
 #[path = "../global_hotkey/windows.rs"]
 pub(crate) mod global_hotkey;
 #[path = "../hosted_desktop/platform.rs"]
 pub(crate) mod hosted_desktop;
-#[path = "../ipc/platform/launch.rs"]
+#[path = "../ipc/platform/linux.rs"]
 pub(crate) mod ipc_launch;
 #[cfg(test)]
 #[path = "../plugins/os_fs/lease_tests.rs"]

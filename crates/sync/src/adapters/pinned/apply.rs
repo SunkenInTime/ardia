@@ -276,21 +276,26 @@ pub fn apply_pinned(
                         super::folds_of(&next.state, profile, true, PIN_NEST_GROUP, visible);
                     let wrote = next.changed.then(|| (orig.clone(), next.state.clone()));
                     let open = next.open_elsewhere;
+                    let mut kept = if next.changed {
+                        next.state
+                    } else {
+                        orig.clone()
+                    };
+                    let folded = super::note_folds(&mut kept, profile, folds);
                     (
-                        next.changed.then_some(next.state),
-                        (true, folds, wrote, open),
+                        (next.changed || folded).then_some(kept),
+                        (true, wrote, open),
                     )
                 }
-                None => (None, (false, Vec::new(), None, Vec::new())),
+                None => (None, (false, None, Vec::new())),
             }
         })
-        .is_some_and(|(applied, folds, wrote, open)| {
+        .is_some_and(|(applied, wrote, open)| {
             if !open.is_empty() {
                 let take = |s: &BrowserState| (take_places_of_copies(s, profile, &open), ());
                 cx.host.update_state(take);
             }
             super::told_pages::forget_pages_sync_wrote(cx, profile, PIN_TAB, wrote);
-            super::note_folds(cx, profile, folds);
             applied
         })
 }
@@ -821,7 +826,7 @@ pub fn pinned_state(
             tab.pinned_url = if v.has_separate_home {
                 member_home(
                     old.pinned_url.as_deref(),
-                    home_synced,
+                    home_synced.filter(|_| !super::homes::is_local_file(old.pin_home())),
                     pinned_member.contains(id.as_str()),
                     &v.u,
                 )
@@ -830,7 +835,7 @@ pub fn pinned_state(
             };
             tab.custom_title = v.t.clone();
             tab.custom_icon = v.i.clone();
-            if old.page.is_asleep() && !keeps_page {
+            if old.page.is_asleep() && !keeps_page && !super::homes::is_local_file(old.pin_home()) {
                 if old.url != v.u {
                     tab.page.wake = None;
                 }

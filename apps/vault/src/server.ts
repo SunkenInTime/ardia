@@ -13,6 +13,7 @@ async function main(): Promise<void> {
     const applied = await migrate(pool);
     if (applied.length) console.log(`[vault] applied migrations: ${applied.join(", ")}`);
   }
+  const repo = new PostgresRepository(pool);
   const auth = createAuth({
     database: pool,
     secret: config.secret,
@@ -20,9 +21,9 @@ async function main(): Promise<void> {
     trustedOrigins: config.allowedOrigins,
     rateLimit: true,
     rateLimitStorage: "database",
+    signIns: repo,
     sendVerificationEmail: config.verificationWebhook ? webhookSender(config.verificationWebhook, config.verificationWebhookToken) : undefined,
   });
-  const repo = new PostgresRepository(pool);
   const { fetch } = createApp({ auth, repo, secret: config.secret, baseURL: config.baseURL, allowedOrigins: config.allowedOrigins, clientIpHeader: config.clientIpHeader, requireEmailVerification: config.requireEmailVerification });
   const server = serve({ fetch, port: config.port, hostname: config.host, silent: true, gracefulShutdown: false });
   await server.ready();

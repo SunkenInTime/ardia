@@ -920,6 +920,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_installed_0_2_53_stamped_with_a_commit_count_updates_only_to_a_higher_build() {
+        let shipped = installed_at("0.2.53", 12_919);
+        let offered = |version: &str, build: u64, channel: UpdateChannel| {
+            let manifest = manifest(version, build, b"installer");
+            verify_offer(
+                &test_feed(),
+                &manifest,
+                &signed(&manifest),
+                &shipped,
+                channel,
+            )
+        };
+        assert_eq!(
+            offered("0.2.54-nightly.1", 178, UpdateChannel::Nightly),
+            Ok(UP_TO_DATE)
+        );
+        assert!(matches!(
+            offered("0.2.54-nightly.2", 15_001, UpdateChannel::Nightly),
+            Ok(Checked::Offer(Offer { build: 15_001, .. }))
+        ));
+        assert!(matches!(
+            offered("0.2.54", 15_002, UpdateChannel::Stable),
+            Ok(Checked::Offer(Offer { build: 15_002, .. }))
+        ));
+    }
+
+    #[test]
     fn a_feed_for_another_cpu_only_fails_the_check_when_its_release_is_newer() {
         for (cpu, listed) in [(WindowsCpu::Arm64, "x64"), (WindowsCpu::X64, "arm64")] {
             let running = Install {

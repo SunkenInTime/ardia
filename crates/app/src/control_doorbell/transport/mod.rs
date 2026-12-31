@@ -9,11 +9,11 @@ mod windows;
 pub use peers::PeerSource;
 pub(super) use peers::SystemPeers;
 #[cfg(unix)]
-pub(super) use unix::PeerHandle;
+pub(super) use unix::{PeerHandle, Stream, client, same_user_grant};
 #[cfg(unix)]
 pub use unix::{peer_hung_up, peer_left};
 #[cfg(windows)]
-pub(super) use windows::PeerHandle;
+pub(super) use windows::{PeerHandle, Stream, client, same_user_grant};
 
 pub(super) trait IpcTransport {
     const FULL_CODE: &'static str = "refused";

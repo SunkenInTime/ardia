@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
@@ -10,6 +8,9 @@ use crate::control_peer::{
     BROWSER_EXECUTABLES, ControlPeer, PeerToken, start_time_in_stat, started_of, token_for,
 };
 use crate::control_scope::PerScope;
+
+#[path = "scan.rs"]
+pub(super) mod scan;
 
 const UNHASHED_PEERS: &str = "control_linux_peer_unhashed";
 const READ_CHUNK: usize = 64 * 1024;
@@ -295,51 +296,15 @@ fn runner_digest(path: &std::path::Path) -> io::Result<String> {
         .ok_or_else(|| io::Error::other("a runner changed while it was read"))
 }
 
-static RUNNER_SCANS: AtomicUsize = AtomicUsize::new(0);
-const RUNNER_SCAN_LIMIT: usize = 16;
-const RUNNER_SCAN_DEADLINE: Duration = Duration::from_secs(2);
-
-struct ScanSlot(&'static AtomicUsize);
-
-impl Drop for ScanSlot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-pub(super) fn within<T: Send + 'static>(
-    running: &'static AtomicUsize,
-    limit: usize,
-    deadline: Duration,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    let taken = running.fetch_add(1, Ordering::AcqRel);
-    let slot = ScanSlot(running);
-    if taken >= limit {
-        return None;
-    }
-    let (sender, finished) = std::sync::mpsc::sync_channel(1);
-    let carried = crate::counted::carried();
-    std::thread::Builder::new()
-        .name("ardia-runner-scan".into())
-        .spawn(move || {
-            let _counting = carried.enter();
-            let found = work();
-            drop(slot);
-            let _ = sender.send(found);
-        })
-        .ok()?;
-    finished.recv_timeout(deadline).ok()
-}
-
 fn copies_a_runner_in_time(running: &std::fs::Metadata, digest: &str) -> Option<bool> {
     let running = running.clone();
     let digest = digest.to_owned();
-    within(
-        &RUNNER_SCANS,
-        RUNNER_SCAN_LIMIT,
-        RUNNER_SCAN_DEADLINE,
-        move || copies_a_runner(&runner_folders()?, &running, &digest),
+    scan::within(
+        &scan::RUNNER_SCANS,
+        scan::LIMIT,
+        scan::DEADLINE,
+        &|| false,
+        move |_| copies_a_runner(&runner_folders()?, &running, &digest),
     )?
     .inspect_err(|problem| log::warn!("couldn't look through the program folders: {problem}"))
     .ok()

@@ -6,10 +6,9 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { FIXTURE_APP_VERSION, fixtureSeed, writeSeededBlocker } from "./fixture.mjs";
-import { blockerSeedProblems, browserArguments, launchPlan, testEngine, WINDOWS_TEST_BUILD_MARKER, defaultLists, envProblems, headfulUserAgent, loaderProblems, parse, patchStart, saved, seed, SEED_LOADER_CALL, SEED_PATH, seedDocument, seedLoaderPatch, seedProblems, seedStorage, selfieKeys, UBO_SCRIPT, uboAppVersion } from "./seed.mjs";
+import { blockerSeedProblems, browserArguments, launchPlan, testEngine, WINDOWS_TEST_BUILD_MARKER, defaultLists, envProblems, headfulUserAgent, loaderProblems, parse, patchStart, saved, seed, SEED_LOADER_CALL, SEED_PATH, seedDocument, seedLoaderPatch, seedProblems, seedStorage, selfieKeys, uboAppVersion } from "./seed.mjs";
 
-const UBO_SCRIPTS = [UBO_SCRIPT, fileURLToPath(new URL("../../../engine/scripts/ubo.sh", import.meta.url))];
-const UBO = readFileSync(UBO_SCRIPT, "utf8");
+const UBO = readFileSync(new URL("../../../crates/app/resources/ubo.sh", import.meta.url), "utf8");
 const START = "const x = 1;\n\nµb.isReadyPromise = (async function start() {\n    try {\n        await µb.restoreAdminSettings();\n    } catch (ex) {}\n})();\n";
 const ASSETS = {
   "assets.json": { content: "internal" },
@@ -69,10 +68,7 @@ async function runLoader({ failure, stored = {}, seed = { env: ENV, storage: sto
   return { writes, fetched, cached };
 }
 
-test("both ubo.sh copies patch the same seed loader into start.js, ahead of uBlock Origin's start sequence", () => {
-  const [gpui, ardiacore] = UBO_SCRIPTS.map((path) => seedLoaderPatch(readFileSync(path, "utf8")));
-  assert.deepEqual(ardiacore, gpui);
-  assert.equal(cachePatch(readFileSync(UBO_SCRIPTS[1], "utf8")), cachePatch(UBO));
+test("ubo.sh patches the seed loader into start.js, ahead of uBlock Origin's start sequence", () => {
   const patched = patchStart(START, UBO);
   assert.match(patched, /const ardiaSeedFromPackage = async/);
   assert.ok(patched.indexOf(SEED_LOADER_CALL) < patched.indexOf("await µb.restoreAdminSettings();"));

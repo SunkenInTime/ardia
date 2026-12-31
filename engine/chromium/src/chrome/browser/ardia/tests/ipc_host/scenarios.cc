@@ -1,8 +1,10 @@
 #include "chrome/browser/ardia/ac_ipc_host.cc"
 
 #include <algorithm>
+#include <atomic>
 #include <iostream>
 #include <set>
+#include <thread>
 
 namespace {
 
@@ -10,7 +12,7 @@ namespace {
   do {                                                                                     \
     if (!(condition)) {                                                                    \
       std::cerr << __LINE__ << ": " << #condition << " after \"" << steps << "\"\n";       \
-      std::exit(1);                                                                        \
+      std::_Exit(1);                                                                       \
     }                                                                                      \
   } while (false)
 
@@ -191,11 +193,16 @@ void AShellThatStopsReadingEndsTheEngineBeforeMemoryDoes() {
 }
 
 int main() {
-  size_t states = 0;
+  std::atomic<size_t> states = 0;
+  std::vector<std::thread> searches;
+  const auto search = [&](const std::string& ending, bool silent) {
+    searches.emplace_back([&states, ending, silent] { states += EveryOrderKeepsTheRules(ending, silent); });
+  };
   for (const std::string& ending : {std::string(), Framed(3, ""), std::string("AE\x01"), std::string("XX\x01\x01\0\0\0\0", 8)}) {
-    states += EveryOrderKeepsTheRules(ending, false);
+    search(ending, false);
   }
-  states += EveryOrderKeepsTheRules("", true);
+  search("", true);
+  for (std::thread& running : searches) running.join();
   AShellThatStopsReadingEndsTheEngineBeforeMemoryDoes();
   std::cout << "ipc host scenarios passed over " << states << " states\n";
   return 0;

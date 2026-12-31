@@ -135,6 +135,10 @@ people, ended, still frozen at 10 s, median seconds, longest seconds, median min
 main thread and machine processor share, commonest activities, commonest last actions, builds. A freeze over 10 seconds
 can count in both `ended` and `still frozen`. A session sends at most 5 freezes, so a repeating one is undercounted.
 Builds up to 0.2.53-nightly.4 send no `wait`.
+`frame-health.sql` compares builds over 7 days by display refresh and interface style: profile swipe miss share, windows
+left idle with transactional presents, focus bursts, session save, engine reply and control call load, and stalls by kind
+of work. The miss share is missed refreshes over all refreshes (`fps_intervals` counts only frames that were shown).
+Builds before a field existed show it empty, not 0.
 
 ## Which version crashed
 

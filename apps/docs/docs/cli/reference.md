@@ -1,0 +1,2284 @@
+---
+title: "Command reference"
+description: "Every ardia command and subcommand with its usage line and every argument and option, from the command's own help."
+date: "2026-12-31"
+---
+
+This reference covers Command Line 0.12.3. Run `ardia --version` to check your installed version.
+
+On Linux, the default config folder is `~/.config/ardia`. Command Line 0.12.1 and older use `~/.config/ardia/config` instead. See [Config and themes](../config.md#the-config-folder).
+
+Run `ardia --help-all` or `ardia browse --help-all` for the full command lists. Use `ardia <command> --help` or `ardia browse <command> --help` for individual commands.
+
+## ardia
+
+```text
+ardia [--help-all] [--version] [--skill] <command> ...
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--help-all` | List all commands with descriptions |
+| `--version` | Print the command's version (not Ardia's) and exit |
+| `--skill` | Print the instruction file (`SKILL.md`) that ships with this ardia and exit; same as `ardia skills get` |
+| `<command>` | One of the commands below |
+
+Shared options go before or after the command, for the commands that take them. A flag wins over its environment variable.
+
+| Option | Description |
+| --- | --- |
+| `--port N` | A plain DevTools server on `127.0.0.1:N`, for testing (`$ARDIA_PORT`) |
+| `--ws URL` | A browser WebSocket URL (`$ARDIA_WS`) |
+| `--data-dir DIR` | The Ardia data folder (`$ARDIA_DATA_DIR`, else the installed app's) |
+| `--timeout S` | How long to wait, such as `500ms`, `30s` or `2m`. See [Times](#times) for what a plain number means |
+| `--json` | Print JSON |
+
+## ardia browse
+
+Reads and acts on web pages in the Ardia you're running, in background tabs of its own session. Guide: [Pages](./browse.md).
+
+```text
+ardia browse --help-all
+ardia browse <command> [args] [options]
+```
+
+#### Options for every ardia browse command
+
+| Argument or option | Description |
+| --- | --- |
+| `--session <name>` | Use a named session: its own tabs, refs and captures (also `AGENT_BROWSER_SESSION`). Without it, each working folder gets its own session automatically (`ARDIA_BROWSE_AUTO_SESSION=0` for the shared default) |
+| `--namespace <name>` | Separate set of sessions (AGENT_BROWSER_NAMESPACE) |
+| `--json` | JSON output (AGENT_BROWSER_JSON) |
+| `--humanize` | Humanized mouse, scroll and typing (AGENT_BROWSER_HUMANIZE=1 for all) |
+| `--no-humanize` | Instant input (the default; AGENT_BROWSER_NO_HUMANIZE=1 forces it) |
+| `--no-changes` | Don't report what an action changed (skips its snapshots and network watch) |
+| `--no-text` | Leave the page text (`text:` lines) out of an action's change report |
+| `--data-dir <dir>` | Ardia data dir to find (default $ARDIA_DATA_DIR, else the installed app's) |
+| `--port <n>, --cdp <n>` | A plain DevTools test server on 127.0.0.1:n (testing only) |
+| `--ws <url>` | A browser WebSocket URL |
+| `--capture-console` | With open: start console and error capture before the page loads |
+| `--enable react-devtools` | With open: install the React DevTools hook before page JS |
+| `--init-script <path>` | With open: register a page init script (repeatable) |
+| `--annotate` | Screenshot: draw numbered labels for the refs |
+| `--screenshot-dir/-format/-quality` | Screenshot defaults (AGENT_BROWSER_SCREENSHOT_*) |
+| `--max-output <chars>` | Cap text output (default 12000, 20000 for script, 0 for none; AGENT_BROWSER_MAX_OUTPUT) |
+| `--full` | Don't cap text output |
+| `--no-content-boundaries` | Leave page output unwrapped; by default it sits between untrusted-content markers with a fresh random nonce (AGENT_BROWSER_CONTENT_BOUNDARIES=0) |
+| `--no-auto-dialog` | Don't accept alert/beforeunload dialogs (AGENT_BROWSER_NO_AUTO_DIALOG) |
+| `--pin-tab, --no-pin-tab` | Fail with tab_gone instead of falling back when the session's tab closes |
+| `--idle-timeout <time>` | End an idle session after 10s, 3m, 1h or raw ms (default 1h) |
+
+`--humanize`, `--no-humanize` and `--no-changes` in the usage lines below are the [options for every ardia browse command](#options-for-every-ardia-browse-command).
+
+Aliases: `goto`, `navigate` and `visit` are `open`; `refresh` is `reload`; `evaluate` and `js` are `eval`; `snap` is `snapshot`; `shot` is `screenshot`; `key` is `press`; `quit` and `exit` are `close`. A mistyped command or flag names the closest one.
+
+#### Times
+
+Give a time with its unit: `500ms`, `30s` or `2m`.
+
+**A plain number up to 600 after `--timeout` now means seconds, not milliseconds.** This applies to `script`, `repl`, `eval`, `cdp`, `cdp wait`, `tool` and `flow run`. Above 600, a plain number is still milliseconds there. The command says on stderr how it read the number, such as `read as 60s; write 60s or 60ms`. With `--json` there is no note.
+
+Everywhere else, a plain number means what it did before:
+
+| A plain number is | Where |
+| --- | --- |
+| Milliseconds | `wait`, `read`, `perf --duration`, `record --timeout`, `record --idle`, `--idle-timeout` and `ardia mcp --timeout` |
+| Seconds | `read-urls`, `ardia call --timeout`, `ardia on --timeout` and `ardia scripts test --wait` |
+| Refused | `ardia on --idle` and `ardia events --idle`, which need a unit such as `30m`, at least `1m` |
+
+In a script, times are milliseconds, or text with a unit: `{ timeout: '5s' }` or `sleep('500ms')`. The `timeout` of `readUrls` is in seconds.
+
+### ardia browse here
+
+Picks the tab you're looking at (as `tab active` does) and prints its title, address and what you can act on, in one call. The session works in that tab but won't navigate it.
+
+```text
+ardia browse here [--read] [--all]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--read` | Print the page's text instead, as `read` does |
+| `--all` | List the whole page when a dialog is open |
+
+### ardia browse open
+
+Opens a URL in the session's background tab (the first `open` makes the tab; later ones navigate it) and prints the page it landed on. When it was redirected, a note says so on stderr. A URL without a scheme gets `https://` (`http://` for `localhost`).
+
+```text
+ardia browse open [url] [--read] [--with-snapshot] [--lean] [--instant-motion] [--enable react-devtools] [--init-script <path>] [--capture-console] [--label name] [--here] [--profile name]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--read` | Print the page's full text instead of the change report |
+| `--with-snapshot` | Include a compact interactive snapshot with refs. Can be combined with `--read` |
+| `--profile name` | Open a new tab in this profile, by its name (in any case) or its id. Incompatible with `--here` |
+| `--lean` | Skip images, fonts and media when the engine supports it |
+| `--instant-motion` | Speed up CSS animations and transitions |
+| `--here` | Navigate the tab picked with `tab active` instead of opening a background tab |
+| `--label name` | Label the tab, for `tab <label>` |
+| `--capture-console` | Start console and error capture before the page loads |
+| `--enable react-devtools` | Install the React DevTools hook before the page's scripts |
+| `--init-script <path>` | Register a page init script (repeatable) |
+
+### ardia browse read
+
+Reads the current tab or a list of URLs. For same-origin URLs, it tries an in-page fetch first. Other origins and pages that need JavaScript load in background tabs. Tables print one row per line. Exits 1 when any page failed.
+
+```text
+ardia browse read [url] --fast [--outline] [--filter <pattern>]
+ardia browse read [url...] [--tabs | --js | --fetch] [--links <pattern>] [-s <selector>] [--max-chars n] [--stdin] [--limit n] [--timeout 30s] [--http] [--auto] [--lean] [--list] [--out <file>] [--nav]
+ardia browse read [-s <list>] --scroll [--limit rows] [--match <text>] [--timeout 30s]
+ardia browse read --data [--block n|id] [--fields a,b.c] [--where field=value] [--limit n]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-s <selector>` | Read only what matches |
+| `--tabs`, `--js` | Always load pages in background tabs |
+| `--fetch` | Only fetch from the current page, subject to its cross-origin rules |
+| `--max-chars n` | Limit text per page |
+| `--auto` | Use HTTP without browser cookies or tabs. Pages that need a browser return an error |
+| `--lean` | Skip images, fonts and media in temporary reader tabs when supported |
+| `--links <pattern>` | Read every link whose URL contains the pattern (`*` matches anything); at most 20 unless `--limit` |
+| `--list` | With `--links`, only print the links |
+| `--stdin` | Take URLs one per line from stdin (also `-`) |
+| `--limit n` | How many links, rows or items |
+| `--timeout 30s` | How long to wait. A plain number is milliseconds |
+| `--http` | Fetch outside the browser: no logins, no page scripts |
+| `--out <file>` | Save every page (JSON for `.json`) and print one line per page |
+| `--nav` | Print site menus and link footers in full |
+| `--scroll` | Scroll a long or virtualized list to its end and print each row once |
+| `--match <text>` | With `--scroll`, keep rows containing the text |
+| `--data` | List the JSON the page embeds |
+| `--block n\|id` | With `--data`, which block |
+| `--fields a,b.c` | With `--data`, keep these fields |
+| `--where field=value` | With `--data`, keep matching items |
+| `--fast` | Try the site's published markdown, `llms.txt` or reader versions before the HTML |
+| `--outline` | Only the outline |
+| `--filter <pattern>` | Only matching parts |
+
+### ardia browse text
+
+`ardia browse text` runs `read`. With a selector it runs `get text <selector>`.
+
+### ardia browse read-urls
+
+Fetches up to 50 addresses in parallel from inside the session's tab, with its cookies and logins, without navigating it, and prints each one's text. Only what the tab's page may read works; for other sites use `read`.
+
+```text
+ardia browse read-urls <url> [url...] [-s <selector>] [--concurrency n] [--timeout 15s] [--max-chars n]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-s <selector>` | Extract matching elements from each page (also `--selector`) |
+| `--concurrency n` | Parallel fetches (default 6, at most 10) |
+| `--timeout 15s` | Per address, from `1s` to `60s` (default `15s`). A plain number is seconds |
+| `--max-chars n` | The output cap |
+
+### ardia browse links
+
+Lists the links on the session's tab whose URL contains the pattern (`*` or none: every link), in page order.
+
+```text
+ardia browse links [pattern] [--limit n]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--limit n` | At most this many |
+
+### ardia browse snapshot
+
+Prints the accessibility tree with refs (`@e1`, `@e2`…). When a modal dialog is open, only the dialog. Site notes come first. `snapshot find` searches the snapshot's lines and prints each match with 3 lines around it.
+
+```text
+ardia browse snapshot [-i] [-c] [-d <n>] [-s <sel>] [-u] [--diff | --diff-new] [--all] [--cached] [--fold] [--with-screenshot <png>]
+ardia browse snapshot find <query | /pattern/> [-i] [-s <sel>] [--all]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-i` | Interactive elements only |
+| `-c` | Compact |
+| `-d <n>` | Depth |
+| `-s <sel>` | Only inside a selector or ref |
+| `-u` | Include link URLs |
+| `--diff` | Only what changed since the session's last snapshot |
+| `--diff-new` | Only the controls and text that appeared since then |
+| `--all` | The whole page even when a dialog is open |
+| `--cached` | Reuse the last snapshot if the view and DOM are unchanged |
+| `--fold` | Compact repeated groups. Incompatible with `--diff` and `--diff-new` |
+| `--with-screenshot <png>` | Save a screenshot from the same page state |
+| `--full` | Keep every node and line |
+| `--tools` | Add the page's WebMCP tools |
+
+### ardia browse get
+
+Reads one thing from an element: `text`, `html`, `value`, `title`, `url`, `count`, `box` or `styles`, or `attr <sel> <name>`.
+
+```text
+ardia browse get text|html|value|title|url|count|box|styles <sel> | attr <sel> <name>
+```
+
+### ardia browse is
+
+Prints `true` or `false` for an element's state.
+
+```text
+ardia browse is visible|enabled|checked <sel>
+```
+
+### ardia browse query
+
+Reads every visible match of a selector as one row, printed as JSON lines. Each field is a selector inside the match; `@attr` reads an attribute. Without `--fields`, a table gives one row per body row keyed by its headers.
+
+```text
+ardia browse query <sel> [--fields name=<sel>,price=<sel>,url=<sel>@href] [--field k=<sel>] [--limit n] [--all]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--fields k=sel,…` | The fields of each row |
+| `--field k=sel` | One field (repeatable) |
+| `--limit n` | Rows (50 by default, at most 500) |
+| `--all` | Include hidden matches |
+
+### ardia browse form
+
+Lists every visible field on the page (or inside a selector): role, label, type, value, state, validation message and a ref. Secret fields show as `••••`. Up to 200 fields.
+
+```text
+ardia browse form [<sel>] [-s <sel>] [--all] [--scroll]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-s <sel>` | Only inside this element |
+| `--all` | Include hidden fields |
+| `--scroll` | With `--all`, scroll a tall form to find sections that load late, then restore the scroll position |
+
+### ardia browse find
+
+Finds an element by role, text, label, placeholder, alt text, title, test id or position, then acts on it: `click` (the default), `fill`, `type`, `press`, `check`, `uncheck`, `select`, `hover`, `focus`, `dblclick`, `text`, or `is <state>`. When several match, nothing is clicked and the error lists them with refs.
+
+```text
+ardia browse find <role|text|label|placeholder|alt|title|testid|first|last|nth> <value> [action] [text] [--name n] [--exact|--partial]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--name n` | The accessible name, with `find role` |
+| `--exact` | Case-sensitive name match |
+| `--partial` | Match part of the name |
+| `--nth <n>` | With `find role`, match n of several (from 0) |
+
+### ardia browse click
+
+Clicks an element and prints what changed. Fails with `covered by <…>` when something sits on top of it. A disabled target is waited for up to 1.5 seconds.
+
+```text
+ardia browse click <sel> [--position x,y] [--new-tab] [--button left|right|middle] [--touch] [--humanize] [--no-changes] [--no-text]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--position x,y` | Click at x,y CSS pixels from the element's top-left corner |
+| `--new-tab` | Open the link in a new tab |
+| `--button left\|right\|middle` | Which button |
+| `--touch` | Tap when the page supports touch |
+| `--humanize` | Curved mouse path with human timing |
+| `--no-changes` | Don't report what changed |
+| `--no-text` | Leave page text out of the report |
+
+### ardia browse dblclick
+
+Double-clicks an element and prints what changed.
+
+```text
+ardia browse dblclick <sel> [--position x,y] [--humanize] [--no-changes]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--position x,y` | Where on the element |
+
+### ardia browse fill
+
+Clears a field and puts the text in. Date, time, colour and range inputs get their value set; a `<select>` gets the matching option; a grid cell is edited and committed. A plain label works as the selector.
+
+```text
+ardia browse fill <sel> <text> [--humanize] [--no-changes]
+```
+
+### ardia browse type
+
+Types into an element without clearing it.
+
+```text
+ardia browse type <sel> <text> [--no-humanize]
+```
+
+### ardia browse select
+
+Picks options in a `<select>`, or in a typeahead, chip input or custom dropdown: types each value, waits for suggestions and clicks the match. Two matches or none fail and list the suggestions. Use `--index` for zero-based option positions in a native select.
+
+```text
+ardia browse select <sel> <value...> [--index n,...] [--humanize] [--no-changes]
+```
+
+### ardia browse check
+
+Checks a checkbox, radio or switch only when it isn't already checked, and fails when the click didn't change it. The label works as the selector.
+
+```text
+ardia browse check <sel> | uncheck <sel> [--humanize] [--no-changes]
+```
+
+### ardia browse uncheck
+
+Unchecks it when it's checked.
+
+```text
+ardia browse uncheck <sel> [--humanize] [--no-changes]
+```
+
+### ardia browse press
+
+Presses a key, in an element when one is given. Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`, `Arrow*`, `Home`, `End`, `PageUp`, `PageDown`, `F1` to `F12`. Modifiers: `Control`, `Alt`, `Shift`, `Meta`.
+
+```text
+ardia browse press [<sel>] <key> [--no-humanize]
+```
+
+### ardia browse keyboard
+
+`type` sends keystrokes to the focused element; `inserttext` inserts the text at once.
+
+```text
+ardia browse keyboard type <text> | inserttext <text>
+```
+
+### ardia browse keydown
+
+Holds a key down until `keyup`.
+
+```text
+ardia browse keydown <key> | keyup <key>
+```
+
+### ardia browse keyup
+
+Releases a key held with `keydown`.
+
+```text
+ardia browse keyup <key>
+```
+
+### ardia browse hover
+
+Moves the mouse onto an element and lists the menus, tooltips and popovers it reveals, with refs.
+
+```text
+ardia browse hover <sel> [--position x,y] [--within <container>] [--humanize] [--no-changes]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--within <container>` | Only inside this container |
+| `--position x,y` | Where on the element |
+
+### ardia browse focus
+
+Focuses an element without clicking it.
+
+```text
+ardia browse focus <sel>
+```
+
+### ardia browse drag
+
+Drags the source onto the target's far half, so in a sortable list it takes the target's place, and reports the new position.
+
+```text
+ardia browse drag <src> <dst> [--before|--after] [--synthetic] [--humanize] [--no-changes]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--before` | Drop before the target |
+| `--after` | Drop after the target |
+| `--synthetic` | Send page drag events from the start |
+
+### ardia browse edit-cell
+
+Edits a grid or table cell in one step: opens its editor, sets the value and commits it. Prints the new and old value.
+
+```text
+ardia browse edit-cell <cell> <value> [--commit enter|tab] [--within <container>] [--no-changes]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--commit enter\|tab` | How to commit |
+| `--within <container>` | Only inside this container |
+
+### ardia browse fill-otp
+
+Fills a one-time code into split boxes or a one-time-code field. The code is never printed.
+
+```text
+ardia browse fill-otp <code> [--within <container>] [--no-changes]
+ardia browse fill-otp --profile <name> [--no-changes]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--within <container>` | Only inside this container |
+| `--profile <name>` | Type the current code of a saved `auth` login, only on its own sites |
+
+### ardia browse upload
+
+Sets the files of a file input. Paths are relative to the current folder.
+
+```text
+ardia browse upload <sel> <files...>
+```
+
+### ardia browse download
+
+Ardia blocks `download` and `wait --download` with `policy_refused` because changing the download folder would affect every profile. Download the file in the browser instead.
+
+```text
+ardia browse download <sel> <path>
+```
+
+### ardia browse scroll
+
+Scrolls with the mouse wheel, in the page or a container.
+
+```text
+ardia browse scroll [up|down|left|right] [px] [-s <sel>] [--no-humanize]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-s <sel>` | Scroll inside this container |
+
+### ardia browse scrollintoview
+
+Scrolls an element into view.
+
+```text
+ardia browse scrollintoview <sel> [--humanize]
+```
+
+### ardia browse mouse
+
+Raw mouse input at viewport coordinates. `click-batch` clicks up to 256 points in one call. `stroke` presses at the first point, drags through each point and releases at the last. Give the points as `x,y` pairs or as JSON.
+
+```text
+ardia browse mouse click <x> <y> [left|right|middle] [--count 1..3] | dblclick <x> <y> [button] |
+  click-batch <json-or-x,y...> [--button left|right|middle] [--count 1..3] [--delay ms] |
+  stroke <json-or-x,y...> [--button left|right|middle] [--delay ms] |
+  move <x> <y> | down [button] | up [button] | wheel <dy> [dx] [--humanize]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--count 1..3` | Clicks in a row, with `click` and `click-batch` |
+| `--button left\|right\|middle` | The button, with `click-batch` and `stroke` |
+| `--delay ms` | The pause between points, with `click-batch` and `stroke` |
+
+### ardia browse wait
+
+Waits for an element, a time such as `500ms`, text, a URL, a load state or a JavaScript condition. Times out after 25 seconds by default.
+
+```text
+ardia browse wait <sel|ms> [--state visible|hidden|attached|detached] | [sel] --text <t> [--exact] | [sel] --regex <re> [--flags <f>] | --url <glob> |
+  --load [load|domcontentloaded|networkidle] | --fn <js> [--timeout 30s]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--state visible\|hidden\|attached\|detached` | The element state to wait for |
+| `--text <t>` | Match a substring, or the entire trimmed text with `--exact` |
+| `--regex <re>`, `--flags <f>` | Match a regular expression with optional JavaScript flags |
+| `--url <glob>` | The URL |
+| `--load load\|domcontentloaded\|networkidle` | A load state |
+| `--fn <js>` | A JavaScript condition, in the page |
+| `--timeout 30s` | How long to wait. A plain number is milliseconds |
+| `--download [path]` | Blocked by Ardia. See [download](#ardia-browse-download) |
+
+### ardia browse back
+
+Goes back one step in the tab's history and prints the URL.
+
+```text
+ardia browse back | forward
+```
+
+### ardia browse forward
+
+Goes forward one step in the tab's history and prints the URL.
+
+```text
+ardia browse forward | back
+```
+
+### ardia browse reload
+
+Reloads the session's tab. Refs from before go stale.
+
+```text
+ardia browse reload
+```
+
+### ardia browse pushstate
+
+Changes the tab's URL with `history.pushState`, without loading a page.
+
+```text
+ardia browse pushstate <url>
+```
+
+### ardia browse screenshot
+
+Saves a screenshot of the viewport, the full page or one element. Without a path, saves under `$TMPDIR/ardia-browse/screenshots`.
+
+```text
+ardia browse screenshot [sel] [path | --out path] [--full] [--annotate] [--screenshot-format png|jpeg] [--screenshot-quality n] [--if-changed [--threshold pct]] [--with-snapshot]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--full` | The whole page |
+| `--annotate` | Draw numbered labels for the refs |
+| `--screenshot-format png\|jpeg` | Format |
+| `--screenshot-quality n` | JPEG quality |
+| `--if-changed` | Save nothing when the view looks the same as last time |
+| `--threshold pct` | With `--if-changed`, how much must change (0.5 by default) |
+| `--with-snapshot` | Also print the snapshot from the same page state |
+| `--out path` | Where to save |
+| `-s <sel>` | The element to capture |
+
+### ardia browse pdf
+
+Saves the session's tab as a PDF. Without `--format` or `--landscape`, it uses the page's own CSS `@page` size.
+
+```text
+ardia browse pdf <path> [--format <size>] [--landscape]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--format <size>` | Paper size: `letter`, `legal`, `tabloid`, `ledger` or `a0` to `a6`. Another name is ignored, with a note on stderr |
+| `--landscape` | Turn the page sideways, even when its CSS sets a size |
+
+### ardia browse record
+
+`record start|stop|restart` records the tab as a `.webm` video (needs ffmpeg). `record` alone watches what you do in the tab and turns it into a replayable flow.
+
+```text
+ardia browse record start <path.webm> [url] | stop | restart <path.webm> [url]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--save <flow-name>` | Keep the recording as a flow |
+| `--timeout 2m` | Stop after this long (up to `10m`). A plain number is milliseconds |
+| `--idle 20s` | Stop after this much quiet. A plain number is milliseconds |
+| `--here` | Watch the session's tab |
+| `--description text` | Describe the flow |
+
+### ardia browse frame
+
+Makes later commands act inside an iframe until `frame main`.
+
+```text
+ardia browse frame <sel|@ref|name|url> | frame main
+```
+
+### ardia browse dialog
+
+Answers the page's open alert, confirm or prompt.
+
+```text
+ardia browse dialog status | accept [text] | dismiss
+```
+
+### ardia browse eval
+
+Runs JavaScript in the page and prints the result. Waits up to 60 seconds for a returned promise.
+
+```text
+ardia browse eval <js> | -b <base64> | --stdin [--timeout 2m] [--out <file>] [--isolated]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-b <base64>` | The code, base64-encoded |
+| `--stdin` | Read the code from stdin |
+| `--timeout 2m` | Wait longer, up to 10m |
+| `--out <file>` | Save the whole value and print a summary |
+| `--isolated` | Run in an isolated world: the same DOM, none of the page's JavaScript |
+
+### ardia browse addinitscript
+
+Registers a script that runs in the page before its own scripts, and prints its id.
+
+```text
+ardia browse addinitscript <js> [--stdin]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--stdin` | Read the script from stdin |
+
+### ardia browse removeinitscript
+
+Removes a script `addinitscript` registered.
+
+```text
+ardia browse removeinitscript <id>
+```
+
+### ardia browse batch
+
+Runs commands in order in one call, from arguments or one per stdin line (blank and `#` lines skipped). Each line may carry its own flags.
+
+```text
+ardia browse batch [--bail] [--parallel] [--out <file>] ["cmd args" | '["cmd","arg"]' ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--parallel` | Run independent read-only commands concurrently. Incompatible with `--bail` or a final `close` |
+| `--bail` | Stop at the first failure |
+| `--out <file>` | Save everything it prints |
+
+### ardia browse script
+
+Run JavaScript from an argument, a file or standard input. The script runs outside the page. Use `page.evaluate` for DOM access. See [multi-step examples](./browse.md#multi-step-tasks) or run `ardia guide script`.
+
+```text
+ardia browse script [file.js | '<code>'] [-e '<code>'] [-f file.js] [--repl] [--close] [--keep <label|tabId|all>] [--reset] [--timeout 90s] [--out <file>]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-e '<code>'`, `--eval`, `-c` | Run inline JavaScript |
+| `-f file.js`, `--file` | Read a JavaScript file |
+| `--stdin` | Read the script from standard input, also the default without a file or code |
+| `--close`, `--ephemeral`, `--cleanup` | Close tabs opened by this call when it ends. Existing tabs stay open |
+| `--keep <label\|tabId\|all>` | With `--close`, leave this tab open (repeatable) |
+| `--repl`, `--persist` | Keep variables, functions and tab handles between calls in this session |
+| `--reset` | Clear REPL variables and saved outputs. The `state` object survives |
+| `--timeout 90s` | Stop after this long (at most `10m`) |
+| `--out <file>` | Save the complete return value |
+
+The `opts` argument is optional. Each tab handle stays attached to its own page. Call `p.title()`, `p.locator('h1').allTexts()` or `p.evaluate(fn)` on the handle without switching tabs.
+
+| Script helper | What it does |
+| --- | --- |
+| `withTab(url, fn, opts)` | Pass a temporary tab to the callback and close it even if the callback throws |
+| `withTabs(urls, fn, opts)` | Pass an array of temporary tabs to the callback and close them when it finishes |
+| `openTab(url, opts)`, `openTabs(urls, opts)` | Return one handle or an array of handles |
+| `openOrAttachTab(url, opts)` | Use a tab already open at exactly this address, without reloading it, or open a new one |
+| `closeTab(p)`, `closeTabs(list)` | Close owned tabs or detach from borrowed tabs. Omit the list to close all managed handles, or pass `{ keep: [p] }` to close all but these |
+| `keepTabs(...items)` | Leave these tabs open when `--close` ends the call |
+| `focusTab(p)` | Bring a tab and its window to the front |
+| `checkLayout(p)` | Return what [check-layout](#ardia-browse-check-layout) finds |
+| `p.mouse.clickBatch(points, opts)`, `p.mouse.stroke(points, opts)` | Click or drag through a list of `[x, y]` points in one call |
+| `attachActiveTab()`, `attachTab(ref)` | Get a handle to the active tab or another existing tab |
+| `listTabs()`, `tabs` | List browser tabs or access session handles |
+| `display(image)` | Show an image inline |
+| `cdp(method, params)` | Send a DevTools command to the session tab |
+| `snapshot(p, opts)` | Capture the accessibility tree and changes since the previous snapshot |
+| `read(urls)`, `readUrls(urls, opts)` | Read pages or fetch URLs from the current tab |
+| `browse(command, ...args)` | Run a browse command and return its text and data |
+| `log(...values)`, `sleep(ms)` | Log values or pause the script |
+
+### ardia browse repl
+
+Alias for [ardia repl](#ardia-repl). Uses the same session as `ardia browse script --repl`.
+
+```text
+ardia browse repl [file.js | '<code>'] [-e '<code>'] [-f file.js] [--close] [--keep <label|tabId|all>] [--reset] [--timeout 90s] [--out <file>]
+```
+
+### ardia browse flow
+
+Saves a lookup you did once as a flow, then reruns it in one call. Guide: [Flows](./browse.md#flows-repeat-a-task-in-one-call).
+
+```text
+ardia browse flow steps [--all]
+ardia browse flow save <name> [--from n] [--to n] [--param k=v]... [--output s2r1] [--description text]
+ardia browse flow run <name> [--param k=v]... [--fields a,b.c] [--where field=value]... [--limit n]
+  [--site s] [--timeout 60s]
+ardia browse flow list [site] | show <name> [--site s] | rm <name> [--site s]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--param k=v` | A parameter (repeatable) |
+| `--fields a,b.c` | Keep these fields |
+| `--where field=value` | Keep matching items |
+| `--limit n` | The first n items |
+| `--from n, --to n` | Which steps to save |
+| `--output s2r1` | Which request's answer the flow returns |
+| `--description text` | Describe the flow |
+| `--site s` | The flow's site |
+| `--timeout 60s` | How long a run may take |
+| `--all` | With `steps`, every step |
+| `--actions` | With `save`, keep page actions (clicks, typing) instead of the request |
+| `--yes` | Confirm replaying page actions |
+| `--replay` | Replay a request flow's actions |
+| `flow heal <name>` | List steps that stopped matching; `--apply` keeps the locators that worked, `--step n --selector s` (or `--role r --name n`, `--patch file.json`) sets new ones |
+| `--fixture <dir>` | Write the answer with an offline extraction test |
+
+### ardia browse notes
+
+Reads and writes notes per site. Same as `ardia notes`.
+
+```text
+ardia browse notes [get|set|append|list|rm] [site] [text|-]  (also `ardia notes`)
+```
+
+### ardia browse tab
+
+Lists tabs, opens a new one, switches the session to a tab, picks the tab you're looking at, copies or focuses a tab, or closes a tab the session opened.
+
+`tab clone` makes a background copy of the tab you're looking at, or of `--tab`, with its cookies, history, session storage and scroll position, and switches the session to it. Your own tab is never touched, and `tab close` closes only the copy. An older Ardia answers `tab_clone_unsupported`.
+
+`tab focus` brings the session's tab, or the one you name, and its window to the front.
+
+```text
+ardia browse tab [list [--profile name]] | new [--label name] [--profile name] [--background] [--lean] [--instant-motion] [url] | clone [--tab <tab>] [--foreground] [--fresh] | <t1|tab-…|label|targetId> | active | focus [tab] | close [tab] [--show]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--label name` | With `new`, label the tab |
+| `--background` | Keep the current session tab selected when creating a new tab |
+| `--profile name`, `--lean`, `--instant-motion` | Apply the same options as [open](#ardia-browse-open) to the new tab |
+| `--profile name` | With `list`, only the tabs of this profile, by its name or id |
+| `--show` | Also show the tab in Ardia's window |
+| `--tab <tab>` | With `clone`, the tab to copy |
+| `--foreground` | With `clone`, open the copy in the foreground |
+| `--fresh` | With `clone`, load the same address fresh where the engine can't copy the page (Windows for now) |
+
+### ardia browse window
+
+Opens a new Ardia window with one of the session's tabs.
+
+```text
+ardia browse window new [url]
+```
+
+### ardia browse close
+
+Closes the tabs this session opened and ends the session.
+
+```text
+ardia browse close [--all]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--all` | Do it for every session |
+
+### ardia browse session
+
+Shows the current session, its details, every session, or the automatic session id.
+
+```text
+ardia browse session | info | list | id [--scope cwd|worktree] [--prefix p]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--scope cwd\|worktree` | What the automatic session follows |
+| `--prefix p` | A prefix for the id |
+
+### ardia browse set
+
+Changes how the session's tab behaves: viewport size, device, location, offline, extra headers, HTTP credentials, colour scheme and motion, or permissions. `set viewport` works on a tab the session opened and never showed.
+
+```text
+ardia browse set viewport <w> <h> [scale] | viewport reset | device <name> | geo <lat> <lng> | offline [on|off] | headers <json>
+  | credentials <user> <pass> | media [dark|light|no-preference] [reduced-motion]
+  | lean on|off | motion instant|normal
+  | permission geolocation|notifications|camera|microphone|clipboard [more …]
+```
+
+`set lean on` skips images, fonts and media. `set motion instant` speeds up CSS animations and transitions. Ardia blocks `set permission` because it affects the whole browser. Allow the permission in Ardia when the site asks.
+
+### ardia browse cookies
+
+Reads and changes the browser's cookies.
+
+```text
+ardia browse cookies [get] | set <name> <value> [--url u] [--domain d] [--path p] [--httpOnly] [--secure]
+  [--sameSite Strict|Lax|None] [--expires epoch] | set --curl <file> | clear
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--url u, --domain d, --path p` | Where the cookie applies |
+| `--httpOnly, --secure` | Cookie flags |
+| `--sameSite Strict\|Lax\|None` | SameSite |
+| `--expires epoch` | Expiry |
+| `--curl <file>` | Set cookies from a curl cookie file |
+
+### ardia browse storage
+
+Reads or changes the page's localStorage or sessionStorage.
+
+```text
+ardia browse storage local|session [get [key] | set <key> <value> | remove <key> | clear]
+```
+
+### ardia browse state
+
+Saves or loads cookies and storage to a file.
+
+```text
+ardia browse state save|load <path>
+```
+
+### ardia browse network
+
+Lists the tab's requests, shows one, records a HAR file, or routes requests (block one, or answer with your own body). Cookie and authorization headers are always left out.
+
+```text
+ardia browse network requests [--reload] [--filter p] [--type t] [--method m] [--status 2xx] [--clear] | request <id>
+  --reload starts recording and reloads the page, so its own loads are listed (--type xhr,fetch: its data calls)
+  | har start [--content text|all|none] | har stop [path] | route <url> [--abort|--body json] | unroute [url]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--reload` | Start recording and reload the page |
+| `--filter p` | URL filter |
+| `--type t` | Resource types, like `xhr,fetch` |
+| `--method m` | HTTP method |
+| `--status 2xx` | Status |
+| `--clear` | Clear the list |
+| `--content text\|all\|none` | With `har start`, which bodies to keep |
+| `--abort` | With `route`, block the request |
+| `--body json` | With `route`, answer with this body |
+
+### ardia browse console
+
+Prints the tab's console messages.
+
+```text
+ardia browse console [--clear]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--clear` | Clear them |
+
+### ardia browse errors
+
+Prints uncaught exceptions.
+
+```text
+ardia browse errors [--clear] [--uncaught]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--clear` | Clear them |
+| `--uncaught` | Each with its cause chain and stack mapped to the source |
+
+### ardia browse issues
+
+Prints DevTools Issues for the tab: dropped cookies, blocked CORS requests, Content Security Policy violations and mixed content, each with why and how to fix it.
+
+```text
+ardia browse issues [--kind cookie,cors,csp,mixed] [--clear]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--kind cookie,cors,csp,mixed` | Which kinds |
+| `--clear` | Clear them |
+
+### ardia browse styles
+
+Shows the CSS cascade for one element: each property, the value that wins, and the rule it comes from.
+
+```text
+ardia browse styles <sel> [--property color,margin-top] [--all]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--property color,margin-top` | Only these properties |
+| `--all` | Also the declarations it beat |
+
+### ardia browse logpoint
+
+Adds logpoints that log an expression's value each time a line runs, without pausing. Their output shows in `console`. Tabs the session opened only.
+
+```text
+ardia browse logpoint add <file:line[:column]> <expression> [--condition <js>] [--column n]
+ardia browse logpoint list | rm <id>... | clear | scripts
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--condition <js>` | Log only when this is true |
+| `--column n` | The column |
+
+### ardia browse highlight
+
+Draws DevTools' highlight over an element.
+
+```text
+ardia browse highlight <sel>
+```
+
+### ardia browse clipboard
+
+Use `copy` or `paste` to send the corresponding action to the page. Ardia blocks direct `read` and `write` because they require browser-wide permissions.
+
+```text
+ardia browse clipboard read | write <text> | copy | paste
+```
+
+### ardia browse trace
+
+Records a performance trace from `start` to `stop` and saves it as JSON.
+
+```text
+ardia browse trace start [--categories c1,c2] | stop [path]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--categories c1,c2` | Trace categories |
+
+### ardia browse profiler
+
+Like `trace`, with the profiler's categories.
+
+```text
+ardia browse profiler start [--categories c1,c2] | stop [path]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--categories c1,c2` | Categories |
+
+### ardia browse perf
+
+`perf trace` records a performance trace and prints its analysis. `perf insight` prints load metrics (FCP, LCP, CLS, TBT) with ratings and what to fix.
+
+```text
+ardia browse perf trace [--duration 5s] [--reload] [--out <file.json>]
+ardia browse perf insight [--reload] [--duration 3s] [--crux]
+ardia browse perf insight --trace <file.json>
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--duration 5s` | How long to record. A plain number is milliseconds |
+| `--reload` | Record from a reload (tabs the session opened) |
+| `--out <file.json>` | Save the trace |
+| `--trace <file.json>` | Analyze a saved trace |
+| `--crux` | Add 28 days of real-user data from the Chrome UX Report (needs `ARDIA_CRUX_API_KEY`) |
+
+### ardia browse vitals
+
+Prints the page's own timings and web vitals.
+
+```text
+ardia browse vitals [url]
+```
+
+### ardia browse a11y
+
+Runs an accessibility checker on the tab and prints each rule that fails.
+
+```text
+ardia browse a11y [url] [--tags t1,t2] [--selector css]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--tags t1,t2` | Rule sets: `wcag2a`, `wcag2aa`, `best-practice` |
+| `--selector css` | Check one region |
+
+### ardia browse check-layout
+
+Checks the page for horizontal overflow in pixels, containers that overflow and visible SVGs that may be empty. Looks at up to 5,000 elements and lists up to 10 results of each kind.
+
+```text
+ardia browse check-layout
+```
+
+No options.
+
+### ardia browse cdp
+
+Send a Chrome DevTools Protocol method, list or wait for events, inspect attached sessions or reset the connection.
+
+```text
+ardia browse cdp <Domain.method> ['<json>' | --params <json>|-] [--param k=v]... [--param k:=json]... [--target browser|<tab>]
+  [--cdp-session <sessionId>] [--timeout 30s]
+ardia browse cdp events [--target browser|<tab>] [--cdp-session <sessionId>] [--match <pattern>] [--limit 100] [--since <seq>] [--clear]
+ardia browse cdp wait <Domain.event|Domain.*> [--target browser|<tab>] [--cdp-session <sessionId>] [--since <seq>] [--timeout 10s]
+ardia browse cdp session [--target browser|<tab>]
+ardia browse cdp reset [--target browser|<tab>]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--params <json>\|-` | The params, or `-` for stdin |
+| `--param k=v, --param k:=json` | One param (repeatable) |
+| `--target browser\|<tab>` | Another tab, or the browser itself |
+| `--cdp-session <sessionId>` | Address an attached child session |
+| `--match <pattern>` | Filter events by name |
+| `--since <seq>`, `--limit n`, `--clear` | Start after an event, limit results or clear recorded events |
+| `--timeout 30s` | How long to wait for a method. Event waits default to 10 seconds |
+
+### ardia browse react
+
+Inspects a React page's component tree, renders and suspense boundaries. Needs `open --enable react-devtools <url>`.
+
+```text
+ardia browse react tree | inspect <id> | renders start | renders stop | suspense [--only-dynamic]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--only-dynamic` | With `suspense`, only dynamic boundaries |
+
+### ardia browse stream
+
+Streams the tab's screen on a local address with its own token, view only unless `--input`.
+
+```text
+ardia browse stream enable [--port n] [--input] [--url-file PATH] | disable | status
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--port n` | The port |
+| `--input` | Allow input |
+| `--url-file PATH` | Save the WebSocket URL to a new owner-only file |
+
+### ardia browse diff
+
+Compares a snapshot with a file or the last snapshot, a screenshot with a baseline image, or two URLs.
+
+```text
+ardia browse diff snapshot [-b baseline] [-s sel] [-i] [-c] [-d n] | screenshot --baseline <png> | url <u1> <u2>
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `-b baseline, --baseline <png>` | The file to compare with |
+| `-s sel` | Only inside this element |
+| `-i, -c, -d n` | As for `snapshot`: interactive only, compact, depth |
+
+### ardia browse auth
+
+Saves logins in the macOS login Keychain and types them only on their saved sites. `--password` is refused; use `--password-stdin`. macOS only.
+
+```text
+ardia browse auth save <name> --url <https url> [--origin <url>]... --username <u> [--password-stdin]
+  [--username-selector s] [--password-selector s] [--submit-selector s]
+ardia browse auth login <name> | list | show <name> | delete <name>
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--url <https url>` | The login page |
+| `--origin <url>` | Another site the login may be typed on (repeatable) |
+| `--username <u>` | The user name |
+| `--password-stdin` | Read the password from stdin |
+| `--totp-stdin` | Read a one-time-code secret from stdin |
+| `--username-selector s, --password-selector s, --submit-selector s` | Where the fields and button are |
+| `--credential-provider <plugin>, --item ref` | With `login`, take the login from a password manager plugin instead |
+| `auth totp <name>` | Print the current one-time code (waits for a fresh one when under 5 seconds are left) |
+
+### ardia browse tools
+
+Lists the WebMCP tools the page registers, with their arguments. Names and descriptions come from the page; `[CONSEQUENTIAL]` marks tools that may change something.
+
+```text
+ardia browse tools
+```
+
+### ardia browse tool
+
+Calls a WebMCP tool the page registers, after checking its arguments. Every call needs `--yes`. Output is marked as untrusted page data.
+
+```text
+ardia browse tool <name> ['{json args}' | -] --yes [--timeout 60s]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--yes` | Confirm the call |
+| `--timeout 60s` | How long to wait |
+
+### ardia browse plugin
+
+Adds `ardia browse` plugins from npm or GitHub, pinned to an exact version and installed without running install scripts.
+
+```text
+ardia browse plugin add <npm-name[@version] | owner/repo[#ref]> [--name n] [--capability c]... | list | show <name>
+  | remove <name> | run <name> <type> [--payload json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--name n` | Its name |
+| `--capability c` | A capability it gets (repeatable) |
+| `--payload json` | With `run`, the input |
+
+## ardia repl
+
+Keep variables and tab handles between JavaScript calls. Large outputs are available as `$out1`, `$out2` and so on. See [script options and helpers](#ardia-browse-script) or run `ardia guide repl`.
+
+```text
+ardia repl [file.js | '<code>'] [-e '<code>'] [-f file.js] [--close] [--keep <label|tabId|all>] [--reset] [--timeout 90s] [--out <file>]
+```
+
+## ardia guide
+
+Print the bundled agent guide or a specific reference such as `ardia guide script` or `ardia guide repl`.
+
+## ardia mcp
+
+Run the Model Context Protocol server over stdin and stdout. It offers `browser_profiles`, `browser_repl` and `browser_act`. Use `status` to check client configuration and `--dry-run` to preview changes.
+
+```text
+ardia mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--timeout T] [--idle-timeout T] [--socket PATH]
+ardia mcp install|uninstall [--client claude|codex|cursor|all] [--command PATH] [--dry-run] [--json]
+ardia mcp status [--client CLIENT] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--read-only` | Offer only `browser_profiles` and `browser_read`, which change nothing |
+| `--agent NAME`, `--title TEXT` | The agent's name and the task's title, sent to Ardia |
+| `--timeout T` | How long its commands wait by default, such as `30s`. A plain number is milliseconds |
+| `--idle-timeout T` | Forget `browser_repl`'s variables after this long without a call, such as `30m`. A plain number is milliseconds. Without it, they have no time limit |
+| `--socket PATH` | Use a daemon that's already running |
+| `--command PATH` | With `install`, the `ardia` to save in each client's config |
+
+On Windows, `install` saves the full path of `ardia.exe`, because a client given just `ardia` can run an `ardia.exe` from the project you opened. Command Line 0.12.2 saved just `ardia`: `status` marks those entries with ✗, and running `ardia mcp install` again fixes them.
+
+## ardia notes
+
+Reads and writes plain notes per site, which `ardia browse snapshot` prints first. The same as `ardia browse notes`. Guide: [Site notes](./data.md#site-notes).
+
+```text
+ardia notes [get|set|append|list|rm] [site] [text|-]
+ardia notes approve <site>
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `get [site]` | Print a site's notes |
+| `set [site] <text\|->` | Replace a site's notes |
+| `append [site] <text\|->` | Add a line to a site's notes |
+| `list` | The sites that have notes |
+| `rm [site]` | Delete a site's notes |
+| `approve <site>` | Trust a site's new notes now, instead of after three clean visits. Meant to be run by you, at a terminal |
+| `site` | A host, optionally with a port (host[:port]). Without it, the site of the session's tab |
+| `--tab <id>` | Use another tab's site |
+| `-` | Read the text from stdin |
+
+## ardia tabs
+
+Lists and organizes tabs the way the sidebar does. Without a subcommand, lists every window's tabs per profile: Top Apps, the pinned section, then the rest, with groups nested. Guide: [Tabs, groups and windows](./tabs.md).
+
+```text
+ardia tabs [--data-dir DIR] [--json] [--window ID] [--profile ID] [--flat] [--usage] [--pid N] <command> ...
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print JSON |
+| `--window ID` | only this window |
+| `--profile ID` | only this profile |
+| `--flat` | one tab per line (with --json, a flat list) |
+| `--usage` | each tab's process id, CPU and memory, hottest first |
+| `--pid N` | only the tabs running in process N (implies --usage) |
+
+### ardia tabs open
+
+Opens URLs as new background tabs. Only http, https and file URLs, `about:blank` and `ardia://history`, `bookmarks`, `downloads` and `newtab` open.
+
+```text
+ardia tabs open [--data-dir DIR] [--json] [--window ID] [--profile ID] [--group GROUP] [--pin {tile,row}] [--activate] [--before ID | --after ID] URL [URL ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `URL` | URLs (example.com works) |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+| `--window ID` | a window id |
+| `--profile ID` | a profile id: the tabs belong to it |
+| `--group GROUP` | open them inside this group (id or name) |
+| `--pin {tile,row}` | pin them as Top Apps tiles or pinned rows |
+| `--activate` | show the first one (never focuses the window) |
+| `--before ID` | put the tabs just before this tab or group |
+| `--after ID` | put the tabs just after this tab or group |
+
+### ardia tabs move
+
+Moves tabs without reloading them: into a group, out of every group, next to a tab or group, or to another window or profile. The tabs keep the order given.
+
+```text
+ardia tabs move [--data-dir DIR] [--json] [--group GROUP | --top] [--window ID] [--profile ID] [--before ID | --after ID] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+| `--group GROUP` | into this group (id or name) |
+| `--top` | out of every group, to the top level |
+| `--window ID` | to this window |
+| `--profile ID` | to this profile |
+| `--before ID` | put the tabs just before this tab or group |
+| `--after ID` | put the tabs just after this tab or group |
+
+### ardia tabs pin
+
+Pins tabs as Top Apps tiles (the default) or as pinned rows.
+
+```text
+ardia tabs pin [--data-dir DIR] [--json] [--row] [--tile] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+| `--row` | as pinned rows above the tabs |
+| `--tile` | as Top Apps tiles |
+
+### ardia tabs unpin
+
+Unpins tabs. A tab of a pinned group leaves the group.
+
+```text
+ardia tabs unpin [--data-dir DIR] [--json] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs mute
+
+Mutes tabs.
+
+```text
+ardia tabs mute [--data-dir DIR] [--json] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs unmute
+
+Unmutes tabs, and their site if it was muted.
+
+```text
+ardia tabs unmute [--data-dir DIR] [--json] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs sleep
+
+Puts tabs to sleep: pinned ones unload, others are discarded. Never the tab a window shows.
+
+An unpinned tab that is in use stays awake, for example one you typed in, one playing sound or one with a live connection. The command still exits `0`, and prints `refused` for that tab instead of `asleep` (in `outcomes` with `--json`).
+
+```text
+ardia tabs sleep [--data-dir DIR] [--json] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs wake
+
+Loads sleeping tabs again, in the background.
+
+```text
+ardia tabs wake [--data-dir DIR] [--json] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs close
+
+Closes tabs. A pinned tab unloads, as with its close button.
+
+```text
+ardia tabs close [--data-dir DIR] [--json] ID [ID ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | tab ids |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs activate
+
+Shows a tab in its window, as clicking it would, without focusing the window.
+
+```text
+ardia tabs activate [--data-dir DIR] [--json] ID
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | a tab id |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs rename
+
+Gives a tab its own name, as Rename… does. Without a name, the tab gets the page's title back.
+
+```text
+ardia tabs rename [--data-dir DIR] [--json] ID [NAME]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | a tab id |
+| `NAME` | the name |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia tabs icon
+
+Sets a tab's icon, as Change Icon… does. Without an icon, the site's icon comes back.
+
+```text
+ardia tabs icon [--data-dir DIR] [--json] ID [ICON]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `ID` | a tab id |
+| `ICON` | an emoji from Ardia's icon picker, symbol:&lt;SF Symbol name&gt;, or none (a pinned row: its title alone) |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+## ardia groups
+
+Lists and organizes tab groups. Without a subcommand, lists every group. New groups are pinned, as with New Group with Tab in the sidebar, unless `--unpinned` or `--parent` says otherwise. A group argument takes an id or a name (case-insensitive, in the last focused window). Guide: [Organize groups](./tabs.md#organize-groups).
+
+```text
+ardia groups [--data-dir DIR] [--json] [--window ID] [--profile ID] <command> ...
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print JSON |
+| `--window ID` | only this window |
+| `--profile ID` | only this profile |
+
+### ardia groups create
+
+Makes a group from the tabs given, the URLs given (opened in the background), or else one new tab. The tabs move out of the groups they were in, without reloading.
+
+```text
+ardia groups create [--data-dir DIR] [--json] [--url URL] [--name NAME] [--icon ICON] [--color COLOR] [--collapsed] [--parent GROUP] [--unpinned] [--window ID] [--profile ID] [--before ID | --after ID] [TAB ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `TAB` | tab ids to put in it |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+| `--url URL` | open this URL in it; repeat for several |
+| `--name NAME` | its name (default: one made from its tabs) |
+| `--icon ICON` | an emoji from Ardia's icon picker (🚀), symbol:&lt;SF Symbol name&gt; (symbol:star), or none |
+| `--color COLOR` | grey, blue, red, yellow, green, pink, purple, cyan, orange; neutral (the default: a box only under the pointer) or none (no box) |
+| `--collapsed` | collapsed |
+| `--parent GROUP` | nest it inside this group (id or name) |
+| `--unpinned` | below the pinned section instead of in it |
+| `--window ID` | in this window (default: the tabs', else the last focused) |
+| `--profile ID` | in this profile |
+| `--before ID` | put the group just before this tab or group |
+| `--after ID` | put the group just after this tab or group |
+
+### ardia groups update
+
+Changes a group's name, icon, colour or collapsed state.
+
+```text
+ardia groups update [--data-dir DIR] [--json] [--name NAME] [--icon ICON] [--color COLOR] [--reset-icon] [--collapse | --expand] GROUP
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `GROUP` | a group id or name |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+| `--name NAME` | its name ("" for one made from its tabs) |
+| `--icon ICON` | an emoji from Ardia's icon picker (🚀), symbol:&lt;SF Symbol name&gt; (symbol:star), or none |
+| `--color COLOR` | grey, blue, red, yellow, green, pink, purple, cyan, orange; neutral (the default: a box only under the pointer) or none (no box) |
+| `--reset-icon` | the default icon |
+| `--collapse` | collapse it |
+| `--expand` | expand it |
+
+### ardia groups rename
+
+Renames a group. `""` gives it a name made from its tabs.
+
+```text
+ardia groups rename [--data-dir DIR] [--json] GROUP NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `GROUP` | a group id or name |
+| `NAME` | the name |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia groups move
+
+Nests, reorders, pins or unpins a group, or moves it to another window or profile. Pinned groups are in every window of their profile, so they don't move between windows.
+
+```text
+ardia groups move [--data-dir DIR] [--json] [--parent GROUP | --top] [--pin | --unpin] [--window ID] [--profile ID] [--before ID | --after ID] GROUP
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `GROUP` | a group id or name |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+| `--parent GROUP` | inside this group (id or name) |
+| `--top` | out of its parent group |
+| `--pin` | into the pinned section |
+| `--unpin` | out of the pinned section |
+| `--window ID` | to this window |
+| `--profile ID` | to this profile |
+| `--before ID` | put the group just before this tab or group |
+| `--after ID` | put the group just after this tab or group |
+
+### ardia groups ungroup
+
+Removes the group and keeps its tabs.
+
+```text
+ardia groups ungroup [--data-dir DIR] [--json] GROUP
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `GROUP` | a group id or name |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia groups close
+
+Closes a group and its tabs. History › Recently Closed Groups brings it back.
+
+```text
+ardia groups close [--data-dir DIR] [--json] GROUP
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `GROUP` | a group id or name |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+### ardia groups delete
+
+Deletes a group and its tabs.
+
+```text
+ardia groups delete [--data-dir DIR] [--json] GROUP
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `GROUP` | a group id or name |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+## ardia apply
+
+Applies several tab and group operations in one call, in order, without touching the tab each window shows. Reads a JSON list of operations (or `{"ops": [...]}`) from FILE or stdin. Every operation is checked before the first runs; the first that fails stops the batch. `$N` refers to what operation N made. Operations: `open`, `tab.move`, `tab.pin`, `tab.unpin`, `tab.activate`, `tab.mute`, `tab.unmute`, `tab.sleep`, `tab.wake`, `tab.close`, `tab.rename`, `tab.icon`, `group.create`, `group.update`, `group.move`, `group.ungroup`, `group.close`, `group.delete`. Fields: [Apply a whole layout](./tabs.md#apply-a-whole-layout).
+
+```text
+ardia apply [--data-dir DIR] [--json] [FILE]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `FILE` | a JSON file (default: stdin) |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the reply as JSON |
+
+## ardia windows
+
+Lists Ardia's windows and their tabs. Private windows are never included. For each tab's process, CPU and memory, use `ardia tabs --usage`.
+
+```text
+ardia windows [--data-dir DIR] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print JSON |
+
+## ardia commands
+
+Lists the commands `ardia run` can run: ids, titles and variants.
+
+```text
+ardia commands [--data-dir DIR] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print JSON |
+
+## ardia run
+
+Runs one of Ardia's commands exactly as its menu item or shortcut would, in the last focused window or `--window`. ARG is one of the command's variants; `COMMAND:ARG` works too. Exits 1 when the command is refused, unknown, or the window isn't there.
+
+```text
+ardia run [--data-dir DIR] [--window ID] [--tab ID] [--json] COMMAND [ARG]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `COMMAND` | a command id (see ardia commands) |
+| `ARG` | one of the command's variants |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--window ID` | a window id from ardia windows (default: the last focused window) |
+| `--tab ID` | a tab id from ardia windows, for commands that act on a page; never changes focus |
+| `--json` | print the reply as JSON |
+
+## ardia call
+
+Sends any method to the running Ardia over its control socket and prints the result. `-p key=value` sets a string, `-p key:=value` any JSON value; `-p` wins over `--params` for the same key. Guide: [ardia call and methods](./call.md).
+
+```text
+ardia call [--params JSON] [-p KEY=VALUE] [--timeout S] [--json] [--data-dir DIR] METHOD
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `METHOD` | a method name (see ardia methods) |
+| `--params JSON` | the params, a JSON object (- reads it from stdin) |
+| `-p, --param KEY=VALUE` | one param: key=value for a string, key:=json for any JSON value; repeatable |
+| `--timeout S` | how long to wait for the answer, such as `30s` (the default), at most `600s`. A plain number is seconds |
+| `--json` | print the result as JSON |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+## ardia methods
+
+Lists the methods the running Ardia answers: name, whether it changes anything, and what it does. With NAME, prints that method's description, parameters and result. Exits 1 when this Ardia is too old to list its methods or has no such method.
+
+```text
+ardia methods [--json] [--data-dir DIR] [NAME]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | show one method in full |
+| `--json` | print JSON |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+## ardia history
+
+Lists recent history per URL, newest first: `url`, `title`, `visits` (in the window), `total_visits`, `last_visit` (ISO 8601, local time) and `profile`. Only http and https pages. `--domains` rolls it up per domain: `domain`, `visits`, `pages`, `last_visit`, `top_title`, `profile`, most visited first. Never reads cookies or passwords; skips private, guest and system profiles. Exits 1 when the data couldn't be read or took over 20 seconds.
+
+```text
+ardia history [--days N] [--limit N] [--profile P] [--domains] [--json] [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--days N` | how far back to look (default 1) |
+| `--limit N` | at most this many rows (default 200, 0 for all) |
+| `--profile P` | a profile name or its folder under Chromium/ (default: all) |
+| `--domains` | one row per domain instead of per URL |
+| `--json` | print JSON |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+## ardia pinned
+
+Lists your favorites (the tiles) and pinned tabs, in profile order: `title`, `url`, `pinned_url`, `kind` (`favorite` or `pinned`), `folder`, `profile` and `parked` (a profile no window shows). Never reads cookies or passwords; skips private, guest and system profiles.
+
+```text
+ardia pinned [--json] [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--json` | print JSON |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+## ardia events
+
+Prints Ardia's events as they happen, until interrupted. Without event names, every event except `notification.shown`, `app.activated`, `app.deactivated`, `system.sleep`, `system.wake`, `user.idle` and `user.active`, which come only when named. Exits 1 for an unknown event, 2 when Ardia can't be reached or the connection dropped, 130 when interrupted. Event list: [Events](./events.md#events).
+
+```text
+ardia events [--data-dir DIR] [--json] [--full-urls] [--idle DURATION] [EVENT ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `EVENT` | event names (default: all) |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print the raw JSON lines |
+| `--full-urls` | keep each URL's query and fragment |
+| `--idle DURATION` | the threshold for tab.idle, tab.resumed, user.idle and user.active, like 30m |
+
+## ardia on
+
+Runs PROGRAM for each matching event, until interrupted. The event's JSON line is the program's stdin, and its environment has `ARDIA_EVENT`, `ARDIA_WINDOW_ID`, `ARDIA_TAB_ID`, `ARDIA_PROFILE`, `ARDIA_URL` and `ARDIA_TITLE`. The program runs directly, not through a shell. One run at a time; at most 100 events wait. Reconnects when Ardia quits or control turns off.
+
+```text
+ardia on [--data-dir DIR] [--match PATTERN] [--timeout S] [--idle DURATION] [--full-urls] EVENT[,EVENT...] -- PROGRAM [ARGS...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `EVENT[,EVENT...]` | event names, comma-separated |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--match PATTERN` | a match pattern for the event's URL; repeat for several |
+| `--timeout S` | stop a run after this long, such as `60s` (the default). A plain number is seconds |
+| `--idle DURATION` | the threshold for tab.idle, tab.resumed, user.idle and user.active, like 30m |
+| `--full-urls` | keep each URL's query and fragment |
+
+`--match` takes URL match patterns (`https://*.example.com/*`); any of them may match, and events without a URL never match. A run past `--timeout` gets `SIGTERM`, then `SIGKILL` 5 seconds later.
+
+## ardia hooks
+
+Runs the hooks in `hooks.json` in the config folder in one process. File format: [Hooks](../config.md#hooks). Guide: [Events and hooks](./events.md#keep-hooks-running-hooksjson).
+
+```text
+ardia hooks <command> ...
+```
+
+### ardia hooks run
+
+Runs every hook in `hooks.json` until interrupted, reloading the file when it changes.
+
+```text
+ardia hooks run [--data-dir DIR] [--log PATH]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--log PATH` | where output goes (default ~/Library/Logs/Ardia/hooks.log; - for the terminal) |
+
+### ardia hooks install
+
+Runs the hooks at every login. On macOS it writes and loads `~/Library/LaunchAgents/dev.ardia.hooks.plist`; on Linux, the systemd user service `dev.ardia.hooks.service`. Refused with `--data-dir` or `$ARDIA_DATA_DIR`.
+
+```text
+ardia hooks install [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia hooks uninstall
+
+Stops and removes the login item `hooks install` made. Refused with `--data-dir` or `$ARDIA_DATA_DIR`.
+
+```text
+ardia hooks uninstall [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia hooks list
+
+Lists and checks the hooks in `hooks.json`, and shows whether they run at login. Exits 1 if `hooks.json` is invalid.
+
+```text
+ardia hooks list [--data-dir DIR] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print JSON |
+
+## ardia config
+
+Reads, writes and checks `config.json`. None of these need Ardia running. Keys, allowed values and defaults come from the schema Ardia writes. Exit status: 0 done, 1 a check failed or the input is wrong. Guide: [Config and themes](../config.md).
+
+```text
+ardia config <command> ...
+```
+
+### ardia config path
+
+Prints the config folder.
+
+```text
+ardia config path [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+
+### ardia config init
+
+Creates the config folder, `config.json` and the schemas Ardia wrote. Never overwrites a file.
+
+```text
+ardia config init [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+
+### ardia config get
+
+Prints a setting from `config.json`, or the whole file. Exits 1 when the file doesn't set it.
+
+```text
+ardia config get [--data-dir DIR] [--json] [KEY]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `KEY` | a setting name or shortcuts.&lt;command id&gt; |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--json` | print JSON |
+
+### ardia config set
+
+Checks a value and writes it to `config.json`. VALUE is parsed as JSON, else taken as a string. The file is rewritten even when it already holds the value, so a running Ardia applies it again. Shortcuts are written like `cmd+shift+n` or `⌘⇧N`; `''` unbinds.
+
+```text
+ardia config set [--data-dir DIR] KEY VALUE
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `KEY` | a setting name or shortcuts.&lt;command id&gt; |
+| `VALUE` | JSON, else a plain string |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+
+### ardia config unset
+
+Takes a key out of `config.json`. Ardia keeps the value it has; to go back to the default, set the default.
+
+```text
+ardia config unset [--data-dir DIR] KEY
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `KEY` | a setting name or shortcuts.&lt;command id&gt; |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+
+### ardia config list
+
+Lists every setting with its allowed values, default and the file's value.
+
+```text
+ardia config list [--data-dir DIR] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--json` | print JSON |
+
+### ardia config edit
+
+Opens `config.json` (created first if needed) in `$VISUAL`, `$EDITOR`, else `vi`, waits for the editor to exit, then checks it.
+
+```text
+ardia config edit [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+
+### ardia config check
+
+Checks `config.json` and the theme it names, the way Ardia reads them. Exits 1 on any problem.
+
+```text
+ardia config check [--data-dir DIR] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--json` | print JSON |
+
+## ardia theme
+
+Makes, picks, edits and checks themes in `themes/NAME.json` in the config folder. KEY is a dotted path: `dark.accent`, `type.sizes.body`, `metrics.radius.row`, `layout.hide`, `icons.chevron.down`. Exit status: 0 done, 1 a check failed or the input is wrong. Guide: [Themes](../config.md#themes).
+
+```text
+ardia theme <command> ...
+```
+
+### ardia theme new
+
+Writes `themes/NAME.json` with every colour role and look key, from Ardia's defaults or from another theme. Names use lowercase letters, digits, `-` and `_`. Never overwrites a file.
+
+```text
+ardia theme new [--data-dir DIR] [--from THEME] NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | the theme's name |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--from THEME` | start from this theme instead of Ardia's defaults |
+
+### ardia theme use
+
+Sets `theme` in `config.json` (created first if needed). `none` goes back to Ardia's own look.
+
+```text
+ardia theme use [--data-dir DIR] NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | a theme name, or none |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+
+### ardia theme list
+
+Lists the themes, the active one marked with `*`.
+
+```text
+ardia theme list [--data-dir DIR] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--json` | print JSON |
+
+### ardia theme check
+
+Checks a theme by name or file (default: the active one). Exits 1 on any problem.
+
+```text
+ardia theme check [--data-dir DIR] [--json] [NAME|FILE]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME\|FILE` | a theme name or a path to a theme file |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--json` | print JSON |
+
+### ardia theme get
+
+Prints a key from a theme (default: the active one), or the whole file. Exits 1 when the file doesn't set the key, with Ardia's default in the message.
+
+```text
+ardia theme get [--data-dir DIR] [--theme NAME] [--json] [KEY]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `KEY` | a dotted key: dark.ROLE, light.ROLE, type.family, metrics.radius.row, layout.hide, icons.SYMBOL |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--theme NAME` | the theme to work on (default: the active one) |
+| `--json` | print JSON |
+
+### ardia theme set
+
+Writes one key to a theme (default: the active one); a running Ardia restyles at once. A value that fails the check leaves the file as it was. With no active theme and no `--theme`, creates `themes/custom.json` and makes it active.
+
+```text
+ardia theme set [--data-dir DIR] [--theme NAME] KEY VALUE
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `KEY` | a dotted key: dark.ROLE, light.ROLE, type.family, metrics.radius.row, layout.hide, icons.SYMBOL |
+| `VALUE` | JSON, else a plain string |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--theme NAME` | the theme to work on (default: the active one) |
+
+### ardia theme unset
+
+Takes a key out of a theme and drops the blocks it leaves empty, so Ardia's own value comes back.
+
+```text
+ardia theme unset [--data-dir DIR] [--theme NAME] KEY
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `KEY` | a dotted key: dark.ROLE, light.ROLE, type.family, metrics.radius.row, layout.hide, icons.SYMBOL |
+| `--data-dir DIR` | the Ardia data dir; the config folder is &lt;DIR&gt;/config (default: $ARDIA_DATA_DIR, else ~/.config/ardia) |
+| `--theme NAME` | the theme to work on (default: the active one) |
+
+## ardia scripts
+
+Writes, tests and installs userscripts in TypeScript or JavaScript. A script starts with a `// ==UserScript==` block; `.user.js` files from Violentmonkey or Tampermonkey work as they are. Header keys Ardia reads: `@name`, `@namespace`, `@version`, `@description`, `@match`, `@exclude-match`, `@include`, `@exclude`, `@run-at` (`document-start`, `document-end`, `document-idle`), `@inject-into` (`page`, `content`, `auto`) and `@noframes`. There are no `GM_*` APIs; relative imports are bundled. Guide: [Userscripts](../config.md#userscripts).
+
+```text
+ardia scripts <command> ...
+```
+
+### ardia scripts new
+
+Scaffolds `NAME.user.ts` in the current folder.
+
+```text
+ardia scripts new [--match PATTERN] NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | the script's @name; the file is NAME.user.ts |
+| `--match PATTERN` | an @match pattern; repeat for several (default: https://example.com/*) |
+
+### ardia scripts test
+
+Builds the script, opens a background tab of its own, runs the script there and reports what it logged and threw, whether it ran in the top frame and in iframes, and the `--expect` value. Exit status: 0 it ran without uncaught exceptions and `--expect` was truthy, 1 otherwise, 2 Ardia can't be reached.
+
+```text
+ardia scripts test [--url URL] [--expect JS] [--wait SECONDS] [--screenshot PATH] [--keep] [--json] [--data-dir DIR] [--port N] [--ws URL] FILE
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `FILE` | the .ts or .js userscript |
+| `--url URL` | the page to open (default: the first @match without wildcards in its host) |
+| `--expect JS` | a JavaScript expression that must end up truthy |
+| `--wait SECONDS` | how long to listen after the page loaded, retrying --expect until it's truthy, such as `2s` (the default). A plain number is seconds |
+| `--screenshot PATH` | save a PNG of the tab at the end |
+| `--keep` | leave the tab open |
+| `--json` | print the report as JSON |
+| `--data-dir DIR` | the Ardia data dir to find (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--port N` | a plain DevTools server on 127.0.0.1:N (testing) |
+| `--ws URL` | a browser WebSocket URL |
+
+### ardia scripts install
+
+Builds the script and installs it, so Ardia runs it in every profile. Installing a script with the same `@name` again updates it. Exit status: 0 loaded (or Ardia loads it on its next launch), 1 a build or load error, 2 Ardia isn't running or doesn't allow control, 3 Ardia didn't answer in 10 seconds.
+
+```text
+ardia scripts install [--data-dir DIR] FILE
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `FILE` | the .ts or .js userscript |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia scripts uninstall
+
+Removes an installed script by its `@name` or id. Exit status as for `install`.
+
+```text
+ardia scripts uninstall [--data-dir DIR] NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | the script's @name or id (see ardia scripts list) |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia scripts list
+
+Lists the installed scripts and what Ardia last reported about them.
+
+```text
+ardia scripts list [--json] [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--json` | print JSON |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+## ardia plugins
+
+Installs, lists and manages plugins in the `plugins` folder of the config folder (`~/.config/ardia/plugins`). Every plugin starts off: turning one on shows what it gets, in Ardia. Guide: [Plugins](../plugins.md).
+
+```text
+ardia plugins <command> ...
+```
+
+### ardia plugins list
+
+Lists the plugins, whether they're on and running, what they add, and their problems.
+
+```text
+ardia plugins list [--data-dir DIR] [--json]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print JSON |
+
+### ardia plugins install
+
+Copies a plugin folder (or a lone `plugin.json`) into the plugins folder after checking it. The plugin arrives off.
+
+```text
+ardia plugins install [--data-dir DIR] [--force] PATH
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `PATH` | a plugin's folder, or its plugin.json |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--force` | replace a plugin with the same name |
+
+### ardia plugins check
+
+Checks plugin manifests against `plugin.schema.json`.
+
+```text
+ardia plugins check [--data-dir DIR] [--json] [NAME|PATH]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME\|PATH` | an installed plugin's name or a path (default: every installed plugin) |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+| `--json` | print JSON |
+
+### ardia plugins remove
+
+Removes a plugin, through Ardia when it's running.
+
+```text
+ardia plugins remove [--data-dir DIR] NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | &nbsp; |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia plugins enable
+
+Asks Ardia to show a plugin's consent sheet, so you can turn it on.
+
+```text
+ardia plugins enable [--data-dir DIR] NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | &nbsp; |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia plugins disable
+
+Turns a plugin off, and puts back the settings it changed.
+
+```text
+ardia plugins disable [--data-dir DIR] NAME
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | &nbsp; |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia plugins call
+
+Calls one of a plugin's tools and prints its result as JSON. Exits 1 on the tool's error.
+
+```text
+ardia plugins call [--data-dir DIR] NAME TOOL [JSON]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `NAME` | &nbsp; |
+| `TOOL` | &nbsp; |
+| `JSON` | the tool's input, a JSON object (default &#123;&#125;) |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+### ardia plugins path
+
+Prints the plugins folder.
+
+```text
+ardia plugins path [--data-dir DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
+
+## ardia computer
+
+Use cua-driver to operate native apps on macOS and x86-64 Linux. Run `ardia computer help` for driver commands. For web pages, use `ardia browse`.
+
+```text
+ardia computer <cua-driver command> [args]
+ardia computer setup [--route desktop|agent-display]
+ardia computer display on [--size WxH] | off | status | run <program> [args]
+ardia computer mcp-config [--target TARGET]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `setup` | Install the pinned driver. On macOS, grant the requested permissions. On Linux, choose the desktop or agent display with `--route` |
+| `display` | Manage a headless sway display on Linux |
+| `mcp-config` | Prints the MCP server entry for a tool that uses MCP, pointing at `ardia computer mcp`. `--target` names the tool; see `ardia computer --help` for the values |
+| `help` | cua-driver's own help |
+| `mcp, list-tools, describe <tool>, call <tool> '<json>', permissions status\|grant, doctor, stop` | Common cua-driver commands |
+
+## ardia skills
+
+Prints or installs the instruction files (a `SKILL.md` and its references) that ship with this ardia and describe how to use it, for coding tools that read such files. Installing or updating the command refreshes copies it installed before.
+
+```text
+ardia skills <command> ...
+```
+
+### ardia skills install
+
+Installs the files for one or more tools, at user level or, with `--project`, in the current folder. Run `ardia skills install --help` for each target and the folder it installs into.
+
+```text
+ardia skills install [--target TARGET] [--project] [--no-cua] [--replace] [--auto]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--target TARGET` | Which tool to install for: `general`, `codex`, `claude-code`, `cursor`, `opencode`, `t3-code`, `hermes`, `openclaw`, `herdr` or `orca`. Repeat for several (default: general) |
+| `--project` | install into the current directory's project folders |
+| `--no-cua` | Don't install cua-driver's skill file next to it |
+| `--replace` | replace an ardia folder that ardia didn't install (only that folder) |
+| `--auto` | Install for every supported tool found on this computer (or general when none is), skipping folders ardia didn't write and copies you removed |
+
+### ardia skills status
+
+Shows which installed copies of the skill are current, stale, edited or from another source. Leaves the files unchanged.
+
+```text
+ardia skills status
+```
+
+No options.
+
+### ardia skills refresh
+
+Rewrites every copy installed before with this version's files.
+
+```text
+ardia skills refresh
+```
+
+No options.
+
+### ardia skills get
+
+Prints the `SKILL.md` that ships with this ardia to stdout. Writes nothing. `ardia --skill` does the same.
+
+```text
+ardia skills get [--full]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--full` | also print every file under references/, each after a --- &lt;path&gt; --- line |
+
+### ardia skills list
+
+Prints the name and description of each skill file that ships with this ardia.
+
+```text
+ardia skills list
+```
+
+No options.
+
+## ardia feedback
+
+Reports a problem or an idea to Ardia's developer: a confusing error, a missing command, something slow. It goes to the feedback service on ardia.dev and opens a public GitHub issue with the title and description; files you attach stay private. Before it's sent, secrets, emails, URL logins and queries, card numbers and your user name in paths are removed. At most 20 a day; when it can't be sent, it's kept on this computer and the reason is printed.
+
+```text
+ardia feedback [--title TITLE] [--kind {bug,slow,idea,other}] [--attach FILE] [--command CMD] [--data-dir DATA_DIR] [text ...]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `text` | what happened and what you expected; - or nothing reads stdin |
+| `--title TITLE` | a short title, 1-67 characters (required) |
+| `--kind {bug,slow,idea,other}` | bug (default), slow, idea or other |
+| `--attach FILE` | attach a file (repeatable) |
+| `--command CMD` | the command that misbehaved |
+| `--data-dir DATA_DIR` | the Ardia data dir whose install id and session apply |
+
+Attachments: `.mp4` (one recording, 100 MB), `.json.gz` (one trace, 50 MB), `.ips` crash reports, and `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.heic`, `.mov`, `.txt`, `.log`, `.md`, `.json`, `.jsonl`, `.csv` (10 MB each), 10 files at most.
+
+## ardia star
+
+Stars the Ardia repository on GitHub. With the GitHub CLI signed in, it stars through `gh`; otherwise it opens the page in a new Ardia tab and leaves the Star button to you.
+
+```text
+ardia star [--data-dir DATA_DIR]
+```
+
+| Argument or option | Description |
+| --- | --- |
+| `--data-dir DATA_DIR` | the Ardia data dir to open the page in when gh can't star |

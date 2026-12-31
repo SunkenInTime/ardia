@@ -43,13 +43,7 @@ impl Step {
 
 fn go_to(w: &mut World, tab: &TabId, url: &str) {
     w.act(Action::ActivateTab { tab: tab.clone() });
-    w.act(Action::UpdatePage {
-        tab: tab.clone(),
-        update: PageUpdate {
-            url: Some(url.into()),
-            ..PageUpdate::default()
-        },
-    });
+    w.report_url(tab, url);
 }
 
 fn closed_tab() -> (Step, TabId) {

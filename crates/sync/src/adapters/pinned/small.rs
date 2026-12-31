@@ -862,7 +862,7 @@ impl Adapter for HomesAdapter {
         }
         let wanted = |key: &str, current: Option<&str>| -> Option<String> {
             let home = incoming.get(key)?;
-            if Some(home.as_str()) == current {
+            if current.is_some_and(super::homes::is_local_file) || Some(home.as_str()) == current {
                 return None;
             }
             let synced = offered_home(records.base(&format!("{PIN_HOME}{key}")).as_ref());
@@ -881,7 +881,8 @@ impl Adapter for HomesAdapter {
                 if t.profile_id != self.profile || t.pin.is_some() {
                     continue;
                 }
-                if let Some(home) = wanted(t.pin_key(), t.pinned_url.as_deref())
+                if !super::homes::is_local_file(t.pin_home())
+                    && let Some(home) = wanted(t.pin_key(), t.pinned_url.as_deref())
                     && let Some(tab) = tab_mut(&mut next, &id)
                 {
                     tab.pinned_url = Some(home);

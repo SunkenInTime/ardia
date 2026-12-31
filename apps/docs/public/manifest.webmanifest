@@ -1,0 +1,13 @@
+{
+  "name": "Ardia",
+  "short_name": "Ardia",
+  "description": "Learn how to set up Ardia, organize tabs in the sidebar and manage profiles.",
+  "start_url": "/docs",
+  "display": "standalone",
+  "background_color": "#f1ece2",
+  "theme_color": "#1e5141",
+  "icons": [
+    { "src": "/docs/icon.png", "sizes": "any", "type": "image/png" },
+    { "src": "/docs/apple-icon.png", "sizes": "any", "type": "image/png" }
+  ]
+}

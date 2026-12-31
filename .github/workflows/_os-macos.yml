@@ -15,12 +15,18 @@ on:
       engine_floor:
         type: string
         default: ''
+      ref:
+        type: string
+        default: ''
       mac_keyboard:
         type: boolean
         default: false
       mac_scripts:
         type: boolean
         default: false
+      base_sha:
+        type: string
+        default: ''
     secrets:
       MACOS_CERTIFICATE_P12:
         required: false
@@ -58,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
           fetch-depth: 1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -119,6 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -138,11 +146,10 @@ jobs:
         env:
           ARDIA_GOLDENS: check
           ARDIA_GOLDENS_OUT: ${{ runner.temp }}/ui-goldens
+          GPUI_TESTS_DEADLINE: 2400
         run: |-
-          node --test engine/tests/invisible-window-pin.test.mjs
-          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
-          cargo test --locked -p gpui_platform --no-run
-          cargo test --locked --workspace --exclude gpui_platform
+          crates=$(cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; print(",".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))')
+          python3 -I scripts/ci/test-runner.py macos "$RUNNER_TEMP/macos.json" --crates "$crates" --unify-crates "$crates" --focused-only --visual
       - name: Upload UI golden diffs on failure
         if: failure() && inputs.mode == 'ci'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -151,6 +158,18 @@ jobs:
           path: ${{ runner.temp }}/ui-goldens
           if-no-files-found: ignore
           retention-days: 7
+      - name: Build the AppKit keyboard tests for an unlocked Mac
+        timeout-minutes: 30
+        if: inputs.mode == 'ci' && inputs.mac_keyboard
+        run: scripts/ci/desktop.sh keyboard-build "$RUNNER_TEMP/appkit-tests"
+      - if: inputs.mode == 'ci' && inputs.mac_keyboard
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: appkit-tests
+          path: ${{ runner.temp }}/appkit-tests
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
       - if: inputs.mode == 'release'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -181,6 +200,81 @@ jobs:
           save: ${{ steps.rust.outputs.save }}
           main_scope: ${{ steps.rust.outputs.main_scope }}
 
+  clippy:
+    if: inputs.mode == 'ci'
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-clippy
+          fallback_cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          cache_window_hours: "1"
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          metal: 'true'
+          target: aarch64-apple-darwin
+      - name: Invisible window pin
+        timeout-minutes: 10
+        run: node --test engine/tests/invisible-window-pin.test.mjs
+      - name: Clippy
+        timeout-minutes: 30
+        run: cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+      - name: Build the platform tests
+        timeout-minutes: 30
+        run: cargo test --locked -p gpui_platform --no-run
+      - name: Keep only the artifacts this job reuses
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.rust.outputs.save == 'true'
+        run: |-
+          rm -rf target/release target/release-macos
+          python3 -I scripts/ci/test-runner.py prune-test-programs --keep gpui_platform
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  scripts:
+    if: inputs.mode == 'ci' && inputs.mac_scripts
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: blacksmith-6vcpu-macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          fetch-depth: ${{ inputs.base_sha != '' && '0' || '2' }}
+          filter: ${{ inputs.base_sha != '' && 'blob:none' || '' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: macOS script tests
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: node scripts/ci/select-root-tests.mjs --run-mac
+
   sign:
     strategy:
       fail-fast: false
@@ -196,6 +290,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -225,7 +320,8 @@ jobs:
         run: scripts/release/signing.sh setup
       - name: Sign, notarize and create the appcast
         env:
-          GPUI_PORT_SHA: ${{ github.sha }}
+          APPCAST_DELTAS: ${{ vars.APPCAST_DELTAS }}
+          GPUI_PORT_SHA: ${{ inputs.ref }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
         run: scripts/release/release.sh "$VERSION" --phase sign
@@ -246,6 +342,33 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+  ux:
+    needs: build
+    if: inputs.mode == 'release'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DIST: dist/${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-macos-arm64
+          path: unsigned
+      - name: Unpack and validate the unsigned archive
+        run: |-
+          python3 -I scripts/release/unpack-build.py unsigned/archive.tar "$DIST" "$VERSION"
+          rm -f unsigned/archive.tar
+      - name: Navigation and UI invariants
+        run: scripts/ci/desktop.sh macos-ux "$DIST/Ardia.xcarchive/Products/Applications/Ardia.app" "$(mktemp -d "$HOME/.ux.XXXXXX")"
+
   test:
     strategy:
       fail-fast: false
@@ -257,51 +380,31 @@ jobs:
     needs:
       - build
       - sign
-    if: "!cancelled() && needs.build.result == 'success' && ((inputs.mode == 'release' && needs.sign.result == 'success') || (inputs.mode == 'ci' && (inputs.mac_keyboard || inputs.mac_scripts)))"
+    if: "!cancelled() && needs.build.result == 'success' && ((inputs.mode == 'release' && needs.sign.result == 'success') || (inputs.mode == 'ci' && inputs.mac_keyboard))"
     runs-on: ${{ matrix.cpu == 'x64' && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
           fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           package-manager-cache: false
-      - if: inputs.mode == 'ci' && inputs.mac_scripts
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - name: Install dependencies
-        if: inputs.mode == 'ci' && inputs.mac_scripts
-        run: pnpm install --frozen-lockfile
-      - name: macOS script tests
-        if: inputs.mode == 'ci' && inputs.mac_scripts
-        env:
-          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-        run: node scripts/ci/select-root-tests.mjs --run-mac
       - if: inputs.mode == 'ci' && inputs.mac_keyboard
-        uses: ./.github/actions/rust-env
-        id: rust
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-appkit
-          lock_hash: ${{ hashFiles('Cargo.lock') }}
-          metal: 'true'
-          target: ${{ matrix.cpu == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+          name: appkit-tests
+          path: ${{ runner.temp }}/appkit-tests
       - name: AppKit keyboard and activation regressions
         timeout-minutes: 15
         if: inputs.mode == 'ci' && inputs.mac_keyboard
         env:
+          APPKIT_TEST_DIR: ${{ runner.temp }}/appkit-tests
           ARDIA_REQUIRE_KEYBOARD: '1'
-        run: |
-          scripts/ci/desktop.sh keyboard
-          cargo test --locked -p engine --test appkit_main_thread
-      - uses: ./.github/actions/rust-cache-save
-        if: inputs.mode == 'ci' && inputs.mac_keyboard && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          key_prefix: ${{ steps.rust.outputs.key_prefix }}
-          lock: ${{ steps.rust.outputs.lock }}
-          save: ${{ steps.rust.outputs.save }}
-          main_scope: ${{ steps.rust.outputs.main_scope }}
+        run: scripts/ci/desktop.sh keyboard
       - if: inputs.mode == 'release'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -319,6 +422,3 @@ jobs:
           ditto -x -k "assets/$stem.zip" assets/export
           scripts/release/launch-check.sh assets/export/Ardia.app
           scripts/release/check-sparkle.sh "$PWD/assets" "$VERSION"
-      - name: Navigation and UI invariants
-        if: inputs.mode == 'release' && matrix.cpu == 'arm64'
-        run: scripts/ci/desktop.sh macos-ux assets/export/Ardia.app "$(mktemp -d "$HOME/.ux.XXXXXX")"

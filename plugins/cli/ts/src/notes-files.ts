@@ -1,5 +1,5 @@
 import { flock } from "./libc.ts";
-import { codeOf } from "./paths.ts";
+import { codeOf, WINDOWS } from "./paths.ts";
 import { BrowseError } from "./browse/daemon-errors.ts";
 import { Result } from "./browse/daemon/render.ts";
 import {
@@ -48,12 +48,47 @@ export function openFolder(root: string, create: boolean): number | null {
   }
 }
 
+const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?=\.|$)/u;
+
+export function siteStem(site: string, windows: boolean = WINDOWS): string {
+  if (!windows) return site;
+  const stem = site.replaceAll(":", "%3A");
+  return RESERVED_NAME.test(stem) ? `%${stem.charCodeAt(0).toString(16)}${stem.slice(1)}` : stem;
+}
+
+export function siteOfStem(stem: string, windows: boolean = WINDOWS): string | null {
+  if (!windows) return stem;
+  try {
+    const site = decodeURIComponent(stem);
+    return siteStem(site, true) === stem ? site : null;
+  } catch {
+    return null;
+  }
+}
+
 function fileName(site: string): string {
-  return `${site}.md`;
+  return `${siteStem(site)}.md`;
 }
 
 function stateName(site: string): string {
-  return `.${site}.state.json`;
+  return `.${siteStem(site)}.state.json`;
+}
+
+function replaceFile(folder: number, name: string, temp: string, data: Buffer): void {
+  try {
+    const fd = openPrivateFile(temp, folder, O_WRONLY | O_CREAT | O_TRUNC);
+    try {
+      writeAllFd(fd, data);
+    } finally {
+      closeFd(fd);
+    }
+    renameAt(folder, temp, name);
+  } catch (error) {
+    try {
+      unlinkQuietly(temp, folder);
+    } catch {}
+    throw error;
+  }
 }
 
 export function digestOf(text: string): string {
@@ -89,14 +124,14 @@ export function readState(folder: number, site: string): NoteState | null {
 
 export function writeState(folder: number, site: string, state: NoteState): void {
   const name = stateName(site);
-  const temp = `${name}.${process.pid}.tmp`;
-  const fd = openPrivateFile(temp, folder, O_WRONLY | O_CREAT | O_TRUNC);
+  replaceFile(folder, name, `${name}.${process.pid}.tmp`, Buffer.from(JSON.stringify(state), "utf8"));
+}
+
+function restoreState(folder: number, site: string, state: NoteState | null): void {
   try {
-    writeAllFd(fd, Buffer.from(JSON.stringify(state), "utf8"));
-  } finally {
-    closeFd(fd);
-  }
-  renameAt(folder, temp, name);
+    if (state === null) unlinkQuietly(stateName(site), folder);
+    else writeState(folder, site, state);
+  } catch {}
 }
 
 export function effectiveState(state: NoteState | null, text: string): NoteState {
@@ -166,14 +201,7 @@ export function writeNote(folder: number, site: string, text: string): number {
   checkNoteSize(site, text);
   const data = Buffer.from(text, "utf8");
   const name = fileName(site);
-  const temp = `.${name}.${process.pid}.tmp`;
-  const fd = openPrivateFile(temp, folder, O_WRONLY | O_CREAT | O_TRUNC);
-  try {
-    writeAllFd(fd, data);
-  } finally {
-    closeFd(fd);
-  }
-  renameAt(folder, temp, name);
+  replaceFile(folder, name, `.${name}.${process.pid}.tmp`, data);
   return data.length;
 }
 
@@ -250,7 +278,8 @@ export function listing(folder: number): NoteRow[] {
       throw error;
     }
     if ((info.mode & 0o170000) !== 0o100000) continue;
-    const site = entry.slice(0, -3);
+    const site = siteOfStem(entry.slice(0, -3));
+    if (site === null) continue;
     let status: NoteStatus = "quarantined";
     try {
       status = effectiveState(readState(folder, site), readNote(folder, site) ?? "").status;
@@ -321,8 +350,15 @@ export function runRequest(root: string, request: NotesRequest, pageUrl: string 
     }
     if (text && !text.endsWith("\n")) text += "\n";
     checkNoteSize(site, text);
+    const before = readState(folder, site);
     writeState(folder, site, { status: "quarantined", digest: digestOf(text), uses: [], approved: false });
-    const size = writeNote(folder, site, text);
+    let size: number;
+    try {
+      size = writeNote(folder, site, text);
+    } catch (error) {
+      restoreState(folder, site, before);
+      throw error;
+    }
     const verb = request.action === "set" ? "Saved" : "Added to";
     return new Result({ site, bytes: size, status: "quarantined" }, `✓ ${verb} the notes for ${site} (${groupThousands(String(size))} of ${groupThousands(String(MAX_NOTE))} bytes)`);
   } finally {

@@ -837,7 +837,7 @@ python3 scripts/build/linux/package.py \
   `~/.cache/ardia-appimage`. It carries no setuid helper and needs user namespaces. Where they're restricted
   (Ubuntu 24.04 and later) it refuses to start. Its `share/polkit-1/actions/dev.ardia.linux.policy` contains only
   the reauthentication action. The AppImage never installs it. On polkit 126 or later an administrator can
-  [install it under `/etc`](../../../apps/docs/docs/linux.mdx#use-polkit-for-appimage-password-prompts) when
+  [install it under `/etc`](../../../apps/docs/docs/linux.md#use-polkit-for-appimage-password-prompts) when
   the login-password fallback is unavailable.
 
 That makes a dev package. A release adds `--version <version>` and `--cli <ardia-cli-<version>-linux-x64.tar.gz>`, the
@@ -876,8 +876,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     (`scripts/build/linux/update-verify.sh` builds it for `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`; a package without it reports
     `unsupported noVerifier` and never updates itself), and `lib/ardia/linux-update.pem` (0644), the Ed25519 public
     key the manifests are signed for;
-  - `lib/ardia/cli/` (with `--cli`): `ardia-cli-install.sh` (`packaging/cli/install.sh`, the pinned installer from
-    ardia-browser/plugins; `scripts/release/official-plugins.py check` holds it to the pin, mode 0755),
+  - `lib/ardia/cli/` (with `--cli`): `ardia-cli-install.sh` (`packaging/cli/install.sh`, the pinned CLI
+    release's installer; `scripts/release/official-plugins.py check` holds it to the pin, mode 0755),
     `ardia-cli-<version>-linux-x64.tar.gz` and `ardia-cli.sha256` (the digest is its first token), the `ardia`
     command's installer, tarball and pinned digest. When the CLI is turned on, the browser installs from these files
     with `ardia-cli-install.sh --version <VERSION> --sha256 <digest>` and `ARDIA_CLI_URL=file://…`;
@@ -3085,6 +3085,14 @@ Both are ports of the Mac's native code (`ArdiaWebView+Peek.mm`, `ArdiaWebView+T
   GPU info, left out when unknown; the display count and the largest scale factor from `display::Screen`; and
   `av1`, `vp9`, `hevc` and `h264` from the hardware decoder profiles the GPU process reports. Names are trimmed to
   256 bytes. Telemetry's hardware fields and Copy Diagnostics get real values.
+- **NVIDIA video decoding on native Wayland** (#18474). Chromium skips `nvidia-drm` before querying VA-API
+  profiles unless `VaapiOnNvidiaGPUs` is enabled. Ardia enables that probe when `/sys/module/nvidia/version`
+  reports 565.57.01 or newer and `NVD_BACKEND` is unset or `direct`, following the
+  [driver's Chrome guidance](https://github.com/elFarto/nvidia-vaapi-driver#chrome). Chromium still decides
+  which codecs the active GPU can decode. The X11 restart after a failed Wayland start drops the probe again
+  unless `--enable-features` asked for it. To compare with the upstream default, restart Ardia with
+  `--disable-features=VaapiOnNvidiaGPUs`. On hybrid systems check the GPU process's render node when comparing
+  playback with `vainfo`. The shell can use a different GPU.
 - **`tabs.reportCommits {on}`** turns on the Mac's commit stamps for one window's tabs, until its renderer goes
   away: each `navigation` event then carries `committedAt` (the time, in milliseconds, of the tab's last
   cross-document commit in the main frame, 0 before the first) and `httpStatus` when that document had a response

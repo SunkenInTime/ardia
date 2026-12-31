@@ -89,6 +89,7 @@ pub struct AppCell {
     tasks_waiting_for_borrow: RefCell<SlotMap<WaitingTaskId, std::task::Waker>>,
     has_work_after_borrow: Cell<bool>,
     has_waiting_tasks: Cell<bool>,
+    quitting: Rc<Cell<bool>>,
 }
 
 slotmap::new_key_type! {
@@ -1233,7 +1234,7 @@ pub struct App {
     pub(crate) accessibility_force_disabled: bool,
     pending_updates: usize,
     quit_mode: QuitMode,
-    quitting: bool,
+    quitting: Rc<Cell<bool>>,
 
     // We need to ensure the leak detector drops last, after all tasks, callbacks and things have been dropped.
     // Otherwise it may report false positives.
@@ -1331,12 +1332,14 @@ impl App {
         #[cfg(any(test, gpui_leak_detection))]
         let _ref_counts = entities.ref_counts_drop_handle();
 
+        let quitting = Rc::new(Cell::new(false));
         let app = Rc::new_cyclic(|this| AppCell {
             borrow_origin: Cell::new(None),
             work_after_borrow: RefCell::new(VecDeque::new()),
             tasks_waiting_for_borrow: RefCell::new(SlotMap::with_key()),
             has_work_after_borrow: Cell::new(false),
             has_waiting_tasks: Cell::new(false),
+            quitting: quitting.clone(),
             app: RefCell::new(App {
                 this: this.clone(),
                 platform: platform.clone(),
@@ -1417,7 +1420,7 @@ impl App {
                 #[cfg(any(feature = "inspector", debug_assertions))]
                 inspector_element_registry: InspectorElementRegistry::default(),
                 quit_mode: QuitMode::default(),
-                quitting: false,
+                quitting: quitting.clone(),
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
                 window_icon: None,
@@ -1644,7 +1647,7 @@ impl App {
         self.windows.clear();
         self.window_handles.clear();
         self.flush_effects();
-        self.quitting = true;
+        self.quitting.set(true);
 
         let futures = futures::future::join_all(futures);
         #[cfg(not(target_family = "wasm"))]
@@ -1658,7 +1661,7 @@ impl App {
         #[cfg(target_family = "wasm")]
         self.foreground_executor.spawn(futures).detach();
 
-        self.quitting = false;
+        self.quitting.set(false);
     }
 
     /// Get the id of the current keyboard layout
@@ -3017,7 +3020,7 @@ impl App {
 
     /// Obtains a reference to the executor, which can be used to spawn futures.
     pub fn foreground_executor(&self) -> &ForegroundExecutor {
-        if self.quitting {
+        if self.quitting.get() {
             panic!("Can't spawn on main thread after on_app_quit")
         };
         &self.foreground_executor
@@ -3098,7 +3101,7 @@ impl App {
         AsyncFn: AsyncFnOnce(&mut AsyncApp) -> R + 'static,
         R: 'static,
     {
-        if self.quitting {
+        if self.quitting.get() {
             debug_panic!("Can't spawn on main thread after on_app_quit")
         };
 
@@ -3133,11 +3136,12 @@ impl App {
         let platform_text_system = self.text_system.platform_text_system.clone();
         if let Some(installed) = platform_text_system.install_late_fonts() {
             self.spawn(async move |cx| {
-                if installed.await && cx.app.upgrade().is_some() {
-                    cx.update(|cx| {
+                if installed.await {
+                    cx.try_update(|cx| {
                         cx.text_system.fonts_changed();
                         cx.refresh_windows();
-                    });
+                    })
+                    .ok();
                 }
             })
             .detach();
@@ -3164,7 +3168,8 @@ impl App {
             let callback = self.missing_glyph_callback.clone();
             self.spawn(async move |cx| {
                 while let Ok(missing_glyphs) = receiver.recv().await {
-                    cx.update(|cx| callback.invoke(&missing_glyphs, cx));
+                    cx.try_update(|cx| callback.invoke(&missing_glyphs, cx))
+                        .ok();
                 }
             })
             .detach();
@@ -4313,7 +4318,7 @@ impl App {
     #[inline(never)]
     #[track_caller]
     fn prepare_spawn(&self) -> AsyncApp {
-        if self.quitting {
+        if self.quitting.get() {
             debug_panic!("Can't spawn on main thread after on_app_quit")
         };
         self.to_async()
@@ -5406,6 +5411,22 @@ mod test {
         let (path, restart_arguments) = restart.await.expect("restart was not requested");
         assert_eq!(path, Some(restart_path));
         assert_eq!(restart_arguments, arguments);
+    }
+
+    #[gpui::test]
+    fn missing_glyphs_reported_as_the_app_is_released_are_skipped(cx: &mut TestAppContext) {
+        let released = TestAppContext::build(cx.dispatcher.clone(), None);
+        released.update(|cx| {
+            cx.on_missing_glyphs(|_, _| panic!("the app was released"))
+                .detach();
+        });
+        cx.run_until_parked();
+        let text_system = released.read(|cx| cx.text_system().clone());
+        text_system.report_missing_glyphs_in_test(vec![missing_glyph("late")]);
+        let app = Rc::downgrade(&released.app);
+        drop(released);
+        assert!(app.upgrade().is_none());
+        cx.run_until_parked();
     }
 
     fn missing_glyph(grapheme: &'static str) -> MissingGlyph {

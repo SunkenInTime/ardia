@@ -359,6 +359,11 @@ impl<V: Clone, K: PoolKey, P: Clone + PartialEq> Pool<V, K, P> {
         views
     }
 
+    fn shown(&self) -> impl Iterator<Item = (&K, &V)> {
+        let shown = self.entries.iter().filter(|entry| entry.shown);
+        shown.filter_map(|entry| Some((entry.key.as_ref()?, &entry.view)))
+    }
+
     pub(super) fn views(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|entry| &entry.view)
     }
@@ -1101,9 +1106,40 @@ pub(super) struct GlassHost {
     slot_members: Vec<(*const NSView, Vec<SlotMember>)>,
     group_orders: Vec<(GroupKey, Vec<(u64, [f64; 4])>)>,
     subtree_layouts: u64,
+    motions: Vec<(Retained<NSView>, gpui::LayerMotion)>,
 }
 
 impl GlassHost {
+    pub(super) fn follow(&mut self, slides: &[(u64, gpui::LayerMotion)]) {
+        let before = std::mem::take(&mut self.motions);
+        let still = gpui::LayerMotion::Idle(0.);
+        for (key, view) in self.groups.shown() {
+            if let Some((_, motion)) = slides.iter().find(|(id, _)| *id == key.id) {
+                self.motions.push((view.clip.clone(), motion.clone()));
+            }
+        }
+        for (clip, _) in &before {
+            if !self.motions.iter().any(|(moved, _)| moved == clip) {
+                super::sliding_layer::drive(clip, &still);
+            }
+        }
+        for moving in self.motions.iter().filter(|now| !before.contains(now)) {
+            super::sliding_layer::drive(&moving.0, &moving.1);
+        }
+    }
+
+    pub(super) fn follow_page(&mut self, group: u64, motion: &gpui::LayerMotion) {
+        let views = self.groups.shown().filter(|(key, _)| key.id == group);
+        for (_, view) in views {
+            let mut motions = self.motions.iter_mut();
+            if let Some((clip, at)) = motions.find(|(clip, at)| *clip == view.clip && at != motion)
+            {
+                super::sliding_layer::drive(clip, motion);
+                *at = motion.clone();
+            }
+        }
+    }
+
     pub(super) fn invalidate_frames(&mut self) {
         self.views.invalidate_frames();
         self.groups.invalidate_frames();
@@ -3324,6 +3360,37 @@ mod tests {
             assert!(glass.changes_shown(&layout(regions, BackdropAppearance::Light)));
             glass.remove();
         }
+    }
+
+    #[test]
+    fn a_group_follows_its_page_and_sheds_the_offset_when_the_page_is_gone() {
+        use gpui::LayerMotion::{Idle, Tracking};
+        if !glass_groups_available() {
+            return;
+        }
+        let mut fixture = GlassFixture::new();
+        fixture.sync(&[region(1, 1, 0., Some(7)), region(2, 2, 108., Some(8))]);
+        let offsets = |fixture: &GlassFixture| {
+            let path = objc2_foundation::ns_string!("sublayerTransform.translation.x");
+            let shown = fixture.glass.groups.shown().map(|(key, view)| {
+                let layer = layer_of(&view.clip).expect("a layer-backed clip");
+                let held: Retained<AnyObject> =
+                    unsafe { msg_send![&*layer, valueForKeyPath: path] };
+                let held: f64 = unsafe { msg_send![&*held, doubleValue] };
+                (key.id, held)
+            });
+            shown.collect::<Vec<_>>()
+        };
+        fixture.glass.follow(&[(7, Idle(30.)), (8, Idle(-90.))]);
+        assert_eq!(offsets(&fixture), [(7, 30.), (8, -90.)]);
+        fixture.glass.follow_page(7, &Tracking(42.));
+        assert_eq!(offsets(&fixture), [(7, 42.), (8, -90.)]);
+        fixture.glass.follow(&[(8, Idle(-90.))]);
+        assert_eq!(offsets(&fixture), [(7, 0.), (8, -90.)]);
+        fixture.glass.follow_page(7, &Tracking(12.));
+        assert_eq!(offsets(&fixture), [(7, 0.), (8, -90.)], "7 has no page now");
+        fixture.glass.follow(&[]);
+        assert_eq!(offsets(&fixture), [(7, 0.), (8, 0.)]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 ---
 import { getEntry } from "astro:content";
 import { linuxTarball, windowsInstaller } from "../data/desktopAssets";
+import { linuxVersions } from "../data/desktopDownloads";
 import { base, homeUrl, pagePath } from "../data/site";
 import InstallCommands from "../components/InstallCommands.astro";
 import Base from "../layouts/Base.astro";
@@ -14,6 +15,9 @@ import {
   DMG_SIZE,
   INTEL_DMG,
   INTEL_VERSION,
+  LINUX_ARM_NIGHTLY,
+  LINUX_ARM_TARBALL,
+  LINUX_ARM_VERSION,
   LINUX_NIGHTLY,
   LINUX_TARBALL,
   LINUX_VERSION,
@@ -31,10 +35,11 @@ import {
 } from "../data/release";
 import { aboutArdiaPage, breadcrumbs, howToJsonLd } from "../data/jsonLd";
 
+const linux = linuxVersions();
 const home = homeUrl(Astro.site);
 const url = new URL("downloads/", home).href;
 const title = "Download Ardia · Mac, Windows, Linux, iPhone and Android";
-const description = `Download the latest Ardia builds for macOS (${VERSION}), Windows (x64 & Arm64), Linux (${LINUX_VERSION}), iPhone (TestFlight) and Android (${ANDROID_VERSION}). Free and open source under GPL-3.0.`;
+const description = `Download the latest Ardia builds for macOS (${VERSION}), Windows (x64 & Arm64), Linux (${linux.summary}), iPhone (TestFlight) and Android (${ANDROID_VERSION}). Free and open source under GPL-3.0.`;
 const jsonLd = [
   aboutArdiaPage({ home, url, title, description }),
   howToJsonLd({
@@ -51,8 +56,8 @@ const jsonLd = [
         text: `Download ${windowsInstaller(WINDOWS_VERSION, "x64")} or ${windowsInstaller(WINDOWS_VERSION, "arm64")} and run the self-updating per-user installer.`,
       },
       {
-        name: "Linux (x86-64)",
-        text: `Download ${linuxTarball(LINUX_VERSION)}, unpack it, and run sudo ardia/install.sh.`,
+        name: "Linux (x86-64 and Arm64)",
+        text: `Download ${linuxTarball(LINUX_VERSION)} or ${linuxTarball(LINUX_ARM_VERSION, "arm64")}, unpack it, and run sudo ardia/install.sh.`,
       },
       {
         name: "iPhone, iPad & Android",
@@ -232,13 +237,13 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
                 </div>
                 <div class="badges">
                   <span class="badge current-badge" data-current-badge>Your device</span>
-                  <span class="badge version-badge">{LINUX_NIGHTLY ? "Nightly" : `v${LINUX_VERSION}`}</span>
+                  {linux.badges.map((badge) => <span class="badge version-badge">{badge}</span>)}
                 </div>
               </div>
-              <p class="platform-sub">x86-64 · Wayland or X11 · {LINUX_VERSION}</p>
+              <p class="platform-sub">{linux.details}</p>
               <div class="platform-actions">
                 <a
-                  class="btn build-btn"
+                  class="btn build-btn linux-x64-btn"
                   href={LINUX_TARBALL}
                   data-track="download_clicked"
                   data-track-version={LINUX_VERSION}
@@ -250,10 +255,27 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
                   <svg width="16" height="18" viewBox="0 0 16 18" fill="none" aria-hidden="true">
                     <path d="M8 1v11.5M2.5 7.5 8 13l5.5-5.5M1.5 17h13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
                   </svg>
-                  <span>Download tarball</span>
+                  <span>Linux x64</span>
+                  <span class="btn-meta">.tar.xz</span>
+                </a>
+                <a
+                  class="btn build-btn linux-arm-btn"
+                  href={LINUX_ARM_TARBALL}
+                  data-track="download_clicked"
+                  data-track-version={LINUX_ARM_VERSION}
+                  data-track-channel={LINUX_ARM_NIGHTLY ? "nightly" : undefined}
+                  data-track-platform="linux"
+                  data-track-arch="arm64"
+                  data-track-location="downloads"
+                >
+                  <svg width="16" height="18" viewBox="0 0 16 18" fill="none" aria-hidden="true">
+                    <path d="M8 1v11.5M2.5 7.5 8 13l5.5-5.5M1.5 17h13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+                  </svg>
+                  <span>Linux Arm64</span>
                   <span class="btn-meta">.tar.xz</span>
                 </a>
               </div>
+              <p class="platform-note">We haven’t tried Ardia on a Raspberry Pi or with Asahi Linux.</p>
               <p class="platform-alt">
                 <span class="package-label">Or install with your package manager</span>
                 <a class="link" href={`${base}/docs/linux#debian-and-ubuntu`}>Debian / Ubuntu</a>
@@ -533,7 +555,9 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
   }
 
   :global(:root[data-os="windows"]:not([data-arch="arm"])) .platform-actions .win-arm-btn,
-  :global(:root[data-os="windows"][data-arch="arm"]) .platform-actions .win-x64-btn {
+  :global(:root[data-os="windows"][data-arch="arm"]) .platform-actions .win-x64-btn,
+  :global(:root[data-os="linux"]:not([data-arch="arm"])) .platform-actions .linux-arm-btn,
+  :global(:root[data-os="linux"][data-arch="arm"]) .platform-actions .linux-x64-btn {
     --btn-bg: transparent;
     --btn-fg: var(--download-fill);
     --btn-wipe: color-mix(in srgb, var(--download-fill) 14%, transparent);
@@ -541,7 +565,9 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
     box-shadow: var(--control-outline);
   }
   :global(:root[data-os="windows"]:not([data-arch="arm"])) .platform-actions .win-x64-btn,
-  :global(:root[data-os="windows"][data-arch="arm"]) .platform-actions .win-arm-btn {
+  :global(:root[data-os="windows"][data-arch="arm"]) .platform-actions .win-arm-btn,
+  :global(:root[data-os="linux"]:not([data-arch="arm"])) .platform-actions .linux-x64-btn,
+  :global(:root[data-os="linux"][data-arch="arm"]) .platform-actions .linux-arm-btn {
     --btn-bg: var(--download-fill);
     --btn-fg: var(--download-ink);
     --btn-wipe: var(--download-hover);

@@ -1,0 +1,107 @@
+---
+title: "Appearance"
+description: "Change Ardia's theme, profile colors, app icon, toolbar and sidebar look."
+date: "2026-12-01"
+---
+
+Make Ardia look the way you like, from light or dark mode to each profile's colors.
+
+Most options are in **Settings › Appearance**. Profile colors are in **Settings › Profiles**.
+
+## Light, dark or automatic
+
+In **Settings › Appearance › Look**, set **Theme** to:
+
+- **Automatic**: follows your system's light or dark setting.
+- **Light** or **Dark**: always that look.
+
+Incognito windows are always dark.
+
+## Profile colors
+
+Each profile has its own color, which tints its windows, New Tab page and highlights.
+
+:::steps
+### Open the profile [!toc]
+
+Go to **Settings › Profiles** and pick the profile at the top.
+
+### Choose a color [!toc]
+
+Under **This profile › Colour**, pick a preset or build your own gradient.
+
+### Fine-tune it [!toc]
+
+Add up to three colors, then adjust **Intensity**, **Pass-through blur**, **Noise** (with Grain, Sand, Denim or Tweed textures) and **Direction**. **Appearance** sets the profile to Light, Dark or Match System.
+:::
+
+When you [import spaces](./import.md), Ardia can bring over their theme colours too.
+
+To make every profile follow your light or dark choice, whatever its own theme says, turn on **Profile colors follow the theme** under **Settings › Profiles › For all profiles**.
+
+## The look of the window
+
+These options are in **Settings › Appearance › Look**:
+
+| Option | What it does |
+|---|---|
+| **Interface style** | **Glass** uses Liquid Glass. **Classic** uses flat surfaces. Shown on macOS 26 and later. |
+| **Glass tint** | How much the profile color tints the glass. Only with Glass. |
+| **Outlines around tiles and fields** | Turn this off for a flatter look. |
+| **Extend website color into tab bar** | Colors the toolbar like the top of the page: its header at the top, a header that stays put while you scroll, otherwise the page's background. Text and icons take a shade of the same color. |
+| **Glow around the selected tab** | Full, Soft or Off. |
+| **Selected Top App** | How the selected pinned tile looks: Ring, Fill only or Outline only. |
+| **App Icon** | The icon shown in the Dock and the app switcher on Mac, and on Ardia's windows and the taskbar on Windows and Linux. |
+
+## Window buttons (Linux)
+
+On Linux, choose **Settings › Appearance › Window buttons**. **Native** shows minimize, maximize and close in your desktop's order. **Traffic lights** puts the controls at the top left. Both work on Wayland even when the compositor manages the frame without drawing buttons, as on Hyprland.
+
+**From the desktop** leaves the buttons to your window manager. Choose it for KDE Plasma's own title bar. On desktops that draw no title bar, this option hides the buttons. On X11 without a compositor, the window manager always handles the title bar.
+
+## Size and text
+
+- **Interface size** resizes Ardia itself, not web pages (Mac).
+- **Sidebar text size**: Default, Large or Larger.
+- **Higher contrast sidebar text** makes sidebar text and icons stronger.
+
+The sidebar options appear only when your tabs are in the sidebar.
+
+## Toolbar and address bar
+
+In **Settings › Appearance › Toolbar**:
+
+- **Address bar**: **In the toolbar** (above the page, with its buttons) or **In the sidebar** (above your tabs, so the page gets more room).
+- **Shrink toolbar while scrolling** reduces the toolbar to a strip as you scroll down.
+- **Show full address** keeps the path visible without hovering.
+- **Compact toolbar**: a shorter toolbar, so pages get more room.
+- **⌘L opens the command bar**: **At the address**, like Chrome, or **In the center**, floating over the page.
+- **Address bar buttons**: **Always show**, or **Show on hover** to hide them until you point at the address bar.
+- **Minimalism mode**: just tabs and the page, no toolbar. Press <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>M</kbd> to toggle it.
+- **Minimalism tiles**: show **Letters** or **Site Logos** on Top Apps. With Letters, right-click a tile to change its letters.
+- **Bookmarks bar**: shows below the toolbar. Press <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> to toggle it.
+
+## Incognito
+
+On desktop, the Incognito New Tab page shows a centered search box under a pair of eyes. The eyes look around, then raise an eyebrow. With Reduce Motion on, the eyebrow starts raised. Short windows show the Incognito heading and privacy reminder when the eyes would be too small.
+
+## Page frame
+
+In **Settings › Appearance › Page frame**:
+
+- **Frame around the page**: how wide the border around the page is. 0 is borderless.
+- **Rounded corners**: with the frame at 0, rounds the page where it meets the sidebar, the hidden sidebar when it slides out, and the top corners of pages in Peek. Off by default.
+- **In full screen**: **Keep frame**, **Remove**, or **Remove when tabs are hidden**.
+- **Tab corners**: how round tab corners are.
+
+## Sidebar and tabs layout
+
+Where your tabs live is set in **Settings › Tabs › Layout**:
+
+- **Tab layout**: in the sidebar or across the top.
+- **Sidebar position**: left or right.
+- **Auto-hide tabs**: tabs slide away until you point at the edge of the window.
+
+:::info{notitle}
+Want to go further? Advanced users can write theme files in the `themes` folder of the [config folder](./config.md#the-config-folder) to override colors, fonts and sizes. See [Config and themes](./config.md).
+:::

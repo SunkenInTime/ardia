@@ -265,6 +265,7 @@ std::atomic<bool> gHostInstalled{false};
 bool gRunning = false;
 bool gStarted = false;
 int32_t (*gProfileAcquired)(const char *user_data_dir) = nullptr;
+void (*gPrepareForExit)(void (*ready)(void)) = nullptr;
 void (*gWillShutDown)(bool session_ending) = nullptr;
 void (*gShutdownWillBegin)(bool session_ending) = nullptr;
 NSString *gPageScript = nil;
@@ -1442,6 +1443,16 @@ bool Listening() {
   int32_t (*acquired)(const char *) = gProfileAcquired;
   gProfileAcquired = nullptr;
   return acquired ? acquired(userDataDir.fileSystemRepresentation) : 0;
+}
+
+- (void)enginePrepareForExit:(void (*)(void))ready {
+  auto prepare = gPrepareForExit;
+  gPrepareForExit = nullptr;
+  if (prepare) {
+    prepare(ready);
+  } else {
+    ready();
+  }
 }
 
 - (void)engineShutdownWillBegin:(BOOL)sessionEnding {
@@ -2810,7 +2821,10 @@ NSDictionary<NSString *, ProfileOp> *ProfileOps() {
         return [engine sleepIdleProfile:profile hostedTabs:TabsNamed(List(a, @"tabs"))];
       },
       @"unloadIdleProfile" : ^id(ArdiaCoreEngine *engine, ArdiaCoreProfile *profile, NSDictionary *) {
-        return [engine unloadIdleProfile:profile] ?: @"";
+        const uint64_t ident = ProfileIdent(profile);
+        NSString *status = [engine unloadIdleProfile:profile] ?: @"";
+        if ([@[ @"released", @"pending" ] containsObject:status]) [Profiles() drop:ident];
+        return status;
       },
     };
 #undef PROFILE_VOID
@@ -3202,6 +3216,10 @@ extern "C" bool ardia_bridge_supports_native_display_picker(void) {
 
 extern "C" void ardia_bridge_set_profile_acquired(int32_t (*acquired)(const char *user_data_dir)) {
   gProfileAcquired = acquired;
+}
+
+extern "C" void ardia_bridge_set_prepare_for_exit(void (*prepare)(void (*ready)(void))) {
+  gPrepareForExit = prepare;
 }
 
 extern "C" void ardia_bridge_set_shutdown_will_begin(void (*shutdown_will_begin)(bool session_ending)) {
@@ -4015,6 +4033,35 @@ extern "C" bool ardia_bridge_close_foreign_window(void *window) {
   return false;
 }
 
+namespace {
+
+NSEvent *gPerformingKeyEquivalent = nil;
+
+id MenuCommandArg(NSDictionary *command) {
+  NSEvent *key = gPerformingKeyEquivalent;
+  if (key.type != NSEventTypeKeyDown || ![command[@"command"] isEqual:@"quit"]) return command[@"arg"] ?: NSNull.null;
+  return key.isARepeat ? @"heldShortcut" : @"shortcut";
+}
+
+}
+
+@interface ABMainMenu : ABMenuBar
+@end
+
+@implementation ABMainMenu
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+  NSEvent *outer = gPerformingKeyEquivalent;
+  gPerformingKeyEquivalent = event;
+  @try {
+    return [super performKeyEquivalent:event];
+  } @finally {
+    gPerformingKeyEquivalent = outer;
+  }
+}
+
+@end
+
 @interface ABMenuTarget : NSObject <NSMenuItemValidation>
 - (void)perform:(NSMenuItem *)item;
 @end
@@ -4028,7 +4075,7 @@ extern "C" bool ardia_bridge_close_foreign_window(void *window) {
     Emit(@{@"event" : @"menuCommand", @"command" : @"closedForeignWindow", @"arg" : command[@"command"]});
     return;
   }
-  Emit(@{@"event" : @"menuCommand", @"command" : command[@"command"] ?: @"", @"arg" : command[@"arg"] ?: NSNull.null});
+  Emit(@{@"event" : @"menuCommand", @"command" : command[@"command"] ?: @"", @"arg" : MenuCommandArg(command)});
 }
 
 - (void)pasteAndMatchStyle:(id)sender {
@@ -4191,7 +4238,7 @@ NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles, NSMenu *existing = ni
     [specs addObject:menuSpec];
   }
   for (const auto &[item, menu] : roles.holders) AttachSubmenu(item, menu);
-  NSMenu *bar = source && !roles.edit ? source : [[ABMenuBar alloc] initWithTitle:@"Main Menu"];
+  NSMenu *bar = source && !roles.edit ? source : [[ABMainMenu alloc] initWithTitle:@"Main Menu"];
   for (NSUInteger index = 0; index < menus.count; ++index) {
     NSMenuItem *root = index < (NSUInteger)bar.numberOfItems ? [bar itemAtIndex:index] : nil;
     NSMenu *menu = menus[index];

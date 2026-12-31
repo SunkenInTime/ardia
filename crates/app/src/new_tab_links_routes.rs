@@ -740,6 +740,71 @@ fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
 }
 
 #[test]
+fn a_pinned_tabs_link_peek_is_visible_and_active_for_the_file_chooser() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::holding_time("peek-file-chooser");
+    f.engine
+        .set_policy(Arc::new(crate::policy::AppPolicy::new(f.app.weak(), [])));
+    let main = f.window_of(WindowKind::Main);
+    let window = f.app.engine_window(&main).expect("engine window");
+    let opener = page_opener(&f);
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("newTabLinksOpenIn", "tab")
+                .set("peekLinksToOtherSites", true),
+            from_sync: false,
+        })
+        .expect("settings");
+    f.app
+        .dispatch_action(Action::SetPin {
+            tab: opener.clone(),
+            pin: Some(state::model::TabPin::Row),
+        })
+        .expect("pin the source");
+    f.pump();
+
+    let url = "https://b.example/upload";
+    let link = open_link(&f, &opener, url, Some(url));
+    assert!(f.until(|| peeked(&f, link).is_some()));
+    f.engine
+        .load_url(link, url, false)
+        .expect("commit the upload page");
+    f.pump();
+    assert_eq!(peeked(&f, link), Some(true));
+    assert_eq!(f.active_in(&main), opener);
+    assert_eq!(
+        f.engine.calls().iter().rev().find_map(|call| match call {
+            MockCall::Tab(tab, engine::TabCommand::NoteShown { shown }) if *tab == link => {
+                Some(*shown)
+            }
+            _ => None,
+        }),
+        Some(true),
+        "Chromium cancels a hidden page's file chooser"
+    );
+    assert_eq!(
+        f.engine.active_tab(window),
+        Some(link),
+        "Chromium cancels an inactive page's file chooser before asking the host"
+    );
+    let info = f.engine.tab_info(link).expect("Peek document");
+    let ask = engine::FileChooserAsk {
+        window: Some(window),
+        files: true,
+        main_frame: true,
+        origin: info.document_origin.expect("upload origin"),
+        documents: info.committed_document_count,
+        ..Default::default()
+    };
+    assert_eq!(
+        f.engine.simulate_file_chooser(link, &ask),
+        engine::ArmedPanel::NotArmed,
+        "without an upload arm the request falls through to the native chooser"
+    );
+}
+
+#[test]
 fn a_link_that_opens_at_once_uses_up_the_newest_click() {
     for reused in [false, true] {
         let _scope = crate::control_scope::ControlScope::isolated();

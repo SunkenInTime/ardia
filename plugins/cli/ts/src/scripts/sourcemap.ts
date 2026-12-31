@@ -1,4 +1,5 @@
-import { abspath, normpath } from "../paths.ts";
+import { win32 } from "node:path";
+import { abspath, isAbsolute, join, normpath, WINDOWS } from "../paths.ts";
 import { TypedError } from "../util/exceptions.ts";
 import { reprText } from "../util/repr.ts";
 
@@ -74,6 +75,7 @@ export class SourceMap {
 }
 
 export function relpath(path: string, start = "."): string {
+  if (WINDOWS) return win32.relative(abspath(start), abspath(path)) || ".";
   const target = abspath(path).split("/").filter(Boolean);
   const from = abspath(start).split("/").filter(Boolean);
   let shared = 0;
@@ -83,7 +85,7 @@ export function relpath(path: string, start = "."): string {
 }
 
 export function displayPath(base: string, name: string): string {
-  const full = normpath(name.startsWith("/") ? name : `${base}/${name}`);
+  const full = normpath(isAbsolute(name) ? name : join(base, name));
   const relative = relpath(full);
-  return relative.startsWith("../../") ? full : relative;
+  return (WINDOWS ? relative.startsWith("..\\..\\") : relative.startsWith("../../")) ? full : relative;
 }

@@ -2519,6 +2519,10 @@ class RunnerTest(unittest.TestCase):
     def test_the_linux_harness_shard_ends_with_the_others_on_a_full_run(self):
         harness_seconds = {"attached_linux": 43.5, "refusal_dialog_attached": 2.1, "fake_engine": 4.5, "shots": 23.6}
         workers = 4
+        workflow = (gpui.REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  rust-tests:\n(.*?)^  \S", workflow, re.MULTILINE | re.DOTALL).group(1)
+        self.assertIn(f"runs-on: blacksmith-{workers}vcpu-ubuntu-2404\n", job)
+        shard_count = len(re.search(r"^ +shard: \[([\d, ]+)\]$", job, re.MULTILINE).group(1).split(","))
         scenarios = (
             ("full", gpui.LINUX_HARNESSES, ((12, 420, 20.5), (29, 170, 8.7), (22, 50, 2.6), (190, 20, 0.25)), 4390, 0.38),
             ("images only", (gpui.GOLDEN_IMAGES,), ((12, 410, 20.0), (25, 175, 8.9), (14, 50, 2.4), (187, 20, 0.25)), 3100, 0.46),
@@ -2536,13 +2540,41 @@ class RunnerTest(unittest.TestCase):
             for tier, (count, weight, duration) in enumerate(isolated):
                 add(f"isolated{tier}", count, weight, duration, 1)
             add("ordinary", chunks, 6, chunk_seconds, 4)
-            shards = [gpui.shard_linux_libtest_jobs(jobs, i, 8, harnesses) for i in range(1, 9)]
+            shards = [gpui.shard_linux_libtest_jobs(jobs, i, shard_count, harnesses) for i in range(1, shard_count + 1)]
             self.assertCountEqual([job for shard in shards for job in shard], jobs)
             ends = [sum(seconds[job] for job in shard) / workers for shard in shards]
             ends[-1] += max(harness_seconds[target] for _, target in harnesses)
             with self.subTest(name=name, ends=[round(end, 1) for end in ends]):
                 self.assertGreater(len(shards[-1]), 0)
                 self.assertLess(abs(ends[-1] - max(ends[:-1])), 10)
+
+    def test_linux_starts_slow_sync_batches_before_ordinary_ones_and_spreads_them(self):
+        pinned = "stateright_adapters::model::pinned_peers"
+        listings = {
+            Path("sync"): [pinned, *(f"adapters::case_{i:02}" for i in range(48))],
+            Path("app"): [f"fast_{i:03}" for i in range(480)],
+        }
+        standard = [(name, name, ("lib",), Path(name), self.scratch) for name in ("app", "sync")]
+
+        def listed(exe, _manifest, *, ignored=False, **_options):
+            return [] if ignored else listings[exe]
+
+        with patch.object(gpui, "list_libtests", side_effect=listed):
+            jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["app", "sync"])
+            mac_jobs, mac_expected, _ = gpui.macos_libtest_jobs(standard, ["app", "sync"])
+        batches = [job for job in jobs if job.package == "sync" and job.names != [pinned]]
+        self.assertEqual({job.weight for job in batches}, {16 * gpui.LIBTEST_CHUNK_TESTS})
+        self.assertEqual([job.weight for job in jobs if job.names == [pinned]], [630])
+        self.assertEqual({job.weight for job in jobs if job.package == "app"}, {gpui.LIBTEST_CHUNK_TESTS})
+        self.assertTrue(all(job.weight == len(job.names) for job in mac_jobs if pinned not in job.names))
+        self.assertEqual(mac_expected, expected)
+        shards = [gpui.shard_linux_libtest_jobs(jobs, i, 4, []) for i in range(1, 5)]
+        self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
+        for shard in shards:
+            packages = [job.package for job in shard]
+            self.assertEqual(packages, sorted(packages, reverse=True))
+        loads = [sum(job.weight for job in shard) for shard in shards if all(job.names != [pinned] for job in shard)]
+        self.assertLessEqual(max(loads) - min(loads), gpui.LIBTEST_CHUNK_TESTS)
 
     def test_a_harness_logs_how_long_it_ran(self):
         exe = self.scratch / "attached_linux-0123456789abcdef"
@@ -2938,6 +2970,21 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "without testing anything"):
                 gpui.run_harness_binary(self.scratch / "window_zoom-1", self.scratch, capture_output=True)
 
+    def test_every_harness_linux_leaves_out_draws_nothing_there(self):
+        left_out = {
+            (package, target)
+            for package in map(lambda manifest: manifest.parent.name, [
+                *gpui.REPO.glob("crates/*/Cargo.toml"), *gpui.REPO.glob("third_party/gpui/*/Cargo.toml"),
+            ])
+            for target in gpui.manifest_custom_harnesses(package)
+        } - set(gpui.LINUX_HARNESSES)
+        self.assertEqual(left_out, {
+            ("app", "macos_harnesses"), ("engine", "appkit_main_thread"), ("engine", "framework_load"),
+            ("gpui_macos", "question_keeps_keyboard"), ("gpui_macos", "window_zoom"),
+            ("gpui_platform", "attached_macos"), ("gpui_platform", "attached_windows"),
+            ("test-features", "focused_attached_windows"), ("ui", "scale"),
+        }, "add a new harness that tests something on Linux to LINUX_HARNESSES")
+
     def test_linux_draws_the_reference_images_only_when_asked(self):
         shots = gpui.GOLDEN_IMAGES
         self.assertNotIn(shots, gpui.linux_harnesses({"ui", "app"}, run_harnesses=True))
@@ -3174,23 +3221,31 @@ class RunnerTest(unittest.TestCase):
             workflow = (github / "workflows" / f"_os-{platform}.yml").read_text()
             for job in re.split(r"^  (?=[\w-]+:\n)", workflow.split("\njobs:\n", 1)[1], flags=re.MULTILINE):
                 for step in re.split(r"^      - ", job, flags=re.MULTILINE)[1:]:
-                    if not re.search(r"cargo test |scripts/ci/desktop.sh keyboard", step):
+                    if not re.search(r"cargo test |test-runner\.py (?:macos|windows) |scripts/ci/desktop.sh keyboard", step):
                         continue
                     limit = int(re.search(r"^    timeout-minutes: (\d+)$", job, re.MULTILINE).group(1))
                     deadline = int(re.search(r"^        timeout-minutes: (\d+)$", step, re.MULTILINE).group(1))
                     self.assertGreater(deadline * 60, gpui.HARNESS_TIMEOUT)
                     self.assertLessEqual(deadline, limit - 5)
+                    if f"test-runner.py {platform} " in step:
+                        budget = int(re.search(r'^          GPUI_TESTS_DEADLINE: "?(\d+)"?$', step, re.MULTILINE).group(1))
+                        self.assertLessEqual(budget, (deadline - 5) * 60)
                     checked.add((platform, step.splitlines()[0]))
         self.assertEqual(checked, {("windows", "name: Native tests"), ("macos", "name: Native tests"),
+                                   ("macos", "name: Build the platform tests"),
+                                   ("macos", "name: Build the AppKit keyboard tests for an unlocked Mac"),
                                    ("macos", "name: AppKit keyboard and activation regressions")})
         checks = (github / "actions/checks/action.yml").read_text()
         deadline = int(re.search(r"timeout --verbose -k 30s (\d+)m xvfb-run -a scripts/build/linux/keyring-session cargo test", checks).group(1))
         self.assertGreater(deadline * 60, gpui.HARNESS_TIMEOUT)
-        for workflow, name in (("ci", "checks"), ("release", "generalized-tests")):
+        def job_text(workflow, name):
             source = (github / "workflows" / f"{workflow}.yml").read_text()
-            job = re.split(r"^  [\w-]+:\n", source.split(f"\n  {name}:\n", 1)[1], flags=re.MULTILINE)[0]
-            self.assertIn("uses: ./.github/actions/checks", job)
-            self.assertLessEqual(deadline, int(re.search(r"timeout-minutes: (\d+)", job).group(1)) - 5)
+            return re.split(r"^  [\w-]+:\n", source.split(f"\n  {name}:\n", 1)[1], flags=re.MULTILINE)[0]
+
+        shards = job_text("ci", "rust-tests")
+        seconds = int(re.search(r"GPUI_TESTS_DEADLINE: (\d+)", shards).group(1))
+        self.assertGreater(seconds, gpui.HARNESS_TIMEOUT)
+        self.assertLessEqual(seconds, (int(re.search(r"timeout-minutes: (\d+)", shards).group(1)) - 5) * 60)
 
     def test_deadline_counts_setup_time_since_the_job_started(self):
         now = [5000.0]
@@ -7577,13 +7632,16 @@ class WindowsArchiveTest(unittest.TestCase):
 
         with patch.object(gpui, "build_all_tests", side_effect=fake_build), \
                 patch.object(gpui, "pack_linux_tests", side_effect=record_pack(linux_packed)), \
-                patch.object(gpui, "run_doctests", return_value=(0, 0)), \
+                patch.object(gpui, "run_doctests", return_value=(91, 10)) as doctests, \
                 contextlib.redirect_stdout(io.StringIO()):
             gpui.build_linux_tests(["app"], self.root / "linux-out", run_harnesses=True, root=self.root)
-        self.assertEqual(set(linux_packed), {lib_bin, active_bin})
+        self.assertEqual(set(linux_packed), {lib_bin, active_bin, app_bin})
         self.assertNotIn(foreign_bin, linux_packed)
         linux_manifest = json.loads((self.root / "linux-out" / gpui.LINUX_TESTS_MANIFEST).read_text())
         self.assertEqual([entry[1] for entry in linux_manifest["standard"]], ["app"])
+        doctests.assert_called_once()
+        self.assertEqual(doctests.call_args.args[1], ["app"])
+        self.assertEqual((linux_manifest["doctests"], linux_manifest["ignored_doctests"]), (91, 10))
 
         with patch.object(gpui, "build_focused_windows_tests", side_effect=lambda *a, **kw: (*fake_build(*a, **kw), [])), \
                 patch.object(gpui, "pack_windows_tests", side_effect=record_pack(win_packed)), \
@@ -8038,6 +8096,35 @@ class WindowsArchiveTest(unittest.TestCase):
             self.assertTrue(untouched_exe.exists(), "untouched test binary should remain cached")
             _, untouched_rebuilt = build("untouched")
             self.assertEqual(untouched_rebuilt, [])
+
+    def test_clippy_cache_drops_test_programs_and_keeps_what_cargo_checks(self):
+        digests = [f"{number:016x}" for number in range(1, 6)]
+        test, windows, platform, script, ran = digests
+        dropped = [
+            self.put(f"target/debug/build/app-core/{test}/out/app_core-{test}"),
+            self.put(f"target/debug/build/app-core/{windows}/out/app_core-{windows}.exe"),
+        ]
+        kept = [
+            self.put(f"target/debug/build/app-core/{test}/out/libapp_core-{test}.rmeta"),
+            self.put(f"target/debug/build/app-core/{test}/fingerprint/test-lib-app_core"),
+            self.put(f"target/debug/build/app-core/{test}/fingerprint/dep-test-lib-app_core"),
+            self.put(f"target/debug/build/app-core/{script}/out/build_script_build"),
+            self.put(f"target/debug/build/app-core/{script}/out/tool-{test}"),
+            self.put(f"target/debug/build/app-core/{ran}/run/stdout"),
+            self.put(f"target/debug/build/app-core/{ran}/out/generated"),
+            self.put(f"target/debug/build/app-core/{ran}/out/tool-{ran}"),
+            self.put(f"target/debug/build/gpui_platform/{platform}/out/attached_macos-{platform}"),
+        ]
+        command = [sys.executable, "-I", str(gpui.REPO / "scripts/ci/test-runner.py"), "prune-test-programs", "--keep", "gpui_platform"]
+        env = {**os.environ, "CARGO_TARGET_DIR": str(self.target.parent)}
+        subprocess.run(command, env=env, check=True)
+        self.assertEqual([path for path in dropped if path.exists()], [])
+        self.assertEqual([path for path in kept if not path.exists()], [])
+        shutil.rmtree(self.target / "build")
+        self.put(f"target/debug/deps/app_core-{test}")
+        moved = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertNotEqual(moved.returncode, 0)
+        self.assertIn("layout changed", moved.stdout + moved.stderr)
 
     def test_lint_cache_prunes_superseded_units_and_keeps_live_dependencies(self):
         for crate, count in (
@@ -9552,6 +9639,12 @@ unused = { path = "unused", optional = true }
         lib = artifact("app-host", "ardia_app_host", "lib", "deps/host-test")
         harness = artifact("app-host", "fake_engine", "test", "deps/fake-engine")
         shared = artifact("app-host", "ardia_app_host", "cdylib", "libardia_app_host.so")
+        helper = self.put(self.target / "ardia-helper")
+        messages.append(self.message(
+            "compiler-artifact", f"path+{(self.root / 'crates/app-host').as_uri()}#0.1.0",
+            manifest_path=str(self.root / "crates/app-host/Cargo.toml"), target={"name": "ardia-helper", "kind": ["bin"]},
+            profile={"test": False}, executable=str(helper), filenames=[str(helper)],
+        ))
         artifact("gpui_platform", "gpui_platform", "lib", "deps/platform-test")
         artifact("gpui_platform", "attached_linux", "test", "deps/attached")
         artifact("gpui_platform", "platform", "cdylib", "libextra.so")
@@ -9567,7 +9660,7 @@ unused = { path = "unused", optional = true }
             self.assertTrue({lib, harness, shared, self.target / "libextra.so"} <= prune.call_args.args[0])
         self.assertIn("gpui_platform/x11", cargo.call_args.args[0])
         self.assertIn("gpui_linux", cargo.call_args.args[0])
-        self.assertEqual(pack.call_args.args[0], sorted([lib, harness, shared]))
+        self.assertEqual(pack.call_args.args[0], sorted([lib, harness, shared, helper]))
         docs.assert_called_once_with(gpui.package_flags(unified, [pair for pair in gpui.LINUX_HARNESSES if pair[0] in unified]), packages, root=self.root)
         manifest = json.loads((out / gpui.LINUX_TESTS_MANIFEST).read_text())
         self.assertEqual(manifest["packages"], packages)
@@ -9926,21 +10019,36 @@ unused = { path = "unused", optional = true }
                 self.assertEqual(os.environ["RUSTUP_TOOLCHAIN"], channel)
                 self.assertEqual(run.call_args.args[0], ["rustc", "--version"])
 
+    def lifeline(self):
+        reader, writer = os.pipe()
+        ends = os.fdopen(reader, "rb"), os.fdopen(writer, "wb", buffering=0)
+        for end in ends:
+            self.addCleanup(end.close)
+        return ends
+
     def test_a_stuck_tool_at_startup_is_stopped_with_its_children_and_named(self):
         script = self.root / "stuck.py"
         script.write_text(
-            "import subprocess, sys, time\n"
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-            "open(sys.argv[1], 'w').write(str(child.pid))\n"
+            "import os, subprocess, sys, time\n"
+            "held = int(sys.argv[1])\n"
+            f"subprocess.Popen([sys.executable, '-c', {OUTLIVES_ITS_PARENT!r}, sys.argv[1]], pass_fds=[held])\n"
+            "os.write(held, b'started')\n"
             "time.sleep(60)\n",
         )
-        started = time.monotonic()
-        with self.assertRaises(SystemExit) as stopped:
-            run_tool([sys.executable, str(script), str(self.root / "pid")], 5)
-        self.assertLess(time.monotonic() - started, 30)
+        alive, held = self.lifeline()
+        wait = subprocess.Popen.wait
+
+        def time_out_once_started(process, timeout=None):
+            if timeout != 5:
+                return wait(process, timeout)
+            held.close()
+            self.assertEqual(alive.read(7), b"started")
+            return wait(process, 0)
+
+        with patch.object(subprocess.Popen, "wait", time_out_once_started), self.assertRaises(SystemExit) as stopped:
+            run_tool([sys.executable, str(script), str(held.fileno())], 5, pass_fds=[held.fileno()])
         self.assertRegex(str(stopped.exception), r"stuck\.py.*took over 5s, so no test ran")
-        child = int((self.root / "pid").read_text())
-        self.assertNotIn(child, {pid for pid, _, command in gpui.process_table() if "defunct" not in command})
+        self.assertEqual(alive.read(), b"", "a child of the stuck tool ran to its end")
 
     def test_every_tool_called_before_the_tests_has_a_time_limit(self):
         source = Path(__file__).read_text(encoding="utf-8")
@@ -9949,23 +10057,30 @@ unused = { path = "unused", optional = true }
         self.assertEqual(len(re.findall(r"run_tool\(", body)), 3)
 
     def test_a_test_that_hangs_names_the_line_and_ends_its_worker_and_its_children(self):
-        pid = self.root / "pid"
+        alive, held = self.lifeline()
         worker = subprocess.run(
             [sys.executable, "-IB", __file__, "--worker"], input="StuckTest.test_waits\n", capture_output=True, text=True,
-            env={**os.environ, "GPUI_TESTS_STUCK_SECONDS": "5", "GPUI_TESTS_STUCK_PID": str(pid)}, timeout=60,
+            env={**os.environ, "GPUI_TESTS_STUCK_SECONDS": "5", "GPUI_TESTS_STUCK_PIPE": str(held.fileno())}, timeout=60,
+            pass_fds=[held.fileno()],
         )
+        held.close()
         self.assertEqual(worker.returncode, 1)
         self.assertEqual(worker.stdout, "")
         self.assertIn("in test_waits", worker.stderr)
-        child = int(pid.read_text())
-        self.assertNotIn(child, {row for row, _, command in gpui.process_table() if "defunct" not in command})
+        self.assertEqual(alive.read(), b"started", "a child of the stuck test ran to its end")
+
+
+OUTLIVES_ITS_PARENT = "import os, sys, time; time.sleep(60); os.write(int(sys.argv[1]), b' and ended by itself')"
 
 
 class StuckTest(unittest.TestCase):
-    @unittest.skipUnless(os.environ.get("GPUI_TESTS_STUCK_PID"), "only for the test of the time limit")
+    @unittest.skipUnless(os.environ.get("GPUI_TESTS_STUCK_PIPE"), "only for the test of the time limit")
     def test_waits(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
-        Path(os.environ["GPUI_TESTS_STUCK_PID"]).write_text(str(child.pid))
+        held = int(os.environ["GPUI_TESTS_STUCK_PIPE"])
+        child = subprocess.Popen(
+            [sys.executable, "-c", OUTLIVES_ITS_PARENT, str(held)], start_new_session=True, pass_fds=[held],
+        )
+        os.write(held, b"started")
         child.wait()
 
 

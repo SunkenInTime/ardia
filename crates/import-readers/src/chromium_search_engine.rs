@@ -248,6 +248,61 @@ mod tests {
     }
 
     #[test]
+    fn profile_templates_require_a_search_term_and_a_fixed_web_destination() {
+        let profile = tempfile::tempdir().unwrap();
+        let preferences = profile.path().join("Preferences");
+        let output = std::process::Command::new("node")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .args([
+                "--input-type=module",
+                "-e",
+                "import { HOSTILE_VALUES } from './tools/checks/security/hostile-inputs.mjs';
+                 console.log(JSON.stringify(HOSTILE_VALUES.map(({id, value}) =>
+                   [id, JSON.stringify({default_search_provider_data: {template_url_data: {url: value}}})])));",
+            ])
+            .output()
+            .expect("node reads the shared hostile inputs");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let cases: Vec<(String, String)> = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!cases.is_empty());
+        for (id, json) in cases {
+            std::fs::write(&preferences, json).unwrap();
+            assert_eq!(read(profile.path()), None, "{id}");
+        }
+
+        let engines = built_in_engines();
+        let select = |url: &str| {
+            let prefs = serde_json::json!({
+                "default_search_provider_data": {
+                    "template_url_data": {"short_name": "Docs", "keyword": "docs", "url": url}
+                }
+            });
+            std::fs::write(&preferences, prefs.to_string()).unwrap();
+            let imported = read(profile.path()).expect("template has a search term");
+            match_engine(&imported, &engines)
+        };
+        for url in [
+            "ftp://docs.example/?q={searchTerms}",
+            "https://{searchTerms}.example/",
+            "https://docs.example:{searchTerms?}/",
+        ] {
+            assert_eq!(select(url), None, "{url}");
+        }
+        assert_eq!(
+            select("https://docs.example/?q={searchTerms?}"),
+            Some(EngineMatch::Custom {
+                name: "Docs".into(),
+                keyword: "docs".into(),
+                url: "https://docs.example/?q=%s".into(),
+            })
+        );
+    }
+
+    #[test]
     fn chromium_engines_map_onto_ardias_like_the_old_importer() {
         assert_eq!(
             chromium_template_url(&google().url),

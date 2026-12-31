@@ -1,0 +1,188 @@
+---
+title: "Tabs, groups and windows"
+description: "List and organize tabs and groups, apply whole layouts, list windows and run Ardia's own commands from the terminal."
+date: "2026-12-01"
+---
+
+`ardia tabs`, `ardia groups` and `ardia apply` do what the sidebar does, and `ardia run` runs Ardia's own commands.
+
+These commands use the same actions as the sidebar, so pins, nested groups and sync behave exactly as when you do it by hand. Nothing here changes which tab a window shows unless you ask (`--activate`, `tabs activate`) or close the tab it shows, and nothing focuses a window. Private windows are never listed or changed.
+
+## Read the workspace
+
+```bash
+ardia tabs                      # every window's tabs per profile, groups nested as in the sidebar
+ardia tabs --json               # the same tree with stable ids
+ardia tabs --flat               # one tab per line
+ardia tabs --flat --json        # one object per tab
+ardia tabs --window w-2         # one window
+ardia tabs --profile <profile-id>        # one profile
+ardia groups                    # every group
+ardia groups --json
+ardia windows                   # windows and their tabs
+```
+
+The tree lists, per window and per profile (each profile's tabs in a window form a **space**): **Top Apps** (the tiles), the **pinned** section (pinned rows and pinned groups), then the rest of the tabs.
+
+**Ids** look like `tab-…` for tabs, `g-…` for groups and `w-…` for windows. Read them from `ardia tabs` (profile ids too, with `--json`), then pass them to the commands below. `ardia run` takes the window and tab ids `ardia windows` prints. A group argument also takes the group's **name** (case doesn't matter, looked up in the last focused window); a name two groups share is refused with both ids.
+
+### Which tab is using my CPU?
+
+```bash
+ardia tabs --usage              # each tab's process id, CPU and memory, hottest first
+ardia tabs --pid 61234          # the tabs running in process 61234
+ardia tabs --usage --flat --json
+```
+
+CPU is a percentage of one core, as Chrome's Task Manager shows it. Tabs that share a process show that process's numbers, and a sleeping tab has none. The first `--usage` in a while takes about 2 seconds, because CPU is measured over time. Use `--pid` to name a process you saw in `top` or Activity Monitor.
+
+## Organize tabs
+
+### Open tabs
+
+```bash
+ardia tabs open https://example.com news.ycombinator.com          # background tabs in the last focused window
+ardia tabs open https://a.example https://b.example --group Work   # inside a group
+ardia tabs open https://mail.example --pin tile                    # as a Top Apps tile
+ardia tabs open https://docs.example --pin row                     # as a pinned row
+ardia tabs open https://example.com --activate                     # and show it
+ardia tabs open https://example.com --after tab-12                 # right after a tab
+ardia tabs open https://example.com --profile <profile-id>                  # in a window of another profile
+```
+
+Only `http`, `https` and `file` URLs, `about:blank`, and `ardia://history`, `ardia://bookmarks`, `ardia://downloads` and `ardia://newtab` open. `example.com` works without a scheme.
+
+### Move, pin and arrange
+
+```bash
+ardia tabs move tab-1 tab-2 --group Work       # into a group
+ardia tabs move tab-3 --top                    # out of every group
+ardia tabs move tab-4 --after tab-9            # next to a tab, in its group and section
+ardia tabs move tab-5 --before g-3             # just before a group
+ardia tabs move tab-6 --window w-2             # to another window
+ardia tabs move tab-7 --profile <profile-id>            # to another profile
+ardia tabs pin tab-8                           # as a Top Apps tile (the default)
+ardia tabs pin tab-8 --row                     # as a pinned row
+ardia tabs unpin tab-8
+```
+
+With no `--before` or `--after`, `--top` takes a tab out of all its groups and puts it just below the outermost group. A tab from a pinned group becomes a pinned row. Use `ardia tabs unpin` to move it to Tabs.
+
+Tabs move without reloading and keep the order you give. Next to a tile they become tiles; next to a pinned row they become pinned rows; next to a tab in a group they join that group.
+
+### Mute, sleep, close
+
+```bash
+ardia tabs mute tab-1 tab-2
+ardia tabs unmute tab-1            # also unmutes its site, if it was muted
+ardia tabs sleep tab-3 tab-4       # pinned tabs unload, others are discarded
+ardia tabs wake tab-3              # load again, in the background
+ardia tabs close tab-5             # a pinned tab unloads, as with its close button
+ardia tabs activate tab-6          # show it in its window (doesn't focus the window)
+```
+
+`sleep` never touches a tab a window is showing. An unpinned tab that is in use, such as one you typed in, one playing sound or one with a live connection, stays awake too. A pinned tab unloads even if you typed in it, unless its page asks first. The command still exits `0`, and `ardia apply` still replies `ok`, so check each tab's outcome: `refused` means it stayed awake. It's printed for each tab, and is in `outcomes` with `--json`.
+
+`close` never closes a window: a window left empty gets a New Tab.
+
+### Rename and change icons
+
+```bash
+ardia tabs rename tab-1 "Inbox"       # its own name
+ardia tabs rename tab-1               # back to the page's title
+ardia tabs icon tab-1 📬              # an emoji from Ardia's icon picker
+ardia tabs icon tab-1 symbol:tray     # an SF Symbol
+ardia tabs icon tab-1 none            # a pinned row shows its title alone
+ardia tabs icon tab-1                 # back to the site's icon
+```
+
+## Organize groups
+
+```bash
+ardia groups create tab-1 tab-2 --name Work --icon 🚀 --color blue
+ardia groups create --url https://a.example --url https://b.example --name Reading
+ardia groups create --parent Work --name Papers --collapsed
+ardia groups create tab-9 --unpinned          # below the pinned section
+ardia groups update Work --collapse --icon symbol:briefcase
+ardia groups update Work --expand --color green
+ardia groups update Work --reset-icon
+ardia groups rename Work "Client work"
+ardia groups rename g-4 ""                    # a name made from its tabs
+ardia groups move Reading --parent Work       # nest it
+ardia groups move Reading --top               # out of its parent
+ardia groups move Reading --pin               # into the pinned section
+ardia groups move Reading --after g-2
+ardia groups move Reading --profile <profile-id>
+ardia groups ungroup Imported                 # the tabs stay, the group goes
+ardia groups close Reading                    # History › Recently Closed Groups brings it back
+ardia groups delete Old                       # gone, with its tabs
+```
+
+- `create` makes a group from the tabs you name, the URLs you give (opened in the background), or else one new tab. New groups are **pinned**, as with New Group with Tab in the sidebar, unless `--unpinned` or `--parent`.
+- **Icons**: an emoji from Ardia's icon picker (`🚀`), `symbol:<SF Symbol name>` (`symbol:star`), or `none`.
+- **Colours**: `grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan`, `orange`; `neutral` (the default: a box only under the pointer) or `none` (no box).
+- Pinned groups are in every window of their profile, so they don't move between windows.
+- A group backed by a shared folder can't be ungrouped, closed, deleted, unpinned or moved from here.
+
+:::warning{notitle}
+`ardia groups close` and `delete` don't ask for confirmation, unlike the sidebar. `delete` also skips Recently Closed Groups.
+:::
+
+## Apply a whole layout
+
+`ardia apply` runs several tab and group operations in one call, in order. It checks every operation before the first one runs, stops at the first that fails, and says which ones ran. `$N` refers to what operation N made: its group, or else its tabs.
+
+```bash
+ardia apply --json <<'EOF'
+[{"op": "group.create", "urls": ["https://a.example", "https://b.example"], "name": "Research", "pinned": false},
+ {"op": "group.create", "parent": "$0", "tabs": ["tab-7", "tab-8"], "name": "Papers", "icon": "📚"},
+ {"op": "group.update", "group": "$1", "collapsed": true},
+ {"op": "tab.move", "tabs": ["tab-9"], "group": null}]
+EOF
+```
+
+It reads JSON from a file (`ardia apply layout.json`) or stdin: a list of operations, or `{"ops": [...]}`.
+
+| `op` | Fields |
+| --- | --- |
+| `open` | `urls`, `window`, `profile`, `group`, `before` or `after`, `pin` (`tile` or `row`), `activate` |
+| `tab.move` | `tabs`, `group` (an id, a name, or `null` for the top level), `before` or `after`, `window`, `profile` |
+| `tab.pin`, `tab.unpin` | `tabs`, `as` (`tile` or `row`) |
+| `tab.activate` | `tab` |
+| `tab.mute`, `tab.unmute`, `tab.sleep`, `tab.wake`, `tab.close` | `tabs` |
+| `tab.rename` | `tab`, `title` (`null` resets) |
+| `tab.icon` | `tab`, `icon` (`null` resets) |
+| `group.create` | `tabs`, `urls`, `window`, `profile`, `parent`, `pinned` (default `true`), `name`, `icon`, `color`, `collapsed`, `before` or `after` |
+| `group.update` | `group`, and at least one of `name`, `icon`, `color`, `collapsed` |
+| `group.move` | `group`, `parent` (an id or `null`), `pinned`, `before` or `after`, `window`, `profile` |
+| `group.ungroup`, `group.close`, `group.delete` | `group` |
+
+A batch holds at most 500 operations, and a list of URLs at most 100. With `--json`, the reply lists every tab and group the batch touched as they ended up, so you can check the result without listing again.
+
+## Windows and Ardia's commands
+
+`ardia run` runs any of Ardia's own commands (the ones in its menus, shortcuts and command bar) exactly as its menu item or shortcut would:
+
+```bash
+ardia commands                           # ids, titles and variants
+ardia commands --json
+ardia run newTab
+ardia run selectTab 3                    # a variant
+ardia run selectTab:3                    # the same
+ardia run toggleSidebar --window 2       # a window id from ardia windows (default: the last focused)
+ardia run togglePin --window 2 --tab 5   # a tab id from ardia windows; never changes focus
+```
+
+Commands that quit Ardia, change which engine shows a page, change control itself or need an argument other than a variant (a profile, a bookmark, a window) aren't available. `ardia commands` lists only the ones that are.
+
+`ardia windows` lists the windows and their tabs. For new windows, splits, Little Ardia and window sizes, use [`ardia call`](./call.md) with the `windows.*`, `splits.*` and `littleArdia.*` methods.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Done |
+| `1` | Refused, a bad request, or a target that isn't there. Nothing after the failing operation ran |
+| `2` | Ardia can't be reached, or the connection dropped after the request went out, so it may or may not have run |
+
+`ardia run` exits `1` for an unknown command (with the closest ids) or a window that isn't there.

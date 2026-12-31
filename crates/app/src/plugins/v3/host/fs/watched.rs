@@ -211,6 +211,28 @@ mod tests {
     }
 
     #[test]
+    fn a_write_can_be_two_changes_but_a_replacement_is_always_one() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(dir.path().parent().unwrap()).unwrap();
+        let [file, other] = [&dir, &outside].map(|at| at.path().join("x"));
+        std::fs::write(&file, "first").unwrap();
+        std::fs::write(&other, "second").unwrap();
+        let mut watched = Watched::starting_at(whole(dir.path()));
+        let mut next = || named(watched.update(whole(dir.path()), stamp), dir.path());
+        let modified = [("x".to_owned(), "modified")];
+        std::fs::rename(&other, &file).unwrap();
+        assert_eq!(next(), modified);
+        assert_eq!(next(), []);
+        let mut writing = std::fs::File::create(&file).unwrap();
+        assert_eq!(next(), modified, "emptied");
+        writing.write_all(b"longer").unwrap();
+        drop(writing);
+        assert_eq!(next(), modified, "written");
+        assert_eq!(next(), []);
+    }
+
+    #[test]
     fn a_folder_that_cant_be_read_for_a_moment_keeps_its_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

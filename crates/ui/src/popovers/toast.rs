@@ -31,7 +31,7 @@ mod focus;
 mod stack;
 
 pub use focus::{ToastFocus, plain_tab};
-pub use stack::{MAX_FRAME_STEP_MS, ToastStack};
+pub use stack::{MAX_FRAME_STEP_MS, ToastStack, report_shown};
 pub use state::windows::{TOAST_ACTION_MS, next_toast_id};
 pub const TOAST_MS: i64 = 2_600;
 

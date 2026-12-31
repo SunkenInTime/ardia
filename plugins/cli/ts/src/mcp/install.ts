@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { WINDOWS } from "../paths.ts";
+import { isBareName, savedCommand } from "./command.ts";
 
 export type Client = "claude" | "codex" | "cursor";
 export const CLIENTS: readonly Client[] = ["claude", "codex", "cursor"];
@@ -682,8 +684,12 @@ export function present(paths: Record<Client, string>): Client[] {
   return CLIENTS.filter((client) => fs.existsSync(paths[client]) || (client !== "claude" && fs.existsSync(path.dirname(paths[client]))));
 }
 
-export function manage(args: ManageArgs, paths: Record<Client, string> = configPaths()): Outcome[] {
-  const wanted = serverEntry(args.command);
+export function manage(args: ManageArgs, paths: Record<Client, string> = configPaths(), commandFor: (given: string | null) => string | null = savedCommand, windows: boolean = WINDOWS): Outcome[] {
+  const command = commandFor(args.command);
+  if (windows && args.action === "install" && command === null) {
+    throw new ConfigError(`can't find ${args.command ?? "the installed ardia.exe"}; give its full path with --command`);
+  }
+  const wanted = serverEntry(command);
   const clients = args.clients ?? (args.action === "status" ? [...CLIENTS] : present(paths));
   const targetFormats = new Map<string, { client: Client; format: "toml" | "json" }>();
   const initialText = new Map<string, string | null>();
@@ -740,11 +746,12 @@ function shown(file: string): string {
   return file === home || file.startsWith(`${home}${path.sep}`) ? `~${file.slice(home.length)}` : file;
 }
 
-export function outcomeLine(outcome: Outcome, action: Action, dryRun: boolean): string {
+export function outcomeLine(outcome: Outcome, action: Action, dryRun: boolean, windows: boolean = WINDOWS): string {
   const where = shown(outcome.path);
   if (action === "status") {
     if (outcome.entry === null) return `- ${outcome.name}: not set up (${where})`;
-    return `✓ ${outcome.name}: ${outcome.entry.command} ${outcome.entry.args.join(" ")} (${where})`;
+    const unsafe = windows && isBareName(outcome.entry.command);
+    return `${unsafe ? "✗" : "✓"} ${outcome.name}: ${outcome.entry.command} ${outcome.entry.args.join(" ")} (${where})${unsafe ? "; run ardia mcp install to save its full path" : ""}`;
   }
   const verb: Record<Change, string> = {
     added: dryRun ? "would add ardia to" : "added ardia to",
@@ -757,14 +764,14 @@ export function outcomeLine(outcome: Outcome, action: Action, dryRun: boolean): 
   return `${mark} ${outcome.name}: ${verb[outcome.change]} ${where}`;
 }
 
-export function manageMain(args: ManageArgs, write: (text: string) => void, paths: Record<Client, string> = configPaths()): number {
+export function manageMain(args: ManageArgs, write: (text: string) => void, paths: Record<Client, string> = configPaths(), commandFor: (given: string | null) => string | null = savedCommand): number {
   if (args.help) {
     write(MCP_MANAGE_HELP);
     return 0;
   }
   let outcomes: Outcome[];
   try {
-    outcomes = manage(args, paths);
+    outcomes = manage(args, paths, commandFor);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     write(args.json ? `${JSON.stringify({ success: false, error: message })}\n` : `✗ ${message}\n`);

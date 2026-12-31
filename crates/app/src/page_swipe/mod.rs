@@ -1,9 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{OnceLock, Weak};
 
 use engine::{EngineEvent, EngineTabId, PageScrollAck, PageViewQuery};
 use gpui::ScrollPhase;
-use parking_lot::Mutex;
 use state::windows::WindowKind;
 use state::{TabId, WindowId};
 use ui::host_data::HostTopics;
@@ -13,7 +11,7 @@ use ui::window::swipe_tracker::{
     Availability, Handled, Outcome, ScrollInput, SwipeBegin, SwipeLookup, SwipeTracker,
 };
 
-use crate::coordinator::AppCoordinator;
+use crate::coordinator::{AppCoordinator, InputCoordinator};
 
 use crate::platform::page_swipe as platform;
 
@@ -30,15 +28,7 @@ pub struct PageSwipes {
     lists: HashSet<WindowId>,
 }
 
-fn swipes() -> &'static Mutex<PageSwipes> {
-    static SWIPES: OnceLock<Mutex<PageSwipes>> = OnceLock::new();
-    SWIPES.get_or_init(|| Mutex::new(PageSwipes::default()))
-}
-
-fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
-    static COORDINATOR: OnceLock<Weak<AppCoordinator>> = OnceLock::new();
-    &COORDINATOR
-}
+pub(crate) static COORDINATOR: InputCoordinator = InputCoordinator::new();
 
 pub fn swipe_availability(
     kind: Option<WindowKind>,
@@ -162,7 +152,7 @@ impl AppCoordinator {
     }
 
     fn feed_swipe(&self, source: Source, input: ScrollInput, begin: Option<SwipeBegin>) -> bool {
-        let mut guard = swipes().lock();
+        let mut guard = self.swipes.lock();
         let PageSwipes {
             tracker,
             owner,
@@ -256,7 +246,7 @@ impl AppCoordinator {
         let Some(window) = self.window_of(&tab) else {
             return false;
         };
-        let mut guard = swipes().lock();
+        let mut guard = self.swipes.lock();
         let PageSwipes {
             tracker,
             queued,
@@ -288,7 +278,7 @@ impl AppCoordinator {
 
     pub(crate) fn note_page_scroll_ack(&self, event: &EngineEvent) {
         log::debug!("page swipe renderer {event:?}");
-        let mut guard = swipes().lock();
+        let mut guard = self.swipes.lock();
         let PageSwipes {
             tracker,
             queued,
@@ -347,14 +337,14 @@ impl AppCoordinator {
                 dy: 0.0,
                 velocity: 0.0,
             };
-            enqueue(&mut swipes().lock().queued, tab.window_id.clone(), done);
+            enqueue(&mut self.swipes.lock().queued, tab.window_id.clone(), done);
             self.signal.emit(HostTopics::PAGE);
         }
         true
     }
 
     pub(crate) fn take_page_swipes_of(&self, window: &WindowId) -> Vec<PageSwipe> {
-        swipes()
+        self.swipes
             .lock()
             .queued
             .remove(window)
@@ -363,7 +353,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_swipe_list_of(&self, window: &WindowId, list: SwipeList) {
-        let mut guard = swipes().lock();
+        let mut guard = self.swipes.lock();
         match list {
             SwipeList::Open => {
                 guard.lists.insert(window.clone());
@@ -383,7 +373,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn install_page_swipes(&self) {
-        if coordinator().set(self.weak()).is_err() {
+        if !COORDINATOR.bind(self.weak()) {
             return;
         }
         if let Some(engine) = self.engine()
@@ -391,21 +381,23 @@ impl AppCoordinator {
         {
             log::debug!("page swipes can't watch page scrolls: {problem}");
         }
-        platform::install_monitor();
+        if crate::control_scope::ControlScope::current()
+            == crate::control_scope::ControlScope::PROCESS
+        {
+            platform::install_monitor();
+        }
     }
 }
 
 pub fn on_scroll_event(candidates: &[u64], input: ScrollInput) -> bool {
-    coordinator()
-        .get()
-        .and_then(Weak::upgrade)
+    COORDINATOR
+        .current()
         .is_some_and(|me| me.page_scroll_from_page(candidates, input))
 }
 
 pub fn on_discrete_swipe(candidates: &[u64], dx: f32) -> bool {
-    coordinator()
-        .get()
-        .and_then(Weak::upgrade)
+    COORDINATOR
+        .current()
         .is_some_and(|me| me.page_discrete_swipe(candidates, dx))
 }
 
@@ -479,6 +471,21 @@ mod tests {
     }
 
     #[test]
+    fn control_scopes_do_not_abandon_each_others_swipe_lists() {
+        let _outer = crate::control_scope::ControlScope::isolated();
+        let window = WindowId::new("shared-swipe");
+        let (app, _) = crate::coordinator::tests::unstarted_app("swipe-a");
+        app.note_swipe_list_of(&window, SwipeList::Open);
+        {
+            let _inner = crate::control_scope::ControlScope::isolated();
+            let (peer, _) = crate::coordinator::tests::unstarted_app("swipe-b");
+            peer.note_swipe_list_of(&window, SwipeList::Abandoned);
+        }
+        assert!(app.swipes.lock().lists.contains(&window));
+        app.note_swipe_list_of(&window, SwipeList::Folded);
+    }
+
+    #[test]
     fn closing_a_window_forgets_its_swipe_list_and_pending_frames() {
         let app = AppCoordinator::new(
             std::sync::Arc::new(state::BrowserStore::in_memory(
@@ -490,9 +497,9 @@ mod tests {
         );
         let window = WindowId::new("swipe-close");
         app.note_swipe_list_of(&window, SwipeList::Open);
-        swipes().lock().queued.entry(window.clone()).or_default();
+        app.swipes.lock().queued.entry(window.clone()).or_default();
         app.forget_closed_window(&window);
-        let guard = swipes().lock();
+        let guard = app.swipes.lock();
         assert!(!guard.lists.contains(&window));
         assert!(!guard.queued.contains_key(&window));
     }

@@ -6,6 +6,9 @@ use super::*;
 use crate::control_peer::Signer;
 use crate::folder_watch::start_later::Start;
 
+#[cfg(any(unix, windows))]
+mod lifecycle;
+
 #[test]
 #[cfg(unix)]
 fn a_closed_write_half_has_left_but_only_a_full_close_has_hung_up() {
@@ -721,7 +724,7 @@ fn a_queued_question_is_counted_shown_under_the_consent_it_was_asked_under() {
         ..asked(bell.ring(2, &b, b.approval_key(), token(2), 0.0))
     };
     let gate = lab.app.control_gate();
-    assert_eq!(gate.state.lock().prompts.asked(qa.clone(), 0.0).len(), 1);
+    queue_question(&lab.app, qa.clone());
     assert!(gate.state.lock().prompts.asked(qb, 0.0).is_empty());
     lab.sharing(true);
     let _ = shown_count();
@@ -820,6 +823,11 @@ impl PeerSource for AlivePeers {
         None
     }
 
+    #[cfg(windows)]
+    fn identify(&self, _: &crate::ipc::socket::Pipe) -> Option<(ControlPeer, PeerToken)> {
+        None
+    }
+
     fn alive(&self, _: &PeerToken) -> bool {
         true
     }
@@ -860,6 +868,18 @@ fn saving_an_approval_leaves_the_gate_free_for_main_thread_checks() {
         "the approval is saved without the gate held"
     );
     assert!(gate.state.lock().doorbell.open_asks().is_empty());
+}
+
+pub(crate) fn queue_question(app: &AppCoordinator, question: Question) {
+    let gate = app.control_gate();
+    let steps = gate.state.lock().prompts.asked(question, 0.0);
+    assert_eq!(steps.len(), 1, "it is the only question");
+}
+
+pub(crate) fn end_question(app: &AppCoordinator, ask: u64) {
+    let gate = app.control_gate();
+    let steps = gate.state.lock().prompts.ended(ask);
+    assert_eq!(steps, vec![PromptStep::Dismiss(ask)]);
 }
 
 fn settling_rig() -> (Arc<AppCoordinator>, Arc<ControlGate>) {
@@ -1009,7 +1029,12 @@ fn an_ask_that_ends_while_its_approval_saves_leaves_no_approval_behind() {
 }
 
 #[cfg(any(unix, windows))]
-fn live_with(gate: &ControlGate, connection: u64, key: &str, until: f64) -> PeerHandle {
+pub(crate) fn live_with(
+    gate: &ControlGate,
+    connection: u64,
+    key: &str,
+    until: f64,
+) -> impl Sized + use<> {
     let (peer, other) = PeerHandle::pair();
     let grant = Grant {
         key: Some(key.to_owned()),
@@ -1071,7 +1096,6 @@ pub(crate) fn coordinator_with_control(
 #[cfg(any(unix, windows))]
 pub(crate) fn admit_live(app: &AppCoordinator, id: u64, instance: bool) -> impl Sized + use<> {
     let (peer, other) = PeerHandle::pair();
-    #[cfg(unix)]
     app.register_live(
         &app.control_gate(),
         id,
@@ -1082,9 +1106,6 @@ pub(crate) fn admit_live(app: &AppCoordinator, id: u64, instance: bool) -> impl 
         peer,
     )
     .expect("live peer");
-    #[cfg(windows)]
-    app.admit_same_user_peer(id, instance, peer.into_pipe())
-        .expect("live peer");
     other
 }
 

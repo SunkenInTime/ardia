@@ -13,6 +13,9 @@ import { fileURLToPath } from "node:url";
 const script = fileURLToPath(new URL("./crash-report-test.sh", import.meta.url));
 const linux = process.platform === "linux"
   && spawnSync("sudo", ["-n", "unshare", "--net", "python3", "-c", "import socket, sys; sys.exit(0 if [n for _, n in socket.if_nameindex()] == ['lo'] else 1)"]).status === 0;
+if (process.env.ARDIA_REQUIRE_CRASH_FIXTURES === "1") {
+  assert.ok(linux, "Crash-report fixtures require a loopback-only network namespace");
+}
 
 const FAKE = String.raw`#!/usr/bin/env python3
 import glob, json, os, signal, socket, subprocess, sys, threading, time, urllib.request, uuid

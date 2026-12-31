@@ -1,7 +1,7 @@
 ---
 import { base } from "../data/site";
 import Shot from "./Shot.astro";
-import DownloadButton from "./DownloadButton.astro";
+import DesktopDownload from "./DesktopDownload.astro";
 import Plate from "./Plate.astro";
 import DemoNotes from "./DemoNotes.astro";
 import windowShot from "../assets/shots/window.webp";
@@ -52,7 +52,7 @@ const demoSrc = `${base}/demo/?embed${fullPage ? "" : "&address=sidebar&story"}`
     </figure>
     <aside class="band" aria-label="Download" data-download-band hidden>
       <p class="band-line poster"><span data-band-lead>Keep your tabs close. </span><span>Get Ardia.</span></p>
-      <DownloadButton location="office-band" />
+      <DesktopDownload location="office-band" />
     </aside>
   </div>
 </section>
@@ -67,7 +67,9 @@ const demoSrc = `${base}/demo/?embed${fullPage ? "" : "&address=sidebar&story"}`
     if (band) band.hidden = variant !== "band";
   };
 
-  if (band && document.documentElement.dataset.device === "mac") {
+  if (band && document.documentElement.dataset.pc) {
+    band.hidden = false;
+  } else if (band && document.documentElement.dataset.device === "mac") {
     const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
     const forced = local ? new URLSearchParams(location.search).get("nnflag") : null;
     if (forced) show(forced);
@@ -170,6 +172,9 @@ const demoSrc = `${base}/demo/?embed${fullPage ? "" : "&address=sidebar&story"}`
   }
   .band[hidden] {
     display: none;
+  }
+  .band :global(.btn) {
+    flex: none;
   }
   .band-line {
     font-size: clamp(2rem, 1.2rem + 2.6vw, 3.6rem);

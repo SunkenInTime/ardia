@@ -856,7 +856,12 @@ def write_flatpak_manifest(folder, version, source, screenshots_ref=None, bundle
 @contextlib.contextmanager
 def flatpak_state_lock(state_dir):
     with open(state_dir / '.manifest.lock', 'w') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                threading.Event().wait(interruptible.CHECK_SECONDS)
         try:
             yield
         finally:
@@ -980,10 +985,7 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
             run_flatpak_builder([*bus, 'flatpak-builder', f'--arch={arch}', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
                                  '--rebuild-on-sdk-change', f'--state-dir={state_dir}', f'--repo={repo}', str(folder / 'build'), str(manifest)])
         if bundle:
-            started = time.monotonic()
-            subprocess.run(['flatpak', 'build-bundle', f'--arch={arch}', f'--runtime-repo={FLATHUB}', str(repo), str(destination), FLATPAK_ID, 'stable'],
-                           check=True, stdout=subprocess.DEVNULL)
-            print(f'flatpak build-bundle: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
+            bundle_flatpak_repo(repo, destination, cpu=cpu)
         else:
             os.rename(repo, destination)
     return destination
@@ -1028,7 +1030,7 @@ def bundle_flatpak_repo(repo, destination, cpu='x64'):
     arch = RPM_ARCH[check_cpu(cpu)]
     if shutil.which('flatpak') is None:
         raise ValueError('flatpak is required to bundle the Flatpak (apt install flatpak)')
-    repo = pathlib.Path(repo).resolve()
+    repo = pathlib.Path(repo).absolute()
     destination = pathlib.Path(destination).absolute()
     destination.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()

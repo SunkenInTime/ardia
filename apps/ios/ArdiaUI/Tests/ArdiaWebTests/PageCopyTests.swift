@@ -111,6 +111,12 @@ import Testing
     let download = PageRequestCopy.make(.download(fileName: "a.pdf", canView: true), host: "a.com")
     #expect(download.title == "Download “a.pdf”?")
     #expect(download.alternative == "View")
+    if #available(iOS 27, *) {
+      let pass = PageRequestCopy.make(.download(fileName: "tickets", canView: false, mimeType: "application/vnd.apple.pkpasses"), host: "a.com")
+      #expect(pass.title == "Download and open in Wallet?")
+      #expect(pass.message == "tickets")
+      #expect(pass.confirm == "Continue")
+    }
     let url = try #require(URL(string: "tel:5551234"))
     let call = PageRequestCopy.make(.openExternal(url: url, app: .phone), host: "a.com")
     #expect(call.title == "Open in “Phone”?")
