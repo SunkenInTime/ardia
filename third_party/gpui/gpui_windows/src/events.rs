@@ -386,6 +386,7 @@ impl WindowsWindowInner {
         self.state.window_icon.forget_taskbar(handle);
         self.native_views.detach_all(handle);
         crate::fast::active_frame::follow_owned_windows(handle, false);
+        crate::window_frame::choose_own_look(handle, None);
         crate::fast::teardown::on_destroy(&self.state.fast_teardown, handle);
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog

@@ -1,9 +1,12 @@
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicU8, Ordering},
+use std::{
+    cell::RefCell,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
-use gpui::{WindowAppearance, WindowKind};
+use gpui::{BackdropAppearance, WindowAppearance, WindowKind};
 use windows::{
     Win32::{
         Foundation::*,
@@ -40,6 +43,10 @@ const CHOSE_LIGHT: u8 = 1;
 const CHOSE_DARK: u8 = 2;
 
 static CHOSEN_CHROME: AtomicU8 = AtomicU8::new(FOLLOW_SYSTEM);
+
+thread_local! {
+    static OWN_LOOKS: RefCell<Vec<(HWND, bool)>> = const { RefCell::new(Vec::new()) };
+}
 
 pub(crate) fn window_styles(
     kind: &WindowKind,
@@ -226,8 +233,30 @@ pub(crate) fn choose_chrome_appearance(appearance: Option<WindowAppearance>) -> 
     CHOSEN_CHROME.swap(chosen, Ordering::Relaxed) != chosen
 }
 
-pub(crate) fn chrome_is_dark(system: WindowAppearance) -> bool {
-    dark_chrome(system, CHOSEN_CHROME.load(Ordering::Relaxed))
+pub(crate) fn choose_own_look(hwnd: HWND, look: Option<BackdropAppearance>) -> bool {
+    let dark = match look {
+        Some(BackdropAppearance::Dark) => Some(true),
+        Some(BackdropAppearance::Light) => Some(false),
+        Some(BackdropAppearance::System) | None => None,
+    };
+    let before = own_look(hwnd);
+    OWN_LOOKS.with_borrow_mut(|looks| {
+        looks.retain(|(window, _)| *window != hwnd);
+        looks.extend(dark.map(|dark| (hwnd, dark)));
+    });
+    before != dark
+}
+
+fn own_look(hwnd: HWND) -> Option<bool> {
+    OWN_LOOKS.with_borrow(|looks| {
+        looks
+            .iter()
+            .find_map(|(window, dark)| (*window == hwnd).then_some(*dark))
+    })
+}
+
+pub(crate) fn chrome_is_dark(hwnd: HWND, system: WindowAppearance) -> bool {
+    own_look(hwnd).unwrap_or_else(|| dark_chrome(system, CHOSEN_CHROME.load(Ordering::Relaxed)))
 }
 
 fn dark_chrome(system: WindowAppearance, chosen: u8) -> bool {
@@ -835,5 +864,35 @@ mod tests {
         assert!(!dark_chrome(WindowAppearance::Light, FOLLOW_SYSTEM));
         assert!(is_dark(WindowAppearance::VibrantDark));
         assert!(!is_dark(WindowAppearance::VibrantLight));
+    }
+
+    #[test]
+    fn a_window_with_its_own_look_keeps_it_when_the_system_or_the_app_has_another() {
+        let frame_is_dark = |hwnd| {
+            let mut dark = windows::core::BOOL::default();
+            unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    (&raw mut dark).cast(),
+                    std::mem::size_of_val(&dark) as u32,
+                )
+            }
+            .expect("the frame's own answer");
+            dark.as_bool()
+        };
+        let window = app_window();
+        let configure = |system| {
+            crate::util::configure_dwm_dark_mode(window.0, system, windows_build());
+        };
+        assert!(choose_own_look(window.0, Some(BackdropAppearance::Dark)));
+        assert!(!choose_own_look(window.0, Some(BackdropAppearance::Dark)));
+        configure(WindowAppearance::Light);
+        assert!(frame_is_dark(window.0));
+        assert!(choose_own_look(window.0, Some(BackdropAppearance::Light)));
+        configure(WindowAppearance::Dark);
+        assert!(!frame_is_dark(window.0));
+        assert!(choose_own_look(window.0, None));
+        assert_eq!(own_look(window.0), None);
     }
 }

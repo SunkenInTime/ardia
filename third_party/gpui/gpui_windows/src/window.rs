@@ -1111,6 +1111,17 @@ impl PlatformWindow for WindowsWindow {
         }
     }
 
+    fn set_backdrop_layer(&self, spec: Option<BackdropLayerSpec>) {
+        let hwnd = self.0.hwnd;
+        if crate::window_frame::choose_own_look(hwnd, spec.map(|spec| spec.appearance)) {
+            configure_dwm_dark_mode(
+                hwnd,
+                self.state.appearance.get(),
+                crate::window_frame::windows_build(),
+            );
+        }
+    }
+
     fn minimize(&self) {
         if self.state.fast_teardown.closed() {
             return;
